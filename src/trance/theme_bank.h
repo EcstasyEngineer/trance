@@ -158,6 +158,8 @@ public:
   // cannot postpone a swap. acknowledge_rotation runs only after a scheduled
   // change_themes succeeds and resets the clock to zero. A cache miss or an empty
   // pool stays due. Director::update is the production caller for those notes.
+  // request_advance is the F2 "next" button: the same change_themes attempt, kept
+  // until the cache can take it, including when the interval is off.
   void set_rotation_interval(uint32_t seconds);
   void advance_rotation_ms(uint64_t ms);
   bool rotation_due() const;
@@ -171,6 +173,9 @@ public:
   // False when nothing pinned and nothing has positive weight. A scheduled
   // rotation then stays due with last=empty-pool and does not advance.
   bool rotation_has_candidate() const;
+  void request_advance();
+  bool advance_requested() const;
+  void clear_advance_request();
 
   // Called from separate update thread to perform async loading/unloading.
   void async_update();
@@ -422,6 +427,7 @@ private:
 
   const uint32_t _image_cache_size;
   uint32_t _swaps_to_match_theme;
+  bool _advance_requested = false;
   ThemeRotationClock _rotation;
   // Used only when the program enables nothing drawable, so the four slots are
   // never null and image reads have an inert theme to land on.

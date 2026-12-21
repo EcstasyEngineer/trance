@@ -76,7 +76,6 @@ scheduler, composer and translation prototypes and their tests have been deleted
 ```console
 node tests/exploration/v4_native_browser_qa.cjs
 python tests/authoring_server_test.py
-python tests/qa_v4_native.py
 ```
 
 Browser QA requires Playwright and an installed browser. Native execution checks

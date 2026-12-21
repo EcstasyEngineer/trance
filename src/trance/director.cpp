@@ -241,11 +241,17 @@ void Director::update(bool allow_theme_rotation)
   // visual ends". One attempt on the first content tick of the iteration. The
   // caller passes false when a pin swap was already attempted, and false again
   // for every later tick in the same catch-up drain.
-  if (allow_theme_rotation && _themes.rotation_due()) {
+  // The F2 "next" button is the same attempt as a due clock, including the
+  // cache wait. A miss stays requested. An empty pool is cleared so the button
+  // can be pressed again.
+  const bool manual_advance = _themes.advance_requested();
+  if (allow_theme_rotation && (_themes.rotation_due() || manual_advance)) {
     if (!_themes.rotation_has_candidate()) {
       _themes.note_rotation_empty();
+      _themes.clear_advance_request();
     } else if (_visual_api->change_themes()) {
       _themes.acknowledge_rotation();
+      _themes.clear_advance_request();
       _visual_api->reroll_font_and_spiral();
     } else {
       _themes.note_rotation_waiting();

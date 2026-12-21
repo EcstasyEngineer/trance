@@ -142,6 +142,9 @@ public:
   // instead of freezing, while the desktop pass repaints as usual so the F2 panel stays
   // live (D8, trap 9).
   void render(const std::function<void(State)>& render_fn, bool blank);
+  // Milliseconds of draw work in the last render(), measured before the swap.
+  // The swap itself is excluded: vsync would make every frame look late.
+  double last_frame_work_ms() const { return _last_frame_work_ms; }
 
   // Frame-loop keep-alive for any iteration where the main loop drew nothing -- paused,
   // hidden, or simply between visual frames. Returns true if the renderer performed its
@@ -233,6 +236,7 @@ private:
   // silent running never maps the window at all. Read once, in init(); every later
   // hide/show goes through main.cpp's seam, which owns the window's visibility from then on.
   bool _start_hidden = false;
+  double _last_frame_work_ms = 0;
 };
 
 #endif

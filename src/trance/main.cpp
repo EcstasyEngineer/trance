@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 
 #include <csignal>
@@ -966,6 +967,10 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
   // until a desktop pass actually presents and would otherwise keep advancing
   // a minimized headset session.
   bool activate_playback = false;
+  // Frame-budget warning. Late is sticky until a content frame's work fits in
+  // half of 1000/global_fps, and the stderr line repeats at most once a second.
+  bool frame_late = false;
+  auto frame_late_log = std::chrono::steady_clock::now();
 
   try {
     double elapsed_frames_residual = 0;
@@ -1068,12 +1073,23 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
           break;
         case ControlRequest::kOverlayOpacityUp:
         case ControlRequest::kOverlayOpacityDown:
-          // Tray opacity nudge: 0.1 steps through the same clamp the
-          // `overlay opacity` verb uses; the overlay apply seam pushes it live.
-          command_state.overlay_opacity = command_protocol::clamp01(
-              command_state.overlay_opacity +
-              (request == ControlRequest::kOverlayOpacityUp ? 0.1f : -0.1f));
+        case ControlRequest::kOverlayOpacityUpLarge:
+        case ControlRequest::kOverlayOpacityDownLarge: {
+          // Tray opacity nudge. + / - are one step, ++ / -- are two. The menu
+          // shows the same landing percent this clamp produces.
+          float step = kTrayOpacityStep;
+          if (request == ControlRequest::kOverlayOpacityDown ||
+              request == ControlRequest::kOverlayOpacityDownLarge) {
+            step = -step;
+          }
+          if (request == ControlRequest::kOverlayOpacityUpLarge ||
+              request == ControlRequest::kOverlayOpacityDownLarge) {
+            step *= 2.f;
+          }
+          command_state.overlay_opacity =
+              command_protocol::clamp01(command_state.overlay_opacity + step);
           break;
+        }
         case ControlRequest::kPlayPauseToggle:
           set_paused(command_state, audio, !command_state.paused);
           break;
@@ -1220,7 +1236,7 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
       // checkmarks/label never reflect a half-applied frame (the hide seam mutates
       // overlay_on above; mirroring before it would briefly report pre-seam values).
       system_control.set_status(command_state.overlay_on, command_state.paused,
-                                command_state.hidden);
+                                command_state.hidden, command_state.overlay_opacity);
       // The F2 panel's "Quit trance" button (set during last frame's app_ui->update):
       // same clean exit as the window close button and the tray's Quit item.
       if (app_ui && app_ui->quit_requested()) {
@@ -1278,6 +1294,8 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
       }
 
       bool update = false;
+      const uint32_t content_frames = frames_this_loop;
+      const auto update_began = std::chrono::steady_clock::now();
       // `pause`/`stop`: freeze the current frame -- program state retained (spec sec 4)
       // -- by simply not draining frames_this_loop while paused. The window still repaints
       // the last frame every iteration below (event-driven), so a paused process stays
@@ -1303,6 +1321,12 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
         allow_theme_rotation = false;
         theme_bank->advance_frames();
       }
+      const double update_ms =
+          was_playing && content_frames > 0
+              ? std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
+                                                          update_began)
+                    .count()
+              : 0;
       // The renderer's event pump must keep running even when no visual frame is
       // due (paused, or between frames): OpenXR's READY/STOPPING handshake is
       // spec-mandatory, so stalling it while paused leaves the runtime waiting
@@ -1365,6 +1389,29 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
         // off whether a render happened (trap 9).
         director.render(pending_render_seconds, playback_paused);
         pending_render_seconds = 0.;
+        if (was_playing && content_frames > 0 && app_ui) {
+          // Content ticks plus the draw, and not the vsync wait inside display().
+          const double work_ms = update_ms + renderer->last_frame_work_ms();
+          const uint32_t fps = program().global_fps();
+          if (fps) {
+            const double budget_ms = 1000.0 / double(fps);
+            const double limit_ms = budget_ms * 0.5;
+            const bool late = work_ms > limit_ms;
+            app_ui->note_frame_late(late, work_ms, budget_ms);
+            if (!late) {
+              frame_late = false;
+            } else {
+              const auto now = std::chrono::steady_clock::now();
+              if (!frame_late || now - frame_late_log >= std::chrono::seconds(1)) {
+                std::cerr << "frame: late work_ms=" << std::llround(work_ms)
+                          << " budget_ms=" << std::llround(budget_ms)
+                          << " limit_ms=" << std::llround(limit_ms) << std::endl;
+                frame_late_log = now;
+              }
+              frame_late = true;
+            }
+          }
+        }
         if (desktop_pass) {
           // Only a desktop pass repaints the window, so only a desktop pass settles the
           // debt. A minimized frame rendered the eyes and nothing else; whenever the

@@ -324,7 +324,14 @@ void AppUi::render(sf::RenderWindow& window)
   }
 }
 
-void AppUi::draw_status_section(Director& director, Audio& audio, const ThemeBank& themes)
+void AppUi::note_frame_late(bool late, double work_ms, double budget_ms)
+{
+  _frame_late = late;
+  _frame_work_ms = work_ms;
+  _frame_budget_ms = budget_ms;
+}
+
+void AppUi::draw_status_section(Director& director, Audio& audio, ThemeBank& themes)
 {
   // Reuses the same accessors draw_debug_overlay() (director.cpp, F1) reads --
   // no new Director surface added for this section. ThemeBank is passed in directly
@@ -352,7 +359,19 @@ void AppUi::draw_status_section(Director& director, Audio& audio, const ThemeBan
   };
   theme_line("theme primary  ", snap.slots[1]);
   theme_line("theme alternate", snap.slots[2]);
+  if (ImGui::Button("next")) {
+    themes.request_advance();
+  }
+  ImGui::SameLine();
   ImGui::TextUnformatted(themes.rotation_status().c_str());
+  if (themes.advance_requested()) {
+    ImGui::TextDisabled("next: waiting on the theme cache");
+  }
+  if (_frame_late) {
+    ImGui::TextColored(kWarnAmber,
+                       "frame late: %.0f ms of work, half a frame is %.0f ms",
+                       _frame_work_ms, _frame_budget_ms * 0.5);
+  }
 
   const auto& entrainment = program.entrainment();
   if (entrainment.layer().empty()) {

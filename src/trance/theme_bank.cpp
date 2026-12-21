@@ -373,6 +373,21 @@ std::string ThemeBank::rotation_status() const
   return _rotation.status();
 }
 
+void ThemeBank::request_advance()
+{
+  _advance_requested = true;
+}
+
+bool ThemeBank::advance_requested() const
+{
+  return _advance_requested;
+}
+
+void ThemeBank::clear_advance_request()
+{
+  _advance_requested = false;
+}
+
 bool ThemeBank::rotation_has_candidate() const
 {
   if (!_pinned_themes.empty()) {

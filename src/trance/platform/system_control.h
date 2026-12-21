@@ -44,16 +44,24 @@ enum class ControlRequest {
   kHide,
   kShow,
   kOverlayToggle,
-  // Tray "Overlay opacity +/-": nudge the live overlay opacity by 0.1, clamped to
-  // [0, 1] at the drain point (command_protocol::clamp01, same clamp the verbs use).
+  // Tray opacity nudges. + / - move kTrayOpacityStep, ++ / -- move two steps.
+  // Clamped to [0, 1] at the drain point (command_protocol::clamp01).
   kOverlayOpacityUp,
   kOverlayOpacityDown,
+  // Tray "++" / "--": the same nudge, two steps at once.
+  kOverlayOpacityUpLarge,
+  kOverlayOpacityDownLarge,
   kPlayPauseToggle,
   // Bring the F2 control panel up (forces the overlay off first -- a click-through
   // window can't host an interactive panel -- and un-hides if hidden).
   kShowUi,
   kQuit,
 };
+
+// Tray opacity nudges. The menu prints the opacity a click would land on, so
+// these stay the only step sizes.
+constexpr float kTrayOpacityStep = 0.1f;
+constexpr float kTrayOpacityStepCoarse = 0.2f;
 
 class SystemControl
 {
@@ -79,10 +87,11 @@ public:
 
   // Mirror of the live runtime state, read by the tray menu for its checkmarks and
   // the Hide/Show item's dynamic label.
-  void set_status(bool overlay_on, bool paused, bool hidden);
+  void set_status(bool overlay_on, bool paused, bool hidden, float overlay_opacity);
   bool overlay_on() const { return _overlay_on; }
   bool paused() const { return _paused; }
   bool hidden() const { return _hidden; }
+  float overlay_opacity() const { return _overlay_millis.load() / 1000.f; }
 
   // Queue a request. Platform-thread side (the tray wndproc / hotkey loop call this);
   // public because the Win32 wndproc is a free function.
@@ -96,6 +105,8 @@ private:
   std::atomic<bool> _overlay_on = false;
   std::atomic<bool> _paused = false;
   std::atomic<bool> _hidden = false;
+  // Opacity in thousandths, so the tray thread can read it without a float atomic.
+  std::atomic<int> _overlay_millis{350};
   std::atomic<bool> _stop = false;
   // Set by thread_main on the way out; the destructor polls it so teardown can't
   // race a thread that is still starting up (see ~SystemControl).

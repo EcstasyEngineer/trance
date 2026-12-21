@@ -1043,6 +1043,10 @@ namespace
                   "rotation=off rotation_remaining_ms=0 rotation_last=off",
           "0 is off (" + fx.bank->rotation_status() + ")");
     fx.bank->set_rotation_interval(20);
+    fx.bank->request_advance();
+    check(fx.bank->advance_requested(), "next asks for the same advance the clock uses");
+    fx.bank->clear_advance_request();
+    check(!fx.bank->advance_requested(), "a finished advance clears the request");
 
     auto start = fx.bank->debug_snapshot();
     check(start.slots[1].valid && start.slots[2].valid &&

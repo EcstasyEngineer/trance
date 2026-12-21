@@ -2,6 +2,7 @@
 #include <trance/platform/display_info.h>
 #include <trance/render/openxr.h>
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <iostream>
 #include <vector>
@@ -431,6 +432,7 @@ void ScreenRenderer::update()
 
 void ScreenRenderer::render(const std::function<void(State)>& render_fn, bool blank)
 {
+  const auto work_began = std::chrono::steady_clock::now();
   // 1. The eye passes, when a headset is attached and its session is actually running.
   //    `blank` (paused/hidden) submits a layerless frame instead of drawing: the
   //    handshake stays alive so the runtime never flags us unresponsive, and the content
@@ -465,6 +467,9 @@ void ScreenRenderer::render(const std::function<void(State)>& render_fn, bool bl
   //    answer for the window, skipped desktop pass or not.)
   _pass = State::NONE;
   if (!_desktop_pass) {
+    _last_frame_work_ms = std::chrono::duration<double, std::milli>(
+                              std::chrono::steady_clock::now() - work_began)
+                              .count();
     return;
   }
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -475,6 +480,9 @@ void ScreenRenderer::render(const std::function<void(State)>& render_fn, bool bl
   if (_ui_hook) {
     _ui_hook();
   }
+  _last_frame_work_ms = std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - work_began)
+                            .count();
   _window->display();
 }
 

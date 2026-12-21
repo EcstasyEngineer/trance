@@ -45,9 +45,12 @@ hidden quits instead of restoring, preserving an exit route.
 
 ## Windows tray
 
-The menu provides Hide/Show, Overlay, opacity changes, Paused, Show control panel,
-and Quit. **Show control panel** shows the window and clears click-through mode
-so the panel can receive input. Linux has the global hotkey but no tray.
+The menu provides Hide/Show, Overlay off with the on-screen percent or Overlay
+on with the stored setting in parentheses, `+` `++` `-` `--` with the percent
+that click would store (parenthesized while the overlay is off), Paused, Show
+control panel (F2), and Quit. **Show control panel** shows the window and
+clears click-through mode so the panel can receive input. Linux has the global
+hotkey but no tray.
 
 ## Overlay
 

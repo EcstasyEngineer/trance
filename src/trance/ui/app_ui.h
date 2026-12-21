@@ -182,6 +182,9 @@ public:
   // main.cpp's loop, which flips `running` -- the same clean exit path as the tray
   // Quit / window close.
   bool quit_requested() const { return _quit_requested; }
+  // Set from the playback loop after a content frame is drawn. Late means the
+  // work before the swap exceeded half of 1000/global_fps milliseconds.
+  void note_frame_late(bool late, double work_ms, double budget_ms);
 
   // Forwarded from handle_events() so ImGui can see keyboard/mouse input while open.
   void process_event(sf::RenderWindow& window, const sf::Event& event);
@@ -198,7 +201,7 @@ public:
   void render(sf::RenderWindow& window);
 
 private:
-  void draw_status_section(Director& director, Audio& audio, const ThemeBank& themes);
+  void draw_status_section(Director& director, Audio& audio, ThemeBank& themes);
   void draw_visuals_section(Director& director);
   // The body of one built-in's expander: Force now, Copy, and its read-only v3 source
   // (word-wrapped). Shared by the editable path and the read-only one taken when the
@@ -335,6 +338,9 @@ private:
   bool _window_focused = false;  // Last focus state delivered to imgui-SFML.
   bool _init_failed = false;
   bool _quit_requested = false;
+  bool _frame_late = false;
+  double _frame_work_ms = 0;
+  double _frame_budget_ms = 0;
   // An ImGui frame is open (update() ran, render() hasn't) -- pairs Update/Render.
   bool _frame_started = false;
   // Last force_pattern_from_source() parse error, shown inline in the Visuals section

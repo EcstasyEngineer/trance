@@ -1,5 +1,6 @@
 #include <trance/platform/system_control.h>
 #include <chrono>
+#include <cmath>
 #include <iostream>
 
 #if defined(_WIN32)
@@ -54,11 +55,18 @@ std::vector<ControlRequest> SystemControl::drain()
   return requests;
 }
 
-void SystemControl::set_status(bool overlay_on, bool paused, bool hidden)
+void SystemControl::set_status(bool overlay_on, bool paused, bool hidden, float overlay_opacity)
 {
   _overlay_on = overlay_on;
   _paused = paused;
   _hidden = hidden;
+  int millis = static_cast<int>(std::lround(overlay_opacity * 1000.f));
+  if (millis < 0) {
+    millis = 0;
+  } else if (millis > 1000) {
+    millis = 1000;
+  }
+  _overlay_millis = millis;
 }
 
 void SystemControl::push(ControlRequest request)
@@ -86,6 +94,18 @@ namespace
   constexpr UINT kMenuOpacityUp = 6;
   constexpr UINT kMenuOpacityDown = 7;
   constexpr UINT kMenuShow = 8;
+  constexpr UINT kMenuOpacityUpLarge = 9;
+  constexpr UINT kMenuOpacityDownLarge = 10;
+
+  int opacity_percent(float opacity)
+  {
+    if (opacity < 0.f) {
+      opacity = 0.f;
+    } else if (opacity > 1.f) {
+      opacity = 1.f;
+    }
+    return static_cast<int>(std::lround(opacity * 100.f));
+  }
 
   // Re-broadcast by explorer.exe when the taskbar (re)starts; the icon must be
   // re-added then or it silently disappears after an explorer crash/restart. (This is
@@ -106,7 +126,7 @@ namespace
     return data;
   }
 
-  void show_tray_menu(HWND hwnd, bool overlay_on, bool paused, bool hidden)
+  void show_tray_menu(HWND hwnd, bool overlay_on, bool paused, bool hidden, float opacity)
   {
     HMENU menu = CreatePopupMenu();
     if (!menu) {
@@ -121,11 +141,34 @@ namespace
     AppendMenuW(menu, MF_STRING, hidden ? kMenuShow : kMenuHide,
                 hidden ? L"Show\tShift+F11" : L"Hide everything\tShift+F11");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING | (overlay_on ? MF_CHECKED : 0u), kMenuOverlay, L"Overlay");
-    AppendMenuW(menu, MF_STRING, kMenuOpacityUp, L"Overlay opacity +");
-    AppendMenuW(menu, MF_STRING, kMenuOpacityDown, L"Overlay opacity -");
+    // The words are the click. While the overlay is off the window is not glass,
+    // so every percent is marked as the stored setting. While it is on, the bare
+    // percent is what is on screen, and each nudge shows what that click would
+    // make it. No checkmark: it would fight the verb.
+    const int stored = opacity_percent(opacity);
+    wchar_t overlay_label[48];
+    if (overlay_on) {
+      swprintf_s(overlay_label, L"Overlay off\t%d%%", stored);
+    } else {
+      swprintf_s(overlay_label, L"Overlay on\t(setting %d%%)", stored);
+    }
+    AppendMenuW(menu, MF_STRING, kMenuOverlay, overlay_label);
+    auto opacity_item = [&](UINT id, const wchar_t* verb, float delta) {
+      wchar_t label[32];
+      const int landing = opacity_percent(opacity + delta);
+      if (overlay_on) {
+        swprintf_s(label, L"%s\t%d%%", verb, landing);
+      } else {
+        swprintf_s(label, L"%s\t(setting %d%%)", verb, landing);
+      }
+      AppendMenuW(menu, MF_STRING, id, label);
+    };
+    opacity_item(kMenuOpacityUp, L"+", kTrayOpacityStep);
+    opacity_item(kMenuOpacityUpLarge, L"++", kTrayOpacityStepCoarse);
+    opacity_item(kMenuOpacityDown, L"-", -kTrayOpacityStep);
+    opacity_item(kMenuOpacityDownLarge, L"--", -kTrayOpacityStepCoarse);
     AppendMenuW(menu, MF_STRING | (paused ? MF_CHECKED : 0u), kMenuPause, L"Paused");
-    AppendMenuW(menu, MF_STRING, kMenuShowUi, L"Show control panel");
+    AppendMenuW(menu, MF_STRING, kMenuShowUi, L"Show control panel\tF2");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kMenuQuit, L"Quit");
     // The documented TrackPopupMenu-from-a-tray-icon dance (KB135788): the hidden
@@ -147,7 +190,8 @@ namespace
     if (control) {
       if (msg == kTrayCallbackMessage) {
         if (lparam == WM_RBUTTONUP || lparam == WM_CONTEXTMENU) {
-          show_tray_menu(hwnd, control->overlay_on(), control->paused(), control->hidden());
+          show_tray_menu(hwnd, control->overlay_on(), control->paused(), control->hidden(),
+                         control->overlay_opacity());
         } else if (lparam == WM_LBUTTONDBLCLK) {
           control->push(ControlRequest::kShowUi);
         }
@@ -173,6 +217,12 @@ namespace
           break;
         case kMenuOpacityDown:
           control->push(ControlRequest::kOverlayOpacityDown);
+          break;
+        case kMenuOpacityUpLarge:
+          control->push(ControlRequest::kOverlayOpacityUpLarge);
+          break;
+        case kMenuOpacityDownLarge:
+          control->push(ControlRequest::kOverlayOpacityDownLarge);
           break;
         case kMenuPause:
           control->push(ControlRequest::kPlayPauseToggle);
