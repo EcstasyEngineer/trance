@@ -184,6 +184,16 @@ namespace
          obj_schema(), [](const json&) { return std::string{"bed on"}; }},
         {"bed_off", "Disable the entrainment bed.", obj_schema(),
          [](const json&) { return std::string{"bed off"}; }},
+        {"bed_mute_on",
+         "Silence the entrainment bed only. Theme and playlist audio keep playing, and the "
+         "layers stay in the program. This is not bed_off.",
+         obj_schema(), [](const json&) { return std::string{"bed mute on"}; }},
+        {"bed_mute_off", "Let the entrainment bed be heard again.", obj_schema(),
+         [](const json&) { return std::string{"bed mute off"}; }},
+        {"advance",
+         "Ask for one theme-queue step, the same request as the F2 Next button. If the next "
+         "theme is not cached yet the request stays until it is. Does not edit the session.",
+         obj_schema(), [](const json&) { return std::string{"advance"}; }},
         {"bed_master",
          "Set the bed's master level in dB, clamped to -60..-6. THIS is the bed's absolute "
          "volume control: the mix is normalised to this level, so a layer's own `level` "

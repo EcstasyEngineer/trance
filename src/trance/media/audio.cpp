@@ -30,6 +30,12 @@ void Audio::SetEntrainment(const trance_pb::Entrainment& config)
   _entrainment->Configure(config);
 }
 
+void Audio::set_bed_muted(bool muted)
+{
+  _bed_muted = muted;
+  _entrainment->set_silenced(muted);
+}
+
 void Audio::TriggerEvents(const trance_pb::PlaylistItem& item)
 {
   for (const auto& event : item.audio_event()) {

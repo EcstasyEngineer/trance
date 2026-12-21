@@ -1843,6 +1843,10 @@ void AppUi::draw_entrainment_section(Audio& audio)
       audio.ToggleMute();
     }
   }
+  bool bed_muted = audio.bed_muted();
+  if (ImGui::Checkbox("mute bed", &bed_muted)) {
+    audio.set_bed_muted(bed_muted);
+  }
   ImGui::Separator();
 
   trance_pb::Program* program = _active_program();

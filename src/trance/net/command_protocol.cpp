@@ -208,6 +208,15 @@ namespace command_protocol
       cmd.ok = false;
       cmd.error = "usage: mute on|off";
       return cmd;
+    } else if (verb == "bed" && tokens.size() == 3 && tokens[1] == "mute" &&
+               (tokens[2] == "on" || tokens[2] == "off")) {
+      cmd.verb = tokens[2] == "on" ? Verb::kBedMuteOn : Verb::kBedMuteOff;
+    } else if (verb == "bed" && tokens.size() >= 2 && tokens[1] == "mute") {
+      cmd.ok = false;
+      cmd.error = "usage: bed mute on|off";
+      return cmd;
+    } else if (verb == "advance" && tokens.size() == 1) {
+      cmd.verb = Verb::kAdvance;
     } else if (verb == "bed" && tokens.size() == 2 &&
                (tokens[1] == "on" || tokens[1] == "off")) {
       cmd.verb = tokens[1] == "on" ? Verb::kBedOn : Verb::kBedOff;
@@ -274,8 +283,8 @@ namespace command_protocol
       return cmd;
     } else if (verb == "bed") {
       cmd.ok = false;
-      cmd.error = "usage: bed on|off | bed presets | bed preset NAME | bed layers | "
-                  "bed master DB | bed layer add | bed layer remove I | "
+      cmd.error = "usage: bed on|off | bed mute on|off | bed presets | bed preset NAME | "
+                  "bed layers | bed master DB | bed layer add | bed layer remove I | "
                   "bed layer I carrier|binaural|pulse|level VALUE";
       return cmd;
     } else {

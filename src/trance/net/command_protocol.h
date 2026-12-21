@@ -78,6 +78,12 @@ namespace command_protocol
     // before any write.
     kBedPresets,
     kBedPreset,
+    // Silence the bed only. The program's layers stay. Distinct from `mute`,
+    // which silences every channel, and from `bed off`, which deletes the block.
+    kBedMuteOn,
+    kBedMuteOff,
+    // One theme-queue step, the same request as the F2 Next button.
+    kAdvance,
   };
 
   struct ParsedCommand {

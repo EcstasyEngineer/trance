@@ -193,6 +193,10 @@ void EntrainmentStream::Configure(const trance_pb::Entrainment& config)
   bool want_play = false;
   {
     std::lock_guard<std::mutex> lock{_mutex};
+    _audible_master = master_target;
+    if (_silenced) {
+      master_target = 0.0;
+    }
     if (getStatus() != sf::SoundSource::Status::Playing) {
       // Cold start (or bed re-enabled after the stream wound down): nothing is
       // audible to morph from, so snap straight into the target state. Carriers
@@ -203,7 +207,9 @@ void EntrainmentStream::Configure(const trance_pb::Entrainment& config)
         _layers.push_back(snapped_layer(t));
       }
       _master.snap(master_target);
-      want_play = !_layers.empty() && master_target > 0.0;
+      // _audible_master, not the applied gain: a silenced cold start still has
+      // to run so unmute can glide the master back up.
+      want_play = !_layers.empty() && _audible_master > 0.0;
     } else {
       // Live morph. Layers match POSITIONALLY: layer i glides to new-config
       // layer i, which also makes a middle-row removal a smooth morph of every
@@ -251,6 +257,16 @@ void EntrainmentStream::Configure(const trance_pb::Entrainment& config)
   if (want_play) {
     play();
   }
+}
+
+void EntrainmentStream::set_silenced(bool silenced)
+{
+  std::lock_guard<std::mutex> lock{_mutex};
+  if (silenced == _silenced) {
+    return;
+  }
+  _silenced = silenced;
+  _master.glide_to(silenced ? 0.0 : _audible_master, glide_frames);
 }
 
 bool EntrainmentStream::onGetData(Chunk& chunk)

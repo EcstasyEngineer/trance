@@ -36,6 +36,9 @@ public:
   // fades the bed to silence (the stream then idles streaming zeros -- see
   // Configure's comment). Safe to call repeatedly; unchanged configs no-op.
   void Configure(const trance_pb::Entrainment& config);
+  // Silence the bed without forgetting the configured master. The program is
+  // unchanged. Unmute glides back to the gain Configure last computed.
+  void set_silenced(bool silenced);
 
   // One glideable synthesis parameter: `current` is what this frame's synthesis
   // uses, walking toward `target` by `step` per frame (step carries the sign;
@@ -104,6 +107,10 @@ private:
   // the lock held (the backend may pull a first chunk synchronously).
   std::mutex _mutex;
   Glide _master;
+  // Master gain Configure last computed, kept while set_silenced holds the
+  // audible master at zero.
+  double _audible_master = 0.0;
+  bool _silenced = false;
   std::vector<Layer> _layers;
   std::vector<std::int16_t> _buffer;  // interleaved stereo scratch reused per chunk
   std::string _last_config;           // serialized config, to skip no-op reconfigures

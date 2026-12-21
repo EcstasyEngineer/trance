@@ -52,6 +52,10 @@ enum class ControlRequest {
   kOverlayOpacityUpLarge,
   kOverlayOpacityDownLarge,
   kPlayPauseToggle,
+  // Tray bed mute. Explicit target, same reason as kHide/kShow: the label
+  // names the click, and the state can change while the menu is open.
+  kBedMute,
+  kBedUnmute,
   // Bring the F2 control panel up (forces the overlay off first -- a click-through
   // window can't host an interactive panel -- and un-hides if hidden).
   kShowUi,
@@ -87,10 +91,12 @@ public:
 
   // Mirror of the live runtime state, read by the tray menu for its checkmarks and
   // the Hide/Show item's dynamic label.
-  void set_status(bool overlay_on, bool paused, bool hidden, float overlay_opacity);
+  void set_status(bool overlay_on, bool paused, bool hidden, float overlay_opacity,
+                  bool bed_muted);
   bool overlay_on() const { return _overlay_on; }
   bool paused() const { return _paused; }
   bool hidden() const { return _hidden; }
+  bool bed_muted() const { return _bed_muted; }
   float overlay_opacity() const { return _overlay_millis.load() / 1000.f; }
 
   // Queue a request. Platform-thread side (the tray wndproc / hotkey loop call this);
@@ -107,6 +113,7 @@ private:
   std::atomic<bool> _hidden = false;
   // Opacity in thousandths, so the tray thread can read it without a float atomic.
   std::atomic<int> _overlay_millis{350};
+  std::atomic<bool> _bed_muted = false;
   std::atomic<bool> _stop = false;
   // Set by thread_main on the way out; the destructor polls it so teardown can't
   // race a thread that is still starting up (see ~SystemControl).

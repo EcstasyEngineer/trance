@@ -55,11 +55,13 @@ std::vector<ControlRequest> SystemControl::drain()
   return requests;
 }
 
-void SystemControl::set_status(bool overlay_on, bool paused, bool hidden, float overlay_opacity)
+void SystemControl::set_status(bool overlay_on, bool paused, bool hidden, float overlay_opacity,
+                               bool bed_muted)
 {
   _overlay_on = overlay_on;
   _paused = paused;
   _hidden = hidden;
+  _bed_muted = bed_muted;
   int millis = static_cast<int>(std::lround(overlay_opacity * 1000.f));
   if (millis < 0) {
     millis = 0;
@@ -96,6 +98,8 @@ namespace
   constexpr UINT kMenuShow = 8;
   constexpr UINT kMenuOpacityUpLarge = 9;
   constexpr UINT kMenuOpacityDownLarge = 10;
+  constexpr UINT kMenuBedMute = 11;
+  constexpr UINT kMenuBedUnmute = 12;
 
   int opacity_percent(float opacity)
   {
@@ -126,7 +130,8 @@ namespace
     return data;
   }
 
-  void show_tray_menu(HWND hwnd, bool overlay_on, bool paused, bool hidden, float opacity)
+  void show_tray_menu(HWND hwnd, bool overlay_on, bool paused, bool hidden, float opacity,
+                      bool bed_muted)
   {
     HMENU menu = CreatePopupMenu();
     if (!menu) {
@@ -150,17 +155,13 @@ namespace
     if (overlay_on) {
       swprintf_s(overlay_label, L"Overlay off\t%d%%", stored);
     } else {
-      swprintf_s(overlay_label, L"Overlay on\t(setting %d%%)", stored);
+      // One mark for the whole group. The nudges below stay bare percents.
+      swprintf_s(overlay_label, L"Overlay on\t(stored %d%%)", stored);
     }
     AppendMenuW(menu, MF_STRING, kMenuOverlay, overlay_label);
     auto opacity_item = [&](UINT id, const wchar_t* verb, float delta) {
       wchar_t label[32];
-      const int landing = opacity_percent(opacity + delta);
-      if (overlay_on) {
-        swprintf_s(label, L"%s\t%d%%", verb, landing);
-      } else {
-        swprintf_s(label, L"%s\t(setting %d%%)", verb, landing);
-      }
+      swprintf_s(label, L"%s\t%d%%", verb, opacity_percent(opacity + delta));
       AppendMenuW(menu, MF_STRING, id, label);
     };
     opacity_item(kMenuOpacityUp, L"+", kTrayOpacityStep);
@@ -168,6 +169,8 @@ namespace
     opacity_item(kMenuOpacityDown, L"-", -kTrayOpacityStep);
     opacity_item(kMenuOpacityDownLarge, L"--", -kTrayOpacityStepCoarse);
     AppendMenuW(menu, MF_STRING | (paused ? MF_CHECKED : 0u), kMenuPause, L"Paused");
+    AppendMenuW(menu, MF_STRING, bed_muted ? kMenuBedUnmute : kMenuBedMute,
+                bed_muted ? L"Unmute bed" : L"Mute bed");
     AppendMenuW(menu, MF_STRING, kMenuShowUi, L"Show control panel\tF2");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kMenuQuit, L"Quit");
@@ -191,7 +194,7 @@ namespace
       if (msg == kTrayCallbackMessage) {
         if (lparam == WM_RBUTTONUP || lparam == WM_CONTEXTMENU) {
           show_tray_menu(hwnd, control->overlay_on(), control->paused(), control->hidden(),
-                         control->overlay_opacity());
+                         control->overlay_opacity(), control->bed_muted());
         } else if (lparam == WM_LBUTTONDBLCLK) {
           control->push(ControlRequest::kShowUi);
         }
@@ -226,6 +229,12 @@ namespace
           break;
         case kMenuPause:
           control->push(ControlRequest::kPlayPauseToggle);
+          break;
+        case kMenuBedMute:
+          control->push(ControlRequest::kBedMute);
+          break;
+        case kMenuBedUnmute:
+          control->push(ControlRequest::kBedUnmute);
           break;
         case kMenuShowUi:
           control->push(ControlRequest::kShowUi);

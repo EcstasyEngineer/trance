@@ -491,7 +491,8 @@ std::string execute_command(const command_protocol::ParsedCommand& cmd, Director
                       .count();
     std::ostringstream out;
     out << "visual=" << director.status_visual_name() << " bed="
-        << (director.status_bed_active() ? "on" : "off") << " muted="
+        << (director.status_bed_active() ? "on" : "off") << " bed_muted="
+        << (audio.bed_muted() ? "on" : "off") << " muted="
         << (audio.Muted() ? "on" : "off") << " overlay="
         << (state.overlay_on ? "on" : "off") << " hidden="
         << (state.hidden ? "on" : "off") << " uptime=" << uptime
@@ -550,6 +551,14 @@ std::string execute_command(const command_protocol::ParsedCommand& cmd, Director
     set_requested_mute(state, audio, cmd.verb == Verb::kMuteOn);
     return command_protocol::format_ok();
   }
+  case Verb::kBedMuteOn:
+  case Verb::kBedMuteOff:
+    // Bed only. Does not clear the program and does not mute theme audio.
+    audio.set_bed_muted(cmd.verb == Verb::kBedMuteOn);
+    return command_protocol::format_ok();
+  case Verb::kAdvance:
+    themes.request_advance();
+    return command_protocol::format_ok("theme advance requested");
   case Verb::kBedOn: {
     auto* program = active_program();
     if (!program) {
@@ -1093,6 +1102,10 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
         case ControlRequest::kPlayPauseToggle:
           set_paused(command_state, audio, !command_state.paused);
           break;
+        case ControlRequest::kBedMute:
+        case ControlRequest::kBedUnmute:
+          audio.set_bed_muted(request == ControlRequest::kBedMute);
+          break;
         case ControlRequest::kShowUi:
           show_control_panel(command_state, app_ui.get());
           break;
@@ -1236,7 +1249,8 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
       // checkmarks/label never reflect a half-applied frame (the hide seam mutates
       // overlay_on above; mirroring before it would briefly report pre-seam values).
       system_control.set_status(command_state.overlay_on, command_state.paused,
-                                command_state.hidden, command_state.overlay_opacity);
+                                command_state.hidden, command_state.overlay_opacity,
+                                audio.bed_muted());
       // The F2 panel's "Quit trance" button (set during last frame's app_ui->update):
       // same clean exit as the window close button and the tray's Quit item.
       if (app_ui && app_ui->quit_requested()) {
