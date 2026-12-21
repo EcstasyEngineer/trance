@@ -198,6 +198,11 @@ message Program {
 
   // Authorable custom visual patterns (Framing B), selected alongside visual_type.
   repeated VisualPatternSource custom_visual_pattern = 11;
+
+  // How often the engine advances the theme queue, in seconds of active playback
+  // (paused and hidden time do not count). Independent of global_fps. 0 is off.
+  // Omitted JSON loads as 20; an explicit 0 is saved and stays off.
+  uint32 theme_rotation_seconds = 12;
 }
 
 message AudioEvent {

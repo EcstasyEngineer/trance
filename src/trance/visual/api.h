@@ -131,7 +131,6 @@ class VisualApiImpl : public VisualControl, public VisualRender
 public:
   VisualApiImpl(Director& director, ThemeBank& themes, const trance_pb::Session& session,
                 const trance_pb::System& system, uint32_t height_pixels);
-  void update();
 
   Image get_image(bool alternate = false,
                   bool* from_current_theme = nullptr) const override;
@@ -148,6 +147,10 @@ public:
   void change_subtext(bool alternate = false) override;
   void change_small_subtext(bool force = false, bool alternate = false) override;
   bool change_themes() override;
+  // Font and spiral shape, once, after a scheduled rotation has been accepted.
+  // Empty current font forces the font roll inside this one call. Pin
+  // reconciliation does not call this.
+  void reroll_font_and_spiral();
 
   void play_theme_audio(const std::string& path, bool loop) override;
   void stop_theme_audio() override;
@@ -198,7 +201,6 @@ private:
   ThemeBank& _themes;
   FontCache _font_cache;
 
-  uint32_t _switch_themes;
   float _spiral;
   uint32_t _spiral_type;
   uint32_t _spiral_width;

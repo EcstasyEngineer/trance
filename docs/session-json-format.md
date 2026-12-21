@@ -34,8 +34,8 @@ overwritten with generated content.
 - Keys use the field names below. Unknown non-comment keys are errors.
 - Keys starting with `_` are ignored, including in named maps. Avoid using such
   names for programs, themes, playlist items, or variables.
-- Enums are lowercase strings. JSON uses `parallel`; CLI `--visual` calls that
-  same built-in `simple`.
+- Enums are lowercase strings. The two-lane built-in is `parallel` in JSON and
+  on the CLI.
 - Colors are `"#RRGGBB"` or `"#RRGGBBAA"`. Missing alpha means FF. Saving converts
   float components to rounded/clamped bytes.
 - Omitted fields initially have protobuf defaults: zero, false, empty string,
@@ -117,7 +117,8 @@ Deprecated flat item-level `program` and `play_time_seconds` are rejected.
 | `custom_visual_pattern[].random_weight` | Unsigned selection weight |
 | `custom_visual_pattern[].enabled` | Boolean; omitted means disabled |
 | `custom_visual_pattern[].pinned` | Boolean; cleared if disabled |
-| `global_fps` | Unsigned content tick rate; validation clamps 1–240 |
+| `global_fps` | Unsigned content tick rate; validation clamps 1–240. This is not theme pacing |
+| `theme_rotation_seconds` | Unsigned seconds of active playback between theme-queue advances. Omitted loads as 20. Explicit 0 is off and is always written back. Values above 600 clamp to 600. Paused and hidden time do not count. Independent of `global_fps` |
 | `zoom_intensity` | Number; validation clamps 0–1 |
 | `spiral_colour_a`, `spiral_colour_b` | Hex colors |
 | `reverse_spiral_direction` | Boolean |

@@ -3,6 +3,7 @@
 #include <common/media/image.h>
 #include <common/util.h>
 #include <trance/media/async_streamer.h>
+#include <trance/theme_rotation.h>
 #include <array>
 #include <atomic>
 #include <map>
@@ -150,6 +151,27 @@ public:
   bool change_themes();
   bool swaps_to_match_theme() const;
 
+  // Scheduled theme rotation. Milliseconds of ACTIVE playback: the main loop calls
+  // advance_rotation_ms only while not paused and not hidden, and the interval does
+  // not scale with global_fps. 0 is off. set_rotation_interval leaves the clock
+  // alone when the value is unchanged, so a weight edit that re-pushes the program
+  // cannot postpone a swap. acknowledge_rotation runs only after a scheduled
+  // change_themes succeeds and resets the clock to zero. A cache miss or an empty
+  // pool stays due. Director::update is the production caller for those notes.
+  void set_rotation_interval(uint32_t seconds);
+  void advance_rotation_ms(uint64_t ms);
+  bool rotation_due() const;
+  void acknowledge_rotation();
+  void note_rotation_waiting();
+  void note_rotation_empty();
+  uint64_t rotation_remaining_ms() const;
+  // "rotation=20s rotation_remaining_ms=20000 rotation_last=none"
+  // or "rotation=off rotation_remaining_ms=0 rotation_last=off".
+  std::string rotation_status() const;
+  // False when nothing pinned and nothing has positive weight. A scheduled
+  // rotation then stays due with last=empty-pool and does not advance.
+  bool rotation_has_candidate() const;
+
   // Called from separate update thread to perform async loading/unloading.
   void async_update();
 
@@ -296,6 +318,10 @@ private:
   void advance_theme();
   bool all_loaded() const;
   bool all_unloaded() const;
+  bool queue_occupants_ready() const;
+  void install_empty_fallback();
+  void recompute_theme_swaps();
+  void note_rotation(ThemeRotationClock::Last blocked);
   // Recomputes which themes are enabled, their rotation weights and the effective
   // solo set, from the active program and then from the runtime overlay on top of
   // it. Called by set_program and by every runtime-pin change.
@@ -388,9 +414,18 @@ private:
   std::vector<std::unique_ptr<ThemeInfo>> _themes;
   // Currently-active themes in queue.
   std::array<std::atomic<ThemeInfo*>, 4> _active_themes;
+  // Covers a whole queue shift and the async thread's decision to unload the
+  // front. The four atomics are published one store at a time; without this,
+  // the worker can authorize the front it snapped and unload that theme after
+  // a later shift has put it on a live slot.
+  std::recursive_mutex _active_queue_mutex;
 
   const uint32_t _image_cache_size;
   uint32_t _swaps_to_match_theme;
+  ThemeRotationClock _rotation;
+  // Used only when the program enables nothing drawable, so the four slots are
+  // never null and image reads have an inert theme to land on.
+  std::unique_ptr<ThemeInfo> _empty_fallback;
   uint32_t _updates;
   uint32_t _global_fps;
   std::atomic<uint32_t> _cooldown;

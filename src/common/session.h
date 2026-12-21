@@ -1,5 +1,6 @@
 #ifndef TRANCE_SRC_COMMON_SESSION_H
 #define TRANCE_SRC_COMMON_SESSION_H
+#include <cstdint>
 #include <map>
 #include <string>
 
@@ -132,5 +133,11 @@ void validate_session(trance_pb::Session& session);
 // stickiness heuristic in director.cpp, which previously compared against a loose `120`
 // that only worked because it happened to equal this.
 constexpr unsigned int kAuthoringFps = 120;
+
+// Theme queue advance, in seconds of active playback. 0 is off. An omitted session
+// key loads as the default; validate clamps the upper end and does not turn 0 back
+// into the default (global_fps cannot use that encoding, because 0 becomes 1).
+constexpr uint32_t kDefaultThemeRotationSeconds = 20;
+constexpr uint32_t kMaxThemeRotationSeconds = 600;
 
 #endif

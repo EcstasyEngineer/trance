@@ -72,8 +72,12 @@ namespace
         {"status",
          "One-line status of the running trance instance: current visual, bed on/off, "
          "muted, overlay, hidden, uptime, headset (xr), the four theme queue slots "
-         "(prev|primary|secondary|next), and whether a theme or text pin is in effect. "
-         "Cheap and side-effect-free -- call it before anything else to see where you are.",
+         "(prev|primary|secondary|next), whether a theme or text pin is in effect, and "
+         "theme rotation (rotation=20s rotation_remaining_ms=20000 rotation_last=none|"
+         "advanced|waiting-on-cache|empty-pool, or rotation=off rotation_remaining_ms=0 "
+         "rotation_last=off). Hidden and paused freeze the remaining time. The interval "
+         "itself is the F2 slider and the session file, not a command. Cheap and "
+         "side-effect-free.",
          obj_schema(), [](const json&) { return std::string{"status"}; }},
         {"pause", "Freeze playback in place (program state retained; the frame stays up).",
          obj_schema(), [](const json&) { return std::string{"pause"}; }},
@@ -140,7 +144,7 @@ namespace
          obj_schema(), [](const json&) { return std::string{"visuals"}; }},
         {"visual",
          "Force every visual selection to one built-in (accelerate, slow_flash, sub_text, "
-         "flash_text, simple, super_parallel, animation, super_fast) or to one of the "
+         "flash_text, parallel, super_parallel, animation, super_fast) or to one of the "
          "active program's custom patterns, by name. Themes, audio and the playlist are "
          "unaffected -- only the visual schedule. Released by unload_pattern.",
          obj_schema({{"name",

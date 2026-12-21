@@ -163,7 +163,14 @@ public:
   bool visible() const { return _visible; }
   void toggle() { _visible = !_visible; }
   // Remote-controlled visibility (the `ui on|off` verbs) -- same state F2 toggles.
-  void set_visible(bool visible) { _visible = visible; }
+  void set_visible(bool visible)
+  {
+    if (!visible) {
+      // A half-typed rotation interval is not a session edit.
+      _rotation_edit = -1;
+    }
+    _visible = visible;
+  }
 
   // True while an ImGui text field is active (io.WantTextInput). handle_events()
   // checks this before the Escape/F2 panel toggle: Escape's standard ImGui meaning
@@ -198,7 +205,7 @@ private:
   // active program is the built-in default.
   void draw_builtin_body(Director& director, uint32_t type, const char* blurb);
   void draw_program_section();
-  void draw_themes_section(ThemeBank& themes);
+  void draw_themes_section(ThemeBank& themes, bool abandon_rotation_edit);
   // The theme named by `name`'s parent DIRECTORY, skipping directories that have no
   // theme of their own; "" when nothing is above it. Mirrors the loader's rule
   // (resolve_theme_inheritance, session_json.cpp) so the panel and the next load agree.
@@ -413,6 +420,12 @@ private:
   // playlist can advance under us -- same idiom as _weight_stash_program).
   std::string _bed_stash;
   const trance_pb::Program* _bed_stash_program = nullptr;
+
+  // Rotate-every while the slider or the number box is active. -1 means the
+  // widgets show theme_rotation_seconds. The Program proto is written on
+  // release, so a bed command or closing the panel cannot publish a partial value.
+  int _rotation_edit = -1;
+  const trance_pb::Program* _rotation_edit_program = nullptr;
 };
 
 #endif

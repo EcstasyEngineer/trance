@@ -13,7 +13,7 @@ arguments such as:
 ```json
 {
   "command": "C:\\trance\\trance.exe",
-  "args": ["C:\\media\\my.session.json", "--mcp", "--hidden"]
+  "args": ["C:\\media\\my.session.json", "--mcp"]
 }
 ```
 
@@ -21,9 +21,12 @@ Place that server definition inside the host's own configuration structure.
 An explicit session path avoids depending on the host's working directory.
 Without it, trance uses or creates `./default.json` there.
 
-`--hidden` starts with no visible window, paused playback, and muted audio.
-Call `show` to reveal and restore it. Add `--muted` if showing should remain
-silent. Without `--hidden`, connection starts the visible player immediately.
+`--mcp` starts silent: no visible window, playback paused, audio muted. That
+is the same startup as `--hidden`, and it happens even when `--hidden` was
+not passed. There is no `system.json` option for it. Call `show` to reveal
+the player and release that startup mute. Add `--muted` if showing should
+remain silent. `--hidden` still exists for a `--command_port` launch that is
+not an MCP host.
 
 stdout carries JSON-RPC only; diagnostic logs go to stderr. A quit from trance's
 own UI ends the server connection. `--command_port` can run alongside MCP.

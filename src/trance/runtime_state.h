@@ -20,6 +20,9 @@ struct CommandRuntimeState {
   // apply seam hides/shows the window, stashes/restores mute, and on show resumes
   // audio iff `paused` says play.
   bool hidden = false;
+  // Mute the user asked for. Hidden playback is silent as well, without replacing
+  // this, so show restores it. `--muted` seeds it. M, F2 and `mute on|off` write it.
+  bool requested_mute = false;
   // Live overlay intent; the apply seam diffs these against what the window currently
   // has and pushes changes via apply_overlay_hints/clear_overlay_hints.
   bool overlay_on = false;

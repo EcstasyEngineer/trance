@@ -50,8 +50,8 @@ clipping; uncertain schedules remain labeled rather than guessed.
 ```
 
 `--visual` accepts `accelerate`, `slow_flash`, `sub_text`, `flash_text`,
-`simple`, `super_parallel`, `animation`, and `super_fast`. It cannot be combined
-with `--pattern`. In session JSON, `simple` uses enum name `parallel`.
+`parallel`, `super_parallel`, `animation`, and `super_fast`. It cannot be combined
+with `--pattern`. Session JSON uses the same name, `parallel`.
 
 ## Desktop control and automation
 
@@ -60,8 +60,9 @@ Use Shift+F11, the Windows tray icon, or external controls to leave it.
 See [controls](docs/controls.md).
 
 `--command_port=9191` opens a loopback line-protocol socket.
-`--mcp --hidden` lets an MCP host launch the binary as a stdio server, initially
-hidden, paused, and muted. Add `--muted` to remain muted after showing.
+`--mcp` lets an MCP host launch the binary as a stdio server and starts it
+hidden, paused, and muted (`--hidden` is implied; it remains for socket-only
+launches). Add `--muted` to remain muted after `show`.
 See [MCP setup](docs/mcp-install.md) and the
 [command reference](docs/spec-mcp-ambient-daemon.md).
 

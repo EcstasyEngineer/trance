@@ -14,7 +14,7 @@ speed, colors and entrainment. See the [V4 grammar](spec-grammar-v4.md),
 | `slow_flash` | `slow_flash` | Slow and fast flashing phases. |
 | `sub_text` | `sub_text` | Image with scrolling subtext. |
 | `flash_text` | `flash_text` | Image crossfade with text. |
-| `simple` | `parallel` | Two staggered primary/secondary image lanes. |
+| `parallel` | `parallel` | Two staggered primary/secondary image lanes. |
 | `super_parallel` | `super_parallel` | Three staggered image layers. |
 | `animation` | `animation` | Animation and a crossfading image layer. |
 | `super_fast` | `super_fast` | Rapid base cuts, bounded bursts, randomized word/animation accents. |
@@ -32,6 +32,27 @@ one cycle.
 `--visual=NAME` forces a built-in; `--pattern=FILE` forces a source file.
 The flags are mutually exclusive. Runtime `visual` also accepts active-program
 custom names. `unload pattern` releases a runtime force.
+
+## Themes
+
+Theme rotation is not a pattern effect. The engine advances the theme queue on
+`theme_rotation_seconds` of active playback (default 20, 0 off), including in
+the middle of a long or forced visual. A successful advance then attempts to
+re-roll the font and the spiral shape. The font and the subfont each attempt a
+new pick on one roll in four, and an empty font is always replaced. The spiral
+attempts a new shape on three rolls in four. An attempt can select the value
+already in use, and a pool of one font has no other identity to land on. Spiral
+*spin* is separate and still comes from the pattern.
+
+An image lane that flips between primary and alternate (`accelerate`, `alternate`)
+only switches the two themes already on screen. It does not pull a new theme
+from the pool. A saved solo stays resident and a positive-weight theme fills the
+other slot, unless nothing else can be drawn, in which case both slots may show
+the solo. A runtime pin of one theme occupies both slots. Two distinct pins are
+that pair, in either order. Three or more are a lottery of two different members.
+Unpinned picks do not repeat the queue tail while another theme has weight.
+The percent beside a theme weight is the configured share, not the pick odds:
+two enabled themes alternate even at 99 and 1.
 
 Built-in parse failures are fatal. A session custom pattern with invalid syntax
 is skipped with a warning; other visuals remain eligible. A missing referenced

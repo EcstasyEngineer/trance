@@ -241,7 +241,16 @@ void AppUi::update(sf::RenderWindow& window, sf::Time dt, Director& director, Au
     draw_program_section();
   }
   if (ImGui::CollapsingHeader("Themes")) {
-    draw_themes_section(themes);
+    // Mouse-down on this header deactivates the number box while the section
+    // is still open (the header toggles on mouse-up). That must abandon the
+    // interval, not commit it.
+    const ImVec2 header_min = ImGui::GetItemRectMin();
+    const ImVec2 header_max = ImGui::GetItemRectMax();
+    const bool abandon_rotation = ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+        ImGui::IsMouseHoveringRect(header_min, header_max, true);
+    draw_themes_section(themes, abandon_rotation);
+  } else {
+    _rotation_edit = -1;
   }
   if (ImGui::CollapsingHeader("Overlay")) {
     draw_overlay_section();
@@ -343,6 +352,7 @@ void AppUi::draw_status_section(Director& director, Audio& audio, const ThemeBan
   };
   theme_line("theme primary  ", snap.slots[1]);
   theme_line("theme alternate", snap.slots[2]);
+  ImGui::TextUnformatted(themes.rotation_status().c_str());
 
   const auto& entrainment = program.entrainment();
   if (entrainment.layer().empty()) {
@@ -1256,7 +1266,7 @@ void AppUi::draw_media_preview(const std::string& path)
   ImGui::EndTooltip();
 }
 
-void AppUi::draw_themes_section(ThemeBank& themes)
+void AppUi::draw_themes_section(ThemeBank& themes, bool abandon_rotation_edit)
 {
   // ThemeBank is built once at startup and has no live-rebuild path; image_path edits
   // are saved immediately like everything else but only take effect on the next
@@ -1317,6 +1327,67 @@ void AppUi::draw_themes_section(ThemeBank& themes)
       ImGui::TextColored(kWarnAmber, "new folders will not become themes while this is off");
     }
     ImGui::Separator();
+  }
+
+  if (program) {
+    if (program != _rotation_edit_program) {
+      _rotation_edit_program = program;
+      _rotation_edit = -1;
+    }
+    int seconds = _rotation_edit >= 0 ? _rotation_edit
+                                      : static_cast<int>(program->theme_rotation_seconds());
+    const char* format = seconds == 0 ? "off" : "%d s";
+    auto clamp_seconds = [](int value) {
+      return std::max(0, std::min(static_cast<int>(kMaxThemeRotationSeconds), value));
+    };
+    // The knob reads _rotation_edit so it does not snap back. The proto, the
+    // clock, and the autosave wait until the edit is released.
+    bool commit_rotation = false;
+    bool rotation_active = false;
+    if (ImGui::SliderInt("rotate every", &seconds, 0, static_cast<int>(kMaxThemeRotationSeconds),
+                         format, ImGuiSliderFlags_AlwaysClamp)) {
+      _rotation_edit = clamp_seconds(seconds);
+      seconds = _rotation_edit;
+    }
+    commit_rotation = ImGui::IsItemDeactivatedAfterEdit();
+    rotation_active = ImGui::IsItemActive();
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("How often the theme queue advances, in seconds of playback.\n"
+                        "Paused and hidden time do not count. 0 is off.\n"
+                        "This is not global fps, and it does not wait for the visual to end.\n"
+                        "A pin still wins: the queue catches up to the solo set first.");
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(52.f);
+    int typed_seconds = seconds;
+    if (ImGui::InputInt("##rotate_seconds", &typed_seconds, 0, 0,
+                        ImGuiInputTextFlags_AutoSelectAll | ImGuiInputTextFlags_CharsDecimal)) {
+      _rotation_edit = clamp_seconds(typed_seconds);
+      seconds = _rotation_edit;
+    }
+    commit_rotation = commit_rotation || ImGui::IsItemDeactivatedAfterEdit();
+    rotation_active = rotation_active || ImGui::IsItemActive();
+    if (abandon_rotation_edit) {
+      _rotation_edit = -1;
+      commit_rotation = false;
+    }
+    if (commit_rotation) {
+      const uint32_t value = static_cast<uint32_t>(clamp_seconds(
+          _rotation_edit >= 0 ? _rotation_edit : seconds));
+      _rotation_edit = -1;
+      if (program->theme_rotation_seconds() != value) {
+        program->set_theme_rotation_seconds(value);
+        changed = true;
+      }
+    } else if (!rotation_active) {
+      _rotation_edit = -1;
+    }
+    if (program->theme_rotation_seconds() == 0) {
+      ImGui::TextDisabled("theme rotation off");
+    } else {
+      ImGui::TextDisabled("next rotation in %.0f s",
+                          static_cast<double>(themes.rotation_remaining_ms()) / 1000.0);
+    }
   }
 
   // Inherit-all / inherit-none. Per-theme inheritance composes transitively (a theme
@@ -1448,10 +1519,14 @@ void AppUi::draw_themes_section(ThemeBank& themes)
       const uint32_t before_weight = weight;
       auto row = draw_weight_row("", "t" + name, &weight, &pinned, theme_pool_total,
                                  theme_stash,
-                                 "Rotation weight: each theme swap picks the next theme with\n"
-                                 "chance weight/total across enabled themes. 0 = never picked.\n"
-                                 "Solo is the live set: 1 stays resident (weights pick the\n"
-                                 "other slot), 2 are the pair, 3+ lottery among themselves.\n"
+                                 "Configured weight share: weight/total of the enabled rows.\n"
+                                 "The queue will not repeat the theme it just picked while another\n"
+                                 "theme has weight, so two themes alternate even at 99 and 1.\n"
+                                 "Solos and undrawable themes also change what actually plays.\n"
+                                 "0 = never picked.\n"
+                                 "A saved solo stays resident and weights pick the other slot.\n"
+                                 "A runtime solo of one theme occupies both slots.\n"
+                                 "Two pins are the pair. Three or more lottery.\n"
                                  "(The bank still only keeps its 4-slot window loaded.)",
                                  // Themes never pass a solo_count: one theme solo holds
                                  // one slot, it does not own the other.
@@ -1742,9 +1817,13 @@ void AppUi::draw_entrainment_section(Audio& audio)
   // One mute, one scope: the same Audio::ToggleMute the M key and the Shift+F11 hide
   // path drive, over ALL audio (bed + music channels), not just the bed. Reading
   // Muted() fresh each frame is what keeps the checkbox and the M key aligned.
-  bool muted = audio.Muted();
+  bool muted = _command_state.requested_mute;
   if (ImGui::Checkbox("mute all audio (M)", &muted)) {
-    audio.ToggleMute();
+    _command_state.requested_mute = muted;
+    const bool effective = _command_state.hidden || _command_state.requested_mute;
+    if (audio.Muted() != effective) {
+      audio.ToggleMute();
+    }
   }
   ImGui::Separator();
 

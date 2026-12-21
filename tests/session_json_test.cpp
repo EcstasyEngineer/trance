@@ -1197,6 +1197,8 @@ variable_map {
               program.visual_type(0).type() == trance_pb::Program::SUPER_FAST,
           "legacy VisualType enum survives");
     check(program.global_fps() == 120, "legacy global_fps survives");
+    check(program.theme_rotation_seconds() == kDefaultThemeRotationSeconds,
+          "legacy programs with no rotation field load the default, not off");
     check(std::abs(program.zoom_intensity() - 0.5f) < 1e-6f, "legacy zoom_intensity survives");
     check(program.has_spiral_colour_a() && std::abs(program.spiral_colour_a().g() - 0.5f) < 1e-6f,
           "legacy colour survives with presence");
@@ -1297,6 +1299,80 @@ variable_map {
     check(openxr_threw, "fork-added enum value OPENXR is rejected by the importer");
   }
 
+  void test_theme_rotation_seconds()
+  {
+    auto root = scratch_root() / "rotation";
+    std::filesystem::remove_all(root);
+    write_file(root / "s.session.json", R"json({
+      "format": "trance-session", "format_version": 1,
+      "first_playlist_item": "main",
+      "playlist": { "main": { "standard": { "program": "p" } } },
+      "program_map": { "p": { "global_fps": 120 } }
+    })json");
+    SessionJsonSidecar sidecar;
+    auto session = load_session_json((root / "s.session.json").string(), root.string(), sidecar);
+    check(session.program_map().at("p").theme_rotation_seconds() == kDefaultThemeRotationSeconds,
+          "omitted theme_rotation_seconds loads as 20");
+
+    write_file(root / "off.session.json", R"json({
+      "format": "trance-session", "format_version": 1,
+      "first_playlist_item": "main",
+      "playlist": { "main": { "standard": { "program": "p" } } },
+      "program_map": { "p": { "theme_rotation_seconds": 0 } }
+    })json");
+    SessionJsonSidecar off_sidecar;
+    auto off = load_session_json((root / "off.session.json").string(), root.string(), off_sidecar);
+    check(off.program_map().at("p").theme_rotation_seconds() == 0,
+          "explicit 0 stays off");
+    save_session_json(off, (root / "off-out.session.json").string(), root.string(), off_sidecar);
+    const auto saved = read_file(root / "off-out.session.json");
+    check(saved.find("\"theme_rotation_seconds\": 0") != std::string::npos ||
+              saved.find("\"theme_rotation_seconds\":0") != std::string::npos,
+          "explicit 0 is written back (omitting it would reload as 20)");
+    SessionJsonSidecar reload_sidecar;
+    auto reloaded =
+        load_session_json((root / "off-out.session.json").string(), root.string(), reload_sidecar);
+    check(reloaded.program_map().at("p").theme_rotation_seconds() == 0,
+          "saved 0 loads back as off");
+
+    write_file(root / "high.session.json", R"json({
+      "format": "trance-session", "format_version": 1,
+      "first_playlist_item": "main",
+      "playlist": { "main": { "standard": { "program": "p" } } },
+      "program_map": { "p": { "theme_rotation_seconds": 900 } }
+    })json");
+    SessionJsonSidecar high_sidecar;
+    auto high = load_session_json((root / "high.session.json").string(), root.string(), high_sidecar);
+    check(high.program_map().at("p").theme_rotation_seconds() == kMaxThemeRotationSeconds,
+          "theme_rotation_seconds clamps to 600");
+
+    write_file(root / "wide.session.json", R"json({
+      "format": "trance-session", "format_version": 1,
+      "first_playlist_item": "main",
+      "playlist": { "main": { "standard": { "program": "p" } } },
+      "program_map": { "p": { "theme_rotation_seconds": 4294967296 } }
+    })json");
+    SessionJsonSidecar wide_sidecar;
+    auto wide = load_session_json((root / "wide.session.json").string(), root.string(), wide_sidecar);
+    check(wide.program_map().at("p").theme_rotation_seconds() == kMaxThemeRotationSeconds,
+          "theme_rotation_seconds above uint32 max clamps to 600");
+
+    write_file(root / "bad.session.json", R"json({
+      "format": "trance-session", "format_version": 1,
+      "first_playlist_item": "main",
+      "playlist": { "main": { "standard": { "program": "p" } } },
+      "program_map": { "p": { "theme_rotation_seconds": 1.5 } }
+    })json");
+    bool rejected = false;
+    try {
+      SessionJsonSidecar bad_sidecar;
+      load_session_json((root / "bad.session.json").string(), root.string(), bad_sidecar);
+    } catch (const std::exception&) {
+      rejected = true;
+    }
+    check(rejected, "a fractional theme_rotation_seconds is a loader error");
+  }
+
 } // namespace
 
 int main()
@@ -1332,6 +1408,7 @@ int main()
   test_bootstrap_root_junk_preserves_scan_themes();
   test_bootstrap_scan_writes_scan_themes();
   test_bootstrap_root_files_are_their_own_theme();
+  test_theme_rotation_seconds();
 
   if (g_fail) {
     std::cout << g_fail << " check(s) failed\n";

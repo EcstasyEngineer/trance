@@ -176,14 +176,16 @@ Each pattern has a private held image. Cadences and burst branches use their
 nearest enclosing pattern's image; ramp segments have their own image scope.
 Use separate nested patterns for independent image lanes, with one image subject
 per lane. General containers may still group images, words, captions and other
-layers. Lane contents start empty and survive schedule resets; automatic theme
-refreshes update the held selection.
+layers. Lane contents start empty and survive schedule resets. Theme rotation
+is not a grammar effect. The engine advances the theme bank on its playback
+clock, and a held image refreshes when that lane's theme changes.
 
 **Migration:** authored `image ... -> NAME`, `draw NAME` and `copy A -> B` were
 removed. Replace separate named images with nested pattern lanes. Flash Text now
 uses two 128-frame lanes offset by 64 frames: an opaque lower lane and a fading
-upper lane. Its first image is immediately opaque and both lanes follow live
-theme refreshes. Arbitrary frozen image snapshots have no authorable equivalent.
+upper lane. Its first image is immediately opaque. Both lanes follow the engine's
+theme rotation when the bank advances; the pattern does not request that advance.
+Arbitrary frozen image snapshots have no authorable equivalent.
 Clock names (`every ... -> cut`, `burst -> phase`) remain supported; they identify
 motion/timing references and do not expose image storage.
 

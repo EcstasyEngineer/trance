@@ -44,7 +44,10 @@ public:
 
   // Called from play_session() in main.cpp.
   void set_program(const trance_pb::Program& program);
-  void update();
+  // allow_theme_rotation is true for at most the first content tick of an outer
+  // loop iteration, and false for that whole iteration when a pin swap was already
+  // attempted. Catch-up drains must not rotate once per drained tick.
+  void update(bool allow_theme_rotation);
   // One presented frame: the render-mutation epoch, then every pass of it (headset eyes
   // when attached, then always the desktop).
   // `elapsed_seconds` is the PLAYBACK time this frame covers -- wall-clock excluding
@@ -209,6 +212,12 @@ private:
   // _custom_visual_name feeds the overlay's "visual:" line for customs.
   std::vector<pattern::Parsed> _custom_patterns;
   int _last_custom_index;
+  // Snapshot of the fields rebuild_custom_patterns actually compiles. The F2
+  // panel mutates the live Program before set_program, so comparing the argument
+  // with *_program compares an object to itself. Theme weights, colours and the
+  // rotation interval are absent: those edits must not reparse custom patterns.
+  std::string _compile_stamp;
+  std::string compile_stamp(const trance_pb::Program& program) const;
   std::string _custom_visual_name;
 
   // The program's visual solo set. Empty: weighted lottery. One entry: that

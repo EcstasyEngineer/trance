@@ -715,10 +715,9 @@ namespace
     for (int i = 0; i < 16000; ++i) {
       fx.bank->async_update();
       fx.bank->advance_frames();
-      // Paced, mirroring the engine: VisualApiImpl::change_themes only fires at visual
-      // boundaries (hundreds of updates apart). Calling it every iteration would swap
-      // the lane constantly and the settled-state window this case is about would never
-      // exist. 500 apart keeps 300 settled iterations per period past the grace window.
+      // Paced so a settled window exists. The engine's own clock is ThemeBank's
+      // playback interval, consumed from Director::update; this case calls the bank
+      // directly and only needs the swaps to be far apart.
       if (i % 500 == 499) {
         fx.bank->change_themes();
       }
@@ -1009,6 +1008,224 @@ namespace
     }
     check(blank == 0, "an exhausted failed tier never starves the healthy inherited tier");
   }
+
+  // The clock, the anti-repeat property, the empty-weight stay-put, and the two-pin
+  // A/A reconciliation. None of these assert one random sequence. Director::update is
+  // what asks for the swap once rotation_due() is true; if that call is removed, a
+  // playing session never advances and this clock still becomes due -- the due check
+  // is the predicate that call uses, and the swap loop below fails if change_themes
+  // stops changing the queue when another theme has weight.
+  void test_theme_rotation_policy()
+  {
+    auto fx = make_fixture("rotation", 2, 2, 8, enabled_theme_json(1, 1));
+    check(fx.bank->rotation_status() ==
+              "rotation=20s rotation_remaining_ms=20000 rotation_last=none",
+          "a loaded program with no key starts at 20s (" + fx.bank->rotation_status() + ")");
+    fx.bank->advance_rotation_ms(19999);
+    check(!fx.bank->rotation_due(), "19999ms of playback is not due");
+    fx.bank->advance_rotation_ms(1);
+    check(fx.bank->rotation_due(), "20000ms of active playback is due");
+    fx.bank->set_rotation_interval(20);
+    check(fx.bank->rotation_due(), "re-setting the same interval does not postpone the swap");
+    fx.bank->note_rotation_waiting();
+    check(fx.bank->rotation_due() &&
+              fx.bank->rotation_status().find("rotation_last=waiting-on-cache") != std::string::npos,
+          "a cache miss stays due (" + fx.bank->rotation_status() + ")");
+    fx.bank->acknowledge_rotation();
+    check(!fx.bank->rotation_due() &&
+              fx.bank->rotation_status() ==
+                  "rotation=20s rotation_remaining_ms=20000 rotation_last=advanced",
+          "an accepted rotation starts a fresh interval (" + fx.bank->rotation_status() + ")");
+    fx.bank->set_rotation_interval(0);
+    fx.bank->advance_rotation_ms(100000);
+    check(!fx.bank->rotation_due() &&
+              fx.bank->rotation_status() ==
+                  "rotation=off rotation_remaining_ms=0 rotation_last=off",
+          "0 is off (" + fx.bank->rotation_status() + ")");
+    fx.bank->set_rotation_interval(20);
+
+    auto start = fx.bank->debug_snapshot();
+    check(start.slots[1].valid && start.slots[2].valid &&
+              start.slots[1].name != start.slots[2].name,
+          "two weighted themes do not start on the same live pair");
+    int swaps = 0;
+    int repeats = 0;
+    for (int i = 0; i < 40; ++i) {
+      for (int u = 0; u < 20; ++u) {
+        fx.bank->async_update();
+      }
+      if (!fx.bank->change_themes()) {
+        continue;
+      }
+      auto snap = fx.bank->debug_snapshot();
+      ++swaps;
+      if (snap.slots[1].name == snap.slots[2].name || snap.slots[2].name == snap.slots[3].name) {
+        ++repeats;
+      }
+    }
+    check(swaps >= 5, "swaps landed often enough to see a repeat if the exclusion was gone (" +
+                          std::to_string(swaps) + ")");
+    check(repeats == 0, "consecutive queue entries differ while another theme has weight (" +
+                            std::to_string(repeats) + ")");
+
+    auto& program = (*fx.session.mutable_program_map())["p"];
+    for (auto& theme : *program.mutable_enabled_theme()) {
+      if (theme.theme_name() == "media") {
+        theme.set_random_weight(99);
+      } else {
+        theme.set_random_weight(1);
+      }
+    }
+    fx.bank->set_program(program);
+    repeats = 0;
+    swaps = 0;
+    for (int i = 0; i < 30; ++i) {
+      for (int u = 0; u < 20; ++u) {
+        fx.bank->async_update();
+      }
+      if (!fx.bank->change_themes()) {
+        continue;
+      }
+      auto snap = fx.bank->debug_snapshot();
+      ++swaps;
+      if (snap.slots[1].name == snap.slots[2].name || snap.slots[2].name == snap.slots[3].name) {
+        ++repeats;
+      }
+    }
+    check(swaps >= 5 && repeats == 0,
+          "99 and 1 still alternate consecutive entries (swaps " + std::to_string(swaps) +
+              ", repeats " + std::to_string(repeats) + ")");
+
+    for (auto& theme : *program.mutable_enabled_theme()) {
+      theme.set_random_weight(theme.theme_name() == "media" ? 1 : 0);
+      theme.set_pinned(false);
+    }
+    fx.bank->set_program(program);
+    int solo_swaps = 0;
+    int solo_repeats = 0;
+    int solo_other = 0;
+    for (int i = 0; i < 12; ++i) {
+      for (int u = 0; u < 20; ++u) {
+        fx.bank->async_update();
+      }
+      if (!fx.bank->change_themes()) {
+        continue;
+      }
+      ++solo_swaps;
+      auto snap = fx.bank->debug_snapshot();
+      if (snap.slots[3].name != "media") {
+        ++solo_other;
+      }
+      if (snap.slots[3].name == "media" && snap.slots[2].name == "media") {
+        ++solo_repeats;
+      }
+    }
+    check(solo_swaps >= 3 && solo_other == 0 && solo_repeats >= 1,
+          "one positive-weight theme may repeat (" + std::to_string(solo_repeats) + "/" +
+              std::to_string(solo_swaps) + ", other " + std::to_string(solo_other) + ")");
+
+    const auto occupied = fx.bank->debug_snapshot().slots[3].name;
+    for (auto& theme : *program.mutable_enabled_theme()) {
+      theme.set_random_weight(0);
+      theme.set_pinned(false);
+    }
+    fx.bank->set_program(program);
+    check(!fx.bank->swaps_to_match_theme(), "an empty pool does not schedule corrective swaps");
+    int refused = 0;
+    for (int i = 0; i < 8; ++i) {
+      for (int u = 0; u < 20; ++u) {
+        fx.bank->async_update();
+      }
+      if (!fx.bank->change_themes()) {
+        ++refused;
+      }
+    }
+    check(refused == 8 && fx.bank->debug_snapshot().slots[3].name == occupied,
+          "zero weights do not advance onto a disabled theme");
+    int blank = 0;
+    for (int i = 0; i < 400; ++i) {
+      fx.bank->async_update();
+      if (!fx.bank->get_current_theme_image(false)) {
+        ++blank;
+      }
+    }
+    check(blank == 0, "an empty pool does not evict the themes the queue is holding");
+    fx.bank->advance_rotation_ms(20000);
+    fx.bank->note_rotation_empty();
+    check(fx.bank->rotation_due() &&
+              fx.bank->rotation_status().find("rotation_last=empty-pool") != std::string::npos,
+          "an empty pool stays due (" + fx.bank->rotation_status() + ")");
+
+    auto pinned = make_fixture("rotation_pin", 2, 2, 8, enabled_theme_json(1, 1));
+    auto& pin_program = (*pinned.session.mutable_program_map())["p"];
+    for (auto& theme : *pin_program.mutable_enabled_theme()) {
+      theme.set_pinned(theme.theme_name() == "media");
+      if (theme.theme_name() == "media") {
+        theme.set_random_weight(0);
+      }
+    }
+    pinned.bank->set_program(pin_program);
+    for (int i = 0; i < 40 && pinned.bank->swaps_to_match_theme(); ++i) {
+      for (int u = 0; u < 30; ++u) {
+        pinned.bank->async_update();
+      }
+      pinned.bank->change_themes();
+    }
+    auto saved = pinned.bank->debug_snapshot();
+    const bool saved_pair =
+        (saved.slots[1].name == "media" && saved.slots[2].name == "media/own") ||
+        (saved.slots[1].name == "media/own" && saved.slots[2].name == "media");
+    check(!pinned.bank->swaps_to_match_theme() && saved_pair &&
+              (saved.slots[2].name == "media" ? saved.slots[3].name == "media/own"
+                                              : saved.slots[3].name == "media"),
+          "a saved solo stays resident and the other slot is the weighted partner");
+
+    for (auto& theme : *pin_program.mutable_enabled_theme()) {
+      if (theme.theme_name() == "media") {
+        theme.set_random_weight(7);
+      }
+    }
+    pinned.bank->set_program(pin_program);
+    auto err = pinned.bank->set_runtime_theme_pin({"media"});
+    check(err.empty(), "single runtime pin accepted (" + err + ")");
+    uint32_t listed_weight = 0;
+    for (const auto& row : pinned.bank->list_themes()) {
+      if (row.name == "media") {
+        listed_weight = row.weight;
+      }
+    }
+    check(listed_weight == 7,
+          "themes reports the configured weight under a runtime pin (" +
+              std::to_string(listed_weight) + ")");
+    for (int i = 0; i < 40 && pinned.bank->swaps_to_match_theme(); ++i) {
+      for (int u = 0; u < 30; ++u) {
+        pinned.bank->async_update();
+      }
+      pinned.bank->change_themes();
+    }
+    auto solo = pinned.bank->debug_snapshot();
+    check(!pinned.bank->swaps_to_match_theme() && solo.slots[1].name == "media" &&
+              solo.slots[2].name == "media" && solo.slots[3].name == "media",
+          "one runtime pin occupies both live slots and the prefetched next");
+    err = pinned.bank->set_runtime_theme_pin({"media", "media/own"});
+    check(err.empty(), "two-pin accepted (" + err + ")");
+    check(pinned.bank->swaps_to_match_theme() != 0,
+          "A/A is not already the pair when two distinct themes are pinned");
+    for (int i = 0; i < 40 && pinned.bank->swaps_to_match_theme(); ++i) {
+      for (int u = 0; u < 30; ++u) {
+        pinned.bank->async_update();
+      }
+      pinned.bank->change_themes();
+    }
+    auto pair = pinned.bank->debug_snapshot();
+    const bool live_pair = pair.slots[1].name != pair.slots[2].name &&
+                           (pair.slots[1].name == "media" || pair.slots[1].name == "media/own") &&
+                           (pair.slots[2].name == "media" || pair.slots[2].name == "media/own");
+    const bool next_pair = pair.slots[2].name != pair.slots[3].name &&
+                           (pair.slots[3].name == "media" || pair.slots[3].name == "media/own");
+    check(!pinned.bank->swaps_to_match_theme() && live_pair && next_pair,
+          "two pins repair a stale next into exactly that pair");
+  }
 } // namespace
 
 int main()
@@ -1036,6 +1253,7 @@ int main()
   test_lane_animation_follows_theme_swap();
   test_anim_fallback_latch();
   test_failed_images_do_not_fill_the_cache();
+  test_theme_rotation_policy();
 
   if (g_fail) {
     std::cout << g_fail << " check(s) failed\n";

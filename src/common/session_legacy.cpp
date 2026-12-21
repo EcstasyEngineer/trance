@@ -1,4 +1,5 @@
 #include <common/session_legacy.h>
+#include <common/session.h>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -280,6 +281,8 @@ namespace
       // VisualTypeConfig.pinned is a fork addition -- no legacy source, left default.
     }
     out.set_global_fps(in.global_fps());
+    // The legacy file has no rotation field. That is absence, not an explicit off.
+    out.set_theme_rotation_seconds(kDefaultThemeRotationSeconds);
     out.set_zoom_intensity(in.zoom_intensity());
     // Message-typed fields are copied only when actually present: proto3 message
     // presence is observable (has_draw_depth() gates the default in session.cpp:662,

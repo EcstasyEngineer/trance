@@ -47,7 +47,6 @@ VisualApiImpl::VisualApiImpl(Director& director, ThemeBank& themes,
 , _themes{themes}
 , _font_cache{_themes.get_root_path(), session, height_pixels / 3, height_pixels / 12,
               system.font_cache_size()}
-, _switch_themes{0}
 , _spiral{0}
 , _spiral_type{0}
 , _spiral_width{60}
@@ -57,11 +56,6 @@ VisualApiImpl::VisualApiImpl(Director& director, ThemeBank& themes,
   change_font(true);
   change_spiral();
   change_subtext();
-}
-
-void VisualApiImpl::update()
-{
-  ++_switch_themes;
 }
 
 Image VisualApiImpl::get_image(bool alternate, bool* from_current_theme) const
@@ -185,17 +179,21 @@ void VisualApiImpl::change_small_subtext(bool force, bool alternate)
 
 bool VisualApiImpl::change_themes()
 {
-  if (_switch_themes < 2048 || random_chance(4)) {
-    return false;
-  }
-  if (_themes.change_themes()) {
-    _switch_themes = 0;
-    if (_current_font.empty()) {
-      change_font(true);
-    }
-    return true;
-  }
-  return false;
+  // Pacing belongs to ThemeBank's playback clock. This used to refuse the call
+  // until 2048 content ticks and then reject another 25%, which is why a v4
+  // program that never reached this function looked frozen, and why putting the
+  // clock in front of that gate would still have waited ~17s and then missed.
+  // The font and spiral rolls happen after the clock acknowledges this swap.
+  return _themes.change_themes();
+}
+
+void VisualApiImpl::reroll_font_and_spiral()
+{
+  // Once per accepted rotation. An empty font is forced inside this one call;
+  // otherwise each of font and subfont still changes on its historical 25% roll.
+  // change_spiral skips its own roll 25% of the time. A cache miss does not re-roll.
+  change_font(_current_font.empty());
+  change_spiral();
 }
 
 void VisualApiImpl::begin_pass() const

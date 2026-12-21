@@ -46,6 +46,14 @@ if(MSVC)
 endif()
 add_test(NAME session_json_test COMMAND session_json_test)
 
+# Playback-clock policy with no window, GL, or theme data.
+add_executable(theme_rotation_test
+  ${CMAKE_SOURCE_DIR}/src/trance/theme_rotation.cpp
+  theme_rotation_test.cpp)
+target_include_directories(theme_rotation_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(theme_rotation_test PRIVATE common_lib trance_options)
+add_test(NAME theme_rotation_test COMMAND theme_rotation_test)
+
 # Restored preset-builder behavior exercised through the production session API
 # and command parser, without opening the player or generating audio.
 add_executable(bed_preset_test
@@ -66,6 +74,7 @@ add_test(NAME bed_preset_test COMMAND bed_preset_test)
 add_executable(theme_bank_test
   ${CMAKE_SOURCE_DIR}/src/trance/media/async_streamer.cpp
   ${CMAKE_SOURCE_DIR}/src/trance/theme_bank.cpp
+  ${CMAKE_SOURCE_DIR}/src/trance/theme_rotation.cpp
   theme_bank_test.cpp)
 target_include_directories(theme_bank_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(theme_bank_test PRIVATE

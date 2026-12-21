@@ -3,9 +3,11 @@
 #include <common/util.h>
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
@@ -203,14 +205,29 @@ namespace
     return v->get<std::string>();
   }
 
-  uint32_t get_uint(const json& obj, const std::string& key, const std::string& json_path)
+  // Read before any narrowing. A value above uint32 max must not pass through
+  // get<uint32_t>() first: that conversion is 0 for 4294967296, and a rotation
+  // interval of 0 means off.
+  uint64_t get_wide_uint(const json& obj, const std::string& key, const std::string& json_path)
   {
     const json* v = find(obj, key);
     if (!v) return 0;
-    if (!v->is_number_unsigned() && !(v->is_number_integer() && v->get<int64_t>() >= 0)) {
+    if (v->is_number_unsigned()) {
+      return v->get<uint64_t>();
+    }
+    if (v->is_number_integer() && v->get<int64_t>() >= 0) {
+      return static_cast<uint64_t>(v->get<int64_t>());
+    }
+    throw std::runtime_error(json_path + "/" + key + ": expected a non-negative integer");
+  }
+
+  uint32_t get_uint(const json& obj, const std::string& key, const std::string& json_path)
+  {
+    const uint64_t wide = get_wide_uint(obj, key, json_path);
+    if (wide > std::numeric_limits<uint32_t>::max()) {
       throw std::runtime_error(json_path + "/" + key + ": expected a non-negative integer");
     }
-    return v->get<uint32_t>();
+    return static_cast<uint32_t>(wide);
   }
 
   bool get_bool(const json& obj, const std::string& key, const std::string& json_path)
@@ -367,9 +384,9 @@ namespace
   {
     check_unknown_keys(obj,
                         {"enabled_theme", "visual_type", "custom_visual_pattern", "global_fps",
-                         "zoom_intensity", "spiral_colour_a", "spiral_colour_b",
-                         "reverse_spiral_direction", "main_text_colour", "shadow_text_colour",
-                         "entrainment"},
+                         "theme_rotation_seconds", "zoom_intensity", "spiral_colour_a",
+                         "spiral_colour_b", "reverse_spiral_direction", "main_text_colour",
+                         "shadow_text_colour", "entrainment"},
                         json_path);
 
     if (const json* themes = find(obj, "enabled_theme")) {
@@ -444,6 +461,20 @@ namespace
 
     if (find(obj, "global_fps")) {
       program.set_global_fps(get_uint(obj, "global_fps", json_path));
+    }
+    // Absent means the historical default. Explicit 0 is off and must round-trip,
+    // so this is not "missing and zero look the same" the way proto3 usually is.
+    {
+      // Clamp the wide value first. Anything above the cap, including a number
+      // that does not fit in uint32_t, is 600. Explicit 0 stays off.
+      uint64_t seconds = kDefaultThemeRotationSeconds;
+      if (find(obj, "theme_rotation_seconds")) {
+        seconds = get_wide_uint(obj, "theme_rotation_seconds", json_path);
+      }
+      if (seconds > kMaxThemeRotationSeconds) {
+        seconds = kMaxThemeRotationSeconds;
+      }
+      program.set_theme_rotation_seconds(static_cast<uint32_t>(seconds));
     }
     if (find(obj, "zoom_intensity")) {
       program.set_zoom_intensity(get_float(obj, "zoom_intensity", json_path));
@@ -1098,6 +1129,8 @@ namespace
     }
 
     if (program.global_fps()) obj["global_fps"] = program.global_fps();
+    // Always, including 0. Omitting 0 would load back as the default and turn rotation on.
+    obj["theme_rotation_seconds"] = program.theme_rotation_seconds();
     if (program.zoom_intensity()) obj["zoom_intensity"] = program.zoom_intensity();
     if (!colour_is_default(program.spiral_colour_a())) {
       obj["spiral_colour_a"] = save_colour(program.spiral_colour_a());

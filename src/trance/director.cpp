@@ -97,6 +97,7 @@ Director::Director(const trance_pb::Session& session, const trance_pb::System& s
   _visual_api.reset(new VisualApiImpl{*this, _themes, session, system, _renderer.max_height()});
   build_builtin_patterns();
   rebuild_custom_patterns();
+  _compile_stamp = compile_stamp(*_program);
   change_visual(0);
   _renderer.init();
 }
@@ -106,9 +107,42 @@ Director::~Director()
   glDeleteBuffers(1, &_quad_buffer);
 }
 
+std::string Director::compile_stamp(const trance_pb::Program& program) const
+{
+  std::string stamp = std::to_string(program.global_fps());
+  stamp.push_back('\n');
+  stamp += program.entrainment().SerializeAsString();
+  stamp.push_back('\n');
+  // Builtin weights are read live, but pin membership and pin weights are copied
+  // into _pinned_visuals. Custom weights are copied into _custom_patterns.
+  for (const auto& type : program.visual_type()) {
+    stamp += std::to_string(static_cast<int>(type.type()));
+    stamp.push_back(' ');
+    stamp += std::to_string(type.random_weight());
+    stamp.push_back(type.pinned() ? 'p' : '-');
+    stamp.push_back('\n');
+  }
+  for (const auto& src : program.custom_visual_pattern()) {
+    stamp += src.name();
+    stamp.push_back('\n');
+    stamp += src.source_text();
+    stamp.push_back('\n');
+    stamp += std::to_string(src.random_weight());
+    stamp.push_back(src.enabled() ? 'e' : '-');
+    stamp.push_back(src.pinned() ? 'p' : '-');
+    stamp.push_back('\n');
+  }
+  return stamp;
+}
+
 void Director::set_program(const trance_pb::Program& program)
 {
   _program = &program;
+  const std::string stamp = compile_stamp(program);
+  if (stamp == _compile_stamp) {
+    return;
+  }
+  _compile_stamp = stamp;
   rebuild_custom_patterns();
 }
 
@@ -196,14 +230,27 @@ void Director::rebuild_custom_patterns()
   }
 }
 
-void Director::update()
+void Director::update(bool allow_theme_rotation)
 {
   // Keep the final executed frame drawable. Selecting/resetting here on the next
   // content tick avoids presenting a fresh, inactive visual at every boundary.
   if (_visual->cycler()->complete()) {
     change_visual(_visual->cycler()->elapsed_length());
   }
-  _visual_api->update();
+  // Theme rotation is the engine's clock, not a grammar effect and not "when this
+  // visual ends". One attempt on the first content tick of the iteration. The
+  // caller passes false when a pin swap was already attempted, and false again
+  // for every later tick in the same catch-up drain.
+  if (allow_theme_rotation && _themes.rotation_due()) {
+    if (!_themes.rotation_has_candidate()) {
+      _themes.note_rotation_empty();
+    } else if (_visual_api->change_themes()) {
+      _themes.acknowledge_rotation();
+      _visual_api->reroll_font_and_spiral();
+    } else {
+      _themes.note_rotation_waiting();
+    }
+  }
   _visual->cycler()->advance();
   log_playback_state();
   _renderer.update();

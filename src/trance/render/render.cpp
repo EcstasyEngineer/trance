@@ -184,9 +184,16 @@ ScreenRenderer::ScreenRenderer(const trance_pb::System& system, const OverlayCon
   context_settings.majorVersion = 4;
   context_settings.minorVersion = 5;
   _window->create(video_mode, "trance", style, sf::State::Windowed, context_settings);
+  // SFML 3 create() can map the Win32 window before we get the HWND back. Hide on
+  // the next statement when this run is supposed to start invisible. That is as
+  // close as this window class can get to never having been shown.
+  if (start_hidden) {
+    _window->setVisible(false);
+  }
   // Overlay mode: input passes through to whatever's beneath (platform/overlay_hints),
-  // so there's nothing for this window to usefully grab the cursor for.
-  _window->setMouseCursorGrabbed(!overlay.enabled);
+  // so there's nothing for this window to usefully grab the cursor for. A hidden
+  // start has no cursor to grab either.
+  _window->setMouseCursorGrabbed(!overlay.enabled && !start_hidden);
   // Presentation cap -- the ONLY thing in the engine that bounds how many frames get
   // drawn and swapped. global_fps does not: the main loop drains however many content
   // ticks elapsed wall-clock bought and then presents at most once per iteration, and on
@@ -215,7 +222,9 @@ ScreenRenderer::ScreenRenderer(const trance_pb::System& system, const OverlayCon
     std::cerr << "couldn't activate window OpenGL context" << std::endl;
   }
 
-  if (overlay.enabled) {
+  // A hidden start disengages the overlay. Applying the click-through hints here
+  // and then skipping the hide seam (hidden already matches) would leave them on.
+  if (overlay.enabled && !start_hidden) {
     // The window is still unmapped here (setVisible(false) above); the startup variant
     // handles the unmapped-window EWMH difference on X11.
     apply_overlay_hints_at_startup(_window->getNativeHandle(), overlay.opacity);
