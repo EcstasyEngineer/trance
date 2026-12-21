@@ -88,7 +88,6 @@ QA passed. After adding exploratory coverage, the full seven-test suite passed.
 cmake --preset windows-msvc -DTRANCE_BUILD_TESTS=ON
 cmake --build --preset windows-release
 ctest --test-dir build/windows-msvc -C Release --output-on-failure
-python tests/qa_playback_progress.py build/windows-msvc/Release/trance.exe
 ```
 
 The new `strobe_composition_test` target reads the example recipes under

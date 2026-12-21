@@ -43,15 +43,11 @@ not a substitute for the behavioral tests above.
 
 ## Live validation
 
-`tests/qa_command_channel.py` drives a running executable over its real socket.
+`tests/qa_command_channel.py` drives one executable over its real socket.
 It is deliberately outside CTest because it needs a desktop session. Use it
 when changing command dispatch, pause/hide behavior, or presentation effects of
-commands.
-
-`tests/qa_playback_progress.py path/to/trance.exe` is a narrower live regression:
-it uses temporary synthetic media, follows nested section transitions, replaces
-the running custom source, and checks clean MCP replies and orderly shutdown.
-It briefly shows a muted window and is also outside CTest.
+commands. Bed, rotation, and pattern checks against a player that is already
+running go through that player's MCP, not a second process.
 
 `tests/fixtures/xr-baseline/` contains historical Windows desktop captures from
 a machine without an OpenXR runtime. They document a baseline, not current
