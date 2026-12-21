@@ -77,12 +77,13 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 
 // Overlay mode: the window is click-through by design, so it can never receive its
 // own in-window input (the Escape/F2 panel toggle in handle_events() below never
-// arrives, nor does the window close button). The out-of-window escapes are
-// SystemControl (global Shift+F11 hide-everything toggle + Windows tray icon, whose
-// Quit item is the quit path), the command channel, and SIGINT/SIGTERM -- the signals
-// handled here as a clean flag flip (running = false), not abort/terminate, so the
-// async thread/audio/window all still tear down via the normal play_session() exit
-// path.
+// arrives, nor does the window close button). The user-facing ways out are
+// SystemControl: global Shift+F11 (hide, pause, mute) and the Windows tray (Quit,
+// or Show control panel). The command channel can also disengage the overlay.
+// SIGINT/SIGTERM are not that control. If a console delivers one while the overlay
+// started visible, the handler flips this flag so teardown still goes through
+// play_session() instead of aborting mid-frame. It does not hide, and it does not
+// restore the panel.
 std::atomic<bool> g_overlay_stop_requested = false;
 
 extern "C" void overlay_signal_handler(int)
@@ -842,8 +843,8 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
     g_overlay_stop_requested = false;
     std::signal(SIGINT, overlay_signal_handler);
     std::signal(SIGTERM, overlay_signal_handler);
-    std::cout << "overlay mode: quit with the tray icon (Windows) or Ctrl+C; Shift+F11 "
-                 "hides everything (press again to restore)"
+    std::cout << "overlay mode: tray icon to quit (Windows); Shift+F11 hides "
+                 "everything (press again to restore)"
               << std::endl;
   }
 
@@ -1496,16 +1497,16 @@ DEFINE_string(visual, "",
               "force every visual selection to this one built-in (by name: accelerate, "
               "slow_flash, sub_text, flash_text, parallel, super_parallel, animation, super_fast).");
 DEFINE_string(pattern, "",
-              "force every visual selection to a V4 text or JSON pattern loaded from this file "
+              "play this pattern file for every visual selection "
               "(parsed the same way as a program's custom_visual_pattern). Themes still come from "
               "the session/program as normal -- only the visual schedule is overridden. Mutually "
               "exclusive with --visual.");
 DEFINE_bool(overlay, false,
-           "v0 overlay click-through mode: borderless fullscreen always-on-top "
+           "Click-through overlay: borderless fullscreen always-on-top "
            "window, translucent, with input passing through to the desktop beneath. "
            "Whole-window opacity only (see --overlay_opacity). The window can't receive "
-           "its own input; quit with the tray icon (Windows) or Ctrl+C, or hide "
-           "everything with Shift+F11 (global hide/show toggle).");
+           "its own input. Quit from the tray icon (Windows). Shift+F11 hides "
+           "everything (press again to restore).");
 DEFINE_double(overlay_opacity, 0.35,
              "overlay window opacity, 0 (fully transparent) to 1 (fully opaque). Only "
              "meaningful with --overlay.");

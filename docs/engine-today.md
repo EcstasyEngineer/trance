@@ -1,17 +1,16 @@
 # Visual runtime
 
-The visual language accepts [compact V4 text](v4-text-grammar.md) and its
-[JSON AST](spec-grammar-v4.md). Built-ins,
+The visual language accepts [pattern text](v4-text-grammar.md) and its
+[JSON form](spec-grammar-v4.md). Built-ins,
 custom session patterns, CLI source loading, F2 editing and the composer use the
-same native frontend. It does not lower through V3 text. Retired parsers,
-schedulers and their comparison tests have been deleted.
+same compiler.
 
 ## Compilation and execution
 
 `pattern_text_v4.cpp` converts the small text syntax to the same AST.
 `pattern_parser_v4.cpp` validates it and produces occurrence nodes, content
 selection effects and ordered render statements. `pattern_compiler.cpp` constructs the
-runtime schedule; `cyclers.cpp` advances V4 occurrences. `CompiledVisual` applies
+runtime schedule; `cyclers.cpp` advances pattern occurrences. `CompiledVisual` applies
 effects through `VisualControl` and evaluates drawing through `VisualRender`.
 
 One occurrence scheduler handles parallel, sequential and random composition.
@@ -64,7 +63,7 @@ of active playback, frozen while paused or hidden, and it does not follow
 still fallback and animation. Rendering follows that image's captured side.
 Animation players remain shared per theme side; multiple same-side outputs do
 not obtain independent decoders. Text channels and the dedicated theme-audio slot
-also remain shared resources. The V4 language has six visual outputs and no
+also remain shared resources. The pattern language has six visual outputs and no
 audio output operation; playlist audio and synthesized beds belong to session
 and program configuration.
 

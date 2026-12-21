@@ -1,13 +1,11 @@
-# V4 visual grammar
+# Visual grammar
 
-V4 has a [compact text grammar](v4-text-grammar.md) and a JSON abstract syntax tree
-(AST). Both feed the same native compiler and visual composer. Text deliberately
-covers only features exercised by the eight built-ins, plus the requested
-subpattern timing controls. Advanced JSON remains supported; formatting an unsupported
-AST as text reports an error without dropping fields. There is no intermediate
-V3 source generation or V3 parser. Unknown properties are errors; V3 is rejected.
-Existing session JSON remains a separate format; upgrading visual patterns does
-not require replacing themes, playlists or audio settings.
+A pattern has a [text spelling](v4-text-grammar.md) and a JSON form. Both feed
+the same compiler and visual composer. Text covers the features used by the
+eight built-ins, plus subpattern timing. Advanced JSON remains supported;
+formatting an unsupported document as text reports an error without dropping
+fields. Unknown properties are errors. Session JSON is a separate file. A
+pattern file does not replace themes, playlists, or audio settings.
 
 ## Compose and run
 
@@ -21,10 +19,10 @@ trance --lint --pattern=example.pattern
 trance --pattern=example.pattern my.session.json
 ```
 
-The filename extension does not determine the language: `.pattern` accepts V4
-text or JSON. The composer displays text by default and offers an explicit JSON view.
+The filename extension does not determine the spelling: `.pattern` accepts text
+or JSON. The composer displays text by default and offers an explicit JSON view.
 Session custom-pattern entries reference these files by path. F2 source display,
-copy, new patterns and lint use the same V4 representation.
+copy, new patterns and lint use that same representation.
 
 ```json
 {

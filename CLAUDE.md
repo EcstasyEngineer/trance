@@ -1,7 +1,7 @@
 # Working in this repository
 
-Trance is a C++17/SFML 3 visual media player with JSON sessions, V4 text/AST
-patterns, browser and ImGui editors, audio/entrainment, desktop overlays, TCP commands,
+Trance is a C++17/SFML 3 visual media player with JSON sessions, pattern
+text and JSON, browser and ImGui editors, audio/entrainment, desktop overlays, TCP commands,
 MCP over stdio, and an optional OpenXR output. There is one product executable
 and one renderer/window. Read the [architecture](docs/architecture.md) for the
 code map and the [README](README.md) for user-facing setup.
@@ -44,7 +44,7 @@ skip is not media coverage.
 
 `--lint` parses/compiles built-ins and optional custom patterns, then samples
 render expressions at three schedule positions with no-op effects. It is not a
-formal proof or complete runtime test. Native V4 tests check parsing, execution,
+formal proof or complete runtime test. Pattern tests check parsing, execution,
 clocks, text round-trips and recorded rendering; other CTests cover playlists,
 JSON and ThemeBank. See [validation coverage](docs/architecture-maturity.md).
 The live socket QA harness is `tests/qa_command_channel.py`, outside CTest.
@@ -54,14 +54,14 @@ The live socket QA harness is `tests/qa_command_channel.py`, outside CTest.
 The pipeline is:
 
 ```text
-V4 text -> JSON AST -> pattern::Node + RenderStmt -> Cycler tree + captures -> render evaluation
+Pattern text -> JSON -> pattern::Node + RenderStmt -> Cycler tree + captures -> render evaluation
 ```
 
 - `pattern_text_v4.cpp` provides the deliberately small text frontend;
   `pattern_parser_v4.cpp` validates the shared AST. Built-ins in
   `builtin_patterns_v4.cpp` use that native path. Text only exposes features used
   by those eight recipes plus the requested subpattern timing controls.
-  V3 source is rejected. Unsupported JSON must never be formatted lossily.
+  Unsupported JSON must never be formatted lossily.
 - `pattern_compiler.cpp` maps schedule nodes to runtime cyclers.
   `CompiledVisual` executes ordered effects; `render_eval` reads clocks and
   registers to draw. Keep scheduling and rendering separate.

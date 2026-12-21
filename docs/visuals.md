@@ -1,8 +1,8 @@
 # Visuals
 
-All eight builtins use the native V4 AST compiler. Custom visuals accept V4 text
-or JSON through the same source loader. A program supplies themes,
-speed, colors and entrainment. See the [V4 grammar](spec-grammar-v4.md),
+Built-ins and custom visuals use the same pattern compiler. Custom visuals accept
+pattern text or JSON through the same source loader. A program supplies themes,
+speed, colors and entrainment. See the [pattern grammar](spec-grammar-v4.md),
 [native runtime](engine-today.md), and
 [composer](exploration/authoring/README.md).
 
@@ -29,15 +29,15 @@ The director combines enabled built-in and custom-pattern weights in one pool.
 Saved visual pins restrict the pool. A visual can remain selected for more than
 one cycle.
 
-`--visual=NAME` forces a built-in; `--pattern=FILE` forces a source file.
-The flags are mutually exclusive. Runtime `visual` also accepts active-program
-custom names. `unload pattern` releases a runtime force.
+`--visual=NAME` plays that built-in for the run. `--pattern=FILE` plays that
+pattern file. The flags are mutually exclusive. Runtime `visual` also accepts
+active-program custom names. `unload pattern` returns to the program's own schedule.
 
 ## Themes
 
 Theme rotation is not a pattern effect. The engine advances the theme queue on
 `theme_rotation_seconds` of active playback (default 20, 0 off), including in
-the middle of a long or forced visual. A successful advance then attempts to
+the middle of a long visual, including one held with `--visual` or `--pattern`. A successful advance then attempts to
 re-roll the font and the spiral shape. The font and the subfont each attempt a
 new pick on one roll in four, and an empty font is always replaced. The spiral
 attempts a new shape on three rolls in four. An attempt can select the value
@@ -56,12 +56,12 @@ two enabled themes alternate even at 99 and 1.
 
 Built-in parse failures are fatal. A session custom pattern with invalid syntax
 is skipped with a warning; other visuals remain eligible. A missing referenced
-file fails the session load. Invalid explicitly forced source reports a
-diagnostic rather than silently choosing another visual.
+file fails the session load. A pattern file or `--pattern` source that does not
+parse reports a diagnostic rather than silently choosing another visual.
 
 ## Nested timing
 
-V4 has three composition kinds: parallel, sequential and random. One occurrence
+A pattern has three composition kinds: parallel, sequential and random. One occurrence
 scheduler handles their timing, cadence/ramp, phase offsets, explicit repetition,
 and subpattern looping. A finished finite child remains inactive unless its owner
 loops it. Inherit calculates a pattern's length from its finite timed subpatterns
@@ -74,7 +74,7 @@ curves can read local, scene or named ancestor progress.
 ## Pipeline and diagnostics
 
 ```text
-V4 text / JSON AST → native compiler → occurrence scheduler + output state
+Pattern text or JSON → compiler → occurrence scheduler + output state
             → per-frame rendering
 ```
 

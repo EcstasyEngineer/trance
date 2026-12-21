@@ -1,6 +1,6 @@
-# Compact V4 text
+# Pattern text
 
-V4 text is a small spelling of the same JSON AST used by the native compiler.
+Pattern text is a small spelling of the same JSON document the compiler uses.
 It covers the features exercised by the eight built-ins and the requested
 subpattern timing controls. It does not expose every advanced JSON feature. The
 composer defaults to text; switching an unsupported AST to text reports an error
@@ -85,6 +85,6 @@ general functions, user variables or arbitrary expressions.
 
 All eight literal examples and expected ASTs are checked by browser/native
 fixtures. Canonical formatting is stable; unsupported fields, duplicate clauses
-and trailing source are rejected rather than discarded. V3 source remains
-unsupported. Limits are four MiB source, 64 composition levels and 4,096 children
+and trailing source are rejected rather than discarded. Limits are four MiB
+source, 64 composition levels and 4,096 children
 per composition, enforced before recursive processing.

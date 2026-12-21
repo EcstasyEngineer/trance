@@ -54,10 +54,9 @@ so the panel can receive input. Linux has the global hotkey but no tray.
 `--overlay` or runtime overlay controls make the window click-through,
 translucent, and always on top. Its own keys cannot reach it. Use:
 
-- **Shift+F11:** hide; showing again clears overlay.
+- **Shift+F11:** hide, pause, and mute. Hiding also clears the overlay. Press again to restore playback. It does not quit.
 - **Windows tray:** turn Overlay off, open the panel, or quit.
 - **Command/MCP:** `overlay off`, `ui on`, or `hide`.
-- **Ctrl+C:** orderly shutdown when launched with `--overlay` from a terminal.
 
 `--overlay_opacity=0.35` sets initial whole-window opacity (0–1).
 

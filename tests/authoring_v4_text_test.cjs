@@ -60,7 +60,7 @@ const unsupported = [
 ];
 for (const mutate of unsupported) {
   const doc = structuredClone(fixtures[0]); mutate(doc); const before = JSON.stringify(doc);
-  assert.throws(() => T.format(doc), /Unsupported V4 text AST/);
+  assert.throws(() => T.format(doc), /Unsupported pattern/);
   assert.equal(JSON.stringify(doc), before);
 }
 const cycle = structuredClone(fixtures[7]); cycle.root.children[0].node.select.order = 'random';

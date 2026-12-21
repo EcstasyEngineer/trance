@@ -1,6 +1,6 @@
 # Historical design and investigation archive
 
-The supported language is the [V4 grammar](../spec-grammar-v4.md). Start with the
+The supported language is the [pattern grammar](../spec-grammar-v4.md). Start with the
 [repository README](../../README.md) for playback, composition and build steps.
 
 Historical documents remain at their original paths so review cross-references

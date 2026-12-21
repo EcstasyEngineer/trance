@@ -1795,10 +1795,9 @@ void AppUi::draw_overlay_section()
   ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, 0.75f, 0.3f, 1.f));
   ImGui::TextWrapped(
       "Turning the overlay on makes the window click-through and closes this panel. "
-      "To come back: the tray icon's Show control panel (Windows), `overlay off` or "
-      "`show` over the command channel (--command_port), or Ctrl+C. Shift+F11 is the "
-      "global hide-everything toggle (window hidden + paused + muted; press again to "
-      "restore).");
+      "To come back: the tray icon's Show control panel (Windows), or `overlay off` "
+      "or `ui on` on the command channel. Shift+F11 hides everything (window hidden, "
+      "paused, and muted; press again to restore). The tray Quit item exits.");
   ImGui::PopStyleColor();
 
   bool on = _command_state.overlay_on;

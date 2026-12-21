@@ -24,12 +24,11 @@ changes, cues, branches, and subroutines). Media paths resolve relative to the
 session file. Scan themes include added files on the next load. Legacy upstream
 `.session` files migrate to JSON without replacing the original.
 
-All eight built-ins and custom visuals use the same V4 abstract syntax tree
-(AST). Write [compact V4 text](docs/v4-text-grammar.md) or edit its JSON form.
-Parallel, sequential, and random composition combine timed images, animation
-accents, text and spirals. V3 pattern text is no longer accepted.
-Use the [visual composer](https://ecstasyengineer.github.io/trance/) to edit and
-export patterns, or read the [V4 grammar](docs/spec-grammar-v4.md).
+Built-ins and custom visuals are the same kind of pattern. Write
+[pattern text](docs/v4-text-grammar.md) or edit its JSON form. Parallel,
+sequential, and random composition combine timed images, animation accents,
+text and spirals. Use the [visual composer](https://ecstasyengineer.github.io/trance/)
+to edit and export patterns, or read the [pattern grammar](docs/spec-grammar-v4.md).
 
 The composer includes a frame timeline with an overview, zoom, pan and selectable
 nested lanes. Use **Inherit** or fixed frames for duration, and **Loop subpatterns**
@@ -37,7 +36,7 @@ to repeat subpatterns to the parent boundary. Diagnostics identify inactive span
 clipping; uncertain schedules remain labeled rather than guessed.
 
 ```powershell
-# Play, force a built-in, or force a custom source.
+# Play, hold one built-in, or play one pattern file.
 .\trance.exe .\my.session.json
 .\trance.exe --visual=super_fast .\my.session.json
 .\trance.exe --pattern=.\my.pattern .\my.session.json
@@ -86,8 +85,8 @@ checks. Attachment, pacing, colors, and recovery are not hardware-verified.
 | JSON fields | [Session JSON](docs/session-json-format.md) |
 | Built-ins and selection | [Visuals](docs/visuals.md) |
 | Music, theme audio, synthesis | [Audio](docs/audio.md) |
-| Compose patterns | [Composer](docs/exploration/authoring/README.md), [V4 grammar](docs/spec-grammar-v4.md) |
-| Release changes | [V4.0 release notes](RELEASE_NOTES.md) |
+| Compose patterns | [Composer](docs/exploration/authoring/README.md), [Pattern grammar](docs/spec-grammar-v4.md) |
+| Release changes | [Release notes](RELEASE_NOTES.md) |
 | Implementation | [Architecture](docs/architecture.md), [engine](docs/engine-today.md) |
 | Guarantees and gaps | [Architecture maturity](docs/architecture-maturity.md) |
 | Historical investigations | [Archive index](docs/archive/README.md) |

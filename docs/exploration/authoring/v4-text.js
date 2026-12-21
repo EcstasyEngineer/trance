@@ -153,7 +153,7 @@
   }
   function format(document) {
     let formattedBytes = 4;
-    function fail(message) { throw new Error('Unsupported V4 text AST: ' + message); }
+    function fail(message) { throw new Error('Unsupported pattern: ' + message); }
     function budget(text) {
       formattedBytes += text.length;
       if (formattedBytes > SOURCE_LIMIT) fail('formatted source exceeds 4 MiB');

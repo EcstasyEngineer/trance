@@ -149,7 +149,7 @@ namespace command_protocol
       cmd.value = rest_after(line, 2);
     } else if (verb == "load") {
       cmd.ok = false;
-      cmd.error = "usage: load pattern FILE | load pattern source V3-SOURCE";
+      cmd.error = "usage: load pattern FILE | load pattern source TEXT";
       return cmd;
     } else if (verb == "unload" && tokens.size() == 2 && tokens[1] == "pattern") {
       cmd.verb = Verb::kUnloadPattern;

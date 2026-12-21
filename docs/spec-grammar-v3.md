@@ -1,4 +1,4 @@
-> **Archived: pre-V4 design.** This page is historical and is not a supported language reference. Use the [V4 grammar](spec-grammar-v4.md); V3 source is rejected by the current player.
+> **Archived.** This page is not a supported reference. The current language is the [pattern grammar](spec-grammar-v4.md).
 
 # V3 pattern language reference
 

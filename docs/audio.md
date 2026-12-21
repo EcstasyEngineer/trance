@@ -21,7 +21,7 @@ and AIFF. Pause freezes playback and fade clocks; mute preserves underlying gain
 ## Theme audio
 
 Theme metadata can contain an `audio_path` pool, and the engine retains a dedicated
-theme-audio slot separate from playlist channels. V4 visual patterns do not expose
+theme-audio slot separate from playlist channels. Visual patterns do not expose
 an audio output operation. Use playlist audio events for recorded playback and
 program entrainment settings for synthesized beds.
 

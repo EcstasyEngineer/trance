@@ -1,8 +1,8 @@
-# V4 visual composer
+# Visual composer
 
 Open the [hosted composer](https://ecstasyengineer.github.io/trance/) to edit all
-eight built-ins, compose your own visual and export a V4 text `.pattern` file or
-JSON AST. Text is the default view; unsupported advanced forms stay in JSON.
+eight built-ins, compose your own visual, and export a `.pattern` file or JSON.
+Text is the default view; unsupported advanced forms stay in JSON.
 The hosted page does not require a running player. It performs structural checks;
 use the native player for authoritative compilation and playback.
 
@@ -67,8 +67,8 @@ lanes forming a dissolve. Flash Text is the actual built-in; there is no separat
 dissolve-example button. The local server reads built-ins from the executable;
 the hosted site uses the generated built-in JSON shipped with the page.
 
-The composer and player use V4 directly. V3 text is rejected. Retired parser,
-scheduler, composer and translation prototypes and their tests have been deleted. See the [V4 grammar](../../spec-grammar-v4.md),
+The composer and the player use the same pattern language. Retired parser,
+scheduler, composer and translation prototypes and their tests have been deleted. See the [pattern grammar](../../spec-grammar-v4.md),
 [runtime](../../engine-today.md) and [validation coverage](../../architecture-maturity.md).
 
 ## Checks

@@ -166,7 +166,7 @@ public:
   J read() { next(); take("v4"); take(";"); auto root = composition(); if (!token.empty()) fail("Unexpected trailing input"); return {{"version", 4}, {"root", root}}; }
 };
 
-[[noreturn]] void unsupported(const std::string& s) { throw std::runtime_error("Unsupported V4 text AST: " + s); }
+[[noreturn]] void unsupported(const std::string& s) { throw std::runtime_error("Unsupported pattern: " + s); }
 void shape(const J& j, std::initializer_list<const char*> required, std::initializer_list<const char*> optional = {}) {
   if (!j.is_object()) unsupported("expected object"); std::set<std::string> allowed;
   for (auto k : required) { allowed.insert(k); if (!j.contains(k)) unsupported(std::string("missing ") + k); }
