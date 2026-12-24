@@ -638,8 +638,12 @@ void search_resources(trance_pb::Session& session, const std::string& root,
   std::filesystem::path root_path(root);
   for (auto it = std::filesystem::recursive_directory_iterator(root_path);
        it != std::filesystem::recursive_directory_iterator(); ++it) {
-    if (std::filesystem::is_regular_file(it->status())) {
-      auto relative_path = std::filesystem::relative(it->path(), root_path);
+    if (it->is_regular_file()) {
+      // Lexical, not std::filesystem::relative: that resolves every component of both
+      // paths on disk, for every file, and was most of a large library's startup time.
+      // The iterator's paths always begin with root_path. It also keeps a symlinked file
+      // in the folder that lists it rather than wherever its target lives.
+      auto relative_path = it->path().lexically_relative(root_path);
       if (relative_path.begin() == relative_path.end()) {
         continue;
       }
@@ -711,16 +715,11 @@ void search_resources(trance_pb::Theme& theme, const std::string& root)
   std::filesystem::path root_path(root);
   // ONE directory's own files. Not recursive: a subdirectory is a theme in its own
   // right, so recursing would make a parent silently swallow its children's content.
-  std::vector<std::filesystem::path> files;
-  for (auto it = std::filesystem::directory_iterator(root_path);
-       it != std::filesystem::directory_iterator(); ++it) {
-    files.push_back(it->path());
-  }
-  for (const auto& entry : files) {
-    if (!std::filesystem::is_regular_file(entry)) {
+  for (const auto& entry : std::filesystem::directory_iterator(root_path)) {
+    if (!entry.is_regular_file()) {
       continue;
     }
-    auto relative_path = std::filesystem::relative(entry, root_path);
+    auto relative_path = entry.path().lexically_relative(root_path);
     if (relative_path.begin() == relative_path.end()) {
       continue;
     }
@@ -736,7 +735,7 @@ void search_resources(trance_pb::Theme& theme, const std::string& root)
       theme.add_font_path(rel_str);
       break;
     case ScanKind::text:
-      add_text_lines_from_file(theme, entry);
+      add_text_lines_from_file(theme, entry.path());
       break;
     case ScanKind::audio:
       theme.add_audio_path(rel_str);

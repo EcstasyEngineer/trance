@@ -835,6 +835,28 @@ namespace
   // #36: "if it's in the folder, that's the content" -- no extension allowlist. An unknown
   // extension becomes an image (the decode layer marks a bad file dead once), while session
   // machinery and dotfiles are still skipped explicitly.
+  // A symlinked file belongs to the folder that lists it. Resolving it to its target used
+  // to produce a path outside the theme, and cost a disk lookup per path component of
+  // every file in the library at every start.
+  void test_scan_keeps_symlinked_files_in_their_folder()
+  {
+    auto root = make_scan_session("scan_symlink");
+    write_file(root / "elsewhere" / "target.png", "x");
+    std::error_code ec;
+    std::filesystem::create_symlink(root / "elsewhere" / "target.png",
+                                    root / "media" / "nested" / "link.png", ec);
+    if (ec) {
+      std::cout << "  skip  symlinks unavailable: " << ec.message() << "\n";
+      return;
+    }
+    SessionJsonSidecar sidecar;
+    auto session = load_session((root / "s.session.json").string(), sidecar);
+    check(session.theme_map().count("media/nested") == 1, "nested folder is discovered");
+    const auto& images = session.theme_map().at("media/nested").image_path();
+    check(std::find(images.begin(), images.end(), "media/nested/link.png") != images.end(),
+          "a symlinked file is listed under its own folder");
+  }
+
   void test_scan_does_not_filter_on_extension()
   {
     auto root = make_scan_session("scan_no_filter");
@@ -1401,6 +1423,7 @@ int main()
   test_archive_includes_scan_derived_media();
   test_scan_theme_saves_as_scan_key_only();
   test_scan_theme_includes_text_and_audio();
+  test_scan_keeps_symlinked_files_in_their_folder();
   test_scan_does_not_filter_on_extension();
   test_scan_excludes_junk_files();
   test_migration_does_not_adopt_an_empty_folder();
