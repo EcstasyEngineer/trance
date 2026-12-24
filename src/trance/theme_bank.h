@@ -461,7 +461,7 @@ private:
   std::atomic<uint32_t> _cooldown;
 
   mutable std::mutex _purge_mutex;
-  mutable std::vector<std::shared_ptr<sf::Image>> _purgeable_images;
+  mutable std::vector<std::shared_ptr<const uint8_t>> _purgeable_images;
 };
 
 #endif

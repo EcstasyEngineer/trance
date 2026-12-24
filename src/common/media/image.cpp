@@ -1,4 +1,6 @@
 #include <common/media/image.h>
+#include <algorithm>
+#include <cmath>
 #include <iostream>
 
 #define VPX_CODEC_DISABLE_COMPAT 1
@@ -14,18 +16,23 @@ Image::Image() : _width{0}, _height{0}, _texture{0}
 {
 }
 
-Image::Image(uint32_t width, uint32_t height, unsigned char* data)
-: _width{width}, _height{height}, _texture{0}, _sf_image{new sf::Image}
+Image::Image(uint32_t width, uint32_t height, const unsigned char* data)
+: Image{sf::Image{{width, height}, data}}
 {
-  _sf_image->resize({width, height}, data);
+}
+
+Image::Image(uint32_t width, uint32_t height, std::shared_ptr<const uint8_t> pixels)
+: _width{width}, _height{height}, _texture{0}, _pixels{std::move(pixels)}
+{
 }
 
 Image::Image(const sf::Image& image)
 : _width{image.getSize().x}
 , _height{image.getSize().y}
 , _texture{0}
-, _sf_image{new sf::Image{image}}
 {
+  auto copy = std::make_shared<const sf::Image>(image);
+  _pixels = {copy, copy->getPixelsPtr()};
 }
 
 Image::operator bool() const
@@ -59,12 +66,9 @@ bool Image::ensure_texture_uploaded() const
   glGenTextures(1, &_texture);
   _deleter.reset(new texture_deleter{_texture});
 
-  // Could be split out to a separate call so that Theme doesn't have to hold on
-  // to mutex while uploading. This probably doesn't actually block though so no
-  // worries.
   glBindTexture(GL_TEXTURE_2D, _texture);
   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, _width, _height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
-               _sf_image->getPixelsPtr());
+               _pixels.get());
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -74,14 +78,22 @@ bool Image::ensure_texture_uploaded() const
   return true;
 }
 
-const std::shared_ptr<sf::Image>& Image::get_sf_image() const
+void Image::upload_on_loader_thread() const
 {
-  return _sf_image;
+  if (ensure_texture_uploaded()) {
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glFinish();
+  }
 }
 
-void Image::clear_sf_image() const
+const std::shared_ptr<const uint8_t>& Image::pixels() const
 {
-  _sf_image.reset();
+  return _pixels;
+}
+
+void Image::clear_pixels() const
+{
+  _pixels.reset();
 }
 
 void Image::delete_textures()
@@ -107,15 +119,82 @@ Image::texture_deleter::~texture_deleter()
 // process down with no diagnostic.
 static const int max_image_dimension = 16384;
 
+namespace
+{
+  // Area-averaging downscale: every source pixel contributes, so nothing shimmers the way
+  // a sparse bilinear sample of a huge photo does.
+  std::shared_ptr<const uint8_t> reduce(const uint8_t* source, uint32_t source_width,
+                                        uint32_t source_height, uint32_t width, uint32_t height)
+  {
+    // Which source pixels each output pixel covers, with weights summing to 1.
+    struct Span {
+      uint32_t first;
+      uint32_t count;
+      std::size_t weights;
+    };
+    auto spans = [](uint32_t from, uint32_t to, std::vector<float>& weights) {
+      std::vector<Span> out;
+      const double step = double(from) / to;
+      for (uint32_t i = 0; i < to; ++i) {
+        const double begin = i * step;
+        const double end = std::min(double(from), begin + step);
+        const auto first = std::min(from - 1, uint32_t(begin));
+        const auto last = std::min(from, std::max(first + 1, uint32_t(std::ceil(end))));
+        out.push_back({first, last - first, weights.size()});
+        for (uint32_t s = first; s < last; ++s) {
+          const double covered = std::min(end, s + 1.) - std::max(begin, double(s));
+          weights.push_back(float(std::max(0., covered) / (end - begin)));
+        }
+      }
+      return out;
+    };
+    std::vector<float> x_weights;
+    std::vector<float> y_weights;
+    const auto columns = spans(source_width, width, x_weights);
+    const auto rows = spans(source_height, height, y_weights);
+
+    std::shared_ptr<uint8_t> output{new uint8_t[std::size_t(width) * height * 4],
+                                    std::default_delete<uint8_t[]>{}};
+    const std::size_t source_stride = std::size_t(source_width) * 4;
+    std::vector<float> line(source_stride);
+    for (uint32_t y = 0; y < height; ++y) {
+      std::fill(line.begin(), line.end(), 0.f);
+      for (uint32_t k = 0; k < rows[y].count; ++k) {
+        const uint8_t* in = source + (rows[y].first + k) * source_stride;
+        const float weight = y_weights[rows[y].weights + k];
+        for (std::size_t i = 0; i < source_stride; ++i) {
+          line[i] += weight * in[i];
+        }
+      }
+      uint8_t* out = output.get() + std::size_t(y) * width * 4;
+      for (const auto& column : columns) {
+        float sum[4] = {.5f, .5f, .5f, .5f};
+        const float* in = line.data() + std::size_t(column.first) * 4;
+        for (uint32_t k = 0; k < column.count; ++k, in += 4) {
+          const float weight = x_weights[column.weights + k];
+          for (int c = 0; c < 4; ++c) {
+            sum[c] += weight * in[c];
+          }
+        }
+        for (int c = 0; c < 4; ++c) {
+          *out++ = uint8_t(std::min(255.f, sum[c]));
+        }
+      }
+    }
+    return output;
+  }
+}
+
 // JPEGs used to go through a vendored copy of the jpgd library because SFML 2
 // could not decode progressive JPEGs. SFML 3's image loader is stb_image, which
 // handles baseline and progressive alike (and additionally CMYK/YCCK Adobe files
 // and truncated scans, all of which jpgd rejected), so every format goes through
 // the one loadFromFile path below.
-Image load_image(const std::string& path)
+Image load_image(const std::string& path, const ImageSizeLimit& limit)
 {
-  sf::Image sf_image;
-  if (!sf_image.loadFromFile(path)) {
+  auto decoded = std::make_shared<sf::Image>();
+  const sf::Image& sf_image = *decoded;
+  if (!decoded->loadFromFile(path)) {
     std::cerr << "\ncouldn't load " << path << std::endl;
     return {};
   }
@@ -126,6 +205,16 @@ Image load_image(const std::string& path)
     return {};
   }
 
-  Image image{sf_image};
-  return image;
+  const auto size = sf_image.getSize();
+  std::shared_ptr<const uint8_t> pixels{decoded, sf_image.getPixelsPtr()};
+  if (limit.width > 0.f && limit.height > 0.f && size.x && size.y) {
+    const float scale = std::min(limit.width / size.x, limit.height / size.y);
+    // Resampling costs time and a little sharpness, so only bother for a real saving.
+    if (scale < .85f) {
+      const auto width = std::max(1u, uint32_t(std::ceil(size.x * scale)));
+      const auto height = std::max(1u, uint32_t(std::ceil(size.y * scale)));
+      return {width, height, reduce(pixels.get(), size.x, size.y, width, height)};
+    }
+  }
+  return {size.x, size.y, std::move(pixels)};
 }

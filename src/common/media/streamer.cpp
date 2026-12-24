@@ -2,7 +2,9 @@
 #include <common/media/image.h>
 #include <common/util.h>
 #include <algorithm>
+#include <cstring>
 #include <iostream>
+#include <thread>
 
 #pragma warning(push, 0)
 #include <gif_lib.h>
@@ -12,6 +14,61 @@
 // report absurd dimensions that overflow or exhaust memory.
 static const int gif_max_dimension = 16384;
 
+namespace
+{
+  std::shared_ptr<uint8_t> new_pixels(std::size_t width, std::size_t height)
+  {
+    return {new uint8_t[width * height * 4], std::default_delete<uint8_t[]>{}};
+  }
+
+  // Converts I420 (YUV with NxN Y-plane and (N/2)x(N/2) U- and V-planes) to RGBA, in
+  // fixed point: this runs on every pixel of every video frame.
+  std::shared_ptr<const uint8_t> i420_to_rgba(const vpx_image_t& image)
+  {
+    constexpr int kShift = 20;
+    constexpr auto fixed = [](double f) { return int32_t(f * (1 << kShift) + .5); };
+    constexpr int32_t y_scale = fixed(1.164);
+    constexpr int32_t r_v = fixed(1.596);
+    constexpr int32_t g_u = fixed(.391);
+    constexpr int32_t g_v = fixed(.813);
+    constexpr int32_t b_u = fixed(2.017);
+    // The compiler turns the loops below into vector code, which needs the chroma spread to
+    // full width first and each pixel written as one word.
+    const auto clamp = [](int32_t v) { return uint32_t(std::max(0, std::min(255, v >> kShift))); };
+
+    const uint32_t width = image.d_w;
+    const uint32_t height = image.d_h;
+    auto pixels = new_pixels(width, height);
+    std::vector<int32_t> chroma(std::size_t(width + 1) * 3);
+    int32_t* r = chroma.data();
+    int32_t* g = r + width + 1;
+    int32_t* b = g + width + 1;
+    for (uint32_t y = 0; y < height; ++y) {
+      const auto row = [&](int plane, uint32_t line) {
+        return image.planes[plane] + std::ptrdiff_t(line) * image.stride[plane];
+      };
+      if (y % 2 == 0) {
+        const uint8_t* u_row = row(VPX_PLANE_U, y / 2);
+        const uint8_t* v_row = row(VPX_PLANE_V, y / 2);
+        for (uint32_t x = 0; x < (width + 1) / 2; ++x) {
+          const int32_t u = u_row[x] - 128;
+          const int32_t v = v_row[x] - 128;
+          r[2 * x] = r[2 * x + 1] = r_v * v;
+          g[2 * x] = g[2 * x + 1] = -g_u * u - g_v * v;
+          b[2 * x] = b[2 * x + 1] = b_u * u;
+        }
+      }
+      const uint8_t* luma = row(VPX_PLANE_Y, y);
+      auto* out = reinterpret_cast<uint32_t*>(pixels.get()) + std::size_t(y) * width;
+      for (uint32_t x = 0; x < width; ++x) {
+        const int32_t l = y_scale * (luma[x] - 16);
+        out[x] = clamp(l + r[x]) | clamp(l + g[x]) << 8 | clamp(l + b[x]) << 16 | 0xff000000u;
+      }
+    }
+    return pixels;
+  }
+}
+
 GifStreamer::GifStreamer(const std::string& path) : _path{path}
 {
   int error_code = 0;
@@ -20,14 +77,17 @@ GifStreamer::GifStreamer(const std::string& path) : _path{path}
     std::cerr << "couldn't load " << path << ": " << GifErrorString(error_code) << std::endl;
     return;
   }
-  if (DGifSlurp(_gif) != GIF_OK) {
-    std::cerr << "couldn't slurp " << path << ": " << GifErrorString(_gif->Error) << std::endl;
-    return;
-  }
   if (_gif->SWidth <= 0 || _gif->SHeight <= 0 || _gif->SWidth > gif_max_dimension ||
       _gif->SHeight > gif_max_dimension) {
     std::cerr << "couldn't load " << path << ": bad dimensions " << _gif->SWidth << "x"
               << _gif->SHeight << std::endl;
+    return;
+  }
+  // The first frame is read up front so that a file with nothing playable in it is
+  // reported as a failure rather than as an empty animation.
+  if (!read_frame()) {
+    std::cerr << "couldn't load " << path << ": "
+              << (_gif->Error ? GifErrorString(_gif->Error) : "no frames") << std::endl;
     return;
   }
   _pixels.reset(new uint32_t[_gif->SWidth * _gif->SHeight]);
@@ -49,70 +109,99 @@ bool GifStreamer::success() const
   return _success;
 }
 
-void GifStreamer::reset()
+// Decodes the next frame into _raster. One at a time: a long GIF held fully decoded is
+// hundreds of megabytes, and decoding it in one go stalls the loader thread.
+bool GifStreamer::read_frame()
 {
-  _index = 0;
+  _frame_ready = false;
+  _transparent = -1;
+  _dispose_to_background = false;
+  int delay_time = 0;
+  GifRecordType record;
+  while (DGifGetRecordType(_gif, &record) == GIF_OK) {
+    if (record == EXTENSION_RECORD_TYPE) {
+      int code = 0;
+      GifByteType* data = nullptr;
+      if (DGifGetExtension(_gif, &code, &data) != GIF_OK) {
+        return false;
+      }
+      while (data) {
+        // Data is length-prefixed.
+        // Delay time in hundredths of a second, from this frame's graphics-control block.
+        // (This used to be parsed and then discarded -- "it messes with the rhythm" --
+        // which left every animation playing at one fixed rate the player chose: a 50fps
+        // GIF ran in slow motion and a 5fps one raced. A GIF's timing is part of the GIF;
+        // the rhythm the visuals impose is the rate at which whole animations are swapped,
+        // not the rate at which one animation's own frames advance.)
+        if (code == GRAPHICS_EXT_FUNC_CODE && data[0] >= 4) {
+          _transparent = data[1] & 1 ? data[4] : -1;
+          _dispose_to_background |= ((data[1] >> 2) & 7) == 2;
+          delay_time = data[2] + (data[3] << 8);
+        }
+        if (DGifGetExtensionNext(_gif, &data) != GIF_OK) {
+          return false;
+        }
+      }
+      continue;
+    }
+    if (record != IMAGE_DESC_RECORD_TYPE) {
+      return false;
+    }
+    if (DGifGetImageDesc(_gif) != GIF_OK) {
+      return false;
+    }
+    const auto& frame = _gif->Image;
+    if (frame.Width <= 0 || frame.Height <= 0 || frame.Width > gif_max_dimension ||
+        frame.Height > gif_max_dimension) {
+      return false;
+    }
+    _raster.resize(std::size_t(frame.Width) * frame.Height);
+    static const int first[] = {0, 4, 2, 1};
+    static const int step[] = {8, 8, 4, 2};
+    const int passes = frame.Interlace ? 4 : 1;
+    for (int pass = 0; pass < passes; ++pass) {
+      for (int y = frame.Interlace ? first[pass] : 0; y < frame.Height;
+           y += frame.Interlace ? step[pass] : 1) {
+        if (DGifGetLine(_gif, _raster.data() + std::size_t(y) * frame.Width, frame.Width) !=
+            GIF_OK) {
+          return false;
+        }
+      }
+    }
+    // 0 (and the legacy 1) mean "as fast as possible", which every real decoder renders as
+    // 100ms rather than a busy loop -- browsers have clamped it that way since Netscape,
+    // and a huge number of GIFs in the wild are authored against that behaviour.
+    _next_frame_delay = delay_time > 1 ? delay_time / 100.f : 0.1f;
+    _frame_ready = true;
+    return true;
+  }
+  return false;
 }
 
 Image GifStreamer::next_frame()
 {
-  if (!success() || _gif->ImageCount < 0 || _index >= (size_t) _gif->ImageCount) {
+  if (!success() || !_frame_ready) {
     return {};
   }
-  if (!_index) {
-    for (int i = 0; i < _gif->SWidth * _gif->SHeight; ++i) {
-      _pixels[i] = _gif->SBackGroundColor;
-    }
+  const std::size_t size = std::size_t(_gif->SWidth) * _gif->SHeight;
+  if (!_started || _dispose_to_background) {
+    std::fill_n(_pixels.get(), size, uint32_t(_gif->SBackGroundColor));
   }
+  _started = true;
+  _frame_delay = _next_frame_delay;
 
-  if (!_gif->SavedImages) {
-    return {};
-  }
-  const auto& frame = _gif->SavedImages[_index];
-  bool transparency = false;
-  uint8_t transparency_byte = 0;
-  // Delay time in hundredths of a second, from this frame's graphics-control block.
-  // (This used to be parsed and then discarded -- "it messes with the rhythm" -- which
-  // left every animation playing at one fixed rate the player chose: a 50fps GIF ran in
-  // slow motion and a 5fps one raced. A GIF's timing is part of the GIF; the rhythm the
-  // visuals impose is the rate at which whole animations are swapped, not the rate at
-  // which one animation's own frames advance.)
-  int delay_time = 0;
-  for (int j = 0; frame.ExtensionBlocks && j < frame.ExtensionBlockCount; ++j) {
-    const auto& block = frame.ExtensionBlocks[j];
-    if (block.Function != GRAPHICS_EXT_FUNC_CODE || !block.Bytes || block.ByteCount < 4) {
-      continue;
-    }
+  const auto& frame = _gif->Image;
+  auto map = frame.ColorMap ? frame.ColorMap : _gif->SColorMap;
 
-    char dispose = (block.Bytes[0] >> 2) & 7;
-    transparency = block.Bytes[0] & 1;
-    delay_time = block.Bytes[1] + (block.Bytes[2] << 8);
-    transparency_byte = block.Bytes[3];
+  auto fw = frame.Width;
+  auto fh = frame.Height;
+  auto fl = frame.Left;
+  auto ft = frame.Top;
 
-    if (dispose == 2) {
-      for (int k = 0; k < _gif->SWidth * _gif->SHeight; ++k) {
-        _pixels[k] = _gif->SBackGroundColor;
-      }
-    }
-  }
-  // 0 (and the legacy 1) mean "as fast as possible", which every real decoder renders as
-  // 100ms rather than a busy loop -- browsers have clamped it that way since Netscape,
-  // and a huge number of GIFs in the wild are authored against that behaviour.
-  _frame_delay = delay_time > 1 ? delay_time / 100.f : 0.1f;
-
-  auto map = frame.ImageDesc.ColorMap ? frame.ImageDesc.ColorMap : _gif->SColorMap;
-
-  auto fw = frame.ImageDesc.Width;
-  auto fh = frame.ImageDesc.Height;
-  auto fl = frame.ImageDesc.Left;
-  auto ft = frame.ImageDesc.Top;
-
-  // A malformed GIF can omit the colour map or raster data, report a bogus
-  // frame size, or place a frame partly outside the logical screen; any of
-  // these would otherwise deref null, overflow the index, or write past
-  // _pixels. Bail (and clamp below) instead of crashing.
-  if (!map || !map->Colors || map->ColorCount <= 0 || !frame.RasterBits || fw <= 0 || fh <= 0 ||
-      fw > gif_max_dimension || fh > gif_max_dimension) {
+  // A malformed GIF can omit the colour map, or place a frame partly outside the logical
+  // screen; either would otherwise deref null or write past _pixels. Bail (and clamp
+  // below) instead of crashing.
+  if (!map || !map->Colors || map->ColorCount <= 0) {
     return {};
   }
 
@@ -124,8 +213,8 @@ Image GifStreamer::next_frame()
       if (fl + x < 0) {
         continue;
       }
-      uint8_t byte = frame.RasterBits[x + y * fw];
-      if (transparency && byte == transparency_byte) {
+      uint8_t byte = _raster[x + std::size_t(y) * fw];
+      if (byte == _transparent) {
         continue;
       }
       if (byte >= map->ColorCount) {
@@ -137,9 +226,11 @@ Image GifStreamer::next_frame()
     }
   }
 
-  _index = (_index + 1);
+  auto pixels = new_pixels(_gif->SWidth, _gif->SHeight);
+  std::memcpy(pixels.get(), _pixels.get(), size * sizeof(uint32_t));
+  read_frame();
   return {static_cast<std::uint32_t>(_gif->SWidth), static_cast<std::uint32_t>(_gif->SHeight),
-          (unsigned char*) _pixels.get()};
+          std::move(pixels)};
 }
 
 WebmStreamer::WebmStreamer(const std::string& path) : _path{path}, _codec{}
@@ -187,7 +278,10 @@ WebmStreamer::WebmStreamer(const std::string& path) : _path{path}, _codec{}
     return;
   }
 
-  if (vpx_codec_dec_init(&_codec, vp9 ? vpx_codec_vp9_dx() : vpx_codec_vp8_dx(), nullptr, 0)) {
+  // Large videos are encoded in tiles, which decode in parallel.
+  vpx_codec_dec_cfg_t config{};
+  config.threads = std::max(1u, std::min(4u, std::thread::hardware_concurrency() / 2));
+  if (vpx_codec_dec_init(&_codec, vp9 ? vpx_codec_vp9_dx() : vpx_codec_vp8_dx(), &config, 0)) {
     codec_error("initialising codec");
     return;
   }
@@ -223,14 +317,6 @@ WebmStreamer::~WebmStreamer()
 bool WebmStreamer::success() const
 {
   return _success;
-}
-
-void WebmStreamer::reset()
-{
-  _cluster = nullptr;
-  _cluster_eos = false;
-  // Timestamps restart from the top, so the previous one is not a gap any more.
-  _prev_block_time_ns = -1;
 }
 
 Image WebmStreamer::next_frame()
@@ -329,26 +415,12 @@ Image WebmStreamer::next_frame()
     break;
   }
 
-  // Convert I420 (YUV with NxN Y-plane and (N/2)x(N/2) U- and V-planes) to RGB.
-  std::unique_ptr<uint32_t[]> pixels(new uint32_t[_image->d_w * _image->d_h]);
-  auto w = _image->d_w;
-  auto h = _image->d_h;
-  for (uint32_t y = 0; y < h; ++y) {
-    for (uint32_t x = 0; x < w; ++x) {
-      uint8_t Y = _image->planes[VPX_PLANE_Y][x + y * _image->stride[VPX_PLANE_Y]];
-      uint8_t U = _image->planes[VPX_PLANE_U][x / 2 + (y / 2) * _image->stride[VPX_PLANE_U]];
-      uint8_t V = _image->planes[VPX_PLANE_V][x / 2 + (y / 2) * _image->stride[VPX_PLANE_V]];
-
-      auto cl = [](float f) { return (uint8_t) std::max(0, std::min(255, (int) f)); };
-      auto R = cl(1.164f * (Y - 16.f) + 1.596f * (V - 128.f));
-      auto G = cl(1.164f * (Y - 16.f) - 0.391f * (U - 128.f) - 0.813f * (V - 128.f));
-      auto B = cl(1.164f * (Y - 16.f) + 2.017f * (U - 128.f));
-      pixels[x + y * w] = R | (G << 8) | (B << 16) | (0xff << 24);
-    }
-  }
+  const auto w = _image->d_w;
+  const auto h = _image->d_h;
+  auto pixels = i420_to_rgba(*_image);
 
   _image = vpx_codec_get_frame(&_codec, &_it);
-  return {w, h, (uint8_t*) pixels.get()};
+  return {w, h, std::move(pixels)};
 }
 
 void WebmStreamer::codec_error(const std::string& error)

@@ -1,5 +1,6 @@
 #ifndef TRANCE_SRC_COMMON_MEDIA_IMAGE_H
 #define TRANCE_SRC_COMMON_MEDIA_IMAGE_H
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -16,8 +17,10 @@ class Image
 {
 public:
   Image();
-  // Raw RGBA pixels: used by the GIF/WebM streamers, which decode into their own buffer.
-  Image(uint32_t width, uint32_t height, unsigned char* data);
+  // Copies width * height RGBA pixels.
+  Image(uint32_t width, uint32_t height, const unsigned char* data);
+  // Takes shared ownership of width * height RGBA pixels, without copying them.
+  Image(uint32_t width, uint32_t height, std::shared_ptr<const uint8_t> pixels);
   Image(const sf::Image& image);
   explicit operator bool() const;
 
@@ -25,10 +28,13 @@ public:
   uint32_t height() const;
   uint32_t texture() const;
 
-  // Call from OpenGL context thread only!
+  // Call only on a thread with a current OpenGL context.
   bool ensure_texture_uploaded() const;
-  const std::shared_ptr<sf::Image>& get_sf_image() const;
-  void clear_sf_image() const;
+  // Uploads from a thread whose context shares objects with the render thread's, waiting
+  // until the texture is complete and so safe to draw with there. Keeps the pixels.
+  void upload_on_loader_thread() const;
+  const std::shared_ptr<const uint8_t>& pixels() const;
+  void clear_pixels() const;
   static void delete_textures();
 
 private:
@@ -49,10 +55,18 @@ private:
   uint32_t _height;
 
   mutable uint32_t _texture;
-  mutable std::shared_ptr<sf::Image> _sf_image;
+  mutable std::shared_ptr<const uint8_t> _pixels;
   mutable std::shared_ptr<texture_deleter> _deleter;
 };
 
-Image load_image(const std::string& path);
+// The largest size an image fitted to the display can ever be drawn at, in pixels. Zero
+// means unlimited.
+struct ImageSizeLimit {
+  float width = 0.f;
+  float height = 0.f;
+};
+
+// Decodes a still, reduced to what `limit` can show when it is much larger than that.
+Image load_image(const std::string& path, const ImageSizeLimit& limit = {});
 
 #endif

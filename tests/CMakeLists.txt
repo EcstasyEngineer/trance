@@ -26,6 +26,12 @@ target_link_libraries(compiled_visual_test PRIVATE
   common_lib trance_options SFML::Graphics OpenGL::GL)
 add_test(NAME compiled_visual_test COMMAND compiled_visual_test)
 
+# Still and animation decoding, from files the test writes itself. No GL context.
+add_executable(media_test media_test.cpp)
+target_link_libraries(media_test PRIVATE
+  common_lib trance_options SFML::Graphics OpenGL::GL)
+add_test(NAME media_test COMMAND media_test)
+
 # Playlist stack machine test. Headless but links common_lib for the proto types the
 # playlist map is made of.
 add_executable(playlist_runner_test

@@ -1151,7 +1151,7 @@ void ThemeBank::async_update()
   do_purge();
   auto callback = [&](const Image& image) {
     _purge_mutex.lock();
-    _purgeable_images.push_back(image.get_sf_image());
+    _purgeable_images.push_back(image.pixels());
     _purge_mutex.unlock();
   };
   // The streamers pump on EVERY tick, cooldown or not. The cooldown paces the image
@@ -1523,7 +1523,7 @@ void ThemeBank::do_unload(ThemeInfo& theme)
   }
   if (!--image.use_count && image.image) {
     _purge_mutex.lock();
-    _purgeable_images.push_back(image.image->get_sf_image());
+    _purgeable_images.push_back(image.image->pixels());
     _purge_mutex.unlock();
     image.image.reset();
   }
@@ -1585,12 +1585,12 @@ StreamerLoad ThemeBank::do_load_animation(bool alternate)
 void ThemeBank::do_video_upload(const Image& image) const
 {
   if (image.ensure_texture_uploaded()) {
-    // Swap the sf::Image pointer so we can delete it on the async thread (see
+    // Swap the pixel pointer so we can delete it on the async thread (see
     // do_purge() below).
     _purge_mutex.lock();
-    _purgeable_images.push_back(image.get_sf_image());
+    _purgeable_images.push_back(image.pixels());
     _purge_mutex.unlock();
-    image.clear_sf_image();
+    image.clear_pixels();
   }
 }
 

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <vector>
 
 #define VPX_CODEC_DISABLE_COMPAT 1
 #pragma warning(push, 0)
@@ -27,7 +28,6 @@ class Streamer
 public:
   virtual ~Streamer() = default;
   virtual bool success() const = 0;
-  virtual void reset() = 0;
   virtual Image next_frame() = 0;
   // How long the frame just returned by next_frame() should be shown, in seconds, as
   // the FILE specifies it. An animation is a piece of timed media in its own right --
@@ -44,7 +44,6 @@ public:
   ~GifStreamer() override;
 
   bool success() const override;
-  void reset() override;
   Image next_frame() override;
   float frame_delay_seconds() const override { return _frame_delay; }
 
@@ -52,7 +51,16 @@ private:
   const std::string _path;
   bool _success = false;
   GifFileType* _gif = nullptr;
-  std::size_t _index = 0;
+  bool read_frame();
+
+  // The decoded frame that next_frame() will compose next, if _frame_ready.
+  bool _frame_ready = false;
+  std::vector<uint8_t> _raster;
+  int _transparent = -1;
+  bool _dispose_to_background = false;
+  float _next_frame_delay = kDefaultFrameDelaySeconds;
+  // The composed picture so far.
+  bool _started = false;
   std::unique_ptr<uint32_t[]> _pixels;
   // Delay of the frame last returned, from its graphics-control extension block.
   float _frame_delay = kDefaultFrameDelaySeconds;
@@ -65,7 +73,6 @@ public:
   ~WebmStreamer() override;
 
   bool success() const override;
-  void reset() override;
   Image next_frame() override;
   float frame_delay_seconds() const override { return _frame_delay; }
 
