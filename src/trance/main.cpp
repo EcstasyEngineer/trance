@@ -978,9 +978,12 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
   // until a desktop pass actually presents and would otherwise keep advancing
   // a minimized headset session.
   bool activate_playback = false;
-  // Frame-budget warning. Late is sticky until a content frame's work fits in
-  // half of 1000/global_fps, and the stderr line repeats at most once a second.
+  // Frame-budget warning. Late is sticky until a content frame fits again, and the
+  // stderr line repeats at most once a second.
   bool frame_late = false;
+  // When the last playing frame was presented. Unset across a pause, a hide or an
+  // iteration that drew nothing, so the time spent there is not a late frame.
+  std::optional<std::chrono::steady_clock::time_point> presented_at;
   auto frame_late_log = std::chrono::steady_clock::now();
 
   try {
@@ -1397,6 +1400,9 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
         // would otherwise expire in a single frame after a long minimize.
         ui_clock.restart();
       }
+      if (!do_render) {
+        presented_at.reset();
+      }
       if (do_render) {
         // playback_paused is the `blank` flag: with the F2 panel existing on every run,
         // a paused iteration still takes the full render path (do_render stays true so
@@ -1405,28 +1411,46 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
         // off whether a render happened (trap 9).
         director.render(pending_render_seconds, playback_paused);
         pending_render_seconds = 0.;
+        const auto now = std::chrono::steady_clock::now();
+        // Time since the previous frame reached the screen. The only measure that sees a
+        // stall outside the tick and the draw, or on a driver without GPU timers.
+        const double gap_ms = presented_at
+            ? std::chrono::duration<double, std::milli>(now - *presented_at).count()
+            : 0;
+        presented_at.reset();
+        if (was_playing && !playback_paused) {
+          presented_at = now;
+        }
         if (was_playing && content_frames > 0 && app_ui) {
           // Two pipelines, each held to half a frame, so the frame still fits when the
-          // GPU cannot start until the CPU is done. Presentation waits are in neither.
+          // GPU cannot start until the CPU is done. Presentation waits are in neither,
+          // so a missed refresh is caught by the gap instead.
           const double draw_ms = renderer->last_draw_ms();
           const double cpu_ms = update_ms + draw_ms;
           const double gpu_ms = renderer->last_gpu_ms();
           const uint32_t fps = program().global_fps();
           if (fps) {
-            const double budget_ms = 1000.0 / double(fps);
-            const double limit_ms = budget_ms * 0.5;
-            const bool late = std::max(cpu_ms, gpu_ms) > limit_ms;
-            app_ui->note_frame_late(late, cpu_ms, gpu_ms, budget_ms);
+            const auto over = [&](double period_ms) {
+              return std::max(cpu_ms, gpu_ms) > period_ms * 0.5 || gap_ms > period_ms * 1.5;
+            };
+            double budget_ms = 1000.0 / double(fps);
+            bool late = over(budget_ms);
+            if (late) {
+              // global_fps can exceed what the output shows (120 is the authoring rate).
+              // A frame only has to be ready for the next refresh.
+              budget_ms = std::max(budget_ms, renderer->present_period_ms());
+              late = over(budget_ms);
+            }
+            app_ui->note_frame_late(late, cpu_ms, gpu_ms, gap_ms, budget_ms);
             if (!late) {
               frame_late = false;
             } else {
-              const auto now = std::chrono::steady_clock::now();
               if (!frame_late || now - frame_late_log >= std::chrono::seconds(1)) {
                 std::cerr << "frame: late tick_ms=" << std::llround(update_ms)
                           << " draw_ms=" << std::llround(draw_ms)
                           << " gpu_ms=" << std::llround(gpu_ms)
-                          << " budget_ms=" << std::llround(budget_ms)
-                          << " limit_ms=" << std::llround(limit_ms) << std::endl;
+                          << " gap_ms=" << std::llround(gap_ms)
+                          << " budget_ms=" << std::llround(budget_ms) << std::endl;
                 frame_late_log = now;
               }
               frame_late = true;

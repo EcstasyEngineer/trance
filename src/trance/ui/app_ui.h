@@ -90,6 +90,7 @@
 // can't truncate the session.
 //
 // TODO: persist last-forced-visual / mute state / UI-open once JSON settings land.
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -182,9 +183,11 @@ public:
   // main.cpp's loop, which flips `running` -- the same clean exit path as the tray
   // Quit / window close.
   bool quit_requested() const { return _quit_requested; }
-  // Set from the playback loop after a content frame is drawn. Late means
-  // CPU or GPU work, whichever is longer, exceeded half of 1000/global_fps milliseconds.
-  void note_frame_late(bool late, double cpu_ms, double gpu_ms, double budget_ms);
+  // Set from the playback loop after a content frame is drawn. Late means CPU or GPU work
+  // took more than half of budget_ms, or gap_ms since the last frame passed one and a half.
+  // Shown for a second, because a single late frame is gone before it can be read.
+  void note_frame_late(bool late, double cpu_ms, double gpu_ms, double gap_ms,
+                       double budget_ms);
 
   // Forwarded from handle_events() so ImGui can see keyboard/mouse input while open.
   void process_event(sf::RenderWindow& window, const sf::Event& event);
@@ -338,9 +341,10 @@ private:
   bool _window_focused = false;  // Last focus state delivered to imgui-SFML.
   bool _init_failed = false;
   bool _quit_requested = false;
-  bool _frame_late = false;
+  std::chrono::steady_clock::time_point _frame_late_until{};
   double _frame_cpu_ms = 0;
   double _frame_gpu_ms = 0;
+  double _frame_gap_ms = 0;
   double _frame_budget_ms = 0;
   // An ImGui frame is open (update() ran, render() hasn't) -- pairs Update/Render.
   bool _frame_started = false;

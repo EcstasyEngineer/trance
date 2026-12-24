@@ -353,6 +353,15 @@ bool ScreenRenderer::desktop_pass_due(bool force)
   return _desktop_pass;
 }
 
+double ScreenRenderer::present_period_ms() const
+{
+  if (xr_paces() && _xr->frame_period_ms() > 0) {
+    return _xr->frame_period_ms();
+  }
+  const uint32_t hz = display_refresh_hz();
+  return 1000. / (hz ? hz : 60);
+}
+
 bool ScreenRenderer::vr_enabled() const
 {
   return _xr != nullptr;
@@ -538,7 +547,9 @@ void ScreenRenderer::finish_gpu_frame()
 
 void ScreenRenderer::read_gpu_frames()
 {
-  // Oldest first, so the newest finished frame is the one left in _last_gpu_ms.
+  // Several frames can finish between two calls. Keep the slowest of them, or a single
+  // slow frame would be overwritten by the quick one behind it.
+  double slowest = 0;
   for (std::size_t i = 0; i < _gpu_frames.size(); ++i) {
     auto& frame = _gpu_frames[(_gpu_frame + i) % _gpu_frames.size()];
     if (!frame.pending) {
@@ -547,7 +558,7 @@ void ScreenRenderer::read_gpu_frames()
     GLint available = 0;
     glGetQueryObjectiv(frame.queries[frame.passes - 1], GL_QUERY_RESULT_AVAILABLE, &available);
     if (!available) {
-      return;
+      break;
     }
     GLuint64 total = 0;
     for (std::size_t pass = 0; pass < frame.passes; ++pass) {
@@ -555,9 +566,12 @@ void ScreenRenderer::read_gpu_frames()
       glGetQueryObjectui64v(frame.queries[pass], GL_QUERY_RESULT, &elapsed);
       total += elapsed;
     }
-    _last_gpu_ms = double(total) / 1e6;
+    slowest = std::max(slowest, double(total) / 1e6);
     frame.pending = false;
     frame.passes = 0;
+  }
+  if (slowest > 0) {
+    _last_gpu_ms = slowest;
   }
 }
 

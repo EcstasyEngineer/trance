@@ -187,6 +187,8 @@ public:
   // i.e. whether frames may (and must) be submitted at all. The Running-vs-Idle half of
   // update()'s answer, asked at render time.
   bool session_running() const;
+  // The runtime's own frame period from its last xrWaitFrame, 0 before the first one.
+  double frame_period_ms() const { return _frame_period_ms; }
 
   // The two eye passes of one frame: acquire/wait/render/release both swapchains, then
   // submit the pair of head-locked quads. Only legal while update() last said Running.
@@ -253,6 +255,7 @@ private:
   // swapchains hold nothing, so render_idle has no last frame to re-present and must
   // submit layerlessly.
   bool _has_content;
+  double _frame_period_ms = 0;
   // One FBO per swapchain image, per eye, wrapping the runtime-owned texture. The FBOs
   // are ours to delete; the textures they wrap are not (xrDestroySwapchain frees those).
   // Indexed [eye][swapchain image index], matching _swapchain.

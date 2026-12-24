@@ -152,6 +152,9 @@ public:
   // Milliseconds the GPU spent on the same passes, from timer queries. Read back without
   // stalling, so it belongs to a frame or two earlier. 0 where the driver has no timers.
   double last_gpu_ms() const { return _last_gpu_ms; }
+  // Milliseconds between frames the current output can show: the headset's period while it
+  // paces the loop, else the display's, else 60 Hz where the display's rate is unknown.
+  double present_period_ms() const;
 
   // Frame-loop keep-alive for any iteration where the main loop drew nothing -- paused,
   // hidden, or simply between visual frames. Returns true if the renderer performed its

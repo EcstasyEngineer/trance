@@ -324,11 +324,16 @@ void AppUi::render(sf::RenderWindow& window)
   }
 }
 
-void AppUi::note_frame_late(bool late, double cpu_ms, double gpu_ms, double budget_ms)
+void AppUi::note_frame_late(bool late, double cpu_ms, double gpu_ms, double gap_ms,
+                            double budget_ms)
 {
-  _frame_late = late;
+  if (!late) {
+    return;
+  }
+  _frame_late_until = std::chrono::steady_clock::now() + std::chrono::seconds(1);
   _frame_cpu_ms = cpu_ms;
   _frame_gpu_ms = gpu_ms;
+  _frame_gap_ms = gap_ms;
   _frame_budget_ms = budget_ms;
 }
 
@@ -368,10 +373,10 @@ void AppUi::draw_status_section(Director& director, Audio& audio, ThemeBank& the
   if (themes.advance_requested()) {
     ImGui::TextDisabled("next: waiting on the theme cache");
   }
-  if (_frame_late) {
+  if (std::chrono::steady_clock::now() < _frame_late_until) {
     ImGui::TextColored(kWarnAmber,
-                       "frame late: CPU %.0f ms, GPU %.0f ms, half a frame is %.0f ms",
-                       _frame_cpu_ms, _frame_gpu_ms, _frame_budget_ms * 0.5);
+                       "frame late: %.0f ms after the last, frame is %.0f ms (CPU %.0f, GPU %.0f)",
+                       _frame_gap_ms, _frame_budget_ms, _frame_cpu_ms, _frame_gpu_ms);
   }
 
   const auto& entrainment = program.entrainment();
