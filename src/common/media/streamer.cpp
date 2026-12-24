@@ -21,21 +21,30 @@ namespace
     return {new uint8_t[width * height * 4], std::default_delete<uint8_t[]>{}};
   }
 
+  // Fixed-point colour values with this many fractional bits.
+  const int kFixedShift = 20;
+
+  constexpr int32_t to_fixed(double value)
+  {
+    return int32_t(value * (1 << kFixedShift) + .5);
+  }
+
+  inline uint32_t from_fixed(int32_t value)
+  {
+    return uint32_t(std::max(0, std::min(255, value >> kFixedShift)));
+  }
+
   // Converts I420 (YUV with NxN Y-plane and (N/2)x(N/2) U- and V-planes) to RGBA, in
   // fixed point: this runs on every pixel of every video frame.
   std::shared_ptr<const uint8_t> i420_to_rgba(const vpx_image_t& image)
   {
-    constexpr int kShift = 20;
-    constexpr auto fixed = [](double f) { return int32_t(f * (1 << kShift) + .5); };
-    constexpr int32_t y_scale = fixed(1.164);
-    constexpr int32_t r_v = fixed(1.596);
-    constexpr int32_t g_u = fixed(.391);
-    constexpr int32_t g_v = fixed(.813);
-    constexpr int32_t b_u = fixed(2.017);
+    constexpr int32_t y_scale = to_fixed(1.164);
+    constexpr int32_t r_v = to_fixed(1.596);
+    constexpr int32_t g_u = to_fixed(.391);
+    constexpr int32_t g_v = to_fixed(.813);
+    constexpr int32_t b_u = to_fixed(2.017);
     // The compiler turns the loops below into vector code, which needs the chroma spread to
     // full width first and each pixel written as one word.
-    const auto clamp = [](int32_t v) { return uint32_t(std::max(0, std::min(255, v >> kShift))); };
-
     const uint32_t width = image.d_w;
     const uint32_t height = image.d_h;
     auto pixels = new_pixels(width, height);
@@ -62,7 +71,8 @@ namespace
       auto* out = reinterpret_cast<uint32_t*>(pixels.get()) + std::size_t(y) * width;
       for (uint32_t x = 0; x < width; ++x) {
         const int32_t l = y_scale * (luma[x] - 16);
-        out[x] = clamp(l + r[x]) | clamp(l + g[x]) << 8 | clamp(l + b[x]) << 16 | 0xff000000u;
+        out[x] = from_fixed(l + r[x]) | from_fixed(l + g[x]) << 8 | from_fixed(l + b[x]) << 16 |
+            0xff000000u;
       }
     }
     return pixels;

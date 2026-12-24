@@ -31,7 +31,7 @@ Image::Image(const sf::Image& image)
 , _height{image.getSize().y}
 , _texture{0}
 {
-  auto copy = std::make_shared<const sf::Image>(image);
+  auto copy = std::make_shared<sf::Image>(image);
   _pixels = {copy, copy->getPixelsPtr()};
 }
 
