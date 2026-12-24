@@ -29,6 +29,8 @@ ctest --test-dir build/windows-msvc -C Release --output-on-failure
 | `compiled_visual_test` | Production capture and refresh effects, stale selections and repeat-render invariance. | Uses recording media/render APIs. |
 | `playlist_runner_test`, `session_json_test` | Playlist transitions, session serialization and validation. | Not complete live-loop or filesystem coverage. |
 | `bed_preset_test` | Synthesized preset lookup, application and matching. | Not a listening or sound-device test. |
+| `pattern_preview_test` | `--preview_frames` repeats for one seed, varies with another and reports bad source. | Placeholder media; no selection, decode or pixels. |
+| `text_audio_selection_test` | Inherited text/audio source weights and pinned-text order, without GL. | Not playback, and not inherited animation weights. |
 | `theme_bank_test` | Synthetic media, selection, fallback and cache behavior with a GL context. | Not complete codec or threading coverage. |
 
 `theme_bank_test` needs a working GL context, although it does not open a window.
@@ -55,6 +57,25 @@ headset success. The [XR document](spec-xr-unified.md) describes the output
 lifecycle and remaining hardware checks. Static review and a passing desktop
 test do not establish headset attach/detach, pacing, eye rendering or runtime
 failure recovery.
+
+### Windows desktop checklist
+
+Not covered by any automated check. Record the Windows version and GPU, and file
+only what fails. The headset equivalent is T1-T13 in the
+[XR document](spec-xr-unified.md#5-hardware-acceptance-matrix).
+
+1. F1, F2, M and Escape work from a fresh start; Escape inside a text edit cancels
+   the edit instead of quitting.
+2. `--overlay`: clicks reach the desktop at low opacity and at 1.0. Shift+F11 and
+   the tray menu both get you out.
+3. F2 → Themes: hovering a still shows its thumbnail and the list stays readable;
+   animation rows show a label only.
+4. Solo two themes, mute, then restart. Saved solos return; a runtime `theme pin`
+   does not, and its banner shows while it is active.
+5. `text pin red,blue fish,green` with `visual accelerate`: "red" is first and
+   "blue fish" stays one phrase.
+6. A theme that inherits animations from a much larger parent, weighted 4:1, mostly
+   plays its own.
 
 For visual timing changes, combine a behavioral trace with playback: inspect a
 full occurrence and its entry/exit, include still-only and animation-only theme

@@ -13,7 +13,7 @@ These keys require focus. Closing the window, F2 **Quit trance**, and Windows
 tray **Quit** also exit.
 
 If F2 opens but neither hover nor clicks respond, Alt-Tab away and back is the
-known workaround for [the startup focus issue](https://github.com/EcstasyEngineer/trance/issues/54).
+known workaround for a startup focus issue.
 The UI reconciles its input focus with the window to repair stale backend state.
 
 F2 writes committed session edits to the loaded file. System/display settings go
