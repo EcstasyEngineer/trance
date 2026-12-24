@@ -10,6 +10,8 @@
 # redundant parser-only test target exists -- the product exe IS the harness, and
 # `trance --lint some.session` gives pattern authors the same check.
 add_test(NAME grammar_lint COMMAND trance --lint)
+add_test(NAME pattern_preview_test COMMAND ${CMAKE_COMMAND}
+  -DTRANCE=$<TARGET_FILE:trance> -P ${CMAKE_CURRENT_SOURCE_DIR}/pattern_preview_test.cmake)
 
 # Real image capture/refresh effects with a recording render API. SFML images are
 # CPU-only here; no window, GPU context, uploads or production media are needed.

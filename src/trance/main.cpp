@@ -21,6 +21,7 @@
 #include <trance/visual/cyclers.h>
 #include <trance/visual/pattern_compiler.h>
 #include <trance/visual/pattern_parser.h>
+#include <trance/visual/pattern_preview.h>
 #include <trance/visual/render_eval.h>
 #include <algorithm>
 #include <atomic>
@@ -1578,6 +1579,11 @@ DEFINE_bool(lint, false,
             "evaluate the lowered render exprs, print per-pattern results and exit "
             "nonzero on any failure. No window, no GL, no audio. Loading a legacy "
             ".session here auto-migrates it to JSON exactly as playback would.");
+DEFINE_uint32(preview_frames, 0,
+              "run the --pattern file for this many frames (up to 100000), print every "
+              "effect and draw as text, and exit. Uses the real parser, clocks and render "
+              "evaluation with placeholder media. No window, no GL, no audio.");
+DEFINE_uint32(preview_seed, 0, "random seed for --preview_frames; equal seeds repeat exactly");
 DEFINE_int32(command_port, 0,
             "command channel (docs/spec-mcp-ambient-daemon.md): TCP port to bind on "
             "127.0.0.1 for the localhost line-protocol control socket (pause/resume, "
@@ -1786,6 +1792,14 @@ int main(int argc, char** argv)
   }
   if (FLAGS_lint) {
     return run_lint(argc, argv);
+  }
+  if (FLAGS_preview_frames) {
+    if (FLAGS_pattern.empty() || FLAGS_preview_frames > 100000) {
+      std::cerr << "error: --preview_frames needs --pattern and at most 100000 frames"
+                << std::endl;
+      return 1;
+    }
+    return pattern::preview(read_file(FLAGS_pattern), FLAGS_preview_frames, FLAGS_preview_seed);
   }
   OverlayConfig overlay;
   overlay.enabled = FLAGS_overlay;

@@ -44,6 +44,9 @@ clipping; uncertain schedules remain labeled rather than guessed.
 # Validate built-ins and session custom patterns without a window.
 .\trance.exe --lint .\my.session.json
 
+# Print every effect and draw for 600 frames, repeatably, without a window.
+.\trance.exe --pattern=.\my.pattern --preview_frames=600 --preview_seed=1
+
 # Bundle session and referenced assets as a standard ZIP.
 .\trance.exe --export_archive=.\portable.trance .\my.session.json
 ```
