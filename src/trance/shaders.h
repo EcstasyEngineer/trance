@@ -212,7 +212,12 @@ vec2 cone_intersection(vec2 aspect_position)
 void main(void)
 {
   // Near-plane position with correct aspect ratio.
-  vec2 position = cone_intersection(out_texture_coord * vec2(aspect_ratio, 1.));
+  vec2 position = out_texture_coord * vec2(aspect_ratio, 1.);
+  // With the eye at the origin the cone projects every point back onto itself, so the
+  // desktop pass skips that work. It was about a third of this full-screen shader.
+  if (eye_offset != 0.) {
+    position = cone_intersection(position);
+  }
   float angle = 0.;
   float radius = length(position);
 
