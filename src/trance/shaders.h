@@ -3,7 +3,10 @@
 
 namespace {
 
-const std::string new_vertex = R"(
+// 1.20 is stated because the sources mix int literals into float expressions, which an
+// unversioned (1.10) shader may not do. Strict drivers refused them and drew black.
+
+const std::string new_vertex = R"(#version 120
 // Distance to near plane. Controls the field of view. Since the near plane extends across
 // (-1, -1) to (+1, +1) in the XY-plane, we have FoV = 2 * arctan(1 / near_plane). Should
 // probably be constant. Can be 1 without loss of generality.
@@ -52,7 +55,7 @@ void main()
 }
 )";
 
-const std::string new_fragment = R"(
+const std::string new_fragment = R"(#version 120
 // Active texture for this draw.
 uniform sampler2D texture;
 // Input texture coordinate.
@@ -79,7 +82,7 @@ void main()
 }
 )";
 
-const std::string spiral_vertex = R"(
+const std::string spiral_vertex = R"(#version 120
 // Position in [-1, 1] X [-1, 1].
 attribute vec2 device_position;
 
@@ -92,7 +95,7 @@ void main() {
 }
 )";
 
-const std::string spiral_fragment = R"(
+const std::string spiral_fragment = R"(#version 120
 // See main shader for details.
 uniform float near_plane;
 uniform float far_plane;
