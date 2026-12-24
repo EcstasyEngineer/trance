@@ -133,7 +133,8 @@ void set_requested_mute(CommandRuntimeState& state, Audio& audio, bool muted)
   apply_effective_mute(state, audio);
 }
 
-void handle_events(std::atomic<bool>& running, sf::RenderWindow& window, Director& director,
+// Returns whether any event arrived, i.e. whether the window might need repainting.
+bool handle_events(std::atomic<bool>& running, sf::RenderWindow& window, Director& director,
                    Audio& audio, AppUi* app_ui, CommandRuntimeState& state)
 {
   // TRAP 7 OBSERVATION POINT (docs/spec-xr-unified.md). Dragging or resizing the window by
@@ -154,7 +155,9 @@ void handle_events(std::atomic<bool>& running, sf::RenderWindow& window, Directo
   // path. Whichever is chosen should be chosen from the measurement, not from this
   // comment. Note also that this only affects a WINDOWED run: the default (and the
   // overlay) is borderless fullscreen, which has no drag handles at all.
+  bool any = false;
   while (const std::optional event = window.pollEvent()) {
+    any = true;
     // ImGui gets first look at input so clicks/typing inside its panels don't also
     // fall through to the F-key/Escape handling below. Null only when the ImGui backend
     // failed to initialise; in overlay mode the click-through window simply never
@@ -199,6 +202,7 @@ void handle_events(std::atomic<bool>& running, sf::RenderWindow& window, Directo
       glViewport(0, 0, resized->size.x, resized->size.y);
     }
   }
+  return any;
 }
 
 // Command dispatch threading (docs/spec-mcp-ambient-daemon.md sec 2): CommandChannel's
@@ -727,20 +731,23 @@ std::string execute_command(const command_protocol::ParsedCommand& cmd, Director
 // Drains every line CommandChannel has received since the last frame, parses + dispatches
 // each one, and replies exactly once per command -- spec sec 3 ("always exactly one line
 // back per command line in"). Render-thread only (see CommandRuntimeState comment above).
-void handle_commands(CommandChannel& channel, Director& director, Audio& audio,
+// Returns whether there were any.
+bool handle_commands(CommandChannel& channel, Director& director, Audio& audio,
                      ThemeBank& themes, const ScreenRenderer& renderer, AppUi* app_ui,
                      CommandRuntimeState& state,
                      const std::chrono::steady_clock::time_point& start_time,
                      const std::function<trance_pb::Program*()>& active_program,
                      const std::function<void()>& apply_program_change)
 {
-  for (const auto& command : channel.drain()) {
+  const auto commands = channel.drain();
+  for (const auto& command : commands) {
     auto parsed = command_protocol::parse_command(command.line);
     auto reply = execute_command(parsed, director, audio, themes, renderer, app_ui,
                                  state, start_time,
                                  active_program, apply_program_change);
     channel.reply(command.conn_id, reply);
   }
+  return !commands.empty();
 }
 
 // `session` is non-const (and `session_path`/`sidecar` are threaded through) for the F2
@@ -979,6 +986,8 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
   // until a desktop pass actually presents and would otherwise keep advancing
   // a minimized headset session.
   bool activate_playback = false;
+  // When a paused window with the panel closed is next repainted unprompted.
+  auto next_still_repaint = std::chrono::steady_clock::now();
   // Frame-budget warning. Late is sticky until a content frame fits again, and the
   // stderr line repeats at most once a second.
   bool frame_late = false;
@@ -1021,20 +1030,22 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
       // not be credited the hidden/paused time before it, and a hide/pause must
       // not discard the active time before it.
       const bool was_playing = !command_state.paused && !command_state.hidden;
-      handle_events(running, renderer->window(), director, audio, app_ui.get(),
-                    command_state);
+      // Anything that could have changed a still picture; see `repaint` below.
+      bool activity = handle_events(running, renderer->window(), director, audio,
+                                    app_ui.get(), command_state);
       // Command channel: parse + dispatch every line received since last frame, right
       // after handle_events (spec sec 3: "Parse + dispatch happens in the drain loop --
       // main.cpp's per-frame loop, right after handle_events").
       if (command_channel) {
-        handle_commands(*command_channel, director, audio, *theme_bank, *renderer,
-                        app_ui.get(), command_state, command_start_time,
-                        active_program, on_program_change);
+        activity |= handle_commands(*command_channel, director, audio, *theme_bank, *renderer,
+                                    app_ui.get(), command_state, command_start_time,
+                                    active_program, on_program_change);
       }
       // MCP tool calls: identical parse + dispatch, reply routed back as the JSON-RPC
       // tool result. Drained at the same point for the same reason (spec sec 3).
       if (mcp) {
         for (const auto& command : mcp->drain()) {
+          activity = true;
           auto parsed = command_protocol::parse_command(command.line);
           auto reply = execute_command(parsed, director, audio, *theme_bank, *renderer,
                                        app_ui.get(), command_state,
@@ -1052,6 +1063,7 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
       // thread like the command mailbox above; both funnel into the same
       // CommandRuntimeState, and the apply seam below reconciles the window once.
       for (auto request : system_control.drain()) {
+        activity = true;
         switch (request) {
         case ControlRequest::kSafety:
           // Global hide-everything toggle (Shift+F11): only flips the intent; the
@@ -1353,7 +1365,8 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
         renderer->update();
       }
       // With a live UI the window redraws every loop iteration (the panels must stay
-      // responsive even when no visual frame elapsed / playback is paused); otherwise
+      // responsive even when no visual frame elapsed / playback is paused, and spiral and
+      // warp move in real time, so they are smooth above global_fps); otherwise
       // keep the only-on-update behaviour. ImGui's frame starts here and the
       // renderer's pre-display hook draws it inside director.render(), between the
       // scene draw and the buffer swap -- exactly one display() per iteration (a
@@ -1385,8 +1398,16 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
       // only the hook inside that pass can consume it (trap 15).
       const bool desktop_pass =
           renderer->desktop_pass_due(!command_state.screenshot_path.empty());
-      const bool do_render = update || (app_ui != nullptr && !command_state.hidden) ||
-          show_fresh_frame || !command_state.screenshot_path.empty();
+      //
+      // Paused with the panel closed, every repaint would be the same picture, so input,
+      // commands and state changes repaint at once and otherwise a slow timer does. The
+      // timer covers what nothing announces: a window uncovered without a compositor, or
+      // an image that finishes loading for the frozen frame.
+      const bool still = playback_paused && !was_playing && app_ui && !app_ui->visible();
+      const bool repaint = app_ui != nullptr && !command_state.hidden &&
+          (!still || activity || t >= next_still_repaint);
+      const bool do_render = update || repaint || show_fresh_frame ||
+          !command_state.screenshot_path.empty();
       if (app_ui && do_render && desktop_pass) {
         app_ui->update(renderer->window(), ui_clock.restart(), director, audio, *theme_bank);
       } else if (app_ui && !desktop_pass) {
@@ -1407,6 +1428,7 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
         // off whether a render happened (trap 9).
         director.render(pending_render_seconds, playback_paused);
         pending_render_seconds = 0.;
+        next_still_repaint = t + std::chrono::milliseconds(100);
         const auto now = std::chrono::steady_clock::now();
         // Time since the previous frame reached the screen. The only measure that sees a
         // stall outside the tick and the draw, or on a driver without GPU timers.
@@ -1460,7 +1482,7 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
           show_fresh_frame = false;
         }
       } else if (!renderer->render_idle(playback_paused)) {
-        // Nothing was drawn this iteration -- hidden, or a run whose ImGui init failed
+        // Nothing was drawn this iteration -- hidden, paused, or a run whose ImGui init failed
         // and whose visual frame isn't due yet. render_idle() runs on EVERY such
         // iteration, not just the paused ones: the VR frame loop is a handshake with the
         // runtime, and it must not be coupled to the visual tick rate. do_render only
