@@ -38,9 +38,16 @@ public:
 
   // Called from async update thread. Retires a preloaded next whose tag has fallen
   // behind `live_tag` so the slot reloads for the lane's current theme.
-  void async_update(const void* live_tag, const std::function<void(const Image&)>& cleanup_function);
+  // With `upload_ahead`, which needs a current GL context on that thread, it also uploads
+  // the frames about to be shown so that the render thread doesn't have to.
+  void async_update(const void* live_tag, const std::function<void(const Image&)>& cleanup_function,
+                    bool upload_ahead = false);
 
 private:
+  void upload_upcoming_frames();
+  // Buffered frames that come after the one on screen. Needs _swap_mutex.
+  std::size_t frames_ahead() const;
+
   mutable std::mutex _swap_mutex;
   mutable std::mutex _old_mutex;
   struct Animation {

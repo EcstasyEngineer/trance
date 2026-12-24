@@ -27,6 +27,17 @@ namespace trance_pb
   class Theme;
 }
 
+struct ThemeLoadOptions {
+  // How many stills to decode for each live theme before the constructor returns. The
+  // default, zero, fills the cache. A caller that runs async_update() on its own thread
+  // can ask for a few, and let that thread load the rest while it opens a window.
+  std::size_t initial_images = 0;
+  // Display size in pixels. Stills much larger than it can show are reduced as they
+  // load. Zero keeps them whole.
+  uint32_t display_width = 0;
+  uint32_t display_height = 0;
+};
+
 // ThemeBank keeps two Themes active at all times with a number of images
 // in memory each so that a variety of these images can be displayed with no
 // load delay. It also asynchronously loads a third theme into memory so that
@@ -48,7 +59,8 @@ public:
             const std::map<std::string, std::vector<std::pair<std::string, uint32_t>>>&
                 animation_tiers = {},
             const std::map<std::string, std::vector<std::pair<std::string, uint32_t>>>&
-                audio_tiers = {});
+                audio_tiers = {},
+            const ThemeLoadOptions& options = {});
 
   const std::string& get_root_path() const;
   void set_program(const trance_pb::Program& program);
@@ -189,6 +201,10 @@ public:
 
   // Called from separate update thread to perform async loading/unloading.
   void async_update();
+  // Called once from that thread if it has a current GL context of its own, before the
+  // first async_update(). Textures are then uploaded there instead of on the render thread,
+  // once advance_frames() has confirmed that the two contexts really share them.
+  void begin_loader_uploads();
 
   // Read-only snapshot of the bank's internal state for the debug overlay.
   // Slots map to the active-theme queue: [0] unloading, [1] primary (used by
@@ -370,7 +386,8 @@ private:
   // Called from the async_update thread and can load images from files
   // into RAM as necessary.
   void do_swap(std::size_t active_theme_index);
-  void do_reconcile(ThemeInfo& theme);
+  // Returns whether it had an image to load.
+  bool do_reconcile(ThemeInfo& theme);
   void do_load(ThemeInfo& theme);
   void do_unload(ThemeInfo& theme);
   // The returned tag is the lane's ThemeInfo* at pick time (read once, so the pick and
@@ -462,6 +479,14 @@ private:
 
   mutable std::mutex _purge_mutex;
   mutable std::vector<std::shared_ptr<const uint8_t>> _purgeable_images;
+
+  // Guards ImageInfo::image. Two themes can share a file, so neither theme's load_mutex
+  // stops the loader from replacing it under a reader.
+  std::mutex _resident_mutex;
+  ImageSizeLimit _image_size_limit;
+  static const int upload_probe_width = 7;
+  std::atomic<uint32_t> _upload_probe{0};
+  std::atomic<bool> _loader_uploads{false};
 };
 
 #endif

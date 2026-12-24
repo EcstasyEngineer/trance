@@ -33,6 +33,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #pragma warning(push, 0)
@@ -1306,6 +1307,63 @@ namespace
 
   // Text and audio come from theme files listed in a real session, so the spans are the
   // loader's own. 1 own entry against 100 inherited: an unweighted pick gives own ~1%.
+  // The player's arrangement: a small start, then a loader thread with its own context that
+  // fills the cache and uploads what it loads.
+  void test_loader_thread()
+  {
+    auto fx = make_fixture("loader_thread", 6, 6, 12,
+                           enabled_theme_json(1, 1));
+    ThemeLoadOptions options;
+    options.initial_images = 2;
+    ThemeBank bank{fx.root.string(), fx.session, fx.system, fx.session.program_map().at("p"),
+                   fx.sidecar.theme_tiers, {}, {}, {}, options};
+    auto slots = bank.debug_snapshot().slots;
+    check(slots[1].loaded == 2 && slots[2].loaded == 2 && slots[3].loaded <= 2,
+          "a limited start decodes only the first stills of the live themes");
+    check(bool(bank.get_image(false)) && bool(bank.get_image(true)),
+          "and both lanes can already draw");
+
+    auto* render_context = sf::Context::getActiveContext();
+    sf::Context loader_context;
+    check(loader_context.setActive(false) &&
+              const_cast<sf::Context*>(render_context)->setActive(true),
+          "a second context is available for the loader");
+    auto on_loader = [&](int updates, bool begin) {
+      std::thread{[&] {
+        (void) loader_context.setActive(true);
+        if (begin) {
+          bank.begin_loader_uploads();
+        }
+        for (int i = 0; i < updates; ++i) {
+          bank.async_update();
+        }
+        (void) loader_context.setActive(false);
+      }}.join();
+    };
+    on_loader(1, true);
+    // Confirms the shared context; until then nothing may rely on the loader's textures.
+    bank.advance_frames();
+    on_loader(100, false);
+    slots = bank.debug_snapshot().slots;
+    check(slots[1].loaded == 6 && slots[2].loaded == 6 && slots[3].loaded == 6,
+          "the loader thread fills the rest of the cache");
+
+    // The render context has to see what the loader's context uploaded, at the right size.
+    bool all_present = true;
+    std::set<uint32_t> textures;
+    for (int i = 0; i < 40; ++i) {
+      const auto image = bank.get_image(i % 2);
+      GLint width = 0;
+      glBindTexture(GL_TEXTURE_2D, image.texture());
+      glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &width);
+      all_present &= image && width == GLint(image.width()) && !image.pixels();
+      textures.insert(image.texture());
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
+    check(all_present && textures.size() > 4,
+          "textures uploaded by the loader thread are drawable on the render thread");
+  }
+
   void test_text_and_audio_selection()
   {
     std::cout << "text and audio pools\n";
@@ -1398,6 +1456,7 @@ int main(int argc, char** argv)
   test_anim_fallback_latch();
   test_failed_images_do_not_fill_the_cache();
   test_theme_rotation_policy();
+  test_loader_thread();
 
   if (g_fail) {
     std::cout << g_fail << " check(s) failed\n";

@@ -141,13 +141,27 @@ ThemeBank::ThemeBank(const std::string& root_path, const trance_pb::Session& ses
                      const std::map<std::string, std::vector<std::pair<std::string, uint32_t>>>&
                          animation_tiers,
                      const std::map<std::string, std::vector<std::pair<std::string, uint32_t>>>&
-                         audio_tiers)
+                         audio_tiers,
+                     const ThemeLoadOptions& options)
 : _root_path{root_path}
 , _image_cache_size{system.image_cache_size()}
 , _swaps_to_match_theme{0}
 , _updates{0}
 , _cooldown{switch_cooldown}
 {
+  // Decide how large a still can be drawn. The perspective zoom magnifies an image by less
+  // than 1 / (1 - zoom * intensity), and authored zooms run from 0 to 1, so twice the
+  // display at the default intensity and no limit at full intensity. Taken over every
+  // program since the cache outlives a program change.
+  float intensity = program.zoom_intensity();
+  for (const auto& pair : session.program_map()) {
+    intensity = std::max(intensity, pair.second.zoom_intensity());
+  }
+  if (intensity < 1.f) {
+    const float zoom = 1.f / (1.f - std::max(0.f, intensity));
+    _image_size_limit = {zoom * options.display_width, zoom * options.display_height};
+  }
+
   // Find all images in all themes and set up data for each.
   std::unordered_set<std::string> all_image_paths;
   std::unordered_set<std::string> all_animation_paths;
@@ -322,9 +336,11 @@ ThemeBank::ThemeBank(const std::string& root_path, const trance_pb::Session& ses
       break;
     }
     advance_theme();
-    if (i) {
+    // The last theme is only being preloaded, so a limited start leaves it to the loader.
+    if (i && (i + 1 < _active_themes.size() || !options.initial_images)) {
       auto& theme = *_active_themes.back().load();
-      while (!all_loaded()) {
+      while (!all_loaded() &&
+             (!options.initial_images || theme.loaded_size < options.initial_images)) {
         do_reconcile(theme);
       }
     }
@@ -787,6 +803,35 @@ void ThemeBank::advance_frames()
   _streamer->advance_frame(_global_fps, _change_animation, _active_themes[1].load());
   _alt_streamer->advance_frame(_global_fps, _alt_change_animation, _active_themes[2].load());
   _change_animation = _alt_change_animation = false;
+
+  // See begin_loader_uploads(). The size check rules out an unrelated texture that has the
+  // same name in this context.
+  if (const auto probe = _upload_probe.exchange(0)) {
+    GLint width = 0;
+    glBindTexture(GL_TEXTURE_2D, probe);
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &width);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    if (width == upload_probe_width) {
+      glDeleteTextures(1, &probe);
+      _loader_uploads = true;
+    }
+  }
+}
+
+void ThemeBank::begin_loader_uploads()
+{
+  static const std::vector<uint8_t> pixels(upload_probe_width * 4);
+  GLuint probe = 0;
+  glGenTextures(1, &probe);
+  if (!probe) {
+    return;
+  }
+  glBindTexture(GL_TEXTURE_2D, probe);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, upload_probe_width, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+               pixels.data());
+  glBindTexture(GL_TEXTURE_2D, 0);
+  glFinish();
+  _upload_probe = probe;
 }
 
 Image ThemeBank::get_image(bool alternate, bool* from_current_theme)
@@ -974,6 +1019,7 @@ Image ThemeBank::get_still_image(bool alternate)
         !theme.loaded_index.empty()) {
       index = theme.loaded_index[random(theme.loaded_index.size())];
     }
+    std::lock_guard<std::mutex> resident_lock{_resident_mutex};
     if (index < _all_images.size() && _all_images[index].image) {
       do_video_upload(*_all_images[index].image);
       image = *_all_images[index].image;
@@ -1159,8 +1205,8 @@ void ThemeBank::async_update()
   // animation needs replacing (its streamer was loaded for the outgoing theme), and
   // sitting behind the cooldown guaranteed 500 ticks (~5s) of the wrong theme's
   // animation on any animation-backed lane before the reload could even start.
-  _streamer->async_update(_active_themes[1].load(), callback);
-  _alt_streamer->async_update(_active_themes[2].load(), callback);
+  _streamer->async_update(_active_themes[1].load(), callback, _loader_uploads);
+  _alt_streamer->async_update(_active_themes[2].load(), callback, _loader_uploads);
   // The 500-tick cooldown paces optional image churn (do_swap) after a theme
   // change. It must not postpone the preload the next rotation is waiting on.
   const bool cooling = _cooldown.load() > 0;
@@ -1187,10 +1233,15 @@ void ThemeBank::async_update()
       slots[i] = _active_themes[i].load();
     }
     if (slots[1]) {
-      do_reconcile(*slots[1]);
-      if (slots[2]) {
-        do_reconcile(*slots[2]);
+      // At most one decode per update: a large photo takes a tenth of a second or more, and
+      // the animations above must not run dry behind several of them. The live theme with
+      // less to show goes first, then the other, then the preload.
+      ThemeInfo* first = slots[1];
+      ThemeInfo* second = slots[2] ? slots[2] : slots[1];
+      if (second->loaded_size < first->loaded_size) {
+        std::swap(first, second);
       }
+      const bool loaded = do_reconcile(*first) || do_reconcile(*second);
       // Held across the decision and the eviction. advance_theme publishes
       // the shift under the same mutex, so the front cannot move onto a live
       // slot between the check and do_unload.
@@ -1210,7 +1261,7 @@ void ThemeBank::async_update()
         }
       }
       if (ThemeInfo* incoming = slots[3]) {
-        const bool needs_load = incoming->loaded_size < incoming->available_size &&
+        const bool needs_load = !loaded && incoming->loaded_size < incoming->available_size &&
             incoming->loaded_size < cache_per_theme();
         if (needs_load) {
           do_load(*incoming);
@@ -1384,14 +1435,17 @@ void ThemeBank::do_swap(std::size_t active_theme_index)
   }
 }
 
-void ThemeBank::do_reconcile(ThemeInfo& theme)
+bool ThemeBank::do_reconcile(ThemeInfo& theme)
 {
-  if (theme.loaded_size < cache_per_theme()) {
+  const bool load =
+      theme.loaded_size < theme.available_size && theme.loaded_size < cache_per_theme();
+  if (load) {
     do_load(theme);
   }
   if (theme.loaded_size > cache_per_theme()) {
     do_unload(theme);
   }
+  return load;
 }
 
 void ThemeBank::do_load(ThemeInfo& theme)
@@ -1427,15 +1481,22 @@ void ThemeBank::do_load(ThemeInfo& theme)
   // Could store spare capacity due to duplicated images and load more. Might
   // get a bit confusing though.
   if (!image.use_count && !image.failed) {
-    image.image.reset(new Image{load_image(_root_path + "/" + image.path)});
-    if (!*image.image) {
+    auto loaded = std::make_unique<Image>(
+        load_image(_root_path + "/" + image.path, _image_size_limit));
+    if (*loaded) {
+      if (_loader_uploads) {
+        loaded->upload_on_loader_thread();
+        loaded->clear_pixels();
+      }
+      std::lock_guard<std::mutex> lock{_resident_mutex};
+      image.image = std::move(loaded);
+    } else {
       // Mark it dead: never retry the file, and never put the blank image in
       // the draw shuffler.
       // Also strip the base priority every theme image gets in image_shuffler
       // at construction -- otherwise the dead index still competes with
       // recently-drawn healthy images and starves rotation on small themes.
       image.failed = true;
-      image.image.reset();
       for (auto& other_theme : _themes) {
         if (!other_theme->image_members.count(index)) {
           continue;
@@ -1521,11 +1582,10 @@ void ThemeBank::do_unload(ThemeInfo& theme)
       }
     }
   }
-  if (!--image.use_count && image.image) {
-    _purge_mutex.lock();
-    _purgeable_images.push_back(image.image->pixels());
-    _purge_mutex.unlock();
-    image.image.reset();
+  if (!--image.use_count) {
+    std::unique_ptr<Image> unloaded;
+    std::lock_guard<std::mutex> lock{_resident_mutex};
+    unloaded.swap(image.image);
   }
   --theme.loaded_size;
 }
@@ -1596,7 +1656,9 @@ void ThemeBank::do_video_upload(const Image& image) const
 
 void ThemeBank::do_purge()
 {
-  _purge_mutex.lock();
-  _purgeable_images.clear();
-  _purge_mutex.unlock();
+  // Freed outside the lock: returning many megabytes to the system takes milliseconds,
+  // and the render thread needs the lock to upload.
+  std::vector<std::shared_ptr<const uint8_t>> purging;
+  std::lock_guard<std::mutex> lock{_purge_mutex};
+  purging.swap(_purgeable_images);
 }

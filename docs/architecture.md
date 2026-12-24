@@ -17,6 +17,10 @@ see [engine-today.md](engine-today.md).
    authoring information such as pattern file paths and theme scan roots.
 2. `play_session()` creates `ThemeBank`, `Audio`, `ScreenRenderer`, `Director`,
    `PlaylistRunner`, and the UI/control surfaces.
+   `ThemeBank` decodes only a few stills before the window opens. A loader thread
+   with its own shared OpenGL context fills the rest of the cache, reduces stills
+   much larger than the display can show at the deepest zoom, and uploads
+   textures so that the render thread rarely has to.
 3. `PlaylistRunner` selects programs and playlist transitions. The main loop
    applies their media/audio effects and reconciles runtime control requests.
 4. `Director` compiles built-in and custom patterns. A selected source becomes a

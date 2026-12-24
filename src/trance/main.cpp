@@ -97,10 +97,14 @@ extern "C" void overlay_signal_handler(int)
 static const std::string bad_alloc = "OUT OF MEMORY! TRY REDUCING USAGE IN SETTINGS...";
 static const uint32_t async_millis = 10;
 
-std::thread run_async_thread(std::atomic<bool>& running, ThemeBank& bank)
+std::thread run_async_thread(std::atomic<bool>& running, ThemeBank& bank,
+                             sf::Context& upload_context)
 {
   // Run the asynchronous load/unload thread.
   return std::thread{[&] {
+    if (upload_context.setActive(true)) {
+      bank.begin_loader_uploads();
+    }
     while (running) {
       try {
         bank.async_update();
@@ -111,6 +115,7 @@ std::thread run_async_thread(std::atomic<bool>& running, ThemeBank& bank)
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(async_millis));
     }
+    (void) upload_context.setActive(false);
   }};
 }
 
@@ -826,9 +831,15 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
   // theme_tiers: how each pool splits into own-vs-inherited content, so selection can
   // honour the rotation weights inside an inherited pool instead of sampling by raw file
   // count. Empty for a session with no inheritance, which is the flat behaviour.
+  const auto display = sf::VideoMode::getDesktopMode().size;
+  ThemeLoadOptions load_options;
+  load_options.initial_images = 2;
+  load_options.display_width = std::max(1920u, display.x);
+  load_options.display_height = std::max(1080u, display.y);
   auto theme_bank =
       std::make_unique<ThemeBank>(root_path, session, system, program(), sidecar.theme_tiers,
-                                  sidecar.text_tiers, sidecar.animation_tiers, sidecar.audio_tiers);
+                                  sidecar.text_tiers, sidecar.animation_tiers, sidecar.audio_tiers,
+                                  load_options);
 
   // One renderer, always: the window and its GL context exist on every run
   // (docs/spec-xr-unified.md sec 1). A headset is an OUTPUT attached to that same
@@ -941,7 +952,14 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
   SystemControl system_control;
 
   std::atomic<bool> running = true;
-  auto async_thread = run_async_thread(running, *theme_bank);
+  // The loader thread uploads textures through this context, which shares them with the
+  // window's like every SFML context. It is created here because it owns a hidden window,
+  // which on Windows needs a thread that handles messages.
+  sf::Context upload_context;
+  if (!upload_context.setActive(false) || !renderer->window().setActive(true)) {
+    std::cerr << "couldn't restore the window's OpenGL context" << std::endl;
+  }
+  auto async_thread = run_async_thread(running, *theme_bank, upload_context);
   // Mute and pause before the first audible call. SetEntrainment can start a
   // stream that PauseAll had already stopped, so pause again afterwards.
   apply_effective_mute(command_state, audio);

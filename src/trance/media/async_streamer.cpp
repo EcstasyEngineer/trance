@@ -12,6 +12,29 @@ namespace
   // show more than one frame anyway -- only the last one drawn is seen -- so this only
   // exists to keep a nonsense delay from walking the whole buffer every tick.
   const std::size_t kMaxFramesPerTick = 8;
+
+  // Frames decoded before playback starts. The loader thread fills the rest of the buffer;
+  // waiting for all of it here keeps the window from opening.
+  const std::size_t kInitialFrames = 4;
+
+  // Frames decoded into one buffer in one async_update() call, so that neither lane nor
+  // the image cache waits for the other to fill completely.
+  const std::size_t kMaxDecodesPerUpdate = 4;
+
+  // Frames of the next animation decoded while the current one plays, and frames of the
+  // current one that are kept in video memory ahead of the display. Enough to cover the
+  // decode of a large still.
+  const std::size_t kReadyFrames = 12;
+
+  Image decode(Streamer& streamer, bool upload)
+  {
+    auto image = streamer.next_frame();
+    if (upload && image) {
+      image.upload_on_loader_thread();
+      image.clear_pixels();
+    }
+    return image;
+  }
 }
 
 AsyncStreamer::AsyncStreamer(const std::function<StreamerLoad()>& load_function,
@@ -27,7 +50,7 @@ AsyncStreamer::AsyncStreamer(const std::function<StreamerLoad()>& load_function,
   _b.delays.assign(_buffer_size, kDefaultFrameDelaySeconds);
   _current = &_a;
   _next = &_b;
-  while (_a.streamer && !_a.end && _a.size < _buffer_size) {
+  while (_a.streamer && !_a.end && _a.size < std::min(kInitialFrames, _buffer_size)) {
     auto image = _a.streamer->next_frame();
     if (image) {
       _a.buffer[_a.size] = image;
@@ -61,11 +84,7 @@ void AsyncStreamer::advance_frame(uint32_t global_fps, bool maybe_switch, const 
   std::lock_guard<std::mutex> lock{_swap_mutex};
   // A switch installs _next, so EVERY branch requires it fresh (loaded for the lane's
   // current tag -- installing a known-stale streamer is how wrong-theme content used to
-  // reach the screen) and fully buffered. Fully buffered also closes a race the old
-  // dead-current branch had: async_update() decodes into _next with _swap_mutex
-  // RELEASED around next_frame(), and a swap during that window redirects the decode
-  // into the wrong Animation. A full (or ended) next is one the async thread has
-  // stopped decoding.
+  // reach the screen) and preloaded.
   //
   // Three reasons to switch onto it:
   //   - current is dead or was never loaded (a lane whose first theme had no
@@ -77,7 +96,7 @@ void AsyncStreamer::advance_frame(uint32_t global_fps, bool maybe_switch, const 
   //   - the ordinary case: an `anim` effect asked (maybe_switch) and the current
   //     animation has completed a pass (_reached_end).
   const bool next_ready = _next->streamer && _next->tag == live_tag && !_old_streamer &&
-      (_next->end || _next->size >= _buffer_size);
+      (_next->end || _next->size >= std::min(kReadyFrames, _buffer_size));
   const bool current_dead =
       !_current->streamer || !_current->streamer->success() || !_current->size;
   const bool current_stale = _current->streamer && _current->tag != live_tag;
@@ -147,14 +166,14 @@ void AsyncStreamer::advance_frame(uint32_t global_fps, bool maybe_switch, const 
 }
 
 void AsyncStreamer::async_update(const void* live_tag,
-                                 const std::function<void(const Image&)>& cleanup_function)
+                                 const std::function<void(const Image&)>& cleanup_function,
+                                 bool upload_ahead)
 {
   {
     std::lock_guard<std::mutex> lock{_old_mutex};
-    if (_old_streamer) {
-      _old_streamer.reset();
-    }
-    if (!_old_buffer.empty()) {
+    _old_streamer.reset();
+    // Faster than the decoding below adds to it, so replaced frames never pile up.
+    for (std::size_t i = 0; i < 2 * kMaxDecodesPerUpdate && !_old_buffer.empty(); ++i) {
       cleanup_function(_old_buffer.front());
       _old_buffer.pop_front();
     }
@@ -168,9 +187,11 @@ void AsyncStreamer::async_update(const void* live_tag,
     _old_buffer.pop_front();
   } while (true);
 
-  do {
+  for (std::size_t i = 0; i < kMaxDecodesPerUpdate; ++i) {
     std::unique_lock<std::mutex> swap_lock{_swap_mutex};
-    if (!_current->streamer || _current->end || _index == _current->begin) {
+    // A full buffer only has room once the display has moved off its oldest frame.
+    if (!_current->streamer || _current->end ||
+        (_current->size == _buffer_size && _index == _current->begin)) {
       break;
     }
     // The streamer being decoded, captured UNDER the lock and called through the local:
@@ -185,8 +206,9 @@ void AsyncStreamer::async_update(const void* live_tag,
     // this thread (via _old_streamer), so calling through the local is safe; the
     // identity re-check after relocking drops the frame if a swap landed.
     Streamer* decoding = _current->streamer.get();
+    const bool upload = upload_ahead && frames_ahead() < kReadyFrames;
     swap_lock.unlock();
-    auto image = decoding->next_frame();
+    auto image = decode(*decoding, upload);
     swap_lock.lock();
     if (_current->streamer.get() != decoding) {
       break;
@@ -225,7 +247,7 @@ void AsyncStreamer::async_update(const void* live_tag,
       _current->delays[slot] = _current->streamer->frame_delay_seconds();
       ++_current->size;
     }
-  } while (true);
+  }
 
   std::unique_lock<std::mutex> swap_lock{_swap_mutex};
   // A preloaded next whose tag has fallen behind the lane is a wrong-theme animation
@@ -252,13 +274,19 @@ void AsyncStreamer::async_update(const void* live_tag,
     _next->streamer = std::move(next_load.streamer);
     _next->tag = next_load.tag;
   }
-  for (auto i = 0; i < 8; ++i) {
-    if (!_next->streamer || _next->end || _next->size == _buffer_size) {
+  for (std::size_t i = 0; i < kMaxDecodesPerUpdate; ++i) {
+    if (!_next->streamer || _next->end ||
+        _next->size >= std::min(kReadyFrames, _buffer_size)) {
       break;
     }
+    // Same capture and re-check as for the current animation above.
+    Streamer* decoding = _next->streamer.get();
     swap_lock.unlock();
-    auto image = _next->streamer->next_frame();
+    auto image = decode(*decoding, upload_ahead);
     swap_lock.lock();
+    if (_next->streamer.get() != decoding) {
+      break;
+    }
     if (!image) {
       _next->end = true;
       break;
@@ -266,5 +294,40 @@ void AsyncStreamer::async_update(const void* live_tag,
     _next->buffer[_next->size] = image;
     _next->delays[_next->size] = _next->streamer->frame_delay_seconds();
     ++_next->size;
+  }
+  swap_lock.unlock();
+  if (upload_ahead) {
+    upload_upcoming_frames();
+  }
+}
+
+std::size_t AsyncStreamer::frames_ahead() const
+{
+  const auto shown = (_index + _buffer_size - _current->begin) % _buffer_size;
+  return _current->size > shown ? _current->size - shown - 1 : 0;
+}
+
+void AsyncStreamer::upload_upcoming_frames()
+{
+  // Playing backwards only revisits frames that are already uploaded.
+  for (std::size_t i = 0; i < kReadyFrames; ++i) {
+    std::unique_lock<std::mutex> lock{_swap_mutex};
+    if (!_current->streamer || i > frames_ahead()) {
+      break;
+    }
+    auto& slot = _current->buffer[(_index + i) % _buffer_size];
+    if (slot.texture() || !slot.pixels()) {
+      continue;
+    }
+    Image frame = slot;
+    lock.unlock();
+    frame.upload_on_loader_thread();
+    lock.lock();
+    // The render thread may have swapped the animations or uploaded this frame itself.
+    // `frame` still owns the pixels, so the same pointer means the same frame.
+    if (slot.pixels() == frame.pixels()) {
+      slot = frame;
+      slot.clear_pixels();
+    }
   }
 }
