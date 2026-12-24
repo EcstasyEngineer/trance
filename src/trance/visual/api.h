@@ -4,6 +4,7 @@
 // per-frame animation-lane replay recording), which needs the complete type here.
 #include <common/media/image.h>
 #include <trance/media/font.h>
+#include <array>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -197,6 +198,16 @@ private:
   // (each eye and the desktop mirror) drawing the same thing (spec trap 1, D4).
   Image pass_animation(bool alternate) const;
 
+  // The screenful of lines `_subtext` is broken into, kept until the text, the font or the
+  // size of the pass changes. Finding the breaks means measuring every glyph on screen.
+  struct SubtextLayout {
+    std::string font;
+    sf::Vector2f pixel;
+    float height = 0;
+    std::vector<std::string> lines;
+  };
+  const SubtextLayout& subtext_layout(const Font& font, float target_y) const;
+
   Director& _director;
   ThemeBank& _themes;
   FontCache _font_cache;
@@ -207,6 +218,7 @@ private:
   std::string _current_font;
   std::string _current_subfont;
   std::vector<std::string> _subtext;
+  mutable std::array<SubtextLayout, 2> _subtext_layouts;  // desktop, eye
   std::string _small_subtext;
   float _small_subtext_x;
   float _small_subtext_y;

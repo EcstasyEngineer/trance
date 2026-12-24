@@ -149,6 +149,9 @@ void VisualApiImpl::change_subtext(bool alternate)
 {
   static const uint32_t count = 16;
   _subtext.clear();
+  for (auto& layout : _subtext_layouts) {
+    layout.lines.clear();
+  }
   // Subtext echoes the pinned entry on screen, so repeating the pull only repeats it.
   const uint32_t pulls = _themes.pinned_text().empty() ? count : 1;
   for (uint32_t i = 0; i < pulls; ++i) {
@@ -338,21 +341,24 @@ void VisualApiImpl::render_text(float zoom_origin, float zoom, float shadow_zoom
                         zoom_intensity(zoom_origin, zoom));
 }
 
-void VisualApiImpl::render_subtext(float alpha, float zoom_origin) const
+const VisualApiImpl::SubtextLayout& VisualApiImpl::subtext_layout(const Font& font,
+                                                                 float target_y) const
 {
-  if (_current_subfont.empty() || _subtext.empty()) {
-    return;
+  // What a line is measured against: the pass's pixel dimensions.
+  const auto pixel = _director.text_size(sf::Vector2f{1.f, 1.f});
+  auto& layout = _subtext_layouts[_director.vr_pass() ? 1 : 0];
+  if (!layout.lines.empty() && layout.font == _current_subfont && layout.pixel == pixel) {
+    return layout;
   }
-  const auto& font = _font_cache.get_font(_current_subfont);
-  auto target_y = _director.vr_pass() ? 1.f / 32.f : 1.f / 16.f;
+  layout.font = _current_subfont;
+  layout.pixel = pixel;
+  layout.lines.clear();
 
-  sf::Vector2f size;
-  std::string text;
   size_t n = 0;
-  auto make_text = [&] {
-    text.clear();
-    // Measured as it grows. Remeasuring the whole line per phrase was most of the CPU
-    // cost of a frame.
+  auto make_line = [&] {
+    std::string text;
+    sf::Vector2f size;
+    // Measured as it grows, rather than from the start for every phrase.
     Font::extent bounds;
     size_t iterations = 0;
     do {
@@ -363,31 +369,48 @@ void VisualApiImpl::render_subtext(float alpha, float zoom_origin) const
       size = _director.text_size(bounds.size());
       ++iterations;
     } while (size.x * target_y / size.y < 1.f && iterations < 64);
+    if (layout.lines.empty()) {
+      layout.height = size.y;
+    }
+    // A line with nothing to draw keeps its place on screen.
+    layout.lines.push_back(size.x && size.y ? std::move(text) : std::string{});
   };
 
-  make_text();
-  if (!size.x || !size.y) {
+  make_line();
+  for (int i = 1; !layout.lines.front().empty() && (i - 1) * 2 * target_y < 1.f; ++i) {
+    make_line();
+    make_line();
+  }
+  return layout;
+}
+
+void VisualApiImpl::render_subtext(float alpha, float zoom_origin) const
+{
+  if (_current_subfont.empty() || _subtext.empty()) {
     return;
   }
-  auto scale = target_y / size.y;
+  const auto& font = _font_cache.get_font(_current_subfont);
+  auto target_y = _director.vr_pass() ? 1.f / 32.f : 1.f / 16.f;
+  const auto& layout = subtext_layout(font, target_y);
+  if (layout.lines.front().empty()) {
+    return;
+  }
+  auto scale = target_y / layout.height;
 
   auto colour = colour2sf(_director.program().shadow_text_colour());
   colour.a = uint8_t(colour.a * alpha);
-  _director.render_text(font, text, false, colour, scale, {}, 0, 0);
+  _director.render_text(font, layout.lines.front(), false, colour, scale, {}, 0, 0);
 
+  // The rest alternate either side of the first, working outwards.
   auto offset = 2 * target_y + 1.f / 512;
-  for (int i = 1; (i - 1) * 2 * target_y < 1.f; ++i) {
-    make_text();
-    if (size.x && size.y) {
-      _director.render_text(font, text, false, colour, scale, sf::Vector2f{0, i * offset},
-                            zoom_origin, zoom_intensity(zoom_origin, zoom_origin));
+  for (std::size_t line = 1; line < layout.lines.size(); ++line) {
+    if (layout.lines[line].empty()) {
+      continue;
     }
-
-    make_text();
-    if (size.x && size.y) {
-      _director.render_text(font, text, false, colour, scale, -sf::Vector2f{0, i * offset},
-                            zoom_origin, zoom_intensity(zoom_origin, zoom_origin));
-    }
+    const float y = float((line + 1) / 2) * offset;
+    _director.render_text(font, layout.lines[line], false, colour, scale,
+                          sf::Vector2f{0, line % 2 ? y : -y}, zoom_origin,
+                          zoom_intensity(zoom_origin, zoom_origin));
   }
 }
 
