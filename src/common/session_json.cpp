@@ -378,13 +378,64 @@ namespace
     }
   }
 
+  const char* theme_rotation_mode_name(trance_pb::Program::ThemeRotationMode mode)
+  {
+    switch (mode) {
+    case trance_pb::Program_ThemeRotationMode_CHANCE:
+      return "chance";
+    case trance_pb::Program_ThemeRotationMode_OFF:
+      return "off";
+    default:
+      return "timed";
+    }
+  }
+
+  void load_theme_rotation(const json& obj, trance_pb::Program& program,
+                           const std::string& json_path)
+  {
+    // Clamp the wide values first: a number that does not fit in uint32_t is still
+    // just "above the maximum".
+    uint64_t seconds = kDefaultThemeRotationSeconds;
+    if (find(obj, "theme_rotation_seconds")) {
+      seconds = get_wide_uint(obj, "theme_rotation_seconds", json_path);
+    }
+    uint64_t chance = kDefaultThemeRotationChance;
+    if (find(obj, "theme_rotation_chance")) {
+      chance = get_wide_uint(obj, "theme_rotation_chance", json_path);
+    }
+    auto mode = trance_pb::Program_ThemeRotationMode_TIMED;
+    if (find(obj, "theme_rotation_mode")) {
+      const auto name = get_string(obj, "theme_rotation_mode", json_path);
+      if (name == "chance") {
+        mode = trance_pb::Program_ThemeRotationMode_CHANCE;
+      } else if (name == "off") {
+        mode = trance_pb::Program_ThemeRotationMode_OFF;
+      } else if (name != "timed") {
+        throw std::runtime_error(json_path + "/theme_rotation_mode: unknown mode '" + name +
+                                 "' (expected timed, chance or off)");
+      }
+    } else if (seconds == 0) {
+      // A file from before the mode existed, where 0 seconds meant off. Keep it off,
+      // and give the timed control a usable value to come back to.
+      mode = trance_pb::Program_ThemeRotationMode_OFF;
+      seconds = kDefaultThemeRotationSeconds;
+    }
+    program.set_theme_rotation_mode(mode);
+    program.set_theme_rotation_seconds(static_cast<uint32_t>(
+        std::max<uint64_t>(kMinThemeRotationSeconds,
+                           std::min<uint64_t>(kMaxThemeRotationSeconds, seconds))));
+    program.set_theme_rotation_chance(
+        static_cast<uint32_t>(std::min<uint64_t>(kMaxThemeRotationChance, chance)));
+  }
+
   void load_program(const json& obj, trance_pb::Program& program, const std::string& program_name,
                      const std::string& json_path, const std::string& root,
                      SessionJsonSidecar& sidecar)
   {
     check_unknown_keys(obj,
                         {"enabled_theme", "visual_type", "custom_visual_pattern", "global_fps",
-                         "theme_rotation_seconds", "zoom_intensity", "spiral_colour_a",
+                         "theme_rotation_mode", "theme_rotation_seconds", "theme_rotation_chance",
+                         "zoom_intensity", "spiral_colour_a",
                          "spiral_colour_b", "reverse_spiral_direction", "main_text_colour",
                          "shadow_text_colour", "entrainment"},
                         json_path);
@@ -462,20 +513,7 @@ namespace
     if (find(obj, "global_fps")) {
       program.set_global_fps(get_uint(obj, "global_fps", json_path));
     }
-    // Absent means the historical default. Explicit 0 is off and must round-trip,
-    // so this is not "missing and zero look the same" the way proto3 usually is.
-    {
-      // Clamp the wide value first. Anything above the cap, including a number
-      // that does not fit in uint32_t, is 600. Explicit 0 stays off.
-      uint64_t seconds = kDefaultThemeRotationSeconds;
-      if (find(obj, "theme_rotation_seconds")) {
-        seconds = get_wide_uint(obj, "theme_rotation_seconds", json_path);
-      }
-      if (seconds > kMaxThemeRotationSeconds) {
-        seconds = kMaxThemeRotationSeconds;
-      }
-      program.set_theme_rotation_seconds(static_cast<uint32_t>(seconds));
-    }
+    load_theme_rotation(obj, program, json_path);
     if (find(obj, "zoom_intensity")) {
       program.set_zoom_intensity(get_float(obj, "zoom_intensity", json_path));
     }
@@ -1136,8 +1174,12 @@ namespace
     }
 
     if (program.global_fps()) obj["global_fps"] = program.global_fps();
-    // Always, including 0. Omitting 0 would load back as the default and turn rotation on.
+    // Always written. The mode has to be explicit so a file saved here is never read
+    // through the "0 seconds is off" rule for files that predate it, and a 0 percent
+    // chance must not load back as the default.
+    obj["theme_rotation_mode"] = theme_rotation_mode_name(program.theme_rotation_mode());
     obj["theme_rotation_seconds"] = program.theme_rotation_seconds();
+    obj["theme_rotation_chance"] = program.theme_rotation_chance();
     if (program.zoom_intensity()) obj["zoom_intensity"] = program.zoom_intensity();
     if (!colour_is_default(program.spiral_colour_a())) {
       obj["spiral_colour_a"] = save_colour(program.spiral_colour_a());

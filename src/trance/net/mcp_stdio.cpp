@@ -74,9 +74,11 @@ namespace
          "muted, overlay, hidden, uptime, headset (xr), the four theme queue slots "
          "(prev|primary|secondary|next), whether a theme or text pin is in effect, and "
          "theme rotation (rotation=20s rotation_remaining_ms=20000 rotation_last=none|"
-         "advanced|waiting-on-cache|empty-pool, or rotation=off rotation_remaining_ms=0 "
-         "rotation_last=off). Hidden and paused freeze the remaining time. The interval "
-         "itself is the F2 slider and the session file, not a command. Cheap and "
+         "advanced|waiting-on-cache|empty-pool when timed, rotation=25% with "
+         "rotation_remaining_ms always 0 when it is a chance per section change, or "
+         "rotation=off rotation_remaining_ms=0 rotation_last=off). Hidden and paused freeze "
+         "the remaining time. The mode and its number are set in F2 and the session file, "
+         "not by a command. Cheap and "
          "side-effect-free.",
          obj_schema(), [](const json&) { return std::string{"status"}; }},
         {"pause", "Freeze playback in place (program state retained; the frame stays up).",
@@ -193,7 +195,8 @@ namespace
          [](const json&) { return std::string{"bed mute off"}; }},
         {"advance",
          "Ask for one theme-queue step, the same request as the F2 Next button. If the next "
-         "theme is not cached yet the request stays until it is. Does not edit the session.",
+         "theme is not cached yet the request stays until it is. Works in every rotation mode, "
+         "off included. Does not edit the session.",
          obj_schema(), [](const json&) { return std::string{"advance"}; }},
         {"bed_master",
          "Set the bed's master level in dB, clamped to -60..-6. THIS is the bed's absolute "

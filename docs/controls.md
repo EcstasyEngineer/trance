@@ -95,10 +95,11 @@ Theme changes are reported separately. A scheduled rotation also prints one line
 rotation: interval=20s result=advanced
 rotation: interval=20s result=waiting-on-cache
 rotation: interval=20s result=empty-pool
+rotation: chance=25% result=advanced
 ```
 
 `advanced` is one accepted queue swap and is logged every time. The blocked
-results are logged once per transition into that result, and the rotation stays
+results are logged once per transition into that result, and the advance stays
 due until a swap succeeds. No per-frame progress redraw is performed. A font or
 spiral-shape change on that swap is a roll, not a promise.
 
@@ -125,7 +126,9 @@ not copies of each other. A theme weight is a session field, not a flag.
 | Text and spiral colours | the four colour fields | — | — |
 | Theme weight and solo | `enabled_theme` | — | `themes` reads. `theme pin` is a runtime overlay and is not saved |
 | Inherit, auto re-scan, image exclude | session sidecar (next load) | — | — |
-| rotate every | `theme_rotation_seconds` (0 is off, omitted loads as 20, explicit 0 is saved) | — | — |
+| Theme advance: timed / chance / off | `theme_rotation_mode` | — | — (`advance` asks for one step in any mode) |
+| every (seconds, timed) | `theme_rotation_seconds` | — | — |
+| per section (percent, chance) | `theme_rotation_chance` | — | — |
 | Click-through overlay and opacity | runtime only | `--overlay`, `--overlay_opacity` | `overlay on` / `off` / `opacity` |
 | Mute | runtime only | `--muted` (survives `show`) | `mute on` / `off` |
 | Bed enable, master, layers | `entrainment` | — | `bed ...` (live; a later F2 save persists it) |
@@ -137,4 +140,4 @@ Launch-only, with no F2 row: `--hidden`, `--mcp` (implies hidden), `--command_po
 
 Program fields with no F2 control: `zoom_intensity`, `reverse_spiral_direction`. They stay in the session file and are not given flags.
 
-`status` adds `rotation=20s rotation_remaining_ms=20000 rotation_last=none`. `rotation_last` is `none`, `advanced`, `waiting-on-cache`, `empty-pool`, or `off`. Disabled is exactly `rotation=off rotation_remaining_ms=0 rotation_last=off`. Remaining time does not move while paused or hidden, and it is 0 when the rotation is due. stderr carries the same events; do not capture the MCP JSON-RPC stream to watch them. Under `--mcp`, logs are already on stderr and stdout is the protocol. The visual name in `status` can contain spaces, so these three fields are appended rather than parsed as a map of the whole line.
+`status` adds `rotation=20s rotation_remaining_ms=20000 rotation_last=none`. `rotation_last` is `none`, `advanced`, `waiting-on-cache`, `empty-pool`, or `off`. In chance mode the first field is the percent, `rotation=25%`, and `rotation_remaining_ms` is always 0. Disabled is exactly `rotation=off rotation_remaining_ms=0 rotation_last=off`. Remaining time does not move while paused or hidden, and in timed mode it is 0 when the advance is due. stderr carries the same events; do not capture the MCP JSON-RPC stream to watch them. Under `--mcp`, logs are already on stderr and stdout is the protocol. The visual name in `status` can contain spaces, so these three fields are appended rather than parsed as a map of the whole line.

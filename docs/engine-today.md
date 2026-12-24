@@ -54,10 +54,13 @@ readiness together. Flash Text uses an opaque base and a phase-shifted overlay.
 Director selects a completed visual's successor at the next update, then advances
 it before drawing. This retains the outgoing terminal frame and avoids drawing
 an unentered replacement between different visuals. On that same update, if the
-theme-rotation clock is due and no pin reconciliation is still owed, the theme
-queue advances. The grammar does not emit a theme effect. The clock is seconds
-of active playback, frozen while paused or hidden, and it does not follow
-`global_fps`.
+theme rotation is due and no pin reconciliation is still owed, the theme
+queue advances. The grammar does not emit a theme effect. In timed mode
+it is due on seconds of active playback, frozen while paused or hidden, and it
+does not follow `global_fps`. In chance mode it is due after a roll that hit: one
+roll per new traversal, and one per `Cycler::section_changes()` step inside the
+pattern, which swaps on the following update. A hit waits for the theme cache the
+same way a due clock does.
 
 `either` resolves the theme side once per image selection and uses it for both
 still fallback and animation. Rendering follows that image's captured side.

@@ -1025,7 +1025,7 @@ namespace
     check(!fx.bank->rotation_due(), "19999ms of playback is not due");
     fx.bank->advance_rotation_ms(1);
     check(fx.bank->rotation_due(), "20000ms of active playback is due");
-    fx.bank->set_rotation_interval(20);
+    fx.bank->set_rotation(ThemeRotationClock::Mode::Timed, 20, 25);
     check(fx.bank->rotation_due(), "re-setting the same interval does not postpone the swap");
     fx.bank->note_rotation_waiting();
     check(fx.bank->rotation_due() &&
@@ -1036,13 +1036,36 @@ namespace
               fx.bank->rotation_status() ==
                   "rotation=20s rotation_remaining_ms=20000 rotation_last=advanced",
           "an accepted rotation starts a fresh interval (" + fx.bank->rotation_status() + ")");
-    fx.bank->set_rotation_interval(0);
+    fx.bank->set_rotation(ThemeRotationClock::Mode::Off, 20, 25);
     fx.bank->advance_rotation_ms(100000);
     check(!fx.bank->rotation_due() &&
               fx.bank->rotation_status() ==
                   "rotation=off rotation_remaining_ms=0 rotation_last=off",
-          "0 is off (" + fx.bank->rotation_status() + ")");
-    fx.bank->set_rotation_interval(20);
+          "off is off (" + fx.bank->rotation_status() + ")");
+    fx.bank->rotation_section_changed();
+    check(!fx.bank->rotation_due(), "a section change does nothing while off");
+    fx.bank->request_advance();
+    check(fx.bank->advance_requested(), "next still asks for an advance while off");
+    fx.bank->clear_advance_request();
+    {
+      auto& p = (*fx.session.mutable_program_map())["p"];
+      p.set_theme_rotation_mode(trance_pb::Program_ThemeRotationMode_CHANCE);
+      p.set_theme_rotation_chance(100);
+      fx.bank->set_program(p);
+      check(!fx.bank->rotation_due(), "chance waits for a section change");
+      fx.bank->rotation_section_changed();
+      check(fx.bank->rotation_due(), "100% advances on a section change");
+      fx.bank->acknowledge_rotation();
+      p.set_theme_rotation_chance(0);
+      fx.bank->set_program(p);
+      for (int i = 0; i < 1000; ++i) {
+        fx.bank->rotation_section_changed();
+      }
+      check(!fx.bank->rotation_due(), "0% never advances and is still chance mode (" +
+                                          fx.bank->rotation_status() + ")");
+      p.set_theme_rotation_mode(trance_pb::Program_ThemeRotationMode_TIMED);
+      fx.bank->set_program(p);
+    }
     fx.bank->request_advance();
     check(fx.bank->advance_requested(), "next asks for the same advance the clock uses");
     fx.bank->clear_advance_request();

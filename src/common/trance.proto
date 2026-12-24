@@ -199,10 +199,19 @@ message Program {
   // Authorable custom visual patterns (Framing B), selected alongside visual_type.
   repeated VisualPatternSource custom_visual_pattern = 11;
 
-  // How often the engine advances the theme queue, in seconds of active playback
-  // (paused and hidden time do not count). Independent of global_fps. 0 is off.
-  // Omitted JSON loads as 20; an explicit 0 is saved and stays off.
+  // When the engine advances the theme queue on its own. Both numbers are kept
+  // whichever mode is selected, so switching modes does not lose the other setting.
+  enum ThemeRotationMode {
+    TIMED = 0;
+    CHANCE = 1;
+    OFF = 2;
+  }
+  // TIMED: seconds of active playback between advances (paused and hidden time do
+  // not count). Independent of global_fps. 1 to 600; omitted JSON loads as 20.
   uint32 theme_rotation_seconds = 12;
+  ThemeRotationMode theme_rotation_mode = 13;
+  // CHANCE: percent, 0 to 100, rolled each time a pattern moves to its next section.
+  uint32 theme_rotation_chance = 14;
 }
 
 message AudioEvent {

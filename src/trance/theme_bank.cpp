@@ -386,13 +386,25 @@ void ThemeBank::set_program(const trance_pb::Program& program)
 {
   _program = &program;
   _global_fps = program.global_fps();
-  set_rotation_interval(program.theme_rotation_seconds());
+  const auto mode = program.theme_rotation_mode();
+  set_rotation(mode == trance_pb::Program_ThemeRotationMode_OFF ? ThemeRotationClock::Mode::Off
+                   : mode == trance_pb::Program_ThemeRotationMode_CHANCE
+                   ? ThemeRotationClock::Mode::Chance
+                   : ThemeRotationClock::Mode::Timed,
+               program.theme_rotation_seconds(), program.theme_rotation_chance());
   apply_theme_selection();
 }
 
-void ThemeBank::set_rotation_interval(uint32_t seconds)
+void ThemeBank::set_rotation(ThemeRotationClock::Mode mode, uint32_t seconds, uint32_t percent)
 {
-  _rotation.set_interval(seconds);
+  _rotation.configure(mode, seconds, percent);
+}
+
+void ThemeBank::rotation_section_changed()
+{
+  if (_rotation.mode == ThemeRotationClock::Mode::Chance) {
+    _rotation.section_changed(random(kMaxThemeRotationChance));
+  }
 }
 
 void ThemeBank::advance_rotation_ms(uint64_t ms)

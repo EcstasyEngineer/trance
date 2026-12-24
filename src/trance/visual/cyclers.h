@@ -65,6 +65,15 @@ public:
     return 0;
   }
 
+  // How many times this tree has moved to its next section: a Sequential or Random
+  // composition starting another of its subpatterns, a repeat included. Anything
+  // under a cadence is a beat within a section and is not counted. Only ever grows;
+  // reset() does not clear it. Read by chance-mode theme rotation.
+  virtual uint64_t section_changes() const
+  {
+    return 0;
+  }
+
   // Optional human-readable "section" label for the debug overlay (e.g. "SLOW",
   // "FAST", "INTERLEAVE"). Empty by default; set at construction on the handful of
   // subtrees that correspond to a section a viewer would recognise. The overlay
@@ -99,6 +108,7 @@ public:
   bool complete() const override;
   uint32_t elapsed_length() const override;
   uint32_t index() const override;
+  uint64_t section_changes() const override;
   void reset() override;
   void advance(bool trigger_actions = true) override;
   void activate(bool active) override;
@@ -132,6 +142,7 @@ private:
   std::vector<uint32_t> _ramp;
   uint32_t _span = 1, _position = 0, _iteration = 0;
   uint32_t _elapsed = 0;
+  uint64_t _section_changes = 0;
   uint32_t _body_length = 1, _body_position = 0, _segment = 0;
   uint32_t _selected = 0, _cooldown_until = 0, _inherited = 1;
   bool _prepared = false, _body_started = false, _done = false, _iteration_done = false;

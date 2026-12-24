@@ -79,6 +79,13 @@ uint32_t OccurrenceCycler::index() const
 {
   return _spec.occurrence_kind == pattern::Node::Composition::Parallel ? _iteration : _selected;
 }
+uint64_t OccurrenceCycler::section_changes() const
+{
+  if (_spec.cadence || _spec.cadence_ramp_steps) return 0;
+  uint64_t total = _section_changes;
+  for (const auto& child : _children) total += child->section_changes();
+  return total;
+}
 const char* OccurrenceCycler::type_name() const
 {
   switch (_spec.occurrence_kind) {
@@ -218,6 +225,7 @@ void OccurrenceCycler::run_body(bool trigger_actions)
         _selected = 0;
         start_child(_selected);
       } else start_child(++_selected);
+      ++_section_changes;
     }
   } else {
     bool transition = _children[_selected]->complete();
@@ -240,6 +248,7 @@ void OccurrenceCycler::run_body(bool trigger_actions)
         }
       }
       start_child(_selected);
+      ++_section_changes;
       _cooldown_until = _body_position + _spec.select_cooldown;
     }
   }
@@ -251,7 +260,12 @@ void OccurrenceCycler::advance(bool trigger_actions)
 {
   if (_done) reset(); // External root advancement repeats the whole program.
   if (!_prepared) prepare(_spec.length ? _spec.length : _inherited);
-  if (_iteration_done) { ++_iteration; begin_iteration(); }
+  if (_iteration_done) {
+    ++_iteration;
+    begin_iteration();
+    if (_spec.occurrence_kind != pattern::Node::Composition::Parallel && !_children.empty())
+      ++_section_changes;
+  }
   activate(true);
   if (_body_position == _body_length) {
     _body_position = 0;

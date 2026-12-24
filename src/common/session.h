@@ -134,10 +134,13 @@ void validate_session(trance_pb::Session& session);
 // that only worked because it happened to equal this.
 constexpr unsigned int kAuthoringFps = 120;
 
-// Theme queue advance, in seconds of active playback. 0 is off. An omitted session
-// key loads as the default; validate clamps the upper end and does not turn 0 back
-// into the default (global_fps cannot use that encoding, because 0 becomes 1).
+// Theme queue advance. The mode is its own setting: neither number turns it off.
+// Omitted session keys load as timed / these defaults, and validate clamps both
+// numbers. Seconds are active playback; chance is a percent per section change.
 constexpr uint32_t kDefaultThemeRotationSeconds = 20;
+constexpr uint32_t kMinThemeRotationSeconds = 1;
 constexpr uint32_t kMaxThemeRotationSeconds = 600;
+constexpr uint32_t kDefaultThemeRotationChance = 25;
+constexpr uint32_t kMaxThemeRotationChance = 100;
 
 #endif

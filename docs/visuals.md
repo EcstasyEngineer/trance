@@ -35,9 +35,22 @@ active-program custom names. `unload pattern` returns to the program's own sched
 
 ## Themes
 
-Theme rotation is not a pattern effect. The engine advances the theme queue on
-`theme_rotation_seconds` of active playback (default 20, 0 off), including in
-the middle of a long visual, including one held with `--visual` or `--pattern`. A successful advance then attempts to
+Theme rotation is not a pattern effect. The engine advances the theme queue in
+one of three modes, chosen per program:
+
+- Timed (the default) advances every `theme_rotation_seconds` of active playback
+  (default 20), including in the middle of a long visual, including one held
+  with `--visual` or `--pattern`.
+- Chance rolls `theme_rotation_chance` percent (default 25) each time a pattern
+  moves to its next section, and each time a pattern finishes and the next one
+  starts. A section change is a sequential or random composition starting another
+  of its subpatterns. Anything under a cadence is a beat within a section and
+  does not roll. Slow Flash and Super Fast have sections of their own; the other
+  built-ins roll once, when they end.
+- Off never advances on its own.
+
+The F2 next button and the `advance` command ask for one step in every mode,
+including off. A successful advance then attempts to
 re-roll the font and the spiral shape. The font and the subfont each attempt a
 new pick on one roll in four, and an empty font is always replaced. The spiral
 attempts a new shape on three rolls in four. An attempt can select the value

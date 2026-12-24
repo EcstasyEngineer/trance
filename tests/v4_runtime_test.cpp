@@ -174,12 +174,44 @@ void clocks_offsets()
   Run ramp(n); ramp.tick(24);
   check(ramp.count("root") == 4 && ramp.root->complete(), "ramp exactly fills authored span");
 }
+void section_changes()
+{
+  const auto leaf = [](uint32_t length, const char* id) { return node(Kind::Parallel, length, id); };
+  auto n = node(Kind::Sequential, 6, "root"); n.repeat_count = 2;
+  n.children = {leaf(4, "slow"), leaf(2, "fast")};
+  Run sequence(n);
+  sequence.tick(4);
+  check(sequence.root->section_changes() == 0, "the first section is not a change");
+  sequence.tick(1);
+  check(sequence.root->section_changes() == 1, "slow to fast is one section change");
+  sequence.tick(1);
+  check(sequence.root->section_changes() == 1, "the rest of a section is not another change");
+  sequence.tick(1);
+  check(sequence.root->section_changes() == 2, "a repeat goes back to the first section");
+  sequence.tick(5);
+  check(sequence.root->complete() && sequence.root->section_changes() == 3,
+        "two passes of two sections are three changes");
+  sequence.root->reset();
+  check(sequence.root->section_changes() == 3, "reset does not make the count go backwards");
+
+  auto beat = node(Kind::Parallel, 64, "beat"); beat.cadence = 4;
+  auto cuts = node(Kind::Sequential, 4, "cuts"); cuts.children = {leaf(2, "x"), leaf(2, "y")};
+  beat.children.push_back(cuts);
+  Run cadence(beat); cadence.tick(64);
+  check(cadence.count("y") == 16 && cadence.root->section_changes() == 0,
+        "cuts under a cadence are not section changes");
+
+  auto host = node(Kind::Parallel, 8, "host");
+  auto pick = selector(); pick.length = 8; host.children.push_back(pick);
+  Run nested(host); nested.tick(8);
+  check(nested.root->section_changes() > 0, "a selector inside a parallel pattern counts");
+}
 }
 int main()
 {
   try {
     nesting_and_completion(); sequential_and_repeat(); child_loops(); throwing_factory();
-    selectors(); clocks_offsets();
+    selectors(); clocks_offsets(); section_changes();
     std::cout << "V4 native occurrence runtime: all checks passed\n"; return 0;
   } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

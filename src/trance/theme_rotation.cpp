@@ -1,5 +1,6 @@
 #include <trance/theme_rotation.h>
 #include <common/session.h>
+#include <algorithm>
 #include <sstream>
 
 namespace
@@ -22,37 +23,34 @@ namespace
   }
 }
 
-void ThemeRotationClock::set_interval(uint32_t seconds)
+void ThemeRotationClock::configure(Mode new_mode, uint32_t seconds, uint32_t percent)
 {
-  if (seconds > kMaxThemeRotationSeconds) {
-    seconds = kMaxThemeRotationSeconds;
-  }
-  if (seconds == interval_seconds) {
-    return;
-  }
-  const bool was_off = interval_seconds == 0;
+  seconds = std::max(kMinThemeRotationSeconds, std::min(kMaxThemeRotationSeconds, seconds));
+  percent = std::min(kMaxThemeRotationChance, percent);
+  const bool same_mode = new_mode == mode;
+  const bool same = same_mode &&
+      (mode == Mode::Off || (mode == Mode::Timed && seconds == interval_seconds) ||
+       (mode == Mode::Chance && percent == chance_percent));
+  mode = new_mode;
   interval_seconds = seconds;
+  chance_percent = percent;
+  if (same) {
+    return;
+  }
   logged = Last::None;
-  if (seconds == 0) {
+  last = mode == Mode::Off ? Last::Off : Last::None;
+  if (!same_mode) {
     elapsed_ms = 0;
-    last = Last::Off;
-    return;
+    hit = false;
   }
-  if (was_off) {
-    elapsed_ms = 0;
-    last = Last::None;
-    return;
+  if (mode == Mode::Timed) {
+    elapsed_ms = std::min<uint64_t>(elapsed_ms, uint64_t(seconds) * 1000ull);
   }
-  const uint64_t deadline = uint64_t(seconds) * 1000ull;
-  if (elapsed_ms > deadline) {
-    elapsed_ms = deadline;
-  }
-  last = Last::None;
 }
 
 void ThemeRotationClock::advance_ms(uint64_t ms)
 {
-  if (interval_seconds == 0 || ms == 0 || due()) {
+  if (mode != Mode::Timed || ms == 0 || due()) {
     return;
   }
   const uint64_t deadline = uint64_t(interval_seconds) * 1000ull;
@@ -63,14 +61,30 @@ void ThemeRotationClock::advance_ms(uint64_t ms)
   }
 }
 
+void ThemeRotationClock::section_changed(uint32_t roll)
+{
+  if (mode == Mode::Chance && roll < chance_percent) {
+    hit = true;
+  }
+}
+
 bool ThemeRotationClock::due() const
 {
-  return interval_seconds > 0 && elapsed_ms >= uint64_t(interval_seconds) * 1000ull;
+  switch (mode) {
+  case Mode::Timed:
+    return elapsed_ms >= uint64_t(interval_seconds) * 1000ull;
+  case Mode::Chance:
+    return hit;
+  case Mode::Off:
+    break;
+  }
+  return false;
 }
 
 void ThemeRotationClock::acknowledge()
 {
   elapsed_ms = 0;
+  hit = false;
   last = Last::Advanced;
 }
 
@@ -81,7 +95,7 @@ void ThemeRotationClock::note(Last blocked)
 
 uint64_t ThemeRotationClock::remaining_ms() const
 {
-  if (interval_seconds == 0 || due()) {
+  if (mode != Mode::Timed || due()) {
     return 0;
   }
   return uint64_t(interval_seconds) * 1000ull - elapsed_ms;
@@ -90,18 +104,22 @@ uint64_t ThemeRotationClock::remaining_ms() const
 std::string ThemeRotationClock::status() const
 {
   std::ostringstream out;
-  if (interval_seconds == 0) {
+  if (mode == Mode::Off) {
     out << "rotation=off rotation_remaining_ms=0 rotation_last=off";
     return out.str();
   }
-  out << "rotation=" << interval_seconds << "s rotation_remaining_ms=" << remaining_ms()
-      << " rotation_last=" << last_name(last);
+  if (mode == Mode::Chance) {
+    out << "rotation=" << chance_percent << "%";
+  } else {
+    out << "rotation=" << interval_seconds << "s";
+  }
+  out << " rotation_remaining_ms=" << remaining_ms() << " rotation_last=" << last_name(last);
   return out.str();
 }
 
 std::string ThemeRotationClock::take_log(bool always)
 {
-  if (interval_seconds == 0) {
+  if (mode == Mode::Off) {
     return {};
   }
   if (!always && last == logged) {
@@ -111,6 +129,8 @@ std::string ThemeRotationClock::take_log(bool always)
     return {};
   }
   logged = last;
-  return "rotation: interval=" + std::to_string(interval_seconds) + "s result=" + last_name(last) +
-         "\n";
+  const std::string setting = mode == Mode::Chance
+      ? "chance=" + std::to_string(chance_percent) + "%"
+      : "interval=" + std::to_string(interval_seconds) + "s";
+  return "rotation: " + setting + " result=" + last_name(last) + "\n";
 }

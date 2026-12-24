@@ -191,6 +191,8 @@ private:
   };
   std::vector<ProgressNode> _progress_nodes;
   std::string _progress_name;
+  // The playing visual's section_changes() as last reported to theme rotation.
+  uint64_t _section_changes_seen = 0;
   bool _progress_new_traversal = false;
   uint64_t _progress_traversal = 0;
   uint32_t _progress_pending_traversals = 0;

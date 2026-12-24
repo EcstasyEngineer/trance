@@ -26,7 +26,7 @@ The socket has no authentication or encryption; loopback is its access boundary.
 `--mcp` provides newline-delimited JSON-RPC over stdin/stdout in the same binary
 and starts hidden, paused, and muted. `--hidden` is the same startup without
 MCP. There is no system.json option and no flag that starts `--mcp` on screen.
-It can coexist with the socket. Logs, including `rotation: interval=...` lines,
+It can coexist with the socket. Logs, including `rotation: ...` lines,
 go to stderr. stdin EOF ends the run. See [MCP setup and mapping](mcp-install.md).
 
 ## 2. Execution and persistence
@@ -62,7 +62,7 @@ source but adds no text draw to a visual that does not already have one.
 |---|---|
 | `pause`, `resume` | Freeze / resume playback. |
 | `hide`, `show` | Hide and silence / restore requested state. |
-| `status` | Current visual, bed, mute, overlay, hidden, uptime, XR, theme slots, runtime content pins, and `rotation=20s rotation_remaining_ms=20000 rotation_last=none`. Disabled is `rotation=off rotation_remaining_ms=0 rotation_last=off`. `rotation_last` is `none`, `advanced`, `waiting-on-cache`, `empty-pool`, or `off`. Remaining time is frozen while paused or hidden. The interval is edited in F2 and saved with the session; there is no rotation command. |
+| `status` | Current visual, bed, mute, overlay, hidden, uptime, XR, theme slots, runtime content pins, and `rotation=20s rotation_remaining_ms=20000 rotation_last=none`. In chance mode it is `rotation=25%` with a remaining time of 0. Disabled is `rotation=off rotation_remaining_ms=0 rotation_last=off`. `rotation_last` is `none`, `advanced`, `waiting-on-cache`, `empty-pool`, or `off`. Remaining time is frozen while paused or hidden. The mode and its number are edited in F2 and saved with the session; there is no command for them. `advance` asks for one step in any mode. |
 | `overlay on`, `overlay off` | Enable / disable click-through overlay. |
 | `overlay opacity VALUE` | Whole-window opacity, clamped 0–1. |
 | `themes` | Theme entries with `name:weight`; `*` marks solo, `+` live, `!` no drawable content. |
@@ -114,7 +114,7 @@ Unsupported commands include `start`, `stop`, `load session`, `intensity`,
 ## 5. Status
 
 ```text
-ok visual=<name> bed=<on|off> muted=<on|off> overlay=<on|off> hidden=<on|off> uptime=<seconds> xr=<off|unattached|attached|attached-idle> themes=<a|b|c|d> themepin=<names|-> text=<theme|pinned:N> rotation=<Ns|off> rotation_remaining_ms=<ms> rotation_last=<none|advanced|waiting-on-cache|empty-pool|off>
+ok visual=<name> bed=<on|off> muted=<on|off> overlay=<on|off> hidden=<on|off> uptime=<seconds> xr=<off|unattached|attached|attached-idle> themes=<a|b|c|d> themepin=<names|-> text=<theme|pinned:N> rotation=<Ns|N%|off> rotation_remaining_ms=<ms> rotation_last=<none|advanced|waiting-on-cache|empty-pool|off>
 ```
 
 Theme positions are unloading/previous, primary, secondary, and loading-next.

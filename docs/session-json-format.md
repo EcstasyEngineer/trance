@@ -118,7 +118,9 @@ Deprecated flat item-level `program` and `play_time_seconds` are rejected.
 | `custom_visual_pattern[].enabled` | Boolean; omitted means disabled |
 | `custom_visual_pattern[].pinned` | Boolean; cleared if disabled |
 | `global_fps` | Unsigned content tick rate; validation clamps 1–240. This is not theme pacing |
-| `theme_rotation_seconds` | Unsigned seconds of active playback between theme-queue advances. Omitted loads as 20. Explicit 0 is off and is always written back. Values above 600 clamp to 600. Paused and hidden time do not count. Independent of `global_fps` |
+| `theme_rotation_mode` | `timed`, `chance` or `off`: when the theme queue advances on its own. Omitted loads as `timed`, except that a file with no mode and an explicit `theme_rotation_seconds` of 0 loads as `off` (how older files spelled it). Always written |
+| `theme_rotation_seconds` | Timed mode: unsigned seconds of active playback between advances. Omitted loads as 20; clamps 1–600. Paused and hidden time do not count. Independent of `global_fps`. Kept in every mode |
+| `theme_rotation_chance` | Chance mode: percent rolled at each [section change](visuals.md#themes). Omitted loads as 25; clamps to 100. Kept in every mode |
 | `zoom_intensity` | Number; validation clamps 0–1 |
 | `spiral_colour_a`, `spiral_colour_b` | Hex colors |
 | `reverse_spiral_direction` | Boolean |

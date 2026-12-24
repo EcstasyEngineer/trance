@@ -160,14 +160,16 @@ public:
 
   // Scheduled theme rotation. Milliseconds of ACTIVE playback: the main loop calls
   // advance_rotation_ms only while not paused and not hidden, and the interval does
-  // not scale with global_fps. 0 is off. set_rotation_interval leaves the clock
-  // alone when the value is unchanged, so a weight edit that re-pushes the program
-  // cannot postpone a swap. acknowledge_rotation runs only after a scheduled
+  // not scale with global_fps. The director calls rotation_section_changed when the
+  // pattern moves to its next section; in chance mode that is one roll. set_rotation
+  // leaves the clock alone when the setting is unchanged, so a weight edit that
+  // re-pushes the program cannot postpone a swap. acknowledge_rotation runs only after a scheduled
   // change_themes succeeds and resets the clock to zero. A cache miss or an empty
   // pool stays due. Director::update is the production caller for those notes.
   // request_advance is the F2 "next" button: the same change_themes attempt, kept
-  // until the cache can take it, including when the interval is off.
-  void set_rotation_interval(uint32_t seconds);
+  // until the cache can take it, in every mode, off included.
+  void set_rotation(ThemeRotationClock::Mode mode, uint32_t seconds, uint32_t percent);
+  void rotation_section_changed();
   void advance_rotation_ms(uint64_t ms);
   bool rotation_due() const;
   void acknowledge_rotation();
@@ -175,6 +177,7 @@ public:
   void note_rotation_empty();
   uint64_t rotation_remaining_ms() const;
   // "rotation=20s rotation_remaining_ms=20000 rotation_last=none"
+  // or "rotation=25% rotation_remaining_ms=0 rotation_last=none"
   // or "rotation=off rotation_remaining_ms=0 rotation_last=off".
   std::string rotation_status() const;
   // False when nothing pinned and nothing has positive weight. A scheduled

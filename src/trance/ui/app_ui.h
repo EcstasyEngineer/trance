@@ -166,7 +166,7 @@ public:
   void set_visible(bool visible)
   {
     if (!visible) {
-      // A half-typed rotation interval is not a session edit.
+      // A half-typed rotation number is not a session edit.
       _rotation_edit = -1;
     }
     _visible = visible;
@@ -427,8 +427,8 @@ private:
   std::string _bed_stash;
   const trance_pb::Program* _bed_stash_program = nullptr;
 
-  // Rotate-every while the slider or the number box is active. -1 means the
-  // widgets show theme_rotation_seconds. The Program proto is written on
+  // The theme-advance number (seconds or percent, whichever mode is selected) while
+  // the slider or the number box is active. -1 means the widgets show the Program's. The Program proto is written on
   // release, so a bed command or closing the panel cannot publish a partial value.
   int _rotation_edit = -1;
   const trance_pb::Program* _rotation_edit_program = nullptr;

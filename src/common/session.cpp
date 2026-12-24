@@ -73,7 +73,9 @@ namespace
     auto& program = (*session.mutable_program_map())[name];
     set_default_visual_types(program);
     program.set_global_fps(kAuthoringFps);
+    program.set_theme_rotation_mode(trance_pb::Program_ThemeRotationMode_TIMED);
     program.set_theme_rotation_seconds(kDefaultThemeRotationSeconds);
+    program.set_theme_rotation_chance(kDefaultThemeRotationChance);
     program.set_zoom_intensity(.5f);
     *program.mutable_spiral_colour_a() = make_colour(255, 150, 200, 50);
     *program.mutable_spiral_colour_b() = make_colour(0, 0, 0, 50);
@@ -168,11 +170,13 @@ namespace
       set_default_visual_types(program);
     }
     program.set_global_fps(std::max(1u, std::min(240u, program.global_fps())));
-    // 0 stays off. Absence is resolved by the JSON loader and by set_default_program
-    // before this runs; clamping 0 up to the default would make "off" impossible.
-    if (program.theme_rotation_seconds() > kMaxThemeRotationSeconds) {
-      program.set_theme_rotation_seconds(kMaxThemeRotationSeconds);
-    }
+    // Absence and the old "0 seconds is off" are resolved by the JSON loader before
+    // this runs. Off is a mode, so here 0 seconds is only out of range.
+    program.set_theme_rotation_seconds(
+        std::max(kMinThemeRotationSeconds,
+                 std::min(kMaxThemeRotationSeconds, program.theme_rotation_seconds())));
+    program.set_theme_rotation_chance(
+        std::min(kMaxThemeRotationChance, program.theme_rotation_chance()));
     program.set_zoom_intensity(std::max(0.f, std::min(1.f, program.zoom_intensity())));
     validate_colour(*program.mutable_spiral_colour_a());
     validate_colour(*program.mutable_spiral_colour_b());

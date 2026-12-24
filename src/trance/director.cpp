@@ -236,9 +236,12 @@ void Director::update(bool allow_theme_rotation)
   // content tick avoids presenting a fresh, inactive visual at every boundary.
   if (_visual->cycler()->complete()) {
     change_visual(_visual->cycler()->elapsed_length());
+    // The next traversal is the next section, which is the only kind most built-ins
+    // have. Reported before the attempt below, so a hit lands on the boundary.
+    _themes.rotation_section_changed();
   }
-  // Theme rotation is the engine's clock, not a grammar effect and not "when this
-  // visual ends". One attempt on the first content tick of the iteration. The
+  // Theme rotation is the engine's policy (a playback clock, or a chance per section
+  // change), not a grammar effect. One attempt on the first content tick of the iteration. The
   // caller passes false when a pin swap was already attempted, and false again
   // for every later tick in the same catch-up drain.
   // The F2 "next" button is the same attempt as a due clock, including the
@@ -258,6 +261,13 @@ void Director::update(bool allow_theme_rotation)
     }
   }
   _visual->cycler()->advance();
+  // A section change inside the pattern is known only once it has been advanced
+  // into, so a chance hit here swaps on the next content tick.
+  const uint64_t section_changes = _visual->cycler()->section_changes();
+  if (section_changes != _section_changes_seen) {
+    _section_changes_seen = section_changes;
+    _themes.rotation_section_changed();
+  }
   log_playback_state();
   _renderer.update();
 }
@@ -669,6 +679,7 @@ void Director::change_visual(uint32_t length)
     }
   }
   _progress_new_traversal = true;
+  _section_changes_seen = _visual ? _visual->cycler()->section_changes() : 0;
 }
 
 void Director::cache_progress_nodes(const Cycler* clock, const std::string& parent)

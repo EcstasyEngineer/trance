@@ -1353,59 +1353,100 @@ void AppUi::draw_themes_section(ThemeBank& themes, bool abandon_rotation_edit)
       _rotation_edit_program = program;
       _rotation_edit = -1;
     }
-    int seconds = _rotation_edit >= 0 ? _rotation_edit
-                                      : static_cast<int>(program->theme_rotation_seconds());
-    const char* format = seconds == 0 ? "off" : "%d s";
-    auto clamp_seconds = [](int value) {
-      return std::max(0, std::min(static_cast<int>(kMaxThemeRotationSeconds), value));
-    };
-    // The knob reads _rotation_edit so it does not snap back. The proto, the
-    // clock, and the autosave wait until the edit is released.
-    bool commit_rotation = false;
-    bool rotation_active = false;
-    if (ImGui::SliderInt("rotate every", &seconds, 0, static_cast<int>(kMaxThemeRotationSeconds),
-                         format, ImGuiSliderFlags_AlwaysClamp)) {
-      _rotation_edit = clamp_seconds(seconds);
-      seconds = _rotation_edit;
-    }
-    commit_rotation = ImGui::IsItemDeactivatedAfterEdit();
-    rotation_active = ImGui::IsItemActive();
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("How often the theme queue advances, in seconds of playback.\n"
-                        "Paused and hidden time do not count. 0 is off.\n"
-                        "This is not global fps, and it does not wait for the visual to end.\n"
-                        "A pin still wins: the queue catches up to the solo set first.");
-    }
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(52.f);
-    int typed_seconds = seconds;
-    if (ImGui::InputInt("##rotate_seconds", &typed_seconds, 0, 0,
-                        ImGuiInputTextFlags_AutoSelectAll | ImGuiInputTextFlags_CharsDecimal)) {
-      _rotation_edit = clamp_seconds(typed_seconds);
-      seconds = _rotation_edit;
-    }
-    commit_rotation = commit_rotation || ImGui::IsItemDeactivatedAfterEdit();
-    rotation_active = rotation_active || ImGui::IsItemActive();
-    if (abandon_rotation_edit) {
-      _rotation_edit = -1;
-      commit_rotation = false;
-    }
-    if (commit_rotation) {
-      const uint32_t value = static_cast<uint32_t>(clamp_seconds(
-          _rotation_edit >= 0 ? _rotation_edit : seconds));
-      _rotation_edit = -1;
-      if (program->theme_rotation_seconds() != value) {
-        program->set_theme_rotation_seconds(value);
+    using Program = trance_pb::Program;
+    auto mode_button = [&](const char* label, Program::ThemeRotationMode mode, const char* tip) {
+      if (ImGui::RadioButton(label, program->theme_rotation_mode() == mode) &&
+          program->theme_rotation_mode() != mode) {
+        program->set_theme_rotation_mode(mode);
+        // A number half-typed for the old mode must not land in the new one.
+        _rotation_edit = -1;
         changed = true;
       }
-    } else if (!rotation_active) {
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", tip);
+      }
+    };
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("theme advance");
+    ImGui::SameLine();
+    mode_button("timed", trance_pb::Program_ThemeRotationMode_TIMED,
+                "Advance the theme queue every so many seconds of playback.\n"
+                "Paused and hidden time do not count.");
+    ImGui::SameLine();
+    mode_button("chance", trance_pb::Program_ThemeRotationMode_CHANCE,
+                "Each time a pattern moves to its next section, or the next pattern\n"
+                "starts, roll this percent chance to advance the theme queue.");
+    ImGui::SameLine();
+    mode_button("off", trance_pb::Program_ThemeRotationMode_OFF,
+                "Never advance on its own. The next button in Status still works.");
+
+    // One edit buffer serves both numbers: only the selected mode's is on screen.
+    const bool chance = program->theme_rotation_mode() == trance_pb::Program_ThemeRotationMode_CHANCE;
+    if (program->theme_rotation_mode() == trance_pb::Program_ThemeRotationMode_OFF) {
       _rotation_edit = -1;
-    }
-    if (program->theme_rotation_seconds() == 0) {
-      ImGui::TextDisabled("theme rotation off");
     } else {
-      ImGui::TextDisabled("next rotation in %.0f s",
-                          static_cast<double>(themes.rotation_remaining_ms()) / 1000.0);
+      const int lowest = chance ? 0 : static_cast<int>(kMinThemeRotationSeconds);
+      const int highest = static_cast<int>(chance ? kMaxThemeRotationChance
+                                                  : kMaxThemeRotationSeconds);
+      const int saved = static_cast<int>(chance ? program->theme_rotation_chance()
+                                                : program->theme_rotation_seconds());
+      int value = _rotation_edit >= 0 ? _rotation_edit : saved;
+      auto clamp_value = [&](int typed) { return std::max(lowest, std::min(highest, typed)); };
+      // The knob reads _rotation_edit so it does not snap back. The proto, the
+      // clock, and the autosave wait until the edit is released.
+      bool commit_rotation = false;
+      bool rotation_active = false;
+      ImGui::PushID(chance ? "chance" : "timed");
+      if (ImGui::SliderInt(chance ? "per section" : "every", &value, lowest, highest,
+                           chance ? "%d%%" : "%d s", ImGuiSliderFlags_AlwaysClamp)) {
+        _rotation_edit = clamp_value(value);
+        value = _rotation_edit;
+      }
+      commit_rotation = ImGui::IsItemDeactivatedAfterEdit();
+      rotation_active = ImGui::IsItemActive();
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "%s",
+            chance ? "Chance of an advance at each section change. Cuts inside a section do\n"
+                     "not roll. Most built-ins are one section, so they roll when they end.\n"
+                     "A pin still wins: the queue catches up to the solo set first."
+                   : "How often the theme queue advances, in seconds of playback.\n"
+                     "This is not global fps, and it does not wait for the visual to end.\n"
+                     "A pin still wins: the queue catches up to the solo set first.");
+      }
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(52.f);
+      int typed = value;
+      if (ImGui::InputInt("##rotation_value", &typed, 0, 0,
+                          ImGuiInputTextFlags_AutoSelectAll | ImGuiInputTextFlags_CharsDecimal)) {
+        _rotation_edit = clamp_value(typed);
+        value = _rotation_edit;
+      }
+      commit_rotation = commit_rotation || ImGui::IsItemDeactivatedAfterEdit();
+      rotation_active = rotation_active || ImGui::IsItemActive();
+      ImGui::PopID();
+      if (abandon_rotation_edit) {
+        _rotation_edit = -1;
+        commit_rotation = false;
+      }
+      if (commit_rotation) {
+        const int committed = clamp_value(value);
+        _rotation_edit = -1;
+        if (committed != saved) {
+          if (chance) {
+            program->set_theme_rotation_chance(static_cast<uint32_t>(committed));
+          } else {
+            program->set_theme_rotation_seconds(static_cast<uint32_t>(committed));
+          }
+          changed = true;
+        }
+      } else if (!rotation_active) {
+        _rotation_edit = -1;
+      }
+      if (!chance) {
+        ImGui::TextDisabled("next advance in %.0f s",
+                            static_cast<double>(themes.rotation_remaining_ms()) / 1000.0);
+      }
     }
   }
 
