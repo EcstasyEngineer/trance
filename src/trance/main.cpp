@@ -5,6 +5,7 @@
 #include <common/session_legacy.h>
 #include <common/util.h>
 #include <trance/director.h>
+#include <trance/frame_pacer.h>
 #include <trance/media/audio.h>
 #include <trance/net/command_channel.h>
 #include <trance/net/command_protocol.h>
@@ -987,19 +988,19 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
   auto frame_late_log = std::chrono::steady_clock::now();
 
   try {
-    double elapsed_frames_residual = 0;
+    FramePacer pacer;
     // Playback seconds elapsed since the last presented frame -- the render-mutation
     // epoch's input (trap 1). Reset every time a frame is rendered.
     double pending_render_seconds = 0.;
-    std::chrono::high_resolution_clock clock;
-    // One clock: wall time. (There used to be a second, synthetic one that derived the
-    // time from the encoded frame count so a video export could run faster or slower
-    // than realtime; the export path is gone and playback is always wall-clock paced.)
-    auto clock_time = [&] {
-      return std::chrono::duration_cast<std::chrono::milliseconds>(clock.now().time_since_epoch())
+    // One clock: real time, from a clock nobody can set. Whole milliseconds are enough for
+    // the playlist and theme rotation but not for pacing, where a frame is 16.7 of them.
+    using PlaybackClock = std::chrono::steady_clock;
+    auto to_ms = [](PlaybackClock::time_point time) {
+      return std::chrono::duration_cast<std::chrono::milliseconds>(time.time_since_epoch())
           .count();
     };
-    auto last_clock_time = clock_time();
+    auto clock_time = [&] { return to_ms(PlaybackClock::now()); };
+    auto last_time = PlaybackClock::now();
     playlist.start(clock_time());
     // Side effects per newly-entered playlist item: audio events, the program push
     // into ThemeBank/Director, entrainment refresh. The runner owns only the
@@ -1262,16 +1263,12 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
         running = false;
       }
 
-      // TODO: should sleep rather than spinning.
-      uint32_t frames_this_loop = 0;
-      auto t = clock_time();
-      auto elapsed_ms = t - last_clock_time;
-      last_clock_time = t;
-      elapsed_frames_residual += double(program().global_fps()) * double(elapsed_ms) / 1000.;
-      while (elapsed_frames_residual >= 1.) {
-        --elapsed_frames_residual;
-        ++frames_this_loop;
-      }
+      const auto t = PlaybackClock::now();
+      const auto elapsed_ms = to_ms(t) - to_ms(last_time);
+      const double elapsed_seconds = std::chrono::duration<double>(t - last_time).count();
+      last_time = t;
+      uint32_t frames_this_loop =
+          was_playing ? pacer.advance(elapsed_seconds, program().global_fps()) : 0;
       // (No inline theme_bank->async_update() pumping here: run_async_thread above owns
       // loading/unloading on its own thread. The export path used to drive it from this
       // loop instead, because it had no async thread of its own.)
@@ -1297,7 +1294,7 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
       // theirs would slow the spiral down in exactly the configurations that repaint
       // least often.
       if (was_playing) {
-        pending_render_seconds += double(elapsed_ms) / 1000.;
+        pending_render_seconds += FramePacer::clamp_step(elapsed_seconds);
         // Active-playback seconds, not content ticks. Hidden and paused freeze it,
         // and global_fps does not stretch it. Director::update consumes "due".
         theme_bank->advance_rotation_ms(static_cast<uint64_t>(std::max<int64_t>(0, elapsed_ms)));
@@ -1328,13 +1325,12 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
           theme_bank->advance_frames();
         }
       } else if (!playback_paused || activate_playback) {
-        // The frames accumulated above belong to the pause or the hide, so
-        // they are not drained. One update still has to run: a pattern forced
+        // The time above belonged to the pause or the hide, so it bought no
+        // ticks. One update still has to run: a pattern forced
         // while hidden starts inactive, and the fresh frame below would
         // otherwise present that empty visual. The flag is one iteration, so
         // a show that stays paused does not keep advancing.
         update = true;
-        frames_this_loop = 0;
         activate_playback = false;
         director.update(allow_theme_rotation);
         allow_theme_rotation = false;
@@ -1488,8 +1484,7 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
         // means the XR output did its own frame pacing (xrWaitFrame blocks to the
         // runtime's cadence), so adding a sleep on top would fight it. Where it returns
         // false -- no headset attached, or attached with the session not running -- only
-        // the paused/hidden case sleeps; unpaused between-frames timing is the
-        // longstanding TODO above, and 10ms granularity would jitter it.
+        // the paused/hidden case sleeps; 10ms granularity would jitter playback.
         if (playback_paused) {
           std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }

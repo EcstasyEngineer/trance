@@ -48,6 +48,12 @@ if(MSVC)
 endif()
 add_test(NAME session_json_test COMMAND session_json_test)
 
+# Content-tick cadence and stall handling: a header with no dependencies.
+add_executable(frame_pacer_test frame_pacer_test.cpp)
+target_include_directories(frame_pacer_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(frame_pacer_test PRIVATE trance_options)
+add_test(NAME frame_pacer_test COMMAND frame_pacer_test)
+
 # Playback-clock policy with no window, GL, or theme data.
 add_executable(theme_rotation_test
   ${CMAKE_SOURCE_DIR}/src/trance/theme_rotation.cpp

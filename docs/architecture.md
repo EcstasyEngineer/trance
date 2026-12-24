@@ -57,6 +57,8 @@ There are several time domains:
 
 - **Content ticks:** wall-clock elapsed time is converted into integer frames at
   the program's `global_fps`. Each tick advances the visual's schedule once.
+  `FramePacer` keeps the ticks per displayed frame even when the display rate is
+  a near multiple, and drops all but the first quarter second of a stall.
 - **Playlist time:** wall-clock milliseconds determine item changes. Pause/hide
   shifts the playlist's clock so hidden time does not consume an item.
 - **Media time:** animation playback uses each file's frame delays, accumulated
