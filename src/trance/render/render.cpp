@@ -432,7 +432,17 @@ void ScreenRenderer::update()
 
 void ScreenRenderer::render(const std::function<void(State)>& render_fn, bool blank)
 {
-  const auto work_began = std::chrono::steady_clock::now();
+  _last_draw_ms = 0;
+  // Only the passes themselves are timed. xrWaitFrame, the swapchain waits and the swap
+  // are pacing: counting them makes an idle machine report a whole refresh of "work".
+  const auto timed = [this](const std::function<void()>& draw) {
+    begin_gpu_pass();
+    const auto began = std::chrono::steady_clock::now();
+    draw();
+    _last_draw_ms +=
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+    end_gpu_pass();
+  };
   // 1. The eye passes, when a headset is attached and its session is actually running.
   //    `blank` (paused/hidden) submits a layerless frame instead of drawing: the
   //    handshake stays alive so the runtime never flags us unresponsive, and the content
@@ -446,7 +456,7 @@ void ScreenRenderer::render(const std::function<void(State)>& render_fn, bool bl
     } else {
       _xr->render([&](State state) {
         _pass = state;
-        render_fn(state);
+        timed([&] { render_fn(state); });
       });
     }
   }
@@ -467,23 +477,88 @@ void ScreenRenderer::render(const std::function<void(State)>& render_fn, bool bl
   //    answer for the window, skipped desktop pass or not.)
   _pass = State::NONE;
   if (!_desktop_pass) {
-    _last_frame_work_ms = std::chrono::duration<double, std::milli>(
-                              std::chrono::steady_clock::now() - work_began)
-                              .count();
+    finish_gpu_frame();
+    read_gpu_frames();
     return;
   }
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   glDisable(GL_FRAMEBUFFER_SRGB);
   glViewport(0, 0, GLsizei(_window->getSize().x), GLsizei(_window->getSize().y));
   glClear(GL_COLOR_BUFFER_BIT);
-  render_fn(State::NONE);
-  if (_ui_hook) {
-    _ui_hook();
-  }
-  _last_frame_work_ms = std::chrono::duration<double, std::milli>(
-                            std::chrono::steady_clock::now() - work_began)
-                            .count();
+  timed([&] {
+    render_fn(State::NONE);
+    if (_ui_hook) {
+      _ui_hook();
+    }
+  });
+  finish_gpu_frame();
   _window->display();
+  // display() may return before the swap has happened. The driver then blocks the first
+  // command that needs the new back buffer, which used to be somewhere inside the next
+  // frame's timed work and read as a full refresh of cost. Touch the buffer here so that
+  // wait belongs to presentation. Reading the query results behind it also makes a
+  // threaded driver catch up now rather than at the next frame's first glGet.
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glClear(GL_COLOR_BUFFER_BIT);
+  glFlush();
+  read_gpu_frames();
+}
+
+void ScreenRenderer::begin_gpu_pass()
+{
+  auto& frame = _gpu_frames[_gpu_frame];
+  // A frame whose results are still outstanding is skipped, never waited for.
+  if (!GLEW_ARB_timer_query || frame.pending || frame.passes == frame.queries.size()) {
+    return;
+  }
+  if (!frame.queries[frame.passes]) {
+    glGenQueries(1, &frame.queries[frame.passes]);
+  }
+  glBeginQuery(GL_TIME_ELAPSED, frame.queries[frame.passes]);
+  _gpu_pass_open = true;
+}
+
+void ScreenRenderer::end_gpu_pass()
+{
+  if (_gpu_pass_open) {
+    glEndQuery(GL_TIME_ELAPSED);
+    ++_gpu_frames[_gpu_frame].passes;
+    _gpu_pass_open = false;
+  }
+}
+
+void ScreenRenderer::finish_gpu_frame()
+{
+  auto& frame = _gpu_frames[_gpu_frame];
+  if (!frame.pending && frame.passes) {
+    frame.pending = true;
+    _gpu_frame = (_gpu_frame + 1) % _gpu_frames.size();
+  }
+}
+
+void ScreenRenderer::read_gpu_frames()
+{
+  // Oldest first, so the newest finished frame is the one left in _last_gpu_ms.
+  for (std::size_t i = 0; i < _gpu_frames.size(); ++i) {
+    auto& frame = _gpu_frames[(_gpu_frame + i) % _gpu_frames.size()];
+    if (!frame.pending) {
+      continue;
+    }
+    GLint available = 0;
+    glGetQueryObjectiv(frame.queries[frame.passes - 1], GL_QUERY_RESULT_AVAILABLE, &available);
+    if (!available) {
+      return;
+    }
+    GLuint64 total = 0;
+    for (std::size_t pass = 0; pass < frame.passes; ++pass) {
+      GLuint64 elapsed = 0;
+      glGetQueryObjectui64v(frame.queries[pass], GL_QUERY_RESULT, &elapsed);
+      total += elapsed;
+    }
+    _last_gpu_ms = double(total) / 1e6;
+    frame.pending = false;
+    frame.passes = 0;
+  }
 }
 
 bool ScreenRenderer::render_idle(bool blank)

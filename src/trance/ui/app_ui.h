@@ -182,9 +182,9 @@ public:
   // main.cpp's loop, which flips `running` -- the same clean exit path as the tray
   // Quit / window close.
   bool quit_requested() const { return _quit_requested; }
-  // Set from the playback loop after a content frame is drawn. Late means the
-  // work before the swap exceeded half of 1000/global_fps milliseconds.
-  void note_frame_late(bool late, double work_ms, double budget_ms);
+  // Set from the playback loop after a content frame is drawn. Late means
+  // CPU or GPU work, whichever is longer, exceeded half of 1000/global_fps milliseconds.
+  void note_frame_late(bool late, double cpu_ms, double gpu_ms, double budget_ms);
 
   // Forwarded from handle_events() so ImGui can see keyboard/mouse input while open.
   void process_event(sf::RenderWindow& window, const sf::Event& event);
@@ -339,7 +339,8 @@ private:
   bool _init_failed = false;
   bool _quit_requested = false;
   bool _frame_late = false;
-  double _frame_work_ms = 0;
+  double _frame_cpu_ms = 0;
+  double _frame_gpu_ms = 0;
   double _frame_budget_ms = 0;
   // An ImGui frame is open (update() ran, render() hasn't) -- pairs Update/Render.
   bool _frame_started = false;

@@ -1,5 +1,8 @@
 #ifndef TRANCE_SRC_TRANCE_RENDER_RENDER_H
 #define TRANCE_SRC_TRANCE_RENDER_RENDER_H
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -142,9 +145,13 @@ public:
   // instead of freezing, while the desktop pass repaints as usual so the F2 panel stays
   // live (D8, trap 9).
   void render(const std::function<void(State)>& render_fn, bool blank);
-  // Milliseconds of draw work in the last render(), measured before the swap.
-  // The swap itself is excluded: vsync would make every frame look late.
-  double last_frame_work_ms() const { return _last_frame_work_ms; }
+  // Milliseconds the render thread spent drawing in the last render(): every pass plus
+  // the UI hook. The swap, the wait for the next back buffer and the XR runtime's own
+  // waits are excluded: pacing would make every frame look late.
+  double last_draw_ms() const { return _last_draw_ms; }
+  // Milliseconds the GPU spent on the same passes, from timer queries. Read back without
+  // stalling, so it belongs to a frame or two earlier. 0 where the driver has no timers.
+  double last_gpu_ms() const { return _last_gpu_ms; }
 
   // Frame-loop keep-alive for any iteration where the main loop drew nothing -- paused,
   // hidden, or simply between visual frames. Returns true if the renderer performed its
@@ -236,7 +243,23 @@ private:
   // silent running never maps the window at all. Read once, in init(); every later
   // hide/show goes through main.cpp's seam, which owns the window's visibility from then on.
   bool _start_hidden = false;
-  double _last_frame_work_ms = 0;
+  double _last_draw_ms = 0;
+  double _last_gpu_ms = 0;
+
+  // One GL_TIME_ELAPSED query per pass (two eyes and the desktop), for a few frames in
+  // flight. Deleted with the context.
+  void begin_gpu_pass();
+  void end_gpu_pass();
+  void finish_gpu_frame();
+  void read_gpu_frames();
+  struct GpuFrame {
+    std::array<uint32_t, 3> queries{};
+    std::size_t passes = 0;
+    bool pending = false;
+  };
+  std::array<GpuFrame, 4> _gpu_frames;
+  std::size_t _gpu_frame = 0;
+  bool _gpu_pass_open = false;
 };
 
 #endif

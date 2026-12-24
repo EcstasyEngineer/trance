@@ -1406,20 +1406,25 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
         director.render(pending_render_seconds, playback_paused);
         pending_render_seconds = 0.;
         if (was_playing && content_frames > 0 && app_ui) {
-          // Content ticks plus the draw, and not the vsync wait inside display().
-          const double work_ms = update_ms + renderer->last_frame_work_ms();
+          // Two pipelines, each held to half a frame, so the frame still fits when the
+          // GPU cannot start until the CPU is done. Presentation waits are in neither.
+          const double draw_ms = renderer->last_draw_ms();
+          const double cpu_ms = update_ms + draw_ms;
+          const double gpu_ms = renderer->last_gpu_ms();
           const uint32_t fps = program().global_fps();
           if (fps) {
             const double budget_ms = 1000.0 / double(fps);
             const double limit_ms = budget_ms * 0.5;
-            const bool late = work_ms > limit_ms;
-            app_ui->note_frame_late(late, work_ms, budget_ms);
+            const bool late = std::max(cpu_ms, gpu_ms) > limit_ms;
+            app_ui->note_frame_late(late, cpu_ms, gpu_ms, budget_ms);
             if (!late) {
               frame_late = false;
             } else {
               const auto now = std::chrono::steady_clock::now();
               if (!frame_late || now - frame_late_log >= std::chrono::seconds(1)) {
-                std::cerr << "frame: late work_ms=" << std::llround(work_ms)
+                std::cerr << "frame: late tick_ms=" << std::llround(update_ms)
+                          << " draw_ms=" << std::llround(draw_ms)
+                          << " gpu_ms=" << std::llround(gpu_ms)
                           << " budget_ms=" << std::llround(budget_ms)
                           << " limit_ms=" << std::llround(limit_ms) << std::endl;
                 frame_late_log = now;

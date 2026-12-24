@@ -324,10 +324,11 @@ void AppUi::render(sf::RenderWindow& window)
   }
 }
 
-void AppUi::note_frame_late(bool late, double work_ms, double budget_ms)
+void AppUi::note_frame_late(bool late, double cpu_ms, double gpu_ms, double budget_ms)
 {
   _frame_late = late;
-  _frame_work_ms = work_ms;
+  _frame_cpu_ms = cpu_ms;
+  _frame_gpu_ms = gpu_ms;
   _frame_budget_ms = budget_ms;
 }
 
@@ -369,8 +370,8 @@ void AppUi::draw_status_section(Director& director, Audio& audio, ThemeBank& the
   }
   if (_frame_late) {
     ImGui::TextColored(kWarnAmber,
-                       "frame late: %.0f ms of work, half a frame is %.0f ms",
-                       _frame_work_ms, _frame_budget_ms * 0.5);
+                       "frame late: CPU %.0f ms, GPU %.0f ms, half a frame is %.0f ms",
+                       _frame_cpu_ms, _frame_gpu_ms, _frame_budget_ms * 0.5);
   }
 
   const auto& entrainment = program.entrainment();
