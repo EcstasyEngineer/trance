@@ -49,9 +49,9 @@ simultaneously addressable themes.
 Runtime `theme pin` clears rotation candidates: one name occupies both slots.
 This override is separate from saved pin flags.
 
-Inherited **images** use source-tier weights, then select within that tier;
-loading uses the same weighting. A source with no positive rotation weight gets
-tier weight 1. Animations, text, and audio use flat merged pools.
+Inherited images, animations, text and audio use source-tier weights, then select
+within that tier; image loading uses the same weighting. A source with no positive
+rotation weight gets tier weight 1. Fonts use a flat merged pool.
 
 ## Playlist flow
 

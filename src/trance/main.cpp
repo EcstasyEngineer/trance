@@ -818,7 +818,8 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
   // honour the rotation weights inside an inherited pool instead of sampling by raw file
   // count. Empty for a session with no inheritance, which is the flat behaviour.
   auto theme_bank =
-      std::make_unique<ThemeBank>(root_path, session, system, program(), sidecar.theme_tiers);
+      std::make_unique<ThemeBank>(root_path, session, system, program(), sidecar.theme_tiers,
+                                  sidecar.text_tiers, sidecar.animation_tiers, sidecar.audio_tiers);
 
   // One renderer, always: the window and its GL context exist on every run
   // (docs/spec-xr-unified.md sec 1). A headset is an OUTPUT attached to that same

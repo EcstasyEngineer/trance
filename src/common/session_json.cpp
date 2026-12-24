@@ -904,6 +904,12 @@ namespace
       // pool rather than two shapes to branch on.
       sidecar.theme_tiers[pair.first] = {
           {pair.first, static_cast<uint32_t>(pair.second.image_path_size())}};
+      sidecar.text_tiers[pair.first] = {
+          {pair.first, static_cast<uint32_t>(pair.second.text_line_size())}};
+      sidecar.animation_tiers[pair.first] = {
+          {pair.first, static_cast<uint32_t>(pair.second.animation_path_size())}};
+      sidecar.audio_tiers[pair.first] = {
+          {pair.first, static_cast<uint32_t>(pair.second.audio_path_size())}};
     }
     if (sidecar.theme_inherit.empty()) {
       return;
@@ -958,10 +964,11 @@ namespace
       // those spans in the same order -- so the child's layout is its own tier followed
       // by the parent's, which is exactly the ancestor chain. Recorded before the copy so
       // the counts describe the spans being appended, not the merged result.
-      auto& self_tiers = sidecar.theme_tiers[name];
-      const auto parent_tiers = sidecar.theme_tiers[parent_it->first];
-      for (const auto& tier : parent_tiers) {
-        self_tiers.push_back(tier);
+      for (auto* tiers : {&sidecar.theme_tiers, &sidecar.text_tiers, &sidecar.animation_tiers,
+                          &sidecar.audio_tiers}) {
+        const auto parent_tiers = (*tiers)[parent_it->first];
+        auto& self_tiers = (*tiers)[name];
+        self_tiers.insert(self_tiers.end(), parent_tiers.begin(), parent_tiers.end());
       }
       for (const auto& p : from.image_path()) {
         self_theme.add_image_path(p);

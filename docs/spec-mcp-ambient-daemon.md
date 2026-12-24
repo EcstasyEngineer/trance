@@ -73,7 +73,7 @@ source but adds no text draw to a visual that does not already have one.
 | `load pattern FILE` | Read a pattern file on the trance machine and force that source for this run. |
 | `load pattern source SOURCE` | Compile and force source supplied in the command. The current pattern text is v4. |
 | `unload pattern` | Release the visual force; use session pins/weights again. |
-| `text pin TEXT[,TEXT...]` | Round-robin replacement text pool for all text draws. |
+| `text pin TEXT[,TEXT...]` | Replace theme text. Main text shows each entry whole, in order from the first; captions and subtext echo the entry on screen. |
 | `text unpin` | Restore theme text pools. |
 | `ui on`, `ui off` | Open / close F2. On also shows the window and clears overlay. |
 | `screenshot FILE` | Capture the next composited desktop frame, including UI, as PNG. |

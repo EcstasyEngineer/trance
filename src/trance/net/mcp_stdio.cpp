@@ -154,7 +154,8 @@ namespace
          [](const json& args) { return "visual " + str_arg(args, "name"); }},
         {"text_pin",
          "Display exactly these words: every text draw (word/caption/subtext/line) serves "
-         "from this list, round-robin, instead of the themes' own text pools. The words are "
+         "from this list, in order from the first, instead of the themes' own text pools. Each "
+         "entry is shown whole; captions echo the entry on screen. The words are "
          "yours, not a theme's, so both theme slots draw from the same list. Released by "
          "text_unpin. Note that a visual with no text draws in it shows none of this -- "
          "pair it with `visual sub_text` or `visual flash_text` if nothing appears.",

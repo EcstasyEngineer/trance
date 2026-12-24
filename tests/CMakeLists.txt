@@ -86,6 +86,8 @@ if(MSVC)
   target_compile_options(theme_bank_test PRIVATE /wd4267)
 endif()
 add_test(NAME theme_bank_test COMMAND theme_bank_test)
+# The text and audio pools need no GL context, so they run where theme_bank_test skips.
+add_test(NAME text_audio_selection_test COMMAND theme_bank_test --headless)
 set_tests_properties(theme_bank_test PROPERTIES LABELS gpu TIMEOUT 120)
 
 # The command channel is exercised end-to-end from Python against a LIVE trance.exe

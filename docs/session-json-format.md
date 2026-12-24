@@ -145,10 +145,10 @@ exists. Visual fallback specifically checks built-in weights and enabled pins:
 custom weights alone do not suppress default built-ins. Invalid custom source
 may still be skipped by the director.
 
-Inherited image selection picks a source tier by that source theme's rotation
-weight, then an image in the tier. A source without positive rotation weight
-gets tier weight 1. File counts do not determine relative tier share. Loading
-uses the same weighting. Animations, text, and audio use flat merged pools.
+Inherited selection picks a source tier by that source theme's rotation weight,
+then an item in the tier, for images, animations, text and audio. A source without
+positive rotation weight gets tier weight 1. File counts do not determine relative
+tier share. Image loading uses the same weighting. Fonts use a flat merged pool.
 
 ### 3.3 Themes
 

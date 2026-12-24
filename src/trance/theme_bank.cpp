@@ -98,12 +98,50 @@ namespace
     }
     return static_cast<std::size_t>(-1);
   }
+
+  // Picks a source by weight, then a member of it evenly. Sources with nothing `eligible`
+  // are skipped. A member of `avoid` (the text shown last) is only repeated when its
+  // source has nothing else.
+  template <typename Tiers, typename Eligible>
+  std::size_t pick_media_tier(const Tiers& tiers, const Eligible& eligible,
+                              const std::vector<std::size_t>* avoid = nullptr)
+  {
+    std::vector<uint32_t> weights;
+    std::vector<char> usable;
+    for (const auto& tier : tiers) {
+      weights.push_back(tier.weight);
+      usable.push_back(std::any_of(tier.members.begin(), tier.members.end(), eligible));
+    }
+    const auto chosen = weighted_tier(weights, usable);
+    if (chosen == static_cast<std::size_t>(-1)) {
+      return chosen;
+    }
+    std::vector<std::size_t> pool;
+    std::vector<std::size_t> fresh;
+    for (auto member : tiers[chosen].members) {
+      if (!eligible(member)) {
+        continue;
+      }
+      pool.push_back(member);
+      if (avoid && std::find(avoid->begin(), avoid->end(), member) == avoid->end()) {
+        fresh.push_back(member);
+      }
+    }
+    const auto& from = fresh.empty() ? pool : fresh;
+    return from[random(from.size())];
+  }
 }
 
 ThemeBank::ThemeBank(const std::string& root_path, const trance_pb::Session& session,
                      const trance_pb::System& system, const trance_pb::Program& program,
                      const std::map<std::string, std::vector<std::pair<std::string, uint32_t>>>&
-                         theme_tiers)
+                         theme_tiers,
+                     const std::map<std::string, std::vector<std::pair<std::string, uint32_t>>>&
+                         text_tiers,
+                     const std::map<std::string, std::vector<std::pair<std::string, uint32_t>>>&
+                         animation_tiers,
+                     const std::map<std::string, std::vector<std::pair<std::string, uint32_t>>>&
+                         audio_tiers)
 : _root_path{root_path}
 , _image_cache_size{system.image_cache_size()}
 , _swaps_to_match_theme{0}
@@ -133,6 +171,10 @@ ThemeBank::ThemeBank(const std::string& root_path, const trance_pb::Session& ses
   _all_animations.insert(_all_animations.begin(), all_animation_paths.begin(),
                          all_animation_paths.end());
   _animation_dead.assign(_all_animations.size(), false);
+  std::unordered_map<std::string, std::size_t> animation_index;
+  for (std::size_t i = 0; i < _all_animations.size(); ++i) {
+    animation_index[_all_animations[i]] = i;
+  }
 
   // Set up data for each theme.
   for (const auto& pair : session.theme_map()) {
@@ -233,6 +275,34 @@ ThemeBank::ThemeBank(const std::string& root_path, const trance_pb::Session& ses
         theme_info.animation_members.insert(i);
       }
     }
+    auto build_media_tiers = [&](const auto& definitions, const auto& pool, auto& output,
+                                 const auto& index_of) {
+      const auto found = definitions.find(pair.first);
+      if (found == definitions.end()) {
+        return;
+      }
+      int offset = 0;
+      for (const auto& definition : found->second) {
+        ThemeInfo::MediaTier tier{definition.first, 1, {}};
+        std::unordered_set<std::string> seen;
+        for (uint32_t n = 0; n < definition.second && offset < pool.size(); ++n, ++offset) {
+          if (seen.insert(pool.Get(offset)).second) {
+            tier.members.push_back(index_of(offset));
+          }
+        }
+        if (!tier.members.empty()) {
+          output.push_back(std::move(tier));
+        }
+      }
+      if (output.size() < 2) {
+        output.clear();
+      }
+    };
+    auto same_index = [](int offset) { return static_cast<std::size_t>(offset); };
+    build_media_tiers(text_tiers, theme.text_line(), theme_info.text_tiers, same_index);
+    build_media_tiers(audio_tiers, theme.audio_path(), theme_info.audio_tiers, same_index);
+    build_media_tiers(animation_tiers, theme.animation_path(), theme_info.animation_tiers,
+                      [&](int offset) { return animation_index.at(theme.animation_path(offset)); });
     for (std::size_t i = 0; i < _themes.back()->text_lines.size(); ++i) {
       _themes.back()->text_lookup[_themes.back()->text_lines[i]].push_back(i);
     }
@@ -446,6 +516,14 @@ void ThemeBank::apply_theme_selection()
       theme->tier_weights[i] = weight_it != _enabled_theme_weights.end() && weight_it->second
           ? weight_it->second
           : 1;
+    }
+    for (auto* tiers : {&theme->text_tiers, &theme->animation_tiers, &theme->audio_tiers}) {
+      for (auto& tier : *tiers) {
+        auto weight_it = _enabled_theme_weights.find(tier.source);
+        tier.weight = weight_it != _enabled_theme_weights.end() && weight_it->second
+            ? weight_it->second
+            : 1;
+      }
     }
   }
   // Runtime overlay (`theme pin`, #59) applied LAST, on top of everything the program
@@ -684,6 +762,7 @@ void ThemeBank::set_pinned_text(std::vector<std::string> words)
 {
   _pinned_text = std::move(words);
   _pinned_text_index = 0;
+  _pinned_text_started = false;
 }
 
 const std::vector<std::string>& ThemeBank::pinned_text() const
@@ -926,7 +1005,14 @@ const std::string& ThemeBank::get_text(bool alternate, bool exclusive)
   // theme with a large pool. Both lanes read the same list: the words are the CALLER's, so
   // there is nothing thematic about them to keep on one side.
   if (!_pinned_text.empty()) {
-    _pinned_text_index = (_pinned_text_index + 1) % _pinned_text.size();
+    // Only the main text moves the round-robin, starting at the first entry. Captions and
+    // subtext echo the entry on screen; if they advanced it, the main text would skip.
+    if (exclusive) {
+      if (_pinned_text_started) {
+        _pinned_text_index = (_pinned_text_index + 1) % _pinned_text.size();
+      }
+      _pinned_text_started = true;
+    }
     return _pinned_text[_pinned_text_index];
   }
   auto& theme = *_active_themes[alternate ? 2 : 1].load();
@@ -934,10 +1020,18 @@ const std::string& ThemeBank::get_text(bool alternate, bool exclusive)
     const static std::string none;
     return none;
   }
-  if (!exclusive) {
-    return theme.text_lines[theme.text_shuffler.next()];
+  std::size_t index;
+  if (theme.text_tiers.empty()) {
+    index = theme.text_shuffler.next();
+  } else {
+    const auto last = theme.text_lookup.find(_last_text);
+    index = pick_media_tier(theme.text_tiers, [](std::size_t) { return true; },
+                            exclusive && last != theme.text_lookup.end() ? &last->second : nullptr);
   }
-  auto text = theme.text_lines[theme.text_shuffler.next()];
+  if (!exclusive) {
+    return theme.text_lines[index];
+  }
+  auto text = theme.text_lines[index];
   for (auto& other_theme : _themes) {
     auto it = other_theme->text_lookup.find(text);
     if (it != other_theme->text_lookup.end()) {
@@ -973,7 +1067,9 @@ const std::string& ThemeBank::get_audio(bool alternate)
     const static std::string none;
     return none;
   }
-  auto r = random(theme.audio_paths.size());
+  auto r = theme.audio_tiers.empty()
+      ? random(theme.audio_paths.size())
+      : pick_media_tier(theme.audio_tiers, [](std::size_t) { return true; });
   return theme.audio_paths[r];
 }
 
@@ -1444,7 +1540,15 @@ StreamerLoad ThemeBank::do_load_animation(bool alternate)
   if (theme.animation_members.empty()) {
     return {nullptr, theme_ptr};
   }
-  auto index = theme.animation_shuffler.next();
+  std::size_t index;
+  if (theme.animation_tiers.empty()) {
+    index = theme.animation_shuffler.next();
+  } else {
+    // Tier weights are rewritten by the render thread (apply_theme_selection).
+    std::lock_guard<std::mutex> lock{theme.load_mutex};
+    index = pick_media_tier(theme.animation_tiers,
+                            [&](std::size_t member) { return !_animation_dead[member]; });
+  }
   if (!theme.animation_members.count(index) || index >= _all_animations.size() ||
       _animation_dead[index]) {
     return {nullptr, theme_ptr};

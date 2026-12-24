@@ -37,11 +37,18 @@ public:
   // `theme_tiers` (from SessionJsonSidecar) describes how each theme's image pool splits
   // into its own content plus inherited ancestor content, as contiguous {source, count}
   // spans in pool order. Pass an empty map for the flat behaviour: every pool is then one
-  // tier and selection is a plain shuffle over the union.
+  // tier and selection is a plain shuffle over the union. The other three describe the
+  // text, animation and audio pools the same way.
   ThemeBank(const std::string& root_path, const trance_pb::Session& session,
             const trance_pb::System& system, const trance_pb::Program& program,
             const std::map<std::string, std::vector<std::pair<std::string, uint32_t>>>&
-                theme_tiers = {});
+                theme_tiers = {},
+            const std::map<std::string, std::vector<std::pair<std::string, uint32_t>>>&
+                text_tiers = {},
+            const std::map<std::string, std::vector<std::pair<std::string, uint32_t>>>&
+                animation_tiers = {},
+            const std::map<std::string, std::vector<std::pair<std::string, uint32_t>>>&
+                audio_tiers = {});
 
   const std::string& get_root_path() const;
   void set_program(const trance_pb::Program& program);
@@ -306,6 +313,18 @@ private:
     // nor a load target; atomic because the render thread gates theme swaps on it.
     std::atomic<std::size_t> available_size{0};
     std::vector<std::size_t> tier_failed_count;
+
+    // Weighted sources for the pools that have no residency to track. `members` index
+    // text_lines / _all_animations / audio_paths. Left empty when a pool has fewer than
+    // two non-empty sources, which is then the plain pick over the whole pool.
+    struct MediaTier {
+      std::string source;
+      uint32_t weight = 1;
+      std::vector<std::size_t> members;
+    };
+    std::vector<MediaTier> text_tiers;
+    std::vector<MediaTier> animation_tiers;
+    std::vector<MediaTier> audio_tiers;
   };
 
   // Data for each possible image.
@@ -414,7 +433,9 @@ private:
   // Round-robin rather than shuffled -- "display exactly these words" wants each of them
   // shown, predictably, and a single pinned word must read as a constant.
   std::vector<std::string> _pinned_text;
+  // The word on screen, and whether the main text has drawn since the pin was set.
   std::size_t _pinned_text_index = 0;
+  bool _pinned_text_started = false;
   // Vector of themes.
   std::vector<std::unique_ptr<ThemeInfo>> _themes;
   // Currently-active themes in queue.

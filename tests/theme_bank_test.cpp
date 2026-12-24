@@ -1230,10 +1230,126 @@ namespace
     check(!pinned.bank->swaps_to_match_theme() && live_pair && next_pair,
           "two pins repair a stale next into exactly that pair");
   }
+
+  // One own gif (2x1) inheriting twenty (1x1), weighted 4:1. A pick over the merged pool
+  // plays the own gif about 5% of the time. All files last equally long, so the share of
+  // frames is the share of picks.
+  void test_inherited_animation_weights()
+  {
+    AnimFixture fx;
+    fx.root = scratch_root() / "anim_weights";
+    std::filesystem::remove_all(fx.root);
+    for (int i = 0; i < 20; ++i) {
+      write_file(fx.root / "media" / ("p" + std::to_string(i) + ".gif"),
+                 std::string{reinterpret_cast<const char*>(kGif2Frame), sizeof(kGif2Frame)});
+    }
+    write_file(fx.root / "media" / "own" / "o.gif",
+               std::string{reinterpret_cast<const char*>(kGif2Frame2x1), sizeof(kGif2Frame2x1)});
+    write_file(fx.root / "s.session.json", std::string{R"json({
+  "format": "trance-session", "format_version": 1,
+  "first_playlist_item": "main",
+  "playlist": { "main": { "standard": { "program": "p" } } },
+  "program_map": { "p": { "global_fps": 120, "enabled_theme": [
+    { "theme_name": "media/own", "random_weight": 4 },
+    { "theme_name": "media", "random_weight": 1 } ] } },
+  "theme_scan_root": { "dir": ".", "auto_rescan": false },
+  "theme_map": {
+    "media": { "scan": "media" },
+    "media/own": { "scan": { "dir": "media/own", "inherit": true } }
+  }
+})json"});
+    fx.session =
+        load_session_json((fx.root / "s.session.json").string(), fx.root.string(), fx.sidecar);
+    fx.system = get_default_system();
+    fx.bank = std::make_unique<ThemeBank>(
+        fx.root.string(), fx.session, fx.system, fx.session.program_map().at("p"),
+        fx.sidecar.theme_tiers, fx.sidecar.text_tiers, fx.sidecar.animation_tiers,
+        fx.sidecar.audio_tiers);
+    const bool lane = fx.bank->debug_snapshot().slots[1].name != "media/own";
+    int own = 0, frames = 0;
+    for (int i = 0; i < 60000; ++i) {
+      fx.bank->async_update();
+      fx.bank->change_animation(lane);
+      fx.bank->advance_frames();
+      if (auto frame = fx.bank->get_animation(lane)) {
+        ++frames;
+        own += frame.width() == kOwnWidth;
+      }
+    }
+    const double share = frames ? double(own) / frames : 0.;
+    check(share > .7 && share < .9,
+          "inherited animations follow 4:1 weights, not file counts: " + std::to_string(share));
+  }
+
+  // Text and audio come from theme files listed in a real session, so the spans are the
+  // loader's own. 1 own entry against 100 inherited: an unweighted pick gives own ~1%.
+  void test_text_and_audio_selection()
+  {
+    std::cout << "text and audio pools\n";
+    const auto root = scratch_root() / "text_audio";
+    std::filesystem::remove_all(root);
+    write_file(root / "media/own/own.txt", "OWN\n");
+    write_file(root / "media/own/own.wav", "x");
+    std::string lines;
+    for (int i = 0; i < 100; ++i) {
+      lines += "PARENT" + std::to_string(i) + "\n";
+      write_file(root / "media" / ("p" + std::to_string(i) + ".wav"), "x");
+    }
+    write_file(root / "media/parent.txt", lines);
+    write_file(root / "s.session.json", std::string{R"json({
+  "format": "trance-session", "format_version": 1,
+  "first_playlist_item": "main",
+  "playlist": { "main": { "standard": { "program": "p" } } },
+  "program_map": { "p": { "global_fps": 120, "enabled_theme": [
+    { "theme_name": "media/own", "random_weight": 4 },
+    { "theme_name": "media", "random_weight": 1 } ] } },
+  "theme_scan_root": { "dir": ".", "auto_rescan": false },
+  "theme_map": {
+    "media": { "scan": "media" },
+    "media/own": { "scan": { "dir": "media/own", "inherit": true } }
+  }
+})json"});
+    SessionJsonSidecar sidecar;
+    auto session = load_session_json((root / "s.session.json").string(), root.string(), sidecar);
+    ThemeBank bank{root.string(), session, get_default_system(), session.program_map().at("p"),
+                   sidecar.theme_tiers, sidecar.text_tiers, sidecar.animation_tiers,
+                   sidecar.audio_tiers};
+
+    const bool lane = bank.debug_snapshot().slots[1].name != "media/own";
+    int own_text = 0, own_hero = 0, own_audio = 0;
+    const int picks = 10000;
+    for (int i = 0; i < picks; ++i) {
+      own_text += bank.get_text(lane, false) == "OWN";
+      own_hero += bank.get_text(lane, true) == "OWN";
+      own_audio += bank.get_audio(lane).find("own.wav") != std::string::npos;
+    }
+    auto near_80 = [&](int n) { return n > picks * 74 / 100 && n < picks * 86 / 100; };
+    check(near_80(own_text), "caption text follows 4:1 weights: " + std::to_string(own_text));
+    check(near_80(own_hero), "main text follows 4:1 weights: " + std::to_string(own_hero));
+    check(near_80(own_audio), "audio follows 4:1 weights: " + std::to_string(own_audio));
+
+    bank.set_pinned_text({"red", "blue fish", "green"});
+    check(bank.get_text(false, false) == "red", "a caption before any main text shows entry one");
+    bool order = true, echo = true;
+    for (const auto* expected : {"red", "blue fish", "green", "red"}) {
+      order &= bank.get_text(false, true) == expected;
+      for (int i = 0; i < 16; ++i) {
+        echo &= bank.get_text(true, false) == expected;
+      }
+    }
+    check(order, "pinned main text starts at entry one and visits each in order");
+    check(echo, "captions echo the pinned entry without advancing it");
+    bank.set_pinned_text({"new first", "new second"});
+    check(bank.get_text(false, true) == "new first", "a new pin restarts at its first entry");
+  }
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+  if (argc == 2 && std::string{argv[1]} == "--headless") {
+    test_text_and_audio_selection();
+    return g_fail ? 1 : 0;
+  }
   // A GL CONTEXT is all ThemeBank needs -- no window. get_image -> do_video_upload ->
   // Image::ensure_texture_uploaded issues glGenTextures/glTexImage2D against whatever
   // context is current, and nothing in this test draws.
@@ -1254,6 +1370,7 @@ int main()
   test_weight_change_moves_the_mix();
   test_animations_stay_in_their_theme();
   test_theme_change_is_detectable();
+  test_inherited_animation_weights();
   test_lane_animation_follows_theme_swap();
   test_anim_fallback_latch();
   test_failed_images_do_not_fill_the_cache();

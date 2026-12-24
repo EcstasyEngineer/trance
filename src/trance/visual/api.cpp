@@ -125,6 +125,11 @@ void VisualApiImpl::change_font(bool force)
 
 void VisualApiImpl::change_text(SplitType split_type, bool alternate)
 {
+  // Pinned entries are the caller's phrases: show each whole, one per text event.
+  if (!_themes.pinned_text().empty()) {
+    _current_text = {_themes.get_text(alternate, true)};
+    return;
+  }
   bool split_word = split_type == SPLIT_WORD;
   bool once_only = split_type == SPLIT_ONCE_ONLY;
 
@@ -144,7 +149,9 @@ void VisualApiImpl::change_subtext(bool alternate)
 {
   static const uint32_t count = 16;
   _subtext.clear();
-  for (uint32_t i = 0; i < count; ++i) {
+  // Subtext echoes the pinned entry on screen, so repeating the pull only repeats it.
+  const uint32_t pulls = _themes.pinned_text().empty() ? count : 1;
+  for (uint32_t i = 0; i < pulls; ++i) {
     auto s = _themes.get_text(alternate, false);
     for (auto& c : s) {
       if (c == '\n') {
