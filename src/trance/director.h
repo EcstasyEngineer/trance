@@ -136,6 +136,8 @@ public:
   double render_mutation_frames() const;
 
   sf::Vector2f text_size(const Font& font, const std::string& text, bool large) const;
+  // The same for bounds already measured, in font pixels.
+  sf::Vector2f text_size(const sf::Vector2f& size) const;
   void render_text(const Font& font, const std::string& text, bool large, const sf::Color& colour,
                    float scale, const sf::Vector2f& offset, float zoom_origin, float zoom) const;
 
@@ -162,6 +164,19 @@ private:
   GLuint _new_program;
   GLuint _spiral_program;
   GLuint _quad_buffer;
+  // Refilled by every image and text draw rather than created and deleted per draw.
+  GLuint _position_buffer;
+  GLuint _texture_buffer;
+  struct ImageLocations {
+    GLint texture, near_plane, far_plane, eye_offset, colour;
+    GLint warp_amp, warp_wavelength, warp_speed, warp_time;
+    GLint virtual_position, texture_coord;
+  } _image_locations{};
+  struct SpiralLocations {
+    GLint near_plane, far_plane, eye_offset, aspect_ratio, width, spiral_type, time;
+    GLint acolour, bcolour;
+    GLint device_position;
+  } _spiral_locations{};
 
   // v3 wave-warp state (set per frame by set_warp; read by render_image). 0 amp = disabled.
   float _warp_amp = 0.f;

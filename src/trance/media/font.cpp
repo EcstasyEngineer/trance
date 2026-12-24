@@ -32,14 +32,20 @@ void Font::bind_texture(bool large) const
 
 sf::Vector2f Font::get_size(const std::string& text, bool large) const
 {
-  const auto& entry = compute_size(text, large);
-  return {entry.max.x - entry.min.x, entry.max.y - entry.min.y};
+  return compute_size(text, large).size();
 }
 
-std::vector<Font::vertex> Font::get_vertices(const std::string& text, bool large) const
+const std::vector<Font::vertex>& Font::get_vertices(const std::string& text, bool large) const
 {
-  const auto& entry = compute_size(text, large);
   const auto& texture = _font->getTexture(char_size(large));
+  auto& layouts = _layouts[large];
+  const auto known = layouts.find(text);
+  if (known != layouts.end() && known->second.atlas_size == texture.getSize()) {
+    return known->second.vertices;
+  }
+
+  // Loads every glyph, so the atlas has its final size before it is divided by below.
+  const auto entry = compute_size(text, large);
 
   auto hspace = _font->getGlyph(' ', char_size(large), false).advance;
   auto vspace = _font->getLineSpacing(char_size(large));
@@ -87,7 +93,15 @@ std::vector<Font::vertex> Font::get_vertices(const std::string& text, bool large
     v.x -= entry.min.x + (entry.max.x - entry.min.x) / 2;
     v.y -= entry.min.y + (entry.max.y - entry.min.y) / 2;
   }
-  return vertices;
+  // Enough for every line of a few subtext screens; an old session's text is not worth
+  // tracking individually.
+  static const std::size_t max_layouts = 256;
+  if (layouts.size() >= max_layouts) {
+    layouts.clear();
+  }
+  auto& stored = layouts[text];
+  stored = {std::move(vertices), texture.getSize()};
+  return stored.vertices;
 }
 
 uint32_t Font::char_size(bool large) const
@@ -95,16 +109,22 @@ uint32_t Font::char_size(bool large) const
   return large ? _large_char_size : _small_char_size;
 }
 
-Font::rectangle Font::compute_size(const std::string& text, bool large) const
+Font::extent Font::compute_size(const std::string& text, bool large) const
 {
+  extent bounds;
+  extend(bounds, text, large);
+  return bounds;
+}
+
+void Font::extend(extent& bounds, const std::string& text, bool large) const
+{
+  auto& pos = bounds.pos;
+  auto& min = bounds.min;
+  auto& max = bounds.max;
+  auto& prev = bounds.prev;
   auto hspace = _font->getGlyph(' ', char_size(large), false).advance;
   auto vspace = _font->getLineSpacing(char_size(large));
 
-  sf::Vector2f pos;
-  sf::Vector2f min = {256.f, 256.f};
-  sf::Vector2f max = {-256.f, -256.f};
-
-  uint32_t prev = 0;
   for (char current : text) {
     pos.x += _font->getKerning(prev, current, char_size(large));
     prev = current;
@@ -132,7 +152,6 @@ Font::rectangle Font::compute_size(const std::string& text, bool large) const
     max.y = std::max(max.y, pos.y + g.bounds.position.y + g.bounds.size.y);
     pos.x += g.advance;
   }
-  return rectangle{min, max};
 }
 
 FontCache::FontCache(const std::string& root_path, const trance_pb::Session& session,

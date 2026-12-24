@@ -351,11 +351,16 @@ void VisualApiImpl::render_subtext(float alpha, float zoom_origin) const
   size_t n = 0;
   auto make_text = [&] {
     text.clear();
+    // Measured as it grows. Remeasuring the whole line per phrase was most of the CPU
+    // cost of a frame.
+    Font::extent bounds;
     size_t iterations = 0;
     do {
-      text += " " + _subtext[n];
+      const auto phrase = " " + _subtext[n];
+      text += phrase;
       n = (n + 1) % _subtext.size();
-      size = _director.text_size(font, text, false);
+      font.extend(bounds, phrase, false);
+      size = _director.text_size(bounds.size());
       ++iterations;
     } while (size.x * target_y / size.y < 1.f && iterations < 64);
   };

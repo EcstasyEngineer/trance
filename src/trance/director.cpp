@@ -63,6 +63,8 @@ Director::Director(const trance_pb::Session& session, const trance_pb::System& s
 , _new_program{0}
 , _spiral_program{0}
 , _quad_buffer{0}
+, _position_buffer{0}
+, _texture_buffer{0}
 , _render_state{ScreenRenderer::State::NONE}
 , _mutation_seconds{0.}
 , _pass_index{0}
@@ -85,6 +87,35 @@ Director::Director(const trance_pb::Session& session, const trance_pb::System& s
 
   static const float quad_data[] = {-1.f, -1.f, 1.f, -1.f, -1.f, 1.f,
                                     1.f,  -1.f, 1.f, 1.f,  -1.f, 1.f};
+  // Resolved once. Asking the driver by name on every draw makes a threaded driver finish
+  // everything queued ahead of the question, including a wait on the previous swap.
+  const auto uniform = [](GLuint program, const char* name) {
+    return glGetUniformLocation(program, name);
+  };
+  _image_locations.texture = uniform(_new_program, "texture");
+  _image_locations.near_plane = uniform(_new_program, "near_plane");
+  _image_locations.far_plane = uniform(_new_program, "far_plane");
+  _image_locations.eye_offset = uniform(_new_program, "eye_offset");
+  _image_locations.colour = uniform(_new_program, "colour");
+  _image_locations.warp_amp = uniform(_new_program, "warp_amp");
+  _image_locations.warp_wavelength = uniform(_new_program, "warp_wavelength");
+  _image_locations.warp_speed = uniform(_new_program, "warp_speed");
+  _image_locations.warp_time = uniform(_new_program, "warp_time");
+  _image_locations.virtual_position = glGetAttribLocation(_new_program, "virtual_position");
+  _image_locations.texture_coord = glGetAttribLocation(_new_program, "texture_coord");
+  _spiral_locations.near_plane = uniform(_spiral_program, "near_plane");
+  _spiral_locations.far_plane = uniform(_spiral_program, "far_plane");
+  _spiral_locations.eye_offset = uniform(_spiral_program, "eye_offset");
+  _spiral_locations.aspect_ratio = uniform(_spiral_program, "aspect_ratio");
+  _spiral_locations.width = uniform(_spiral_program, "width");
+  _spiral_locations.spiral_type = uniform(_spiral_program, "spiral_type");
+  _spiral_locations.time = uniform(_spiral_program, "time");
+  _spiral_locations.acolour = uniform(_spiral_program, "acolour");
+  _spiral_locations.bcolour = uniform(_spiral_program, "bcolour");
+  _spiral_locations.device_position = glGetAttribLocation(_spiral_program, "device_position");
+
+  glGenBuffers(1, &_position_buffer);
+  glGenBuffers(1, &_texture_buffer);
   glGenBuffers(1, &_quad_buffer);
   glBindBuffer(GL_ARRAY_BUFFER, _quad_buffer);
   glBufferData(GL_ARRAY_BUFFER, sizeof(float) * 12, quad_data, GL_STATIC_DRAW);
@@ -105,6 +136,8 @@ Director::Director(const trance_pb::Session& session, const trance_pb::System& s
 Director::~Director()
 {
   glDeleteBuffers(1, &_quad_buffer);
+  glDeleteBuffers(1, &_position_buffer);
+  glDeleteBuffers(1, &_texture_buffer);
 }
 
 std::string Director::compile_stamp(const trance_pb::Program& program) const
@@ -429,21 +462,21 @@ void Director::render_spiral(float spiral, uint32_t spiral_width, uint32_t spira
   auto aspect_ratio = float(_renderer.view_width()) / float(_renderer.height());
 
   glUseProgram(_spiral_program);
-  glUniform1f(glGetUniformLocation(_spiral_program, "near_plane"), 1.f);
-  glUniform1f(glGetUniformLocation(_spiral_program, "far_plane"), 1.f + far_plane_distance());
-  glUniform1f(glGetUniformLocation(_spiral_program, "eye_offset"), eye_offset());
-  glUniform1f(glGetUniformLocation(_spiral_program, "aspect_ratio"), aspect_ratio);
-  glUniform1f(glGetUniformLocation(_spiral_program, "width"), float(spiral_width));
-  glUniform1f(glGetUniformLocation(_spiral_program, "spiral_type"), float(spiral_type));
-  glUniform1f(glGetUniformLocation(_spiral_program, "time"), spiral);
-  glUniform4f(glGetUniformLocation(_spiral_program, "acolour"), _program->spiral_colour_a().r(),
+  glUniform1f(_spiral_locations.near_plane, 1.f);
+  glUniform1f(_spiral_locations.far_plane, 1.f + far_plane_distance());
+  glUniform1f(_spiral_locations.eye_offset, eye_offset());
+  glUniform1f(_spiral_locations.aspect_ratio, aspect_ratio);
+  glUniform1f(_spiral_locations.width, float(spiral_width));
+  glUniform1f(_spiral_locations.spiral_type, float(spiral_type));
+  glUniform1f(_spiral_locations.time, spiral);
+  glUniform4f(_spiral_locations.acolour, _program->spiral_colour_a().r(),
               _program->spiral_colour_a().g(), _program->spiral_colour_a().b(),
               _program->spiral_colour_a().a());
-  glUniform4f(glGetUniformLocation(_spiral_program, "bcolour"), _program->spiral_colour_b().r(),
+  glUniform4f(_spiral_locations.bcolour, _program->spiral_colour_b().r(),
               _program->spiral_colour_b().g(), _program->spiral_colour_b().b(),
               _program->spiral_colour_b().a());
 
-  auto position_location = glGetAttribLocation(_spiral_program, "device_position");
+  const auto position_location = GLuint(_spiral_locations.device_position);
   glEnableVertexAttribArray(position_location);
   glBindBuffer(GL_ARRAY_BUFFER, _quad_buffer);
   glVertexAttribPointer(position_location, 2, GL_FLOAT, false, 0, 0);
@@ -454,18 +487,19 @@ void Director::render_spiral(float spiral, uint32_t spiral_width, uint32_t spira
 
 void Director::render_image(const Image& image, float alpha, float zoom_origin, float zoom) const
 {
+  if (alpha <= 0.f) {
+    // Fully transparent layers leave every pixel as it was, but still cost a full-screen
+    // blend each.
+    return;
+  }
   if (!image) {
     // An empty image (failed load / theme with nothing drawable) must not
     // draw: zero dimensions make the scale maths NaN and texture 0 renders a
     // black quad over the frame.
     return;
   }
-  GLuint position_buffer;
-  glGenBuffers(1, &position_buffer);
   std::vector<float> position_data;
 
-  GLuint texture_buffer;
-  glGenBuffers(1, &texture_buffer);
   std::vector<float> texture_data;
 
   auto x_scale = float(image.width()) / _renderer.width();
@@ -533,14 +567,14 @@ void Director::render_image(const Image& image, float alpha, float zoom_origin, 
     uv = uv * (1 - epsilon) + epsilon / 2;
   }
 
-  glBindBuffer(GL_ARRAY_BUFFER, position_buffer);
+  glBindBuffer(GL_ARRAY_BUFFER, _position_buffer);
   glBufferData(GL_ARRAY_BUFFER, sizeof(float) * position_data.size(), position_data.data(),
-               GL_DYNAMIC_DRAW);
+               GL_STREAM_DRAW);
   glBindBuffer(GL_ARRAY_BUFFER, 0);
 
-  glBindBuffer(GL_ARRAY_BUFFER, texture_buffer);
+  glBindBuffer(GL_ARRAY_BUFFER, _texture_buffer);
   glBufferData(GL_ARRAY_BUFFER, sizeof(float) * texture_data.size(), texture_data.data(),
-               GL_DYNAMIC_DRAW);
+               GL_STREAM_DRAW);
   glBindBuffer(GL_ARRAY_BUFFER, 0);
 
   glEnable(GL_BLEND);
@@ -552,24 +586,24 @@ void Director::render_image(const Image& image, float alpha, float zoom_origin, 
 
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, image.texture());
-  glUniform1i(glGetUniformLocation(_new_program, "texture"), 0);
-  glUniform1f(glGetUniformLocation(_new_program, "near_plane"), 1.f);
-  glUniform1f(glGetUniformLocation(_new_program, "far_plane"), 1.f + far_plane_distance());
-  glUniform1f(glGetUniformLocation(_new_program, "eye_offset"), eye_offset());
-  glUniform4f(glGetUniformLocation(_new_program, "colour"), 1.f, 1.f, 1.f, alpha);
-  glUniform1f(glGetUniformLocation(_new_program, "warp_amp"), _warp_amp);
-  glUniform1f(glGetUniformLocation(_new_program, "warp_wavelength"), _warp_wavelength);
-  glUniform1f(glGetUniformLocation(_new_program, "warp_speed"), _warp_speed);
-  glUniform1f(glGetUniformLocation(_new_program, "warp_time"), _warp_time);
+  glUniform1i(_image_locations.texture, 0);
+  glUniform1f(_image_locations.near_plane, 1.f);
+  glUniform1f(_image_locations.far_plane, 1.f + far_plane_distance());
+  glUniform1f(_image_locations.eye_offset, eye_offset());
+  glUniform4f(_image_locations.colour, 1.f, 1.f, 1.f, alpha);
+  glUniform1f(_image_locations.warp_amp, _warp_amp);
+  glUniform1f(_image_locations.warp_wavelength, _warp_wavelength);
+  glUniform1f(_image_locations.warp_speed, _warp_speed);
+  glUniform1f(_image_locations.warp_time, _warp_time);
 
-  GLuint position_location = glGetAttribLocation(_new_program, "virtual_position");
+  const auto position_location = GLuint(_image_locations.virtual_position);
   glEnableVertexAttribArray(position_location);
-  glBindBuffer(GL_ARRAY_BUFFER, position_buffer);
+  glBindBuffer(GL_ARRAY_BUFFER, _position_buffer);
   glVertexAttribPointer(position_location, 4, GL_FLOAT, false, 0, 0);
 
-  GLuint texture_location = glGetAttribLocation(_new_program, "texture_coord");
+  const auto texture_location = GLuint(_image_locations.texture_coord);
   glEnableVertexAttribArray(texture_location);
-  glBindBuffer(GL_ARRAY_BUFFER, texture_buffer);
+  glBindBuffer(GL_ARRAY_BUFFER, _texture_buffer);
   glVertexAttribPointer(texture_location, 2, GL_FLOAT, false, 0, 0);
 
   glDrawArrays(GL_TRIANGLES, 0, vertex_count);
@@ -577,14 +611,15 @@ void Director::render_image(const Image& image, float alpha, float zoom_origin, 
   glDisableVertexAttribArray(position_location);
   glDisableVertexAttribArray(texture_location);
   glBindBuffer(GL_ARRAY_BUFFER, 0);
-
-  glDeleteBuffers(1, &position_buffer);
-  glDeleteBuffers(1, &texture_buffer);
 }
 
 sf::Vector2f Director::text_size(const Font& font, const std::string& text, bool large) const
 {
-  auto size = font.get_size(text, large);
+  return text_size(font.get_size(text, large));
+}
+
+sf::Vector2f Director::text_size(const sf::Vector2f& size) const
+{
   return {size.x / _renderer.view_width(), size.y / _renderer.height()};
 }
 
@@ -592,14 +627,13 @@ void Director::render_text(const Font& font, const std::string& text, bool large
                            const sf::Color& colour, float scale, const sf::Vector2f& offset,
                            float zoom_origin, float zoom) const
 {
-  auto vertices = font.get_vertices(text, large);
+  if (!colour.a) {
+    return;
+  }
+  const auto& vertices = font.get_vertices(text, large);
 
-  GLuint position_buffer;
-  glGenBuffers(1, &position_buffer);
   std::vector<float> position_data;
 
-  GLuint texture_buffer;
-  glGenBuffers(1, &texture_buffer);
   std::vector<float> texture_data;
 
   for (const auto& vertex : vertices) {
@@ -609,14 +643,14 @@ void Director::render_text(const Font& font, const std::string& text, bool large
     texture_data.insert(texture_data.end(), {vertex.u, vertex.v});
   }
 
-  glBindBuffer(GL_ARRAY_BUFFER, position_buffer);
+  glBindBuffer(GL_ARRAY_BUFFER, _position_buffer);
   glBufferData(GL_ARRAY_BUFFER, sizeof(float) * position_data.size(), position_data.data(),
-               GL_DYNAMIC_DRAW);
+               GL_STREAM_DRAW);
   glBindBuffer(GL_ARRAY_BUFFER, 0);
 
-  glBindBuffer(GL_ARRAY_BUFFER, texture_buffer);
+  glBindBuffer(GL_ARRAY_BUFFER, _texture_buffer);
   glBufferData(GL_ARRAY_BUFFER, sizeof(float) * texture_data.size(), texture_data.data(),
-               GL_DYNAMIC_DRAW);
+               GL_STREAM_DRAW);
   glBindBuffer(GL_ARRAY_BUFFER, 0);
 
   glEnable(GL_BLEND);
@@ -628,22 +662,22 @@ void Director::render_text(const Font& font, const std::string& text, bool large
 
   glActiveTexture(GL_TEXTURE0);
   font.bind_texture(large);
-  glUniform1i(glGetUniformLocation(_new_program, "texture"), 0);
-  glUniform1f(glGetUniformLocation(_new_program, "near_plane"), 1.f);
-  glUniform1f(glGetUniformLocation(_new_program, "far_plane"), 1.f + far_plane_distance());
-  glUniform1f(glGetUniformLocation(_new_program, "eye_offset"), eye_offset());
-  glUniform4f(glGetUniformLocation(_new_program, "colour"), colour.r / 255.f, colour.g / 255.f,
+  glUniform1i(_image_locations.texture, 0);
+  glUniform1f(_image_locations.near_plane, 1.f);
+  glUniform1f(_image_locations.far_plane, 1.f + far_plane_distance());
+  glUniform1f(_image_locations.eye_offset, eye_offset());
+  glUniform4f(_image_locations.colour, colour.r / 255.f, colour.g / 255.f,
               colour.b / 255.f, colour.a / 255.f);
-  glUniform1f(glGetUniformLocation(_new_program, "warp_amp"), 0.f);  // text never warps
+  glUniform1f(_image_locations.warp_amp, 0.f);  // text never warps
 
-  GLuint position_location = glGetAttribLocation(_new_program, "virtual_position");
+  const auto position_location = GLuint(_image_locations.virtual_position);
   glEnableVertexAttribArray(position_location);
-  glBindBuffer(GL_ARRAY_BUFFER, position_buffer);
+  glBindBuffer(GL_ARRAY_BUFFER, _position_buffer);
   glVertexAttribPointer(position_location, 4, GL_FLOAT, false, 0, 0);
 
-  GLuint texture_location = glGetAttribLocation(_new_program, "texture_coord");
+  const auto texture_location = GLuint(_image_locations.texture_coord);
   glEnableVertexAttribArray(texture_location);
-  glBindBuffer(GL_ARRAY_BUFFER, texture_buffer);
+  glBindBuffer(GL_ARRAY_BUFFER, _texture_buffer);
   glVertexAttribPointer(texture_location, 2, GL_FLOAT, false, 0, 0);
 
   glDrawArrays(GL_QUADS, 0, GLsizei(vertices.size()));
@@ -655,9 +689,6 @@ void Director::render_text(const Font& font, const std::string& text, bool large
   glDisableVertexAttribArray(position_location);
   glDisableVertexAttribArray(texture_location);
   glBindBuffer(GL_ARRAY_BUFFER, 0);
-
-  glDeleteBuffers(1, &position_buffer);
-  glDeleteBuffers(1, &texture_buffer);
 }
 
 void Director::change_visual(uint32_t length)
