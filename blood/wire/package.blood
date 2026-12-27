@@ -5,7 +5,8 @@ Package {
     ffi: Ffi {
         symbols: [
             "CreateNamedPipeA", "ConnectNamedPipe", "SetNamedPipeHandleState", "CreateFileA", "ReadFile", "WriteFile",
-            "CloseHandle", "GetLastError", "GetCurrentProcessId", "GetCurrentProcess", "Sleep", "LocalFree", "lstrcpynA",
+            "CloseHandle", "GetLastError", "GetCurrentProcessId", "GetCurrentProcess", "Sleep", "GetTickCount64", "LocalFree", "lstrcpynA",
+            "GetModuleFileNameW", "CreateProcessW", "WaitForSingleObject",
             "FindFirstFileA", "FindNextFileA", "FindClose", "OpenProcessToken", "GetTokenInformation", "GetSecurityInfo",
             "ConvertSidToStringSidA", "ConvertStringSecurityDescriptorToSecurityDescriptorA",
         ]

@@ -180,6 +180,6 @@ priv fn read_line(line: [u8]) -> Line {
 }
 
 priv fn refuse(mut e: End, why: str) needs { Win } {
-    put(mut e, std.json.encode(live.Reply.Error { why: why.clone() }))
+    put(mut e, std.json.encode(live.Reply.Error { why: live.Note { text: why.clone() } }))
     flush(mut e)
 }

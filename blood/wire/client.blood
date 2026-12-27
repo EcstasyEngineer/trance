@@ -16,8 +16,9 @@ pub linear struct Client {
 
 pub enum Heard { Reply(live.Reply), Changed }
 
-pub fn connect(player: u32) -> Client needs { Win } fails { Error } {
-    let pipe = reach(player)?
+/// Waits up to `ms` milliseconds when the player has as many callers as it takes, and otherwise not at all.
+pub fn connect(player: u32, ms: u64 = 2000) -> Client needs { Win } fails { Error } {
+    let pipe = reach(player, ms)?
     Client { end: End { pipe }, scratch: Vec.filled<u8>(CHUNK, 0), changed: false }
 }
 
@@ -39,14 +40,18 @@ pub fn Client.watch(mut c: Client, ms: u64) -> live.Reply needs { Win } fails { 
 /// Sends a line as it is, for tests.
 pub fn Client.ask_line(mut c: Client, line: str, ms: u64) -> live.Reply needs { Win } fails { Error } {
     c.send_line(line)?
-    for _ in 0..ms {
+    // Counting sleeps would not do: one of 1 ms can take 16.
+    let end = Win.ticks() + ms
+    loop {
         match c.listen()? {
             .Some(.Reply(reply)) => return reply
             .Some(.Changed) => c.changed = true
-            .None => Win.sleep(1)
+            .None => {
+                if Win.ticks() >= end { fail .Late }
+                Win.sleep(1)
+            }
         }
     }
-    fail .Late
 }
 
 /// Sends without waiting for the answer.

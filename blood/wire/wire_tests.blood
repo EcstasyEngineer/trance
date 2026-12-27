@@ -10,7 +10,7 @@ priv fn look() -> live.Reply {
         show: live.Show {},
         now: live.Now {
             folder: "C:\\shows\\sea", pattern: "drift", themes: ["coast"], found_themes: ["coast", "coast/night 2.5"],
-            found_patterns: ["drift"], inputs: ["depth"], changed: false, notes: [],
+            found_patterns: ["drift"], held: false, inputs: [live.Input { name: "depth", at: live.Bounds { low: 0.0, high: 1.0, start: 0.5, now: 0.25, goal: 0.75 } }], changed: false, notes: [],
         },
     }
 }
@@ -94,7 +94,7 @@ test "a request waits until the one before it is answered" {
         c.send_line("{\"see\":{\"path\":\"a.png\"}}\n\"save\"")?
         let .Some(slow) = s.poll() else { assert false; return }
         assert quiet_poll(mut s)
-        s.answer(move slow, .Error { why: "no picture yet" })
+        s.answer(move slow, .Error { why: live.Note { text: "no picture yet" } })
         assert serve(mut s) == ["\"save\""]
     }
 }
@@ -114,7 +114,7 @@ test "damaged requests are refused in words and the next one still works" {
         for line in bad {
             c.send_line(line)?
             assert serve(mut s) == Vec.new<str>()
-            let reply = if hear(mut c)? is .Some(.Reply(.Error { why })) { why } else { line.clone() }
+            let reply = if hear(mut c)? is .Some(.Reply(.Error { why })) { why.text } else { line.clone() }
             assert reply.starts_with("not a request: ")
         }
         c.send_line("\r\n  \n\t\"look\" \r")?
@@ -142,7 +142,7 @@ test "a request that is too long is refused without being kept" {
             if heard.len() == 2 { break }
         }
         assert seen == ["\"save\""] && heard.len() == 2
-        assert heard[0] is .Error { why } && why.contains("at most 1048576 bytes")
+        assert heard[0] is .Error { why } && why.text.contains("at most 1048576 bytes")
         assert heard[1] is .Ok
     }
 }
@@ -153,7 +153,7 @@ test "a big answer arrives whole although the pipe holds far less" {
         defer s.close()
         let c = wire.connect(number(5))?
         defer c.close()
-        let notes = Vec.filled<str>(40000, "coast/night: this folder holds nothing that can be shown")
+        let notes = Vec.filled<live.Note>(40000, live.Note { file: "coast/night/slow.pattern", line: 3, col: 9, text: "expected f" })
         let .Look { show, now } = look() else { return }
         let big = live.Reply.Look { show, now: live.Now { notes, ..now } }
         c.send_line("\"look\"")?
@@ -298,6 +298,29 @@ priv fn idle_frames(mut s: wire.Server) -> bool needs { wire.Win } {
         quiet = false
     }
     quiet
+}
+
+test "a player that never answers is given up on in the time allowed" {
+    provide { wire.Win } {
+        let s = wire.open_as(number(13))?
+        defer s.close()
+        let c = wire.connect(number(13))?
+        defer c.close()
+        let start = std.perf.now_ns()
+        assert (try c.ask(.Look, 200)) is .Err(.Late)
+        let took = (std.perf.now_ns() - start) / 1000000
+        // Windows counts in steps of up to 16 ms, and the machine may be busy.
+        assert took >= 180 && took < 1500
+    }
+}
+
+test "starting a player that is not there says where it was looked for" {
+    provide { wire.Win } {
+        match try wire.start("C:\\shows\\sea") {
+            .Ok(s) => { s.close(); assert false }
+            .Err(e) => assert "$e".starts_with("the player is not where it should be: ") && "$e".ends_with("\\trance.exe")
+        }
+    }
 }
 
 test "an idle frame allocates nothing" {
