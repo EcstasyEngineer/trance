@@ -1,0 +1,17 @@
+# Pictures dissolve into one another through the cur -> prev handoff, each zooming on through both of its halves. Keep the
+# zoom well under 1: from about 0.9 the mirrored tiles turn into a mosaic.
+pattern flash_text for 1024f {
+  input depth 0..0.9 = 0.8
+  input words 0..1 = 1
+  input swirl 0..8 = 2
+  pattern life for 128f loop 8 {
+    every 64f -> beat {
+      copy cur -> prev
+      draw prev          zoom [depth / 2 + depth / 2 * this.progress]
+      image secondary -> cur fade in zoom [depth / 2 * this.progress]
+    }
+    every 64f { word secondary chance words }
+  }
+  every 32f { caption primary chance words }
+  spiral speed swirl
+}

@@ -1,0 +1,11 @@
+# The animation is the subject, and a still visits on the offbeat, leaving half of each turn to the animation alone. A
+# still that faded in and out all the time would make it a double exposure.
+pattern animation for 1024f {
+  input depth 0..0.9 = 0.625
+  input words 0..1 = 1
+  input swirl 0..8 = 3
+  every 64f { image runtime zoom (curve 0 -> depth) anim }
+  every 64f offset 48f { image secondary -> still env in 8f hold 16f out 8f zoom [depth * 0.8 + depth * 0.2 * this.progress] }
+  every 32f { caption runtime chance words }
+  spiral speed swirl
+}

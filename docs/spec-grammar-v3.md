@@ -7,6 +7,10 @@ an implementation reference, not a proposal. Start with the
 [scheduler](../src/trance/visual/cyclers.cpp),
 [expression evaluator](../src/trance/visual/render_eval.h).
 
+[Inputs](#inputs) and what builds on them exist only in the Blood version
+(`blood/lang`, `blood/sched`, `blood/visual`), as do the stricter rules marked
+there. The C++ player refuses a pattern that declares an input.
+
 ## Clocks and scope
 
 A timed occurrence owns its schedule. Children advance while their owner runs;
@@ -81,6 +85,86 @@ Older custom patterns could accidentally rely on child sums/least-common-multipl
 overriding `for`, or nested cadences running beside their owners. The declared
 duration now wins. Adjust `for` to the intended length; put deliberately independent
 lanes beside each other rather than nesting one inside another.
+
+## Inputs
+
+An input is a number that the outside may change while the pattern plays: from a
+console, an agent, a script or `show.json`.
+
+```text
+input NAME LOW..HIGH = DEFAULT [glide SECONDSs]
+```
+
+```text
+pattern drift for 512f {
+  input depth 0..1 = 0.3 glide 2s
+  input words 0..1 = 1
+  input cut 16..256 = 64
+  every [cut]f { image primary zoom (curve 0 -> depth) }
+  every 32f { word secondary show [depth > 0.1] chance words }
+  spiral speed [1 + 4 * depth]
+}
+```
+
+Inputs are declared directly in the outermost pattern, before they are used. The
+range must rise and contain the default. A name cannot start with `_` or a digit,
+or be `and`, `or`, `min`, `max`, `abs`, `this`, `self`, `root` or `curve`.
+
+| Where | What an input does there |
+| --- | --- |
+| Any `[EXPR]` | Reads as a number, together with clocks and the other inputs |
+| `zoom depth`, `spiral speed swirl`, `volume loud`, ... | The bare name is a modulator wherever a literal is |
+| `curve A -> B` | Either end can be a name |
+| `chance NAME`, `chance [EXPR]` | How often, read as each occurrence starts: 0 is never and 1 always, without rounding |
+| `show [EXPR]` | Visibility |
+| `every [EXPR]f` | Frames to the next cut |
+| burst `chance 1/[EXPR]` | One in how many; 0 is never |
+
+A change glides in a straight line and arrives after `glide` seconds (1 without
+the word, at once with `glide 0s`). It is measured in playback time, so it takes
+as long at any frame rate or `fps`, and stands still while the show is paused.
+Before the first frame an input is set at once. A value outside the range goes to
+its nearest end; a value that is not a number, or a name the pattern does not
+have, is refused and changes nothing.
+
+### Steering the schedule
+
+`every [EXPR]f` reads its length as each occurrence starts, rounded and at least
+1. The occurrence on screen always finishes at the length it started with, so
+every frame of the owner still belongs to exactly one occurrence and the owner
+still lasts exactly its `for`. The expression is read before the occurrence has a
+clock, so it can use inputs and numbers but not clocks. It cannot have an
+`offset`, or be a direct step of a `seq` pattern. Because its length is not known
+while reading the source, `ramp` and frame-valued `env` cannot be measured
+against it; curves, fractional `env` and `show` can.
+
+These cannot be steered, because other timing is worked out from them once: a
+pattern's own `for`, `loop`, `beats` and `locked`, `offset`, a ramp's segments,
+and a burst's `period`, `cooldown` and `duration`. `anim every Nth`, spiral type
+and width, and which theme side a statement draws from are fixed too. Main text
+has no opacity to steer: use `show`, `chance`, `origin` or `zoom`.
+
+### Editing while it plays
+
+An edited pattern takes over in the middle of the cycle:
+
+- It goes on from the same frame of the cycle, or ends the cycle there if it is
+  now shorter. So every clock whose timing was not edited reads the same.
+- A burst or a steered cut in progress finishes as it began, if the clocks around
+  it still agree. Otherwise the burst starts over in its base.
+- Pictures stay with the name of their register, and alternation and chance with
+  their statement, in the pattern at the same place. A new register is empty
+  until its next cut.
+- Statements that act on entry (`word`, `audio`, `look`) act at their next entry.
+- Inputs keep their value. One that nobody has set glides to its new default.
+- An edit that does not parse changes nothing; the old version plays on.
+
+### Stricter expressions
+
+Whatever the evaluator would skip is refused with its line and column: unknown
+names, clocks and attributes, missing operands and parentheses, malformed
+numbers, a wrong number of arguments, and chained comparisons such as
+`0 < x < 1`. An expression has at most 1000 characters and 32 nested parentheses.
 
 ## Burst phases
 
@@ -166,7 +250,7 @@ every time. It does not mean `secondary`.
 Ordinary image `chance` skips selection on a miss; the existing register can still
 draw. Text chance also gates visibility. Chance is quantized to 100 buckets and
 clamped to 1..99 percent; 0 and 1 do not mean guaranteed exclusion/inclusion. Omit
-chance for an unconditional effect. Burst's `chance 1/N` is a separate mechanism.
+chance for an unconditional effect. A chance read from an [input](#inputs) is exact. Burst's `chance 1/N` is a separate mechanism.
 
 Registers use the nearest pattern scope. `Scene.cur` addresses an enclosing
 pattern's register; sibling scopes are not directly addressable. Cadences and
@@ -219,7 +303,8 @@ and `min`, `max`, `abs`. `this` and `self` name the nearest clock. Attributes ar
 low to high: conditional, or, and, comparison, addition, multiplication, power,
 unary, primary.
 
-Evaluation is permissive: unknown identifiers/attributes resolve to zero, and
+In the C++ player evaluation is permissive (the Blood version
+[refuses](#stricter-expressions) instead): unknown identifiers/attributes resolve to zero, and
 expression parsing is not a complete static type/name check. Prefer named curves
 and check raw expressions with lint and playback. Lint success is not proof of
 schedule correctness or visible motion.
@@ -232,20 +317,23 @@ unsigned integer, and `NUMBER` a numeric literal. Files use `#` line comments.
 
 ```ebnf
 pattern      = "pattern" NAME "for" length { "seq" | "loop" UINT } "{" body "}" ;
-body         = { pattern | cadence | burst | effect } ;
+body         = { pattern | cadence | burst | effect | input } ;
+input        = "input" NAME NUMBER ".." NUMBER "=" NUMBER [ "glide" NUMBER "s" ] ;
 length       = UINT "f" | "beats" UINT | "locked" ;
 cadence      = "every" length [ "->" NAME ] [ "offset" length ] "{" body "}"
+             | "every" "[" EXPR "]" "f" [ "->" NAME ] "{" body "}"
              | "every ramp" NUMBER "f" "->" NUMBER "f" "steps" UINT
                [ "ease" ease ] [ "->" NAME ] "{" body "}" ;
 burst        = "burst" [ "->" NAME ] burst_option { burst_option }
                "{" { branch } "}" ;
-burst_option = "period" UINT "f" | "chance 1/" UINT | "cooldown" UINT "f"
+burst_option = "period" UINT "f" | "chance 1/" ( UINT | "[" EXPR "]" ) | "cooldown" UINT "f"
              | "duration" UINT "f" [ ".." UINT "f" ] ;
 branch       = ( "base" | "burst" ) [ "->" NAME ] "{" body "}"
              | "enter" "{" { effect } "}" ;
 content      = "primary" | "secondary" | "runtime" ;
 image_content = content | "alternate" [ chance ] ;
-chance       = "chance" ( NUMBER | "(" NUMBER ")" ) ;
+chance       = "chance" ( odds | "(" odds ")" ) ;
+odds         = NUMBER | "[" EXPR "]" | NAME ;
 effect       = "image" image_content [ "->" REG ] { param }
                [ "anim" [ "every" UINT [ "st" | "nd" | "rd" | "th" ] ] ] [ chance ]
              | ( "word" | "line" | "caption" | "subtext" ) content { param } [ chance ]
@@ -260,15 +348,17 @@ param        = ( "zoom" | "origin" | "alpha" | "brightness" ) mod
              | "env in" env_len [ "hold" env_len ] "out" env_len ;
 env_len      = NUMBER [ "f" ] ;
 mod          = value | "(" value ")" ;
-value        = NUMBER | "[" EXPR "]"
-             | "curve" NUMBER "->" NUMBER [ "ease" ease ] [ "over" NAME ] ;
+value        = NUMBER | "[" EXPR "]" | NAME
+             | "curve" ( NUMBER | NAME ) "->" ( NUMBER | NAME ) [ "ease" ease ] [ "over" NAME ] ;
 ease         = "linear" | "late" | "early" ;
+(* A bare NAME in odds and value is a declared input. *)
 ```
 
 ## Limits
 
 No user `set`, `inc`, `roll`, or `when` statement; no explicit `render` block;
-no `beat` modulator, general scheduling expression, or parent-clock mutation.
+no `beat` modulator or parent-clock mutation, and no scheduling expression beyond
+the [steered counts](#steering-the-schedule).
 Internal AST/effect names are not extra DSL syntax. More than two simultaneous
 themes, text registers, shared named alternation, and sample-accurate audio
 synchronization are not implemented.

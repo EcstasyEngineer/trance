@@ -1,0 +1,12 @@
+# Three layers a third of a cycle apart. At opacities of 1, 0.5 and 0.33 all three read as a stack; at 1 only the last
+# would show.
+pattern super_parallel for 1152f {
+  input depth 0..0.9 = 0.875
+  input words 0..1 = 1
+  input swirl 0..8 = 3
+  every 96f            { image primary   -> a zoom (curve 0 -> depth) anim every 2nd }
+  every 96f offset 32f { image primary   -> b alpha 0.5 zoom (curve 0 -> depth) }
+  every 96f offset 64f { image secondary -> c alpha 0.33 zoom (curve 0 -> depth) }
+  every 32f { word runtime chance words }
+  spiral speed swirl
+}
