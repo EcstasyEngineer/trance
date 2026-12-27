@@ -1,0 +1,272 @@
+/// A decoder for VP9 profile 0: 8-bit pictures with half-size chroma, which is what WebM files hold. Checked byte for byte
+/// against libvpx.
+///
+///     let d = vp9.Decoder.new()
+///     if d.decode(packet)? { let picture = d.picture() .. }
+///     d.close()
+namespace vp9
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// The data breaks the rules of the format.
+    Damaged
+    /// A profile, colour format or size this decoder does not do.
+    Unsupported
+    /// Pictures can only be decoded again from the next key frame.
+    NeedsKeyFrame
+}
+
+/// In words, to follow the name of a file.
+pub fn Error.text(e: Error) -> str {
+    match e {
+        .Damaged => "the video data is damaged"
+        .Unsupported => "only 8-bit 4:2:0 VP9 video is supported"
+        .NeedsKeyFrame => "the video does not start with a key frame"
+    }
+}
+
+/// The most pixels a frame may have, so that a damaged header cannot ask for all memory: 8192 by 4608, rounded up.
+pub const MAX_PIXELS: u64 = 40_000_000
+
+/// A decoded picture, on loan from its decoder until the next `decode`. Rows are `y_stride` and `uv_stride` bytes apart, and the
+/// chroma planes hold half as many pixels each way, rounded up.
+@derive(Copy)
+pub struct Picture {
+    pub width: u32
+    pub height: u32
+    pub y: [u8]
+    pub u: [u8]
+    pub v: [u8]
+    pub y_stride: u64
+    pub uv_stride: u64
+}
+
+/// Decodes one stream. It keeps its memory from frame to frame, and allocates only when the size changes.
+pub linear struct Decoder {
+    /// Always one; in a `Vec` because it is too big to move about.
+    priv state: Vec<State>
+    /// Eight stored frames and the one being decoded, in any order.
+    priv frames: Vec<Frame>
+    /// Which of them each of the format's 8 slots holds; 255 is none.
+    priv slots: [u8; 8]
+    /// The one to show.
+    priv shown: Option<u64>
+    priv wants_key: bool
+    priv last_size: (u32, u32)
+    priv last_shown: bool
+    priv last_intra: bool
+    priv last_key: bool
+}
+
+pub fn Decoder.new() -> Decoder {
+    let frames: Vec<Frame> = []
+    for _i in 0..9 { frames.push(Frame {}) }
+    Decoder {
+        state: [State {}], frames, slots: [255; 8], shown: .None, wants_key: true, last_size: (0, 0)
+        last_shown: false, last_intra: false, last_key: false
+    }
+}
+
+pub fn Decoder.close(move d: Decoder) {
+    let Decoder { .. } = move d
+}
+
+/// Forgets all pictures, for playing again from the start.
+pub fn Decoder.reset(mut d: Decoder) { reset(mut d) }
+
+priv fn reset(mut d: Decoder) {
+    d.slots = [255; 8]
+    d.shown = .None
+    d.wants_key = true
+}
+
+/// Takes one packet of a file: a frame, or several in one with an index at the end. True when there is a picture to show; a
+/// frame may also only be for later ones to use. An error loses all stored frames, and decoding
+/// goes on at the next key frame.
+@overflow(wrap)
+pub fn Decoder.decode(mut d: Decoder, packet: [u8]) -> bool fails { Error } {
+    d.shown = .None
+    let n = packet.len()
+    if n == 0 { return false }
+    errdefer reset(mut d)
+    let mark = packet[n - 1].to_u32()
+    if mark & 0xe0 == 0xc0 {
+        let count = (mark & 7).to_u64() + 1
+        let width = (mark >> 3 & 3).to_u64() + 1
+        let index = 2 + width * count
+        if n >= index && packet[n - index].to_u32() == mark {
+            let at: u64 = 0
+            for i in 0..count {
+                let bytes: u64 = 0
+                for j in 0..width { bytes |= packet[n - index + 1 + i * width + j].to_u64() << (8 * j) }
+                if at + bytes > n - index { fail .Damaged }
+                if bytes > 0 { decode_frame(mut d, packet[at..at + bytes])? }
+                at += bytes
+            }
+            return d.shown.is_some()
+        }
+    }
+    decode_frame(mut d, packet)?
+    d.shown.is_some()
+}
+
+/// The picture the last `decode` left to show.
+pub fn Decoder.picture(d: Decoder) -> Option<Picture> {
+    let .Some(i) = d.shown else { return .None }
+    let f: view Frame = d.frames[i]
+    .Some(Picture {
+        width: f.width, height: f.height, y: f.planes[0], u: f.planes[1], v: f.planes[2]
+        y_stride: f.strides[0], uv_stride: f.strides[1]
+    })
+}
+
+/// A frame no slot holds. There is always one: 9 frames, 8 slots.
+priv fn spare(d: Decoder) -> u64 {
+    for i in 0..8u64 {
+        let used = false
+        for j in d.slots { if j.to_u64() == i { used = true } }
+        if !used { return i }
+    }
+    8
+}
+
+@overflow(wrap)
+priv fn decode_frame(mut d: Decoder, data: [u8]) fails { Error } {
+    let sizes: [(u32, u32); 8] = [(0, 0); 8]
+    for i in 0..8u64 {
+        if d.slots[i] < 9 {
+            let f: view Frame = d.frames[d.slots[i]]
+            sizes[i] = (f.width, f.height)
+        }
+    }
+    let lasting = d.state[0].lasting
+    let h = read_header(data, sizes, mut lasting)?
+    if h.existing is .Some(slot) {
+        // Nothing to show while waiting for a key frame.
+        if d.slots[slot] > 8 { return }
+        d.shown = .Some(d.slots[slot].to_u64())
+        return
+    }
+    // The stored frames went with the last error, so only one that needs none of them will do.
+    if d.wants_key && !h.intra { fail .NeedsKeyFrame }
+    if h.width.to_u64() * h.height.to_u64() > MAX_PIXELS { fail .Unsupported }
+    let current = spare(d)
+    let frame = std.mem.replace(mut d.frames[current], Frame {})
+    resize_frame(mut frame, h.width, h.height)
+    let look_back = !h.resilient && d.last_size == (h.width, h.height) && d.last_shown && !d.last_intra
+    let result = try { decode_into(mut d.state[0], mut frame, d.frames, d.slots, data, h, lasting, look_back, d.last_key)? }
+    d.frames[current] = move frame
+    if result is .Err(e) { fail e }
+    d.wants_key = false
+    d.last_size = (h.width, h.height)
+    d.last_shown = h.shown
+    d.last_intra = h.intra && !h.key
+    d.last_key = h.key
+    for i in 0..8u64 { if (h.refresh >> i.to_u32()) & 1 != 0 { d.slots[i] = current.to_u8() } }
+    d.shown = if h.shown { .Some(current) } else { .None }
+}
+
+/// Room for whole superblocks, and for vector stores to run over the end.
+@overflow(wrap)
+priv fn resize_frame(mut f: Frame, width: u32, height: u32) {
+    if f.width == width && f.height == height { return }
+    f.width = width
+    f.height = height
+    let w = ((width.to_u64() + 63) & ~63u64) + 64
+    let h = (height.to_u64() + 63) & ~63u64
+    f.strides = [w, w / 2, w / 2]
+    f.planes = [Vec.filled(w * h + 64, 0), Vec.filled(w * h / 4 + 64, 0), Vec.filled(w * h / 4 + 64, 0)]
+}
+
+@overflow(wrap)
+priv fn decode_into(
+    mut s: State, mut frame: Frame, frames: [Frame], slots: [u8; 8], data: [u8], h: Header, lasting: Lasting
+    look_back: bool, last_key: bool
+) fails { Error } {
+    s.lasting = lasting
+    let header = h
+    if h.intra || h.resilient {
+        s.probs = Probs {}
+        for i in 0..4u32 { if h.key || h.resilient || h.reset == 3 || (h.reset == 2 && i == h.context) { s.saved[i] = Probs {} } }
+        header.context = 0
+    }
+    s.h = header
+    set_size(mut s, h)
+    if h.intra || h.resilient { for i in 0..s.segments_before.len() { s.segments_before[i] = 0 } }
+    s.look_back = look_back
+    if !h.intra { link_frames(mut s, frames, slots)? }
+    s.probs = s.saved[s.h.context]
+    let end = s.h.probs_at + s.h.probs_bytes
+    if !read_probs(data, s.h.probs_at, end, mut s.h, mut s.probs) { fail .Damaged }
+    for i in 0..8u64 {
+        let q = quant_of(s.h, s.lasting, i)
+        s.steps[i] = [
+            DC_STEP[clamp(q + s.h.y_dc, 0, 255).to_u64()].to_i32(), AC_STEP[q.to_u64()].to_i32()
+            DC_STEP[clamp(q + s.h.uv_dc, 0, 255).to_u64()].to_i32(), AC_STEP[clamp(q + s.h.uv_ac, 0, 255).to_u64()].to_i32()
+        ]
+    }
+    if s.h.level > 0 {
+        set_levels(mut s)
+        for i in 0..s.edges.len() { s.edges[i] = Edges {} }
+    }
+    s.counts = Counts {}
+    s.now.count = 0
+    decode_tiles(mut s, mut frame, frames, data, end)?
+    if !s.h.resilient && !s.h.parallel { adapt(mut s.probs, s.saved[s.h.context], s.counts, s.h, last_key) }
+    if s.h.keep_probs { s.saved[s.h.context] = s.probs }
+    std.mem.swap(mut s.now, mut s.before)
+    if s.lasting.segmented { std.mem.swap(mut s.segments, mut s.segments_before) }
+}
+
+/// Makes room for a frame of this size. Segments do not survive a change of size.
+@overflow(wrap)
+priv fn set_size(mut s: State, h: Header) {
+    if s.width == h.width && s.height == h.height { return }
+    s.width = h.width
+    s.height = h.height
+    s.rows = ((h.height + 7) >> 3).to_i32()
+    s.cols = ((h.width + 7) >> 3).to_i32()
+    let n = (s.rows * s.cols).to_u64()
+    for m in 0..2u64 {
+        let map = Map { grid: Vec.filled(n, 0), blocks: Vec.filled(n, Block {}), count: 0 }
+        if m == 0 { s.now = move map } else { s.before = move map }
+    }
+    s.segments = Vec.filled(n, 0)
+    s.segments_before = Vec.filled(n, 0)
+    s.edges = Vec.filled((((s.rows + 7) >> 3) * ((s.cols + 7) >> 3)).to_u64(), Edges {})
+    let across = ((s.cols + 7) & ~7i32).to_u64()
+    s.above_split = Vec.filled(across, 0)
+    s.above_full = [Vec.filled(across * 2, 0), Vec.filled(across, 0), Vec.filled(across, 0)]
+}
+
+/// Works out how each reference maps onto this frame.
+@overflow(wrap)
+priv fn link_frames(mut s: State, frames: [Frame], slots: [u8; 8]) fails { Error } {
+    let any = false
+    for i in 1..4u32 {
+        let slot = slots[s.h.refs[i]].to_u32()
+        if slot > 8 { fail .NeedsKeyFrame }
+        let f: view Frame = frames[slot]
+        let l = Link { slot }
+        if 2 * s.h.width >= f.width && 2 * s.h.height >= f.height && s.h.width <= 16 * f.width && s.h.height <= 16 * f.height {
+            l.usable = true
+            any = true
+            l.x_scale = ((f.width << 14) / s.h.width).to_i32()
+            l.y_scale = ((f.height << 14) / s.h.height).to_i32()
+            l.x_step = (16 * l.x_scale) >> 14
+            l.y_step = (16 * l.y_scale) >> 14
+        }
+        s.links[i] = l
+    }
+    if !any { fail .Damaged }
+    if s.h.sign[1] == s.h.sign[2] {
+        s.fixed = 3
+        s.pair = [1, 2]
+    } else if s.h.sign[1] == s.h.sign[3] {
+        s.fixed = 2
+        s.pair = [1, 3]
+    } else {
+        s.fixed = 1
+        s.pair = [2, 3]
+    }
+}

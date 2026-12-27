@@ -1,0 +1,137 @@
+/// Prediction from the pixels above and to the left.
+namespace vp9
+
+/// What surrounds a square: `EDGE - 1` is the corner, the row above starts at `EDGE`, and the column to the left runs
+/// down from 0.
+priv const EDGE: u64 = 48
+
+/// Fills a square of `4 << tx` pixels at `at`. `above`, `left` and `right` say which neighbours exist, `right` being the ones
+/// above and to the right, which only 4x4 squares use. `room` is how many pixels of the row above, from `at`, are inside the picture, and
+/// `fall` how many of the column to the left.
+@overflow(wrap)
+fn predict_square(
+    mut out: [u8], at: u64, stride: u64, tx: u32, mode: u8, above: bool, left: bool, right: bool, room: u64
+    fall: u64
+) {
+    let n = 4u64 << tx
+    let e = [0u8; 128]
+    if above {
+        let row = at - stride
+        let known = if right { 2 * n } else { n }
+        if known > room { known = room }
+        for i in 0..known { e[EDGE + i] = out[row + i] }
+        let last = if known > 0 { e[EDGE + known - 1] } else { 0 }
+        for i in known..2 * n { e[EDGE + i] = last }
+        e[EDGE - 1] = if left { out[row - 1] } else { 129 }
+    } else {
+        for i in 0..2 * n + 1 { e[EDGE - 1 + i] = 127 }
+    }
+    if left {
+        let known = if n > fall { fall } else { n }
+        for i in 0..known { e[i] = out[at + i * stride - 1] }
+        let last = if known > 0 { e[known - 1] } else { 0 }
+        for i in known..n { e[i] = last }
+    } else {
+        for i in 0..n { e[i] = 129 }
+    }
+    match mode {
+        0 => {
+            let sum: u32 = 0
+            let count: u32 = 0
+            if above {
+                for i in 0..n { sum += e[EDGE + i].to_u32() }
+                count += 1
+            }
+            if left {
+                for i in 0..n { sum += e[i].to_u32() }
+                count += 1
+            }
+            let v: u8 = 128
+            if count > 0 { v = ((sum + ((count << (tx + 2)) >> 1)) >> (tx + 1 + count)).to_u8() }
+            for y in 0..n { for x in 0..n { out[at + y * stride + x] = v } }
+        }
+        1 => { for y in 0..n { for x in 0..n { out[at + y * stride + x] = e[EDGE + x] } } }
+        2 => { for y in 0..n { for x in 0..n { out[at + y * stride + x] = e[y] } } }
+        9 => {
+            let corner = e[EDGE - 1].to_i32()
+            for y in 0..n {
+                let d = e[y].to_i32() - corner
+                for x in 0..n { out[at + y * stride + x] = clip(d + e[EDGE + x].to_i32()) }
+            }
+        }
+        _ => slant(mut out, at, stride, n, mode, mut e)
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn two(a: u8, b: u8) -> u8 { ((a.to_u32() + b.to_u32() + 1) >> 1).to_u8() }
+
+@inline(always) @overflow(wrap)
+priv fn three(a: u8, b: u8, c: u8) -> u8 { ((a.to_u32() + 2 * b.to_u32() + c.to_u32() + 2) >> 2).to_u8() }
+
+/// The six slanted modes. Each works out one or two lines and shifts them along for every row.
+@overflow(wrap)
+priv fn slant(mut out: [u8], at: u64, stride: u64, n: u64, mode: u8, mut e: [u8; 128]) {
+    let a = [0u8; 128]
+    let b = [0u8; 128]
+    match mode {
+        3 => {
+            // Down and to the left, 45 degrees.
+            for i in 0..2 * n - 2 { a[i] = three(e[EDGE + i], e[EDGE + i + 1], e[EDGE + i + 2]) }
+            a[2 * n - 2] = e[EDGE + 2 * n - 1]
+            for y in 0..n { for x in 0..n { out[at + y * stride + x] = a[x + y] } }
+        }
+        8 => {
+            // Down and to the left, 63 degrees.
+            for i in 0..n + n / 2 {
+                a[i] = two(e[EDGE + i], e[EDGE + i + 1])
+                b[i] = three(e[EDGE + i], e[EDGE + i + 1], e[EDGE + i + 2])
+            }
+            for y in 0..n {
+                for x in 0..n { out[at + y * stride + x] = if y & 1 == 0 { a[x + y / 2] } else { b[x + y / 2] } }
+            }
+        }
+        7 => {
+            // Up and to the right, from the left column alone.
+            for i in n..n + 2 { e[i] = e[n - 1] }
+            for i in 0..n {
+                a[2 * i] = two(e[i], e[i + 1])
+                a[2 * i + 1] = three(e[i], e[i + 1], e[i + 2])
+            }
+            for i in 2 * n - 2..3 * n { a[i] = e[n - 1] }
+            for y in 0..n { for x in 0..n { out[at + y * stride + x] = a[2 * y + x] } }
+        }
+        _ => {
+            // The other three run down and to the right. The border as one line: the left column from the bottom up, the
+            // corner, then the row above.
+            let line = [0u8; 128]
+            for i in 0..n { line[i] = e[n - 1 - i] }
+            for i in 0..n + 1 { line[n + i] = e[EDGE - 1 + i] }
+            if mode == 4 {
+                for i in 1..2 * n { a[i] = three(line[i - 1], line[i], line[i + 1]) }
+                for y in 0..n { for x in 0..n { out[at + y * stride + x] = a[n + x - y] } }
+            } else if mode == 5 {
+                for i in 0..n { b[n / 2 + i] = two(line[n + i], line[n + i + 1]) }
+                for i in 0..n { a[n / 2 + i] = three(line[n - 1 + i], line[n + i], line[n + i + 1]) }
+                for i in 1..n / 2 {
+                    b[n / 2 - i] = three(line[n - 2 * i], line[n - 2 * i + 1], line[n - 2 * i + 2])
+                    a[n / 2 - i] = three(line[n - 2 * i - 1], line[n - 2 * i], line[n - 2 * i + 1])
+                }
+                for y in 0..n {
+                    for x in 0..n {
+                        let i = n / 2 + x - y / 2
+                        out[at + y * stride + x] = if y & 1 == 0 { b[i] } else { a[i] }
+                    }
+                }
+            } else {
+                // Two steps right for each down.
+                for i in 0..n {
+                    a[2 * i] = two(line[i], line[i + 1])
+                    a[2 * i + 1] = three(line[i], line[i + 1], line[i + 2])
+                }
+                for i in 0..n - 2 { a[2 * n + i] = three(line[n + i], line[n + i + 1], line[n + i + 2]) }
+                for y in 0..n { for x in 0..n { out[at + y * stride + x] = a[2 * (n - 1 - y) + x] } }
+            }
+        }
+    }
+}

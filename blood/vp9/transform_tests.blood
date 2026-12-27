@@ -1,0 +1,56 @@
+namespace vp9
+
+/// What the transform approximates, straight from its definition.
+priv fn slow(coef: [f64; 1024], n: u64, sine_rows: bool, sine_cols: bool, y: u64, x: u64) -> f64 {
+    let sum: f64 = 0.0
+    for r in 0..n {
+        for c in 0..n {
+            if coef[r * n + c] != 0.0 { sum += coef[r * n + c] * wave(n, sine_cols, r, y) * wave(n, sine_rows, c, x) }
+        }
+    }
+    sum
+}
+
+priv fn wave(n: u64, sine: bool, k: u64, at: u64) -> f64 {
+    let pi: f64 = 3.141592653589793
+    let m = n.to_f64()
+    let i = at.to_f64()
+    let f = k.to_f64()
+    if sine && n == 4 { return std.f64.sin(pi * (i + 1.0) * (2.0 * f + 1.0) / 9.0) * 0.9428090415820634 }
+    if sine { return std.f64.sin(pi * (2.0 * i + 1.0) * (2.0 * f + 1.0) / (4.0 * m)) }
+    (if k == 0 { 0.7071067811865476 } else { 1.0 }) * std.f64.cos(pi * (2.0 * i + 1.0) * f / (2.0 * m))
+}
+
+test "every transform is close to its definition" {
+    for tx in 0..4u32 {
+        for kind in 0..4u32 {
+            if tx == 3 && kind > 0 { continue }
+            let n = 4u64 << tx
+            let coef = [0i16; 1024]
+            let exact = [0.0f64; 1024]
+            let seen: u32 = 0
+            for i in 0..6u64 {
+                let r = (i * 7 + 1) % (n - i % 3)
+                let c = (i * 5) % (n - i % 2)
+                let v = 300 - 97 * i.to_i32()
+                coef[c * n + r] = v.to_i16()
+                exact[r * n + c] = v.to_f64()
+                seen |= (c * n + r).to_u32()
+            }
+            let out = [128u8; 1040]
+            let half = [0i32; 1024]
+            add_residual(mut coef, mut half, tx, kind, seen, mut out, 0, n)
+            let scale: f64 = if tx == 0 { 16.0 } else if tx == 1 { 32.0 } else { 64.0 }
+            let worst: f64 = 0.0
+            for y in 0..n {
+                for x in 0..n {
+                    let want = slow(exact, n, kind & 2 != 0, kind & 1 != 0, y, x) / scale
+                    let d = (out[y * n + x].to_f64() - 128.0 - want).abs()
+                    if d > worst { worst = d }
+                }
+            }
+            assert worst < 1.6
+            for v in coef { if v != 0 { assert false } }
+        }
+    }
+}

@@ -1,0 +1,112 @@
+/// Guessing motion vectors from the blocks around, and from the frame before.
+namespace vp9
+
+/// Where to look, as row and column offsets, by block size: 8 places, nearest first.
+priv const AROUND: [[(i8, i8); 8]; 10] = [
+    [(-1, 0), (0, -1), (-1, -1), (-2, 0), (0, -2), (-2, -1), (-1, -2), (-2, -2)]
+    [(0, -1), (-1, 0), (1, -1), (-1, -1), (0, -2), (-2, 0), (-2, -1), (-1, -2)]
+    [(-1, 0), (0, -1), (-1, 1), (-1, -1), (-2, 0), (0, -2), (-1, -2), (-2, -1)]
+    [(-1, 0), (0, -1), (-1, 1), (1, -1), (-1, -1), (-3, 0), (0, -3), (-3, -3)]
+    [(0, -1), (-1, 0), (2, -1), (-1, -1), (-1, 1), (0, -3), (-3, 0), (-3, -3)]
+    [(-1, 0), (0, -1), (-1, 2), (-1, -1), (1, -1), (-3, 0), (0, -3), (-3, -3)]
+    [(-1, 1), (1, -1), (-1, 2), (2, -1), (-1, -1), (-3, 0), (0, -3), (-3, -3)]
+    [(0, -1), (-1, 0), (4, -1), (-1, 2), (-1, -1), (0, -3), (-3, 0), (2, -1)]
+    [(-1, 0), (0, -1), (-1, 4), (2, -1), (-1, -1), (-3, 0), (0, -3), (-1, 2)]
+    [(-1, 3), (3, -1), (-1, 4), (4, -1), (-1, -1), (-1, 0), (0, -1), (-1, 6)]
+]
+
+/// By mode, 9 for all that stay within the frame; two of these added give the context.
+priv const WEIGHT: [u8; 14] = [9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 0, 0, 3, 1]
+priv const CONTEXT: [u8; 19] = [2, 3, 4, 1, 3, 0, 0, 0, 0, 5, 5, 0, 5, 0, 0, 0, 0, 0, 6]
+
+/// Up to two different vectors.
+@derive(Copy)
+priv struct Found { mv: [Mv; 2] = [Mv {}; 2], count: u32 = 0 }
+
+@inline(always)
+priv fn Found.add(mut f: Found, v: Mv) {
+    if f.count == 0 {
+        f.mv[0] = v
+        f.count = 1
+    } else if f.count == 1 && f.mv[0] != v {
+        f.mv[1] = v
+        f.count = 2
+    }
+}
+
+/// A vector turned round if it points the other way in time.
+@overflow(wrap)
+priv fn turned(sign: [bool; 4], from: i8, to: i8, v: Mv) -> Mv {
+    if sign[from.to_u64()] == sign[to.to_u64()] { v } else { Mv { row: -v.row, col: -v.col } }
+}
+
+/// Vectors of a block that uses other references.
+priv fn add_others(mut f: Found, sign: [bool; 4], refs: [i8; 2], mv: [Mv; 2], want: i8) {
+    if refs[0] <= 0 { return }
+    if refs[0] != want { f.add(turned(sign, refs[0], want, mv[0])) }
+    if refs[1] > 0 && refs[1] != want && mv[1] != mv[0] { f.add(turned(sign, refs[1], want, mv[1])) }
+}
+
+/// The two best guesses for reference `want`, and the context for reading the mode. `quarter` asks on behalf of one
+/// quarter of an 8x8 block.
+@overflow(wrap)
+fn find_mvs(s: State, p: Place, want: i8, quarter: Option<u64>) -> ([Mv; 2], u32) {
+    let f = Found {}
+    let places: view [(i8, i8); 8] = AROUND[if p.size < 3 { 0 } else { p.size - 3 }]
+    let weight: u32 = 0
+    let any = false
+    for i in 0..8u64 {
+        let row = p.row + places[i].0.to_i32()
+        let col = p.col + places[i].1.to_i32()
+        if row < 0 || row >= s.rows || col < p.left || col >= p.right { continue }
+        any = true
+        let b: view Block = s.now.blocks[s.now.grid[s.index(row, col)]]
+        // The quarter that touches, for the two closest blocks.
+        let q: u64 = 3
+        if i < 2 {
+            weight += WEIGHT[b.mode].to_u32()
+            if quarter is .Some(v) { q = if places[i].1 == 0 { 2 + (v & 1) } else { 1 + (v & 2) } }
+        }
+        if b.refs[0] == want { f.add(b.mvs[q][0]) } else if b.refs[1] == want { f.add(b.mvs[q][1]) }
+        if f.count == 2 && i > 0 { break }
+    }
+    let at = s.index(p.row, p.col)
+    let old_refs: [i8; 2] = [0, -1]
+    let old_mv = [Mv {}; 2]
+    if f.count < 2 && s.look_back {
+        let b: view Block = s.before.blocks[s.before.grid[at]]
+        old_refs = b.refs
+        old_mv = b.mvs[3]
+        if old_refs[0] == want { f.add(old_mv[0]) } else if old_refs[1] == want { f.add(old_mv[1]) }
+    }
+    if f.count < 2 && any {
+        for i in 0..8u64 {
+            let row = p.row + places[i].0.to_i32()
+            let col = p.col + places[i].1.to_i32()
+            if row < 0 || row >= s.rows || col < p.left || col >= p.right { continue }
+            let b: view Block = s.now.blocks[s.now.grid[s.index(row, col)]]
+            add_others(mut f, s.h.sign, b.refs, b.mvs[3], want)
+        }
+    }
+    if f.count < 2 { add_others(mut f, s.h.sign, old_refs, old_mv, want) }
+    ([kept(s, p, f.mv[0]), kept(s, p, f.mv[1])], CONTEXT[weight].to_u32())
+}
+
+/// Vectors may reach 16 pixels past the frame.
+@overflow(wrap)
+priv fn kept(s: State, p: Place, v: Mv) -> Mv {
+    Mv {
+        row: clamp(v.row.to_i32(), -(p.row * 64) - 128, (s.rows - p.high - p.row) * 64 + 128).to_i16()
+        col: clamp(v.col.to_i32(), -(p.col * 64) - 128, (s.cols - p.wide - p.col) * 64 + 128).to_i16()
+    }
+}
+
+/// Nearest and near for quarter `q`, which may follow the quarters before it.
+fn quarter_mvs(s: State, p: Place, b: Block, i: u64, q: u64) -> [Mv; 2] {
+    let list = find_mvs(s, p, b.refs[i], .Some(q)).0
+    if q == 0 { return list }
+    let nearest = if q == 3 { b.mvs[2][i] } else { b.mvs[0][i] }
+    let others: [Mv; 4] = if q == 3 { [b.mvs[1][i], b.mvs[0][i], list[0], list[1]] } else { [list[0], list[1], nearest, nearest] }
+    for v in others { if v != nearest { return [nearest, v] } }
+    [nearest, Mv {}]
+}

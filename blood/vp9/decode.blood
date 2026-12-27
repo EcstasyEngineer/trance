@@ -1,0 +1,314 @@
+/// Decoding one frame: tiles, blocks, coefficients.
+namespace vp9
+
+/// Places in `SCANS` by transform size and order.
+priv const SCAN_AT: [u32; 16] = [0, 16, 32, 0, 48, 112, 176, 48, 240, 496, 752, 240, 1008, 1008, 1008, 1008]
+/// Sines or not by mode, as `add_residual` takes them.
+priv const SINES: [u8; 10] = [0, 1, 2, 0, 3, 1, 2, 2, 1, 3]
+/// The band of each place of a 4x4 transform, and of the first places of larger ones; after those it is 5.
+priv const BANDS: [u8; 16] = [0, 1, 1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 5, 5, 5]
+priv const LARGE_BANDS: [u8; 21] = [0, 1, 1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4]
+/// Extra bits of the large values: how many, and what they are added to.
+priv const EXTRA: [(u8, u8); 6] = [(1, 5), (2, 7), (3, 11), (4, 19), (5, 35), (14, 67)]
+priv const EXTRA_PROBS: [[u8; 14]; 6] = [
+    [159, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    [165, 145, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    [173, 148, 140, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    [176, 155, 140, 135, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    [180, 157, 141, 134, 130, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    [254, 254, 254, 252, 249, 243, 230, 196, 177, 153, 140, 133, 130, 129]
+]
+
+/// Reads the coefficients of one transform into `s.coef`. The answer is how many places were gone through, and every bit
+/// set in the place of any of them. `kind` is the plane type times 2, plus 1 for inter blocks.
+@overflow(wrap)
+priv fn read_coefs(
+    mut s: State, data: [u8], mut r: Arith, tx: u32, kind: u32, order: u32, context: u32, dc: i32, ac: i32
+) -> (u32, u32) {
+    let size = 16u32 << (2 * tx)
+    let line = 4u32 << tx
+    let base = (tx * 4 + kind) * 36
+    let scan = SCAN_AT[tx * 4 + order]
+    let c = context
+    let step = dc
+    let at: u32 = 0
+    let seen: u32 = 0
+    let ask = true
+    while at < size {
+        let place = SCANS[(scan + at) & 2047].to_u32()
+        let pos = place & 1023
+        if at > 0 {
+            let one = s.cache[(pos - (if place & 0x1000 != 0 { line } else { 1 })) & 1023].to_u32()
+            let other = s.cache[(pos - (if place & 0x2000 != 0 { line } else { 1 })) & 1023].to_u32()
+            c = (1 + one + other) >> 1
+        }
+        let band = if tx == 0 { BANDS[at & 15].to_u32() } else if at < 21 { LARGE_BANDS[at].to_u32() } else { 5 }
+        let p = base + band * 6 + c
+        if ask {
+            bump(mut s.counts.ends, p.to_u64())
+            if !r.flag(data, s.probs.coef[p * 3]) {
+                bump(mut s.counts.coef, (p * 4 + 3).to_u64())
+                break
+            }
+        }
+        at += 1
+        if !r.flag(data, s.probs.coef[p * 3 + 1]) {
+            bump(mut s.counts.coef, (p * 4).to_u64())
+            s.cache[pos] = 0
+            ask = false
+            step = ac
+            continue
+        }
+        ask = true
+        let value: i32 = 1
+        let energy: u8 = 1
+        if !r.flag(data, s.probs.coef[p * 3 + 2]) {
+            bump(mut s.counts.coef, (p * 4 + 1).to_u64())
+        } else {
+            bump(mut s.counts.coef, (p * 4 + 2).to_u64())
+            let tail = (s.probs.coef[p * 3 + 2].to_u64() - 1) * 8
+            if !r.flag(data, PARETO[tail]) {
+                value = 2
+                energy = 2
+                if r.flag(data, PARETO[tail + 1]) {
+                    value = if r.flag(data, PARETO[tail + 2]) { 4 } else { 3 }
+                    energy = 3
+                }
+            } else {
+                let extra: u64 = if !r.flag(data, PARETO[tail + 3]) {
+                    if r.flag(data, PARETO[tail + 4]) { 1 } else { 0 }
+                } else if !r.flag(data, PARETO[tail + 5]) {
+                    if r.flag(data, PARETO[tail + 6]) { 3 } else { 2 }
+                } else {
+                    if r.flag(data, PARETO[tail + 7]) { 5 } else { 4 }
+                }
+                energy = if extra < 2 { 4 } else { 5 }
+                let more: u32 = 0
+                for i in 0..EXTRA[extra].0.to_u64() { more = (more << 1) | r.bit(data, EXTRA_PROBS[extra][i].to_u32()) }
+                value = (more + EXTRA[extra].1.to_u32()).to_i32()
+            }
+        }
+        s.cache[pos] = energy
+        value = value * step
+        if tx == 3 { value = value >> 1 }
+        s.coef[pos] = (if r.bit(data, 128) != 0 { -value } else { value }).to_i16()
+        seen |= pos
+        step = ac
+    }
+    (at, seen)
+}
+
+/// Whether coefficients ended beside or above, over `count` columns.
+@overflow(wrap)
+priv fn any(v: [u8], at: u64, count: u64) -> u32 {
+    let b: u8 = 0
+    for i in at..at + count { b |= v[i] }
+    if b != 0 { 1 } else { 0 }
+}
+
+/// Notes whether a transform had coefficients. Past the picture there are none.
+@overflow(wrap)
+priv fn note(mut v: [u8], at: u64, count: u64, inside: u64, full: bool) {
+    for i in 0..count { v[at + i] = if full && i < inside { 1 } else { 0 } }
+}
+
+@overflow(wrap)
+priv fn decode_block(
+    mut s: State, mut out: Frame, frames: [Frame], data: [u8], mut r: Arith, p: Place
+) fails { Error } {
+    let number = read_block(mut s, data, mut r, p)?
+    let b = s.now.blocks[number]
+    let inter = b.inter()
+    if inter { predict_block(s.links, s.rows, s.cols, mut out, frames, b, p, mut s.mid, mut s.patch) }
+    if b.skip {
+        for plane in 0..3u64 {
+            let sub: i32 = if plane == 0 { 0 } else { 1 }
+            let col = ((p.col * 2) >> sub).to_u64()
+            let row = (((p.row & 7) * 2) >> sub).to_u64()
+            for i in 0..((p.wide * 2) >> sub).to_u64() { s.above_full[plane][col + i] = 0 }
+            for i in 0..((p.high * 2) >> sub).to_u64() { s.left_full[plane][row + i] = 0 }
+        }
+    }
+    let any_coefs = false
+    if !inter || !b.skip {
+        let steps = s.steps[b.segment]
+        for plane in 0..3u64 {
+            let sub: i32 = if plane == 0 { 0 } else { 1 }
+            let tx = if plane == 0 { b.tx.to_u32() } else { uv_tx(b) }
+            let step = 1i32 << tx.to_i32()
+            let wide = (p.wide * 2) >> sub
+            let high = (p.high * 2) >> sub
+            let col = (p.col * 2) >> sub
+            let row = (p.row * 2) >> sub
+            // In 4-pixel units, how much of the block is inside the picture.
+            let cols = ((s.cols * 2 + sub) >> sub) - col
+            let rows = ((s.rows * 2 + sub) >> sub) - row
+            let stride = out.strides[plane]
+            let line = if plane == 0 { row & 15 } else { row & 7 }
+            let kind: u32 = (if plane == 0 { 0 } else { 2 }) + (if inter { 1 } else { 0 })
+            let y: i32 = 0
+            while y < high && y < rows {
+                let x: i32 = 0
+                while x < wide && x < cols {
+                    let at = ((row + y) * 4).to_u64() * stride + ((col + x) * 4).to_u64()
+                    let sines: u32 = 0
+                    if !inter {
+                        let quarter = if tx == 0 { ((y & 1) * 2 + (x & 1)).to_u64() } else { 0 }
+                        let mode = if plane > 0 { b.uv_mode } else { b.modes[quarter] }
+                        predict_square(
+                            mut out.planes[plane], at, stride, tx, mode, p.row > 0 || y > 0, p.col > p.left || x > 0
+                            tx == 0 && x + 1 < wide, ((cols - x) * 4).to_u64(), ((rows - y) * 4).to_u64()
+                        )
+                        if plane == 0 && tx < 3 && !s.h.lossless { sines = SINES[mode].to_u32() }
+                    }
+                    if !b.skip {
+                        let across = (col + x).to_u64()
+                        let down = (line + y).to_u64()
+                        let n = step.to_u64()
+                        let context = any(s.above_full[plane], across, n) + any(s.left_full[plane], down, n)
+                        let base = if plane == 0 { 0u64 } else { 2 }
+                        let (count, seen) = read_coefs(
+                            mut s, data, mut r, tx, kind, sines, context, steps[base], steps[base + 1]
+                        )
+                        note(mut s.above_full[plane], across, n, (cols - x).to_u64(), count > 0)
+                        note(mut s.left_full[plane], down, n, (rows - y).to_u64(), count > 0)
+                        if count > 0 {
+                            any_coefs = true
+                            add_residual(
+                                mut s.coef, mut s.half, tx, if s.h.lossless { 4 } else { sines }, seen, mut out.planes[plane], at
+                                stride
+                            )
+                        }
+                    }
+                    x += step
+                }
+                y += step
+            }
+        }
+    }
+    // A block with nothing in it counts as skipped from here on.
+    if inter && !b.skip && !any_coefs && b.size >= 3 {
+        b.skip = true
+        s.now.blocks[number].skip = true
+    }
+    if s.h.level > 0 { note_edges(mut s, b, p) }
+    if r.overran() { fail .Damaged }
+}
+
+/// Block sizes made of `4 << log` pixels: whole, two wide halves, two tall halves, quarters.
+priv const SPLITS: [[u8; 4]; 5] = [[0, 0, 0, 0], [3, 2, 1, 0], [6, 5, 4, 3], [9, 8, 7, 6], [12, 11, 10, 9]]
+
+/// Decodes the square of `4 << log` pixels at `row`, `col`, in whatever pieces it comes.
+@overflow(wrap)
+priv fn decode_square(
+    mut s: State, mut out: Frame, frames: [Frame], data: [u8], mut r: Arith, row: i32, col: i32, log: u32, left: i32
+    right: i32
+) fails { Error } {
+    if row >= s.rows || col >= s.cols { return }
+    let n = 1i32 << (log.to_i32() - 1)
+    let half = n >> 1
+    let bit = (1u32 << (4 - log)).to_u8()
+    let a: u32 = if s.above_split[col.to_u64()] & bit != 0 { 1 } else { 0 }
+    let l: u32 = if s.left_split[(row & 7).to_u64()] & bit != 0 { 1 } else { 0 }
+    let c = (log - 1) * 4 + l * 2 + a
+    let probs = if s.h.intra { KEY_PARTITION_PROBS } else { s.probs.partition }
+    let below = row + half < s.rows
+    let beside = col + half < s.cols
+    let how: u64 = 3
+    if below && beside {
+        how = if !r.flag(data, probs[c * 3]) { 0 }
+            else if !r.flag(data, probs[c * 3 + 1]) { 1 }
+            else if !r.flag(data, probs[c * 3 + 2]) { 2 } else { 3 }
+    } else if beside {
+        if !r.flag(data, probs[c * 3 + 1]) { how = 1 }
+    } else if below {
+        if !r.flag(data, probs[c * 3 + 2]) { how = 2 }
+    }
+    bump(mut s.counts.partition, (c * 4).to_u64() + how)
+    let size = SPLITS[log][how].to_u32()
+    let p = Place { row, col, size, wide: n, high: n, left, right }
+    if half == 0 {
+        decode_block(mut s, mut out, frames, data, mut r, p)?
+    } else if how == 3 {
+        for i in 0..4i32 {
+            decode_square(
+                mut s, mut out, frames, data, mut r, row + (i >> 1) * half, col + (i & 1) * half, log - 1, left, right
+            )?
+        }
+        return
+    } else {
+        if how == 1 { p.high = half }
+        if how == 2 { p.wide = half }
+        decode_block(mut s, mut out, frames, data, mut r, p)?
+        if how == 1 && below {
+            p.row = row + half
+            decode_block(mut s, mut out, frames, data, mut r, p)?
+        }
+        if how == 2 && beside {
+            p.col = col + half
+            decode_block(mut s, mut out, frames, data, mut r, p)?
+        }
+    }
+    let wide = 15u8 >> WIDE[size]
+    let high = 15u8 >> HIGH[size]
+    for i in 0..n {
+        let a = (col + i).to_u64()
+        let l = ((row + i) & 7).to_u64()
+        s.above_split[a] = (s.above_split[a] & 16) | wide
+        s.left_split[l] = (s.left_split[l] & 16) | high
+    }
+}
+
+@overflow(wrap)
+priv fn tile_edge(i: i32, bits: i32, blocks: i32) -> i32 {
+    let v = ((i * ((blocks + 7) >> 3)) >> bits) << 3
+    if v < blocks { v } else { blocks }
+}
+
+/// All tiles, from `start` to the end of `data`. Superblock rows go across tile columns together, so that each can be filtered
+/// as soon as the next is done with it.
+@overflow(wrap)
+fn decode_tiles(mut s: State, mut out: Frame, frames: [Frame], data: [u8], start: u64) fails { Error } {
+    let at = start
+    let column_bits = s.h.column_bits.to_i32()
+    let row_bits = s.h.row_bits.to_i32()
+    let columns = 1i32 << column_bits
+    let rows = 1i32 << row_bits
+    for i in 0..s.above_split.len() { s.above_split[i] = 0 }
+    for plane in 0..3u64 { for i in 0..s.above_full[plane].len() { s.above_full[plane][i] = 0 } }
+    for tr in 0..rows {
+        s.readers.clear()
+        for tc in 0..columns {
+            let end = data.len()
+            if tr < rows - 1 || tc < columns - 1 {
+                if at + 4 > data.len() { fail .Damaged }
+                let bytes = std.bytes.load_u32_be(data, at).to_u64()
+                at += 4
+                end = at + bytes
+                if end > data.len() { fail .Damaged }
+            }
+            let .Some(r) = Arith.start(data, at, end) else { fail .Damaged }
+            s.readers.push(r)
+            at = end
+        }
+        let row = tile_edge(tr, row_bits, s.rows)
+        while row < tile_edge(tr + 1, row_bits, s.rows) {
+            for tc in 0..columns {
+                let left = tile_edge(tc, column_bits, s.cols)
+                let right = tile_edge(tc + 1, column_bits, s.cols)
+                s.left_split = [0; 8]
+                s.left_full = [[0; 16]; 3]
+                let r = s.readers[tc.to_u64()]
+                let col = left
+                while col < right {
+                    decode_square(mut s, mut out, frames, data, mut r, row, col, 4, left, right)?
+                    col += 8
+                }
+                s.readers[tc.to_u64()] = r
+            }
+            if s.h.level > 0 && row > 0 { filter_row(mut s, mut out, (row >> 3) - 1) }
+            row += 8
+        }
+    }
+    if s.h.level > 0 { filter_row(mut s, mut out, (s.rows - 1) >> 3) }
+}

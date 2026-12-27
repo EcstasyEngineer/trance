@@ -1,0 +1,426 @@
+/// The loop filter: which edges of blocks and transforms to smooth, and how.
+///
+/// A superblock's edges are kept as bits, one for each 8x8 pixels of luma (64) or chroma (16), by transform size.
+namespace vp9
+
+/// Whole blocks, then those bits that lie on multiples of the transform size.
+priv const EVERY: [u64; 4] = [0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff, 0x5555_5555_5555_5555, 0x1111_1111_1111_1111]
+priv const EVERY_ROW: [u64; 4] = [0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff, 0x00ff_00ff_00ff_00ff, 0x0000_00ff_0000_00ff]
+priv const UV_EVERY: [u32; 4] = [0xffff, 0xffff, 0x5555, 0x1111]
+priv const UV_EVERY_ROW: [u32; 4] = [0xffff, 0xffff, 0x0f0f, 0x000f]
+
+/// Bits for a block of `wide` by `high` in rows of `pitch`.
+@overflow(wrap)
+priv fn area(wide: i32, high: i32, pitch: i32) -> u64 {
+    let row = (1u64 << wide.to_u32()) - 1
+    let v: u64 = 0
+    for y in 0..high { v |= row << (y * pitch).to_u32() }
+    v
+}
+
+/// The chroma transform of a block.
+fn uv_tx(b: Block) -> u32 {
+    if b.size < 3 { return 0 }
+    let most: u32 = if b.size < 6 { 0 } else if b.size < 9 { 1 } else if b.size < 12 { 2 } else { 3 }
+    let tx = b.tx.to_u32()
+    if tx < most { tx } else { most }
+}
+
+/// Filter levels for all segments, references and motion.
+@overflow(wrap)
+fn set_levels(mut s: State) {
+    let scale = 1i32 << (s.h.level >> 5)
+    for i in 0..8u64 {
+        let segment = s.lasting.segments[i]
+        let level = s.h.level
+        if s.lasting.segmented && segment.used & 2 != 0 {
+            level = clamp(if s.lasting.absolute { segment.level } else { level + segment.level }, 0, 63)
+        }
+        for r in 0..4u64 {
+            for moving in 0..2u64 {
+                let v = level
+                if s.lasting.deltas {
+                    v += s.lasting.ref_delta[r] * scale
+                    if r > 0 { v += s.lasting.mode_delta[moving] * scale }
+                    v = clamp(v, 0, 63)
+                }
+                s.levels[i * 8 + r * 2 + moving] = v.to_u8()
+            }
+        }
+    }
+}
+
+/// Notes the edges of a block.
+@overflow(wrap)
+fn note_edges(mut s: State, b: Block, p: Place) {
+    let moving: u64 = if b.mode == 12 { 0 } else { 1 }
+    let level = s.levels[b.segment.to_u64() * 8 + (if b.inter() { b.refs[0].to_u64() * 2 + moving } else { 0 })]
+    if level == 0 { return }
+    let across = ((s.cols + 7) >> 3).to_u64()
+    let m = s.edges[(p.row >> 3).to_u64() * across + (p.col >> 3).to_u64()]
+    let row = p.row & 7
+    let col = p.col & 7
+    let at = (row * 8 + col).to_u32()
+    for y in 0..p.high { for x in 0..p.wide { m.level[((row + y) * 8 + col + x).to_u64()] = level } }
+    let tx = b.tx.to_u64()
+    let first_col = area(1, p.high, 8)
+    let first_row = area(p.wide, 1, 8)
+    let all = area(p.wide, p.high, 8)
+    m.left[tx] |= first_col << at
+    m.above[tx] |= first_row << at
+    // Chroma goes by the block at the top left of each 16x16.
+    let uv = (row | col) & 1 == 0
+    let uv_at = ((row >> 1) * 4 + (col >> 1)).to_u32()
+    let uv_wide = (p.wide + 1) >> 1
+    let uv_high = (p.high + 1) >> 1
+    let uv_all = area(uv_wide, uv_high, 4).to_u32()
+    let t = uv_tx(b)
+    if uv {
+        m.uv_left[t] |= area(1, uv_high, 4).to_u32() << uv_at
+        m.uv_above[t] |= area(uv_wide, 1, 4).to_u32() << uv_at
+    }
+    if !b.skip || !b.inter() {
+        m.left[tx] |= (all & EVERY[tx]) << at
+        m.above[tx] |= (all & EVERY_ROW[tx]) << at
+        if tx == 0 { m.inner |= all << at }
+        if uv {
+            m.uv_left[t] |= (uv_all & UV_EVERY[t]) << uv_at
+            m.uv_above[t] |= (uv_all & UV_EVERY_ROW[t]) << uv_at
+            if t == 0 { m.uv_inner |= uv_all << uv_at }
+        }
+    }
+    s.edges[(p.row >> 3).to_u64() * across + (p.col >> 3).to_u64()] = m
+}
+
+/// Settles the widths: 32-pixel transforms use the widest filter, 4-pixel ones a wider one where blocks of 32 meet, and
+/// nothing outside the picture is filtered.
+@overflow(wrap)
+priv fn settle_edges(mut m: Edges, rows: i32, cols: i32, first: bool, top: bool) {
+    m.left[2] |= m.left[3]
+    m.above[2] |= m.above[3]
+    m.uv_left[2] |= m.uv_left[3]
+    m.uv_above[2] |= m.uv_above[3]
+    m.left[1] |= m.left[0] & 0x1111_1111_1111_1111
+    m.left[0] &= ~0x1111_1111_1111_1111u64
+    m.above[1] |= m.above[0] & 0x0000_00ff_0000_00ff
+    m.above[0] &= ~0x0000_00ff_0000_00ffu64
+    m.uv_left[1] |= m.uv_left[0] & 0x1111
+    m.uv_left[0] &= ~0x1111u32
+    m.uv_above[1] |= m.uv_above[0] & 0x000f
+    m.uv_above[0] &= ~0x000fu32
+    let keep: u64 = 0xffff_ffff_ffff_ffff
+    let uv_keep: u32 = 0xffff
+    if rows < 8 {
+        keep = area(8, rows, 8)
+        uv_keep = area(4, (rows + 1) >> 1, 4).to_u32()
+        m.uv_inner &= uv_keep
+        let last: u32 = if rows == 1 { 0xffff } else if rows == 5 { 0xff00 } else { 0 }
+        m.uv_above[1] |= m.uv_above[2] & last
+        m.uv_above[2] &= ~last
+    }
+    if cols < 8 {
+        keep &= area(cols, 8, 8)
+        uv_keep &= area((cols + 1) >> 1, 4, 4).to_u32()
+        m.uv_inner &= area(cols >> 1, 4, 4).to_u32()
+        let last: u32 = if cols == 1 { 0xffff } else if cols == 5 { 0xcccc } else { 0 }
+        m.uv_left[1] |= m.uv_left[2] & last
+        m.uv_left[2] &= ~last
+    }
+    m.inner &= keep
+    for i in 0..3u64 {
+        m.above[i] &= if top { keep & 0xffff_ffff_ffff_ff00 } else { keep }
+        m.uv_above[i] &= if top { uv_keep & 0xfff0 } else { uv_keep }
+        m.left[i] &= if first { keep & 0xfefe_fefe_fefe_fefe } else { keep }
+        m.uv_left[i] &= if first { uv_keep & 0xeeee } else { uv_keep }
+    }
+}
+
+/// How strongly to filter at each level: the inner limit. The others follow from the level.
+@overflow(wrap)
+priv fn limit(level: i32, sharpness: i32) -> i32 {
+    let v = level >> (if sharpness > 4 { 2 } else if sharpness > 0 { 1 } else { 0 })
+    if sharpness > 0 && v > 9 - sharpness { v = 9 - sharpness }
+    if v < 1 { 1 } else { v }
+}
+
+/// Filters one row of superblocks: in each, upright edges and then level ones.
+@overflow(wrap)
+fn filter_row(mut s: State, mut out: Frame, row: i32) {
+    let across = (s.cols + 7) >> 3
+    for sb in 0..across {
+        let m = s.edges[(row * across + sb).to_u64()]
+        let rows = s.rows - row * 8
+        let cols = s.cols - sb * 8
+        if rows > 8 { rows = 8 }
+        settle_edges(mut m, rows, if cols > 8 { 8 } else { cols }, sb == 0, row == 0)
+        let at = (row * 64).to_u64() * out.strides[0] + (sb * 64).to_u64()
+        let sharpness = s.h.sharpness
+        plane_edges(mut out.planes[0], at, out.strides[0], m.left, m.inner, m.level, 8, true, sharpness)
+        plane_edges(mut out.planes[0], at, out.strides[0], m.above, m.inner, m.level, 8, false, sharpness)
+        let uv_at = (row * 32).to_u64() * out.strides[1] + (sb * 32).to_u64()
+        let left = [spread(m.uv_left[0]), spread(m.uv_left[1]), spread(m.uv_left[2]), 0]
+        let above = [spread(m.uv_above[0]), spread(m.uv_above[1]), spread(m.uv_above[2]), 0]
+        let level = [0u8; 64]
+        for y in 0..4u64 { for x in 0..4u64 { level[y * 8 + x] = m.level[y * 16 + x * 2] } }
+        // Half a chroma block below the picture's last row has no level edge inside it.
+        let level_inner = if rows & 1 != 0 { m.uv_inner & ~(0xfu32 << (rows >> 1 << 2).to_u32()) } else { m.uv_inner }
+        for plane in 1..3u64 {
+            plane_edges(mut out.planes[plane], uv_at, out.strides[plane], left, spread(m.uv_inner), level, 4, true, sharpness)
+            plane_edges(mut out.planes[plane], uv_at, out.strides[plane], above, spread(level_inner), level, 4, false, sharpness)
+        }
+    }
+}
+
+/// Four rows of 4 bits as rows of 8.
+@overflow(wrap)
+priv fn spread(v: u32) -> u64 {
+    let x = v.to_u64()
+    (x & 0xf) | (x & 0xf0) << 4 | (x & 0xf00) << 8 | (x & 0xf000) << 12
+}
+
+/// All edges of one direction in a superblock of one plane, two neighbours at a time.
+@overflow(wrap)
+priv fn plane_edges(
+    mut out: [u8], at: u64, stride: u64, sets: [u64; 4], inner: u64, level: [u8; 64], n: u64, upright: bool, sharpness: i32
+) {
+    let any = sets[0] | sets[1] | sets[2] | inner
+    let next: u64 = if upright { 8 } else { 1 }
+    let y: u64 = 0
+    while y < n {
+        let x: u64 = 0
+        while x < n {
+            let i = y * 8 + x
+            let two = 1u64 << i | 1u64 << (i + next)
+            if any & two != 0 {
+                let a = level[i & 63]
+                let b = level[(i + next) & 63]
+                let q = at + y * 8 * stride + x * 8
+                let wide = (width_at(sets, i), width_at(sets, i + next))
+                if wide.0 | wide.1 != 0 { smooth(mut out, q, stride, upright, wide, bounds(a, b, sharpness)) }
+                if inner & two != 0 {
+                    let w = (if inner >> i & 1 != 0 { 4u8 } else { 0 }, if inner >> (i + next) & 1 != 0 { 4u8 } else { 0 })
+                    smooth(mut out, if upright { q + 4 } else { q + 4 * stride }, stride, upright, w, bounds(a, b, sharpness))
+                }
+            }
+            x += if upright { 1 } else { 2 }
+        }
+        y += if upright { 2 } else { 1 }
+    }
+}
+
+@overflow(wrap)
+priv fn width_at(sets: [u64; 4], i: u64) -> u8 {
+    if sets[2] >> i & 1 != 0 { 16 } else if sets[1] >> i & 1 != 0 { 8 } else if sets[0] >> i & 1 != 0 { 4 } else { 0 }
+}
+
+/// How far neighbours may differ on either side, across the edge, and before it counts as a sharp one.
+@derive(Copy)
+priv struct Bounds { inside: simd<u8, 16>, outside: simd<u8, 16>, sharp: simd<u8, 16> }
+
+@overflow(wrap)
+priv fn bounds(a: u8, b: u8, sharpness: i32) -> Bounds {
+    let x = limit(a.to_i32(), sharpness)
+    let y = limit(b.to_i32(), sharpness)
+    Bounds {
+        inside: both(x.to_u8(), y.to_u8())
+        outside: both((2 * (a.to_i32() + 2) + x).to_u8(), (2 * (b.to_i32() + 2) + y).to_u8())
+        sharp: both(a >> 4, b >> 4)
+    }
+}
+
+/// `a` in the first eight lanes, `b` in the others.
+@inline(always)
+priv fn both(a: u8, b: u8) -> simd<u8, 16> {
+    std.simd.u8x16.from_array([a, a, a, a, a, a, a, a, b, b, b, b, b, b, b, b])
+}
+
+@inline(always)
+priv fn zip_low(x: simd<u8, 16>, y: simd<u8, 16>) -> simd<u8, 16> {
+    let a = x.to_array()
+    let b = y.to_array()
+    std.simd.u8x16.from_array([a[0], b[0], a[1], b[1], a[2], b[2], a[3], b[3], a[4], b[4], a[5], b[5], a[6], b[6], a[7], b[7]])
+}
+
+@inline(always)
+priv fn zip_high(x: simd<u8, 16>, y: simd<u8, 16>) -> simd<u8, 16> {
+    let a = x.to_array()
+    let b = y.to_array()
+    std.simd.u8x16.from_array([
+        a[8], b[8], a[9], b[9], a[10], b[10], a[11], b[11], a[12], b[12], a[13], b[13], a[14], b[14], a[15], b[15]
+    ])
+}
+
+/// One step of turning eight vectors; three turn sixteen lines of eight into eight of sixteen, or back.
+@inline(always)
+priv fn weave(x: [simd<u8, 16>; 8]) -> [simd<u8, 16>; 8] {
+    [
+        zip_low(x[0], x[4]), zip_high(x[0], x[4]), zip_low(x[1], x[5]), zip_high(x[1], x[5])
+        zip_low(x[2], x[6]), zip_high(x[2], x[6]), zip_low(x[3], x[7]), zip_high(x[3], x[7])
+    ]
+}
+
+/// The eight columns from `at`, sixteen rows of them.
+@inline(always) @overflow(wrap)
+priv fn columns(out: [u8], at: u64, stride: u64) -> [simd<u8, 16>; 8] {
+    let x = [std.simd.u8x16.splat(0); 8]
+    for i in 0..8u64 {
+        x[i] = zip_low(std.simd.u8x16.load(out, at + i * stride), std.simd.u8x16.load(out, at + (i + 8) * stride))
+    }
+    weave(weave(weave(x)))
+}
+
+@inline(always) @overflow(wrap)
+priv fn put_columns(mut out: [u8], at: u64, stride: u64, x: [simd<u8, 16>; 8]) {
+    let t = weave(weave(weave(x)))
+    let b = [0u8; 16]
+    for i in 0..8u64 {
+        std.simd.u8x16.store(t[i], mut b, 0)
+        std.bytes.store_u64_le_slice(mut out, at + 2 * i * stride, std.bytes.load_u64_le(b, 0))
+        std.bytes.store_u64_le_slice(mut out, at + (2 * i + 1) * stride, std.bytes.load_u64_le(b, 8))
+    }
+}
+
+/// Smooths sixteen pixels along an edge, of which `at` is the first pixel after. `wide` says how for each half: 0 not at
+/// all, or 4, 8 or 16.
+@inline(never) @overflow(wrap)
+priv fn smooth(mut out: [u8], at: u64, stride: u64, upright: bool, wide: (u8, u8), b: Bounds) {
+    // Lines before the edge from 7 back to 0, then after it from 8.
+    let v = [std.simd.u8x16.splat(0); 16]
+    let widest = if wide.0 > wide.1 { wide.0 } else { wide.1 }
+    if upright {
+        if widest == 16 {
+            let x = columns(out, at - 8, stride)
+            let y = columns(out, at, stride)
+            for k in 0..8u64 {
+                v[k] = x[k]
+                v[8 + k] = y[k]
+            }
+        } else {
+            let x = columns(out, at - 4, stride)
+            for k in 0..8u64 { v[4 + k] = x[k] }
+        }
+    } else {
+        let far: u64 = if widest == 16 { 8 } else { 4 }
+        for k in 8 - far..8 + far { v[k] = std.simd.u8x16.load(out, at + k * stride - 8 * stride) }
+    }
+    let changed = smooth_lines(mut v, widest, both(wide.0, wide.1), b)
+    if changed == 0 { return }
+    if upright {
+        if changed == 7 {
+            put_columns(mut out, at - 8, stride, [v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]])
+            put_columns(mut out, at, stride, [v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15]])
+        } else {
+            put_columns(mut out, at - 4, stride, [v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]])
+        }
+    } else {
+        for k in 8 - changed..8 + changed { std.simd.u8x16.store(v[k], mut out, at + k * stride - 8 * stride) }
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn apart(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> {
+    std.simd.u8x16.sat_sub(a, b) | std.simd.u8x16.sat_sub(b, a)
+}
+
+@inline(always)
+priv fn most(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { std.simd.u8x16.max(a, b) }
+
+/// The answer is how many lines on either side changed.
+@inline(always) @overflow(wrap)
+priv fn smooth_lines(mut v: [simd<u8, 16>; 16], widest: u8, wide: simd<u8, 16>, b: Bounds) -> u64 {
+    let step = most(apart(v[6], v[7]), apart(v[9], v[8]))
+    let rough = most(most(apart(v[4], v[5]), apart(v[5], v[6])), most(apart(v[10], v[9]), apart(v[11], v[10])))
+    let jump = apart(v[7], v[8])
+    let across = std.simd.u8x16.sat_add(std.simd.u8x16.sat_add(jump, jump), apart(v[6], v[9]) >> std.simd.u8x16.splat(1))
+    let on = (most(step, rough) <= b.inside) & (across <= b.outside) & (wide != std.simd.u8x16.splat(0))
+    if !on.any() { return 0 }
+    let one = std.simd.u8x16.splat(1)
+    let flat = on
+    if widest >= 8 {
+        let d = most(step, most(most(apart(v[5], v[7]), apart(v[10], v[8])), most(apart(v[4], v[7]), apart(v[11], v[8]))))
+        flat = on & (d <= one) & (wide >= std.simd.u8x16.splat(8))
+    } else {
+        flat = std.simd.boolx16.splat(false)
+    }
+    let old = v
+    let changed: u64 = 2
+    if (on & !flat).any() { smooth_four(mut v, on & !flat, step > b.sharp) }
+    if !flat.any() { return changed }
+    let very = std.simd.boolx16.splat(false)
+    if widest == 16 {
+        let d = std.simd.u8x16.splat(0)
+        for k in 0..4u64 { d = most(d, most(apart(old[k], old[7]), apart(old[15 - k], old[8]))) }
+        very = flat & (d <= one) & (wide >= std.simd.u8x16.splat(16))
+    }
+    let w = [std.simd.i16x16.splat(0); 16]
+    for k in 0..16u64 { w[k] = std.simd.i16x16.widen_u8(old[k]) }
+    if (flat & !very).any() {
+        average(mut v, w, flat, 3)
+        changed = 3
+    }
+    if very.any() {
+        average(mut v, w, very, 7)
+        changed = 7
+    }
+    changed
+}
+
+/// Bytes as signed ones about 128.
+@inline(always)
+priv fn signed(x: simd<u8, 16>) -> simd<i8, 16> {
+    let a = (x ^ std.simd.u8x16.splat(128)).to_array()
+    std.simd.i8x16.from_array([
+        a[0].to_i8(), a[1].to_i8(), a[2].to_i8(), a[3].to_i8(), a[4].to_i8(), a[5].to_i8(), a[6].to_i8(), a[7].to_i8()
+        a[8].to_i8(), a[9].to_i8(), a[10].to_i8(), a[11].to_i8(), a[12].to_i8(), a[13].to_i8(), a[14].to_i8(), a[15].to_i8()
+    ])
+}
+
+@inline(always)
+priv fn unsigned(x: simd<i8, 16>) -> simd<u8, 16> {
+    let a = x.to_array()
+    std.simd.u8x16.from_array([
+        a[0].to_u8(), a[1].to_u8(), a[2].to_u8(), a[3].to_u8(), a[4].to_u8(), a[5].to_u8(), a[6].to_u8(), a[7].to_u8()
+        a[8].to_u8(), a[9].to_u8(), a[10].to_u8(), a[11].to_u8(), a[12].to_u8(), a[13].to_u8(), a[14].to_u8(), a[15].to_u8()
+    ]) ^ std.simd.u8x16.splat(128)
+}
+
+/// Nudges two pixels on either side towards each other, or only one where the edge is sharp.
+@inline(always) @overflow(wrap)
+priv fn smooth_four(mut v: [simd<u8, 16>; 16], on: simd<bool, 16>, sharp: simd<bool, 16>) {
+    let zero = std.simd.i8x16.splat(0)
+    let p1 = signed(v[6])
+    let p0 = signed(v[7])
+    let q0 = signed(v[8])
+    let q1 = signed(v[9])
+    let f = std.simd.i8x16.select(sharp, std.simd.i8x16.sat_sub(p1, q1), zero)
+    let d = std.simd.i8x16.sat_sub(q0, p0)
+    f = std.simd.i8x16.sat_add(std.simd.i8x16.sat_add(std.simd.i8x16.sat_add(f, d), d), d)
+    f = std.simd.i8x16.select(on, f, zero)
+    let three = std.simd.i8x16.splat(3)
+    let a = std.simd.i8x16.sat_add(f, std.simd.i8x16.splat(4)) >> three
+    let b = std.simd.i8x16.sat_add(f, three) >> three
+    let c = std.simd.i8x16.select(sharp, zero, (a + std.simd.i8x16.splat(1)) >> std.simd.i8x16.splat(1))
+    v[8] = unsigned(std.simd.i8x16.sat_sub(q0, a))
+    v[7] = unsigned(std.simd.i8x16.sat_add(p0, b))
+    v[9] = unsigned(std.simd.i8x16.sat_sub(q1, c))
+    v[6] = unsigned(std.simd.i8x16.sat_add(p1, c))
+}
+
+/// Replaces the `reach` lines on either side with means over as many each way, the pixel itself counting twice and the
+/// outermost line repeating.
+@inline(always) @overflow(wrap)
+priv fn average(mut v: [simd<u8, 16>; 16], w: [simd<i16, 16>; 16], on: simd<bool, 16>, reach: u64) {
+    let first = 7 - reach
+    let last = 8 + reach
+    let shift = std.simd.i16x16.splat(if reach == 7 { 4 } else { 3 })
+    let sum = std.simd.i16x16.splat(if reach == 7 { 8 } else { 4 }) + w[first + 1]
+    for j in 0..2 * reach + 1 { sum = sum + w[if j < reach { first } else { first + 1 + j - reach }] }
+    let k = first + 1
+    while k < last {
+        v[k] = std.simd.u8x16.select(on, narrow(sum >> shift), v[k])
+        let old = if k >= first + reach { k - reach } else { first }
+        let new = if k + 1 + reach <= last { k + 1 + reach } else { last }
+        sum = sum - w[old] + w[new] - w[k] + w[k + 1]
+        k += 1
+    }
+}

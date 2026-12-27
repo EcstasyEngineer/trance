@@ -1,0 +1,6 @@
+/// `vp9`: a VP9 video decoder. Bytes in, picture planes out; no files, no clock, no native code.
+Package {
+    name: "vp9"
+    caps: []
+    deps: []
+}

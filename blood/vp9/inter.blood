@@ -1,0 +1,222 @@
+/// Prediction from other frames.
+namespace vp9
+
+/// The mean of two or four vectors, away from zero at the half.
+@overflow(wrap)
+priv fn mean4(b: Block, i: u64) -> (i32, i32) {
+    let row: i32 = 0
+    let col: i32 = 0
+    for q in 0..4u64 {
+        row += b.mvs[q][i].row.to_i32()
+        col += b.mvs[q][i].col.to_i32()
+    }
+    ((if row < 0 { row - 2 } else { row + 2 }) / 4, (if col < 0 { col - 2 } else { col + 2 }) / 4)
+}
+
+/// Predicts all of a block, in all planes. `mid` and `patch` are working space: at least 9216 and 6400 bytes.
+@overflow(wrap)
+fn predict_block(
+    links: [Link; 4], rows: i32, cols: i32, mut out: Frame, frames: [Frame], b: Block, p: Place, mut mid: [u8]
+    mut patch: [u8]
+) {
+    let count: u64 = if b.paired() { 2 } else { 1 }
+    for i in 0..count {
+        let link = links[b.refs[i].to_u64()]
+        let from: view Frame = frames[link.slot]
+        for plane in 0..3u64 {
+            let sub: i32 = if plane == 0 { 0 } else { 1 }
+            let wide = (p.wide * 8) >> sub
+            let high = (p.high * 8) >> sub
+            if b.size < 3 && plane == 0 {
+                for q in 0..4u64 {
+                    let mv = b.mvs[q][i]
+                    let x = (q & 1).to_i32() * 4
+                    let y = (q >> 1).to_i32() * 4
+                    part(rows, cols, mut out, from, link, b, p, plane, (mv.row.to_i32(), mv.col.to_i32()), x, y, 4, 4, wide, high, i > 0, mut mid, mut patch)
+                }
+            } else {
+                let mv = if b.size < 3 { mean4(b, i) } else { (b.mvs[3][i].row.to_i32(), b.mvs[3][i].col.to_i32()) }
+                part(rows, cols, mut out, from, link, b, p, plane, mv, 0, 0, wide, high, wide, high, i > 0, mut mid, mut patch)
+            }
+        }
+    }
+}
+
+/// Predicts `w` by `h` pixels, `x` and `y` into a block of `wide` by `high`.
+@overflow(wrap)
+priv fn part(
+    rows: i32, cols: i32, mut out: Frame, from: Frame, link: Link, b: Block, p: Place, plane: u64, mv: (i32, i32), x: i32, y: i32
+    w: i32, h: i32, wide: i32, high: i32, blend: bool, mut mid: [u8], mut patch: [u8]
+) {
+    let sub: i32 = if plane == 0 { 0 } else { 1 }
+    // In sixteenths, kept from pointing more than a little past the frame.
+    let up = 1 - sub
+    let row = clamp(
+        mv.0 << up, -((p.row * 64) << up) - ((4 + high) << 4), (((rows - p.high - p.row) * 64) << up) + ((3 + high) << 4)
+    )
+    let col = clamp(
+        mv.1 << up, -((p.col * 64) << up) - ((4 + wide) << 4), (((cols - p.wide - p.col) * 64) << up) + ((3 + wide) << 4)
+    )
+    let bx = (p.col * 8) >> sub
+    let by = (p.row * 8) >> sub
+    let sx = ((bx + x) << 4) + col
+    let sy = ((by + y) << 4) + row
+    if link.x_scale != 16384 || link.y_scale != 16384 {
+        // The fraction is worked out from luma positions even for chroma.
+        sx = (scaled(bx + x, link.x_scale) << 4) + scaled(col, link.x_scale) + (scaled((p.col * 8 + x) << 4, link.x_scale) & 15)
+        sy = (scaled(by + y, link.y_scale) << 4) + scaled(row, link.y_scale) + (scaled((p.row * 8 + y) << 4, link.y_scale) & 15)
+    }
+    let at = (by + y).to_u64() * out.strides[plane] + (bx + x).to_u64()
+    let from_wide = (from.width.to_i32() + sub) >> sub
+    let from_high = (from.height.to_i32() + sub) >> sub
+    if link.x_step != 16 || link.y_step != 16 {
+        resample(
+            mut out.planes[plane], at, out.strides[plane], from.planes[plane], from.strides[plane], from_wide, from_high
+            sx, sy, link.x_step, link.y_step, w.to_u64(), h.to_u64(), b.filter.to_u64(), blend, mut mid
+        )
+        return
+    }
+    let n = w.to_u64()
+    let m = h.to_u64()
+    let fx = (sx & 15).to_u64()
+    let fy = (sy & 15).to_u64()
+    // The filters reach 3 pixels back and 4 on.
+    let x0 = (sx >> 4) - 3
+    let y0 = (sy >> 4) - 3
+    let stride = from.strides[plane]
+    if x0 >= 0 && y0 >= 0 && x0 + w + 7 <= from_wide && y0 + h + 7 <= from_high {
+        let start = (y0 + 3).to_u64() * stride + (x0 + 3).to_u64()
+        filter(mut out.planes[plane], at, out.strides[plane], from.planes[plane], start, stride, fx, fy, n, m, b.filter, blend, mut mid)
+        return
+    }
+    // Near the edge, from a copy with the outermost pixels repeated.
+    let source: [u8] = from.planes[plane]
+    for i in 0..m + 7 {
+        let line = clamp(y0 + i.to_i32(), 0, from_high - 1).to_u64() * stride
+        for j in 0..n + 7 { patch[i * 80 + j] = source[line + clamp(x0 + j.to_i32(), 0, from_wide - 1).to_u64()] }
+    }
+    filter(mut out.planes[plane], at, out.strides[plane], patch, 243, 80, fx, fy, n, m, b.filter, blend, mut mid)
+}
+
+@overflow(wrap)
+priv fn scaled(v: i32, scale: i32) -> i32 { ((v.to_i64() * scale.to_i64()) >> 14).to_i32() }
+
+/// Samples `from` at `at` and `fx`, `fy` sixteenths further on, across and then down, rounding after each. `mid` holds what
+/// lies between.
+@overflow(wrap)
+priv fn filter(
+    mut out: [u8], out_at: u64, out_stride: u64, from: [u8], at: u64, stride: u64, fx: u64, fy: u64, w: u64, h: u64
+    kind: u8, blend: bool, mut mid: [u8]
+) {
+    let set = kind.to_u64() * 128
+    if fy == 0 {
+        lines(mut out, out_at, out_stride, from, at - 3, stride, 1, set + fx * 8, w, h, blend)
+    } else if fx == 0 {
+        lines(mut out, out_at, out_stride, from, at - 3 * stride, stride, stride, set + fy * 8, w, h, blend)
+    } else {
+        lines(mut mid, 0, 64, from, at - 3 * stride - 3, stride, 1, set + fx * 8, w, h + 7, false)
+        lines(mut out, out_at, out_stride, mid, 0, 64, 64, set + fy * 8, w, h, blend)
+    }
+}
+
+/// Eight taps `step` apart over `h` lines of `w` pixels, sixteen at once.
+///
+/// The sum lies between -54 * 255 and 182 * 255, a span that fits 16 bits once moved down by half of it, so wrapping on the way
+/// does no harm.
+@inline(never) @overflow(wrap)
+priv fn lines(
+    mut out: [u8], to: u64, out_stride: u64, from: [u8], at: u64, stride: u64, step: u64, taps: u64, w: u64, h: u64
+    blend: bool
+) {
+    let whole = taps & 127 == 0
+    let f0 = std.simd.i16x16.splat(FILTERS[taps & 511])
+    let f1 = std.simd.i16x16.splat(FILTERS[(taps + 1) & 511])
+    let f2 = std.simd.i16x16.splat(FILTERS[(taps + 2) & 511])
+    let f3 = std.simd.i16x16.splat(FILTERS[(taps + 3) & 511])
+    let f4 = std.simd.i16x16.splat(FILTERS[(taps + 4) & 511])
+    let f5 = std.simd.i16x16.splat(FILTERS[(taps + 5) & 511])
+    let f6 = std.simd.i16x16.splat(FILTERS[(taps + 6) & 511])
+    let f7 = std.simd.i16x16.splat(FILTERS[(taps + 7) & 511])
+    let bias = std.simd.i16x16.splat(-16320)
+    let shift = std.simd.i16x16.splat(7)
+    let back = std.simd.i16x16.splat(128)
+    for y in 0..h {
+        let x: u64 = 0
+        while x < w {
+            let a = at + y * stride + x
+            let o = to + y * out_stride + x
+            let v = std.simd.u8x16.load(from, a + 3 * step)
+            if !whole {
+                let sum = std.simd.i16x16.widen_u8(std.simd.u8x16.load(from, a)) * f0
+                    + std.simd.i16x16.widen_u8(std.simd.u8x16.load(from, a + step)) * f1
+                    + std.simd.i16x16.widen_u8(std.simd.u8x16.load(from, a + 2 * step)) * f2
+                    + std.simd.i16x16.widen_u8(v) * f3
+                    + std.simd.i16x16.widen_u8(std.simd.u8x16.load(from, a + 4 * step)) * f4
+                    + std.simd.i16x16.widen_u8(std.simd.u8x16.load(from, a + 5 * step)) * f5
+                    + std.simd.i16x16.widen_u8(std.simd.u8x16.load(from, a + 6 * step)) * f6
+                    + std.simd.i16x16.widen_u8(std.simd.u8x16.load(from, a + 7 * step)) * f7
+                v = narrow(((sum + bias) >> shift) + back)
+            }
+            if blend {
+                // The mean, halves up.
+                let old = std.simd.u8x16.load(out, o)
+                v = (v | old) - ((v ^ old) >> std.simd.u8x16.splat(1))
+            }
+            if w >= 16 {
+                std.simd.u8x16.store(v, mut out, o)
+            } else {
+                let t = [0u8; 16]
+                std.simd.u8x16.store(v, mut t, 0)
+                if w == 8 { std.bytes.store_u64_le_slice(mut out, o, std.bytes.load_u64_le(t, 0)) }
+                else { std.bytes.store_u32_le_slice(mut out, o, std.bytes.load_u32_le(t, 0)) }
+            }
+            x += 16
+        }
+    }
+}
+
+/// Clamps to 0..=255 and packs.
+@inline(always) @overflow(wrap)
+fn narrow(v: simd<i16, 16>) -> simd<u8, 16> {
+    let c = std.simd.i16x16.min(std.simd.i16x16.max(v, std.simd.i16x16.splat(0)), std.simd.i16x16.splat(255))
+    let t = [0u8; 32]
+    std.simd.i16x16.store(c, mut t, 0)
+    let low = std.simd.u8x16.from_array([0, 2, 4, 6, 8, 10, 12, 14, 128, 128, 128, 128, 128, 128, 128, 128])
+    let high = std.simd.u8x16.from_array([128, 128, 128, 128, 128, 128, 128, 128, 0, 2, 4, 6, 8, 10, 12, 14])
+    std.simd.u8x16.swizzle(std.simd.u8x16.load(t, 0), low) | std.simd.u8x16.swizzle(std.simd.u8x16.load(t, 16), high)
+}
+
+/// `filter` for a frame of another size: samples lie `dx` and `dy` sixteenths apart. Past the edges the outermost pixels
+/// repeat.
+@overflow(wrap)
+priv fn resample(
+    mut out: [u8], at: u64, stride: u64, from: [u8], from_stride: u64, wide: i32, high: i32, sx: i32, sy: i32, dx: i32
+    dy: i32, w: u64, h: u64, kind: u64, blend: bool, mut mid: [u8]
+) {
+    let lines = (((h.to_i32() - 1) * dy + (sy & 15)) >> 4) + 8
+    for l in 0..lines {
+        let line = clamp((sy >> 4) - 3 + l, 0, high - 1).to_u64() * from_stride
+        for i in 0..w {
+            let px = (sx & 15) + i.to_i32() * dx
+            let f = kind * 128 + (px & 15).to_u64() * 8
+            let x = (sx >> 4) + (px >> 4) - 3
+            let sum: i32 = 64
+            for k in 0..8u64 {
+                sum += FILTERS[f + k].to_i32() * from[line + clamp(x + k.to_i32(), 0, wide - 1).to_u64()].to_i32()
+            }
+            mid[l.to_u64() * 64 + i] = clip(sum >> 7)
+        }
+    }
+    for y in 0..h {
+        let py = (sy & 15) + y.to_i32() * dy
+        let f = kind * 128 + (py & 15).to_u64() * 8
+        let line = (py >> 4).to_u64() * 64
+        for i in 0..w {
+            let sum: i32 = 64
+            for k in 0..8u64 { sum += FILTERS[f + k].to_i32() * mid[line + k * 64 + i].to_i32() }
+            let v = clip(sum >> 7)
+            let o = at + y * stride + i
+            out[o] = if blend { ((out[o].to_u32() + v.to_u32() + 1) >> 1).to_u8() } else { v }
+        }
+    }
+}
