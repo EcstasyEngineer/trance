@@ -1,0 +1,445 @@
+/// The pattern editor: several lines, one caret, undo. `ui` 0.0.25 can draw a multi-line editor but its desktop loop
+/// never gives it typing, so this one takes raw input (`View.on_input`) and draws text on a grid of equal cells.
+/// Positions are bytes into `text`; a cell is one column, two for a tab or a wide character.
+namespace menu
+
+priv const LINE: f32 = 20.0
+priv const GUTTER: f32 = 44.0
+priv const UNDO: u64 = 200
+
+@derive(Copy)
+priv struct Caret { at: u64 = 0, mark: u64 = 0 }
+
+priv struct Shot { text: str, was: Caret }
+
+/// Typing and deleting each undo as one run, not one letter at a time.
+@derive(Copy, Eq)
+priv enum Run { None, Typing, Deleting }
+
+/// How many lines and columns fit, known only where it is drawn.
+@derive(Copy, Eq)
+priv struct Grid { rows: u64 = 20, cols: u64 = 80 }
+
+/// Input to the sheet, already turned from points into lines and cells.
+priv enum Touch {
+    Key { key: ui.KeyIn, mods: ui.Mods }
+    Text { text: str }
+    Press { line: u64, cell: u64, clicks: u32, extend: bool }
+    Drag { line: u64, cell: u64 }
+    Release
+    Wheel { dy: f32 }
+    Focus { on: bool }
+}
+
+/// What the owner of a sheet still has to do after a touch.
+@derive(Copy, Eq)
+priv enum After { Nothing, Changed, Copy, Cut, Paste }
+
+priv struct Sheet {
+    text: str = ""
+    caret: Caret = Caret {}
+    /// The column that Up and Down try to keep.
+    goal: Option<u64> = .None
+    top: u64 = 0
+    left: u64 = 0
+    wheel: f32 = 0.0
+    past: Vec<Shot> = []
+    future: Vec<Shot> = []
+    run: Run = .None
+    focused: bool = false
+    /// The mouse button is down.
+    held: bool = false
+}
+
+priv fn sheet_of(text: str) -> Sheet { Sheet { text: text.replace("\r\n", "\n") } }
+
+@budget(max_heap_allocs: 0)
+priv fn line_start(text: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && text.byte(i - 1) != '\n' { i -= 1 }
+    i
+}
+
+@budget(max_heap_allocs: 0)
+priv fn line_end(text: str, at: u64) -> u64 {
+    let i = at
+    while i < text.len() && text.byte(i) != '\n' { i += 1 }
+    i
+}
+
+@budget(max_heap_allocs: 0)
+priv fn line_of(text: str, at: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..at { if text.byte(i) == '\n' { n += 1 } }
+    n
+}
+
+@budget(max_heap_allocs: 0)
+priv fn line_count(text: str) -> u64 { line_of(text, text.len()) + 1 }
+
+/// Where line `n` starts, or the last line if there are fewer.
+@budget(max_heap_allocs: 0)
+priv fn start_of(text: str, n: u64) -> u64 {
+    let at: u64 = 0
+    for _ in 0..n {
+        let end = line_end(text, at)
+        if end == text.len() { break }
+        at = end + 1
+    }
+    at
+}
+
+/// The byte after the character at `at`, and how many cells it fills. A character is never empty, even a stray mark.
+priv fn next_cell(text: str, at: u64) -> (u64, u64) {
+    let b = text.byte(at)
+    if b == '\t' { return (at + 1, 2) }
+    if b < 128 { return (at + 1, 1) }
+    let to = std.text.next_grapheme(text, at)
+    let wide: u64 = std.text.char_width(std.text.decode_char(text, at).c)
+    (to, if wide > 1 { 2 } else { 1 })
+}
+
+priv fn cells(text: str, from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    let at = from
+    while at < to {
+        let (next, w) = next_cell(text, at)
+        at = next
+        n += w
+    }
+    n
+}
+
+/// The caret position nearest to `cell` on the line that starts at `from`.
+priv fn at_cell(text: str, from: u64, cell: u64) -> u64 {
+    let end = line_end(text, from)
+    let at = from
+    let n: u64 = 0
+    while at < end && n < cell {
+        let (next, w) = next_cell(text, at)
+        if n + w > cell { break }
+        n += w
+        at = next
+    }
+    at
+}
+
+@budget(max_heap_allocs: 0)
+priv fn low(c: Caret) -> u64 { if c.at < c.mark { c.at } else { c.mark } }
+@budget(max_heap_allocs: 0)
+priv fn high(c: Caret) -> u64 { if c.at < c.mark { c.mark } else { c.at } }
+
+priv fn selected(s: Sheet) -> str { s.text[low(s.caret)..high(s.caret)].clone() }
+
+priv fn place(mut s: Sheet, at: u64, extend: bool) {
+    s.caret = Caret { at, mark: if extend { s.caret.mark } else { at } }
+    s.run = .None
+}
+
+/// Scrolls just enough to show the caret.
+priv fn reveal(mut s: Sheet, g: Grid) {
+    let line = line_of(s.text, s.caret.at)
+    let rows = if g.rows == 0 { 1 } else { g.rows }
+    if line < s.top { s.top = line } else if line >= s.top + rows { s.top = line + 1 - rows }
+    let cell = cells(s.text, line_start(s.text, s.caret.at), s.caret.at)
+    let cols = if g.cols < 2 { 2 } else { g.cols }
+    if cell < s.left { s.left = if cell > 8 { cell - 8 } else { 0 } } else if cell + 1 >= s.left + cols { s.left = cell + 2 - cols }
+}
+
+/// Puts `with` in place of the bytes from `from` to `to`, and the caret after it.
+priv fn splice(mut s: Sheet, from: u64, to: u64, with: str, run: Run) {
+    if run is .None || run != s.run {
+        if s.past.len() >= UNDO { let _ = s.past.remove(0) ?? Shot { text: "", was: Caret {} } }
+        s.past.push(Shot { text: s.text.clone(), was: s.caret })
+    }
+    s.future.clear()
+    let t = s.text[..from].clone()
+    t.push(with)
+    t.push(s.text[to..])
+    s.text = move t
+    let at = from + with.len()
+    s.caret = Caret { at, mark: at }
+    s.goal = .None
+    s.run = run
+}
+
+priv fn insert(mut s: Sheet, text: str) {
+    let clean = text.replace("\r\n", "\n")
+    // A space ends a run, so undo goes back about a word at a time.
+    let run: Run = if clean.len() < 5 && !clean.contains(" ") && !clean.contains("\n") && low(s.caret) == high(s.caret) { .Typing } else { .None }
+    splice(mut s, low(s.caret), high(s.caret), clean, run)
+}
+
+priv fn step_back(mut s: Sheet, redo: bool) -> bool {
+    let shot = try { if redo { s.future.pop()? } else { s.past.pop()? } } catch { NotFound {} => return false }
+    let now = Shot { text: std.mem.replace(mut s.text, move shot.text), was: s.caret }
+    if redo { s.past.push(move now) } else { s.future.push(move now) }
+    s.caret = shot.was
+    s.goal = .None
+    s.run = .None
+    true
+}
+
+/// Up, Down and the page keys: `by` lines, keeping the column.
+priv fn climb(mut s: Sheet, by: u64, down: bool, extend: bool) {
+    let from = line_start(s.text, s.caret.at)
+    let cell = s.goal ?? cells(s.text, from, s.caret.at)
+    let line = line_of(s.text, from)
+    let last = line_count(s.text) - 1
+    let to = if down { if line + by > last { last } else { line + by } } else if line > by { line - by } else { 0 }
+    let at = if to == line { if down { s.text.len() } else { 0 } } else { at_cell(s.text, start_of(s.text, to), cell) }
+    place(mut s, at, extend)
+    s.goal = .Some(cell)
+}
+
+/// Whether the sheet wants this key. The rest, such as Escape, Tab and Ctrl+S, belong to the window.
+@budget(max_heap_allocs: 0)
+priv fn wants(key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if mods.opt { return false }
+    if !(ui.edit_key(key, mods) is .Pass) { return true }
+    match key {
+        .Up | .Down | .PageUp | .PageDown | .Enter => true
+        .Space => !mods.cmd && !mods.ctrl
+        _ => false
+    }
+}
+
+/// How far a deletion or a step reaches. Home, End and their kin stop at the line; Ctrl takes them to the ends.
+priv fn reach(s: Sheet, unit: ui.CaretUnit, right: bool, whole: bool) -> u64 {
+    let at = s.caret.at
+    if !(unit is .Line) { return ui.edit_step(s.text, 0, s.text.len(), at, right, unit) }
+    if whole { return if right { s.text.len() } else { 0 } }
+    if right { return line_end(s.text, at) }
+    // Home goes to the first letter, and from there to the margin.
+    let from = line_start(s.text, at)
+    let ink = from
+    while ink < s.text.len() && s.text.byte(ink) == ' ' { ink += 1 }
+    if at == ink { from } else { ink }
+}
+
+priv fn keyed(mut s: Sheet, key: ui.KeyIn, mods: ui.Mods, g: Grid) -> After {
+    match ui.edit_key(key, mods) {
+        .Move { unit, right, extend } => {
+            let some = low(s.caret) != high(s.caret)
+            let at = if some && !extend && unit is .Grapheme { if right { high(s.caret) } else { low(s.caret) } } else { reach(s, unit, right, mods.cmd) }
+            place(mut s, at, extend)
+            s.goal = .None
+            .Nothing
+        }
+        .Delete { unit, right } => {
+            let from = low(s.caret)
+            let to = high(s.caret)
+            if from == to {
+                let other = reach(s, unit, right, false)
+                if other == from { return .Nothing }
+                if other < from { from = other } else { to = other }
+            }
+            splice(mut s, from, to, "", if unit is .Grapheme { .Deleting } else { .None })
+            .Changed
+        }
+        .SelectAll => { s.caret = Caret { at: s.text.len(), mark: 0 }; .Nothing }
+        .Copy => if low(s.caret) == high(s.caret) { .Nothing } else { .Copy }
+        .Cut => if low(s.caret) == high(s.caret) { .Nothing } else { .Cut }
+        .Paste => .Paste
+        .Undo => if step_back(mut s, false) { .Changed } else { .Nothing }
+        .Redo => if step_back(mut s, true) { .Changed } else { .Nothing }
+        .Pass => match key {
+            .Up => { climb(mut s, 1, false, mods.shift); .Nothing }
+            .Down => { climb(mut s, 1, true, mods.shift); .Nothing }
+            .PageUp => { climb(mut s, g.rows, false, mods.shift); .Nothing }
+            .PageDown => { climb(mut s, g.rows, true, mods.shift); .Nothing }
+            .Enter => {
+                let from = low(s.caret)
+                let i = line_start(s.text, from)
+                let pad = "\n"
+                while i < from && s.text.byte(i) == ' ' { pad.push(" "); i += 1 }
+                if from > 0 && s.text.byte(from - 1) == '{' { pad.push("  ") }
+                insert(mut s, pad)
+                .Changed
+            }
+            .Space => { insert(mut s, " "); .Changed }
+            _ => .Nothing
+        }
+    }
+}
+
+priv fn touch(mut s: Sheet, t: Touch, g: Grid) -> After {
+    let last = line_count(s.text) - 1
+    match t {
+        .Key { key, mods } => { let after = keyed(mut s, key, mods, g); reveal(mut s, g); after }
+        .Text { text } => { insert(mut s, text); reveal(mut s, g); .Changed }
+        .Press { line, cell, clicks, extend } => {
+            let from = start_of(s.text, if line > last { last } else { line })
+            let at = at_cell(s.text, from, cell)
+            place(mut s, at, extend)
+            s.goal = .None
+            s.held = true
+            if clicks == 2 {
+                let (a, b) = ui.edit_run(s.text, from, line_end(s.text, from) - from, at - from)
+                s.caret = Caret { mark: from + a, at: from + b }
+            } else if clicks > 2 {
+                let end = line_end(s.text, from)
+                s.caret = Caret { mark: from, at: if end < s.text.len() { end + 1 } else { end } }
+            }
+            .Nothing
+        }
+        .Drag { line, cell } => {
+            place(mut s, at_cell(s.text, start_of(s.text, if line > last { last } else { line }), cell), true)
+            reveal(mut s, g)
+            .Nothing
+        }
+        .Release => { s.held = false; .Nothing }
+        .Wheel { dy } => {
+            s.wheel += dy
+            let n = (std.f32.abs(s.wheel) / LINE).to_u64()
+            if n == 0 { return .Nothing }
+            if s.wheel > 0.0 {
+                s.wheel -= n.to_f32() * LINE
+                s.top = if s.top + n > last { last } else { s.top + n }
+            } else {
+                s.wheel += n.to_f32() * LINE
+                s.top = if s.top > n { s.top - n } else { 0 }
+            }
+            .Nothing
+        }
+        .Focus { on } => { s.focused = on; .Nothing }
+    }
+}
+
+/// Something wrong at a place in the text. Lines count from 1; 0 means that the place is not known.
+@derive(Eq)
+priv struct Fault { line: u64 = 0, text: str = "" }
+
+/// Reads `[name.pattern:]LINE:COL: words`, the way the player reports a pattern it cannot read.
+priv fn fault_of(why: str) -> Fault {
+    let i: u64 = 0
+    while i < why.len() {
+        let b = why.byte(i)
+        if b >= '0' && b <= '9' && (i == 0 || why.byte(i - 1) == ':' || why.byte(i - 1) == ' ') {
+            let line: u64 = 0
+            let j = i
+            while j < why.len() && j < i + 9 && why.byte(j) >= '0' && why.byte(j) <= '9' { line = line * 10 + (why.byte(j) - '0').to_u64(); j += 1 }
+            if j < why.len() && why.byte(j) == ':' {
+                let k = j + 1
+                while k < why.len() && why.byte(k) >= '0' && why.byte(k) <= '9' { k += 1 }
+                if k > j + 1 && k < why.len() && why.byte(k) == ':' { return Fault { line, text: why[k + 1..].trim().clone() } }
+            }
+        }
+        i += 1
+    }
+    Fault { line: 0, text: why.clone() }
+}
+
+/// The offset in lines or cells for a point, never below zero.
+@budget(max_heap_allocs: 0)
+priv fn grid_at(x: f32, size: f32, first: u64) -> u64 {
+    let n = std.f32.floor(x / size)
+    if n < 0.0 { let back = (0.0 - n).to_u64(); return if first > back { first - back } else { 0 } }
+    first + n.to_u64()
+}
+
+/// Draws the sheet over the space it is given, `rows` lines high. `send` gets every touch.
+priv fn sheet_view(mut v: ui.View<Act>, k: Look, s: Sheet, fault: Fault, label: str, rows: u64) {
+    let font = ui.Font.sized(13.0, ui.FACE_MONO)
+    let cw = v.measure_text("0000000000", font) / 10.0
+    let box = v.style(ui.Style { bg: .Some(k.side), radius: 8.0, border_w: 1.0, border: .Some(if s.focused { k.accent } else { k.line }), pad: ui.Insets.xy(0.0, 6.0), clip_children: true })
+    v.stack("sheet", ui.Box { w: .Fill, h: .Fill, style: box }) { mut v =>
+        v.col("lines", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let at = start_of(s.text, s.top)
+            let count = line_count(s.text)
+            for n in s.top..s.top + rows {
+                if n >= count { break }
+                let end = line_end(s.text, at)
+                sheet_line(mut v, k, s, fault, n, at, end, cw, font)
+                at = end + 1
+            }
+        }
+        // A field that the platform owns: it is announced as an edit box with its text, takes focus and Tab, and
+        // paints nothing of its own.
+        let ghost = v.style(ui.Style { color: .Some(k.clear), caret_ink: .Some(k.clear), bg: .Some(k.clear), font: ui.Font.sized(1.0, ui.FACE_MONO) })
+        v.platform_field("keys", label, s.text, ui.FieldSelection { anchor: s.caret.mark, caret: s.caret.at }, 0, true, ui.FieldSpec { w: .Fill, h: .Fill, style: ghost })
+        let top = s.top
+        let left = s.left
+        let held = s.held
+        v.on_input { move ev =>
+            let g = Grid { rows: (ev.rect.h / LINE).to_u64(), cols: if ev.rect.w > GUTTER { ((ev.rect.w - GUTTER) / cw).to_u64() } else { 2 } }
+            let line = grid_at(ev.y, LINE, top)
+            let cell = grid_at(ev.x - GUTTER + cw * 0.5, cw, left)
+            match ev.kind {
+                .Down { button: .Left, clicks } => .Send(.Sheet { touch: .Press { line, cell, clicks, extend: ev.mods.shift }, grid: g })
+                .Move => if held { .Send(.Sheet { touch: .Drag { line, cell }, grid: g }) } else { .Pass }
+                .Up { .. } | .Cancel => if held { .Send(.Sheet { touch: .Release, grid: g }) } else { .Pass }
+                .Wheel { dy, .. } => .Send(.Sheet { touch: .Wheel { dy }, grid: g })
+                .Key { key, .. } => if wants(key, ev.mods) { .Send(.Sheet { touch: .Key { key, mods: ev.mods }, grid: g }) } else { .Pass }
+                .Text { text } => if ev.mods.cmd || ev.mods.ctrl { .Pass } else { .Send(.Sheet { touch: .Text { text: text.clone() }, grid: g }) }
+                .Focus => .Send(.Sheet { touch: .Focus { on: true }, grid: g })
+                .Blur => .Send(.Sheet { touch: .Focus { on: false }, grid: g })
+                _ => .Pass
+            }
+        }
+    }
+}
+
+priv fn sheet_line(mut v: ui.View<Act>, k: Look, s: Sheet, fault: Fault, n: u64, from: u64, end: u64, cw: f32, font: ui.Font) {
+    let bad = fault.line == n + 1
+    let back = v.style(ui.Style { bg: .Some(if bad { ui.Color.over_srgb(k.side, k.bad, 0.14) } else { k.clear }), corners: .Sharp, clip_children: true })
+    v.stack_ix(n, ui.Box { w: .Fill, h: .Fixed(LINE), style: back }) { mut v =>
+        let lo = low(s.caret)
+        let hi = high(s.caret)
+        let left = s.left
+        if lo < hi && lo <= end && hi > from {
+            let a = cells(s.text, from, if lo > from { lo } else { from })
+            // A selection that runs on to the next line shows a little past the end of this one.
+            let b = if hi > end { cells(s.text, from, end) + 1 } else { cells(s.text, from, hi) }
+            if b > left {
+                let x = if a > left { a - left } else { 0 }
+                bar(mut v, "chosen", GUTTER + x.to_f32() * cw, (b - left - x).to_f32() * cw, ui.Color.over_srgb(k.side, k.accent, 0.35))
+            }
+        }
+        v.row("words", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            let number = v.style(ui.Style { font: ui.Font.aligned(11.0, ui.FACE_MONO, .Right), color: .Some(if bad { k.bad } else { k.faint }), pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 0.0 } })
+            v.text_box("number", "${n + 1}", .Fixed(GUTTER), .Hug, number)
+            let ink = v.style(ui.Style { font, color: .Some(k.text), skip_text_measure: true })
+            runs(mut v, s.text, at_cell(s.text, from, left), end, cw, ink)
+            if bad {
+                let say = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(k.bad), pad: ui.Insets.xy(20.0, 0.0) })
+                v.text("fault", fault.text, say)
+            }
+        }
+        if s.focused && s.caret.at >= from && s.caret.at <= end {
+            let cell = cells(s.text, from, s.caret.at)
+            if cell >= left { bar(mut v, "caret", GUTTER + (cell - left).to_f32() * cw - 0.75, 1.5, k.accent) }
+        }
+    }
+}
+
+/// A coloured strip `x` from the left, as high as the line.
+priv fn bar(mut v: ui.View<Act>, key: str, x: f32, w: f32, c: ui.Color) {
+    let shift = v.style(ui.Style { pad: ui.Insets { left: x, top: 1.0, right: 0.0, bottom: 1.0 } })
+    v.row(key, ui.Box { w: .Fill, h: .Fill, style: shift }) { mut v =>
+        let fill = v.style(ui.Style { bg: .Some(c), corners: .Sharp })
+        v.rect("fill", ui.Box { w: .Fixed(w), h: .Fill, style: fill })
+    }
+}
+
+/// Plain text goes out in one piece. Anything else gets a box of its own, so that it cannot push later columns off
+/// the grid when its font is wider or narrower.
+priv fn runs(mut v: ui.View<Act>, text: str, from: u64, end: u64, cw: f32, ink: ui.StyleId) {
+    let at = from
+    let ix: u64 = 0
+    while at < end {
+        let to = at
+        while to < end && text.byte(to) < 128 && text.byte(to) != '\t' { to += 1 }
+        if to > at {
+            let piece: view str = text[at..to]
+            v.text_box("run$ix", piece, .Fixed((to - at).to_f32() * cw), .Fixed(LINE), ink)
+        } else {
+            let (next, w) = next_cell(text, at)
+            to = next
+            let piece: view str = if text.byte(at) == '\t' { " " } else { text[at..to] }
+            v.text_box("run$ix", piece, .Fixed(w.to_f32() * cw), .Fixed(LINE), ink)
+        }
+        at = to
+        ix += 1
+    }
+}

@@ -1,0 +1,259 @@
+/// `trance-menu`: a window of its own that steers a running player. This file has the loop; `Player` in
+/// `player.blood` is all it needs from the outside besides the show's folder.
+namespace menu
+
+@derive(Copy, Eq)
+priv enum Win { Menu }
+
+/// How often the player is asked what it is doing.
+priv const LOOK_MS: u64 = 500
+priv const NS: u64 = 1_000_000
+
+/// Asks once, and answers whether anything on screen has to change.
+priv fn refresh(mut m: Model) -> bool needs { Player } {
+    let reply = Player.ask(.Look) catch { Gone { why } => {
+        if m.gone == why { return false }
+        m.gone = move why
+        return true
+    } }
+    match move reply {
+        .Look { show, now } => {
+            let same = m.gone.is_empty() && m.show == show && m.now == now
+            if same { return false }
+            if m.now.folder != now.folder && m.gone.is_empty() { close_theme(mut m) }
+            m.gone = ""
+            m.show = move show
+            m.now = move now
+            true
+        }
+        .Error { why } => { let new = m.gone != why; m.gone = move why; new }
+        .Ok => false
+    }
+}
+
+/// Sends one request. Anything but success is shown as `refused`.
+priv fn tell(mut m: Model, move request: live.Request) -> bool needs { Player } {
+    let reply = Player.ask(request) catch { Gone { why } => { m.gone = move why; return false } }
+    if move reply is .Error { why } { m.refused = move why; return false }
+    m.refused = ""
+    true
+}
+
+/// Carries out what `on` could only ask for. Answers whether there was anything.
+priv fn serve(mut m: Model) -> bool needs { Player, std.sys.Fs } {
+    if m.asks.is_empty() { return false }
+    let look = false
+    for ask in move std.mem.take(mut m.asks) {
+        match move ask {
+            .Change { edit } => {
+                if tell(mut m, .Change { show: patch(edit) }) { m.now.changed = true }
+                // While a slider moves, this side knows best; once it stops, or is refused, the player does.
+                if !m.dragging || !m.refused.is_empty() { look = true }
+            }
+            .Save => { let _ = tell(mut m, .Save); look = true }
+            .Reset => { let _ = tell(mut m, .Reset); look = true }
+            .Folder { path } => { let _ = tell(mut m, .Open { folder: move path }); look = true }
+            .Quit => { let _ = tell(mut m, .Quit); look = true }
+            .Play { source } => {
+                let reply = Player.ask(.Play { source: move source }) catch { Gone { why } => { m.gone = move why; continue } }
+                let fault: Option<Fault> = if move reply is .Error { why } { .Some(fault_of(why)) } else { .None }
+                with_draft(mut m) { mut _m, mut d => d.fault = if d.trying { fault.clone() } else { .None } }
+            }
+            .Files => read_files(mut m)
+            .Peek { file } => { m.preview = .Some(preview_of(folder_of(m.now.folder, m.theme), file)) }
+            .ReadPattern => with_draft(mut m) { mut m, mut d => read_pattern(m.now.folder, mut d) }
+            .WritePattern => with_draft(mut m) { mut m, mut d => write_pattern(m.now, mut d) }
+        }
+    }
+    if look { let _ = refresh(mut m) }
+    true
+}
+
+priv fn read_files(mut m: Model) needs { std.sys.Fs } {
+    if m.theme.is_empty() && m.section != .Themes { return }
+    m.files_trouble = ""
+    m.files = files_in(folder_of(m.now.folder, m.theme)) catch { e => { m.files_trouble = "The folder cannot be read: ${io_words(e)}."; [] } }
+    if m.files_page * PAGE >= m.files.len() { m.files_page = 0 }
+}
+
+priv fn read_pattern(folder: str, mut d: Draft) needs { std.sys.Fs } {
+    let path = pattern_path(folder, d.name)
+    d.readable = false
+    let stat = std.sys.Fs.stat(path) catch { e => {
+        d.trouble = if e.kind is .NotFound { "There is no ${d.name}.pattern in the show's folder, so this one came with trance. Start a new pattern to make your own." } else { "The file cannot be read: ${io_words(e)}." }
+        return
+    } }
+    let bytes = std.sys.Fs.read_regular_bounded(path, MAX_PATTERN) catch { e => { d.trouble = "The file cannot be read: ${io_words(e)}."; return } }
+    let text = bytes.to_str() catch { Malformed {} => { d.trouble = "The file is not UTF-8 text."; return } }
+    d.trouble = ""
+    d.readable = true
+    d.crlf = text.contains("\r\n")
+    d.stamp = stat.modified.ns
+    let caret = d.sheet.caret
+    let (top, focused) = (d.sheet.top, d.sheet.focused)
+    d.sheet = sheet_of(text)
+    d.sheet.focused = focused
+    d.saved = d.sheet.text.clone()
+    // Read again after a change from outside: stay near where the user was.
+    if caret.at <= d.saved.len() && d.saved.is_char_boundary(caret.at) { place(mut d.sheet, caret.at, false); d.sheet.top = top }
+}
+
+priv fn write_pattern(now: live.Now, mut d: Draft) needs { std.sys.Fs } {
+    if !d.readable { return }
+    if d.fresh {
+        let why = name_problem(d.name.trim(), now.found_patterns)
+        if !why.is_empty() { d.trouble = move why; return }
+        d.name = d.name.trim()
+    }
+    let path = pattern_path(now.folder, d.name)
+    let there = try { std.sys.Fs.stat(path)? }
+    if there is .Ok(stat) {
+        // A file that appeared, or changed behind our back, is replaced only on a second press.
+        if (d.fresh || stat.modified.ns != d.stamp) && !d.moved { d.moved = true; return }
+    }
+    let text = if d.crlf { d.sheet.text.replace("\n", "\r\n") } else { d.sheet.text.clone() }
+    try {
+        if d.fresh && d.name.contains("/") { std.sys.Fs.make_dir_all(std.path.parent_in(.Windows, path) ?? now.folder)? }
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
+    } catch { std.sys.IoError { path: at, kind } => { d.trouble = "Not saved: ${io_words(std.sys.IoError { kind, path: at.clone() })}."; return } }
+    d.saved = d.sheet.text.clone()
+    d.stamp = if (try { std.sys.Fs.stat(path)? }) is .Ok(stat) { stat.modified.ns } else { 0 }
+    d.fresh = false
+    d.moved = false
+    d.leaving = false
+    d.trouble = ""
+}
+
+/// Reads the ranges of the playing pattern's inputs. One that came with trance has no file, and gets plain ranges.
+priv fn read_limits(mut m: Model) -> bool needs { std.sys.Fs } {
+    m.limits_of = m.now.pattern.clone()
+    let bytes = std.sys.Fs.read_regular_bounded(pattern_path(m.now.folder, m.now.pattern), MAX_PATTERN) ?? std.bytes.Bytes.new()
+    let fresh = limits_in(bytes.to_str() ?? "")
+    if fresh == m.limits { return false }
+    m.limits = move fresh
+    true
+}
+
+/// Follows the folder while something from it is open, so files that come and go are seen here too.
+priv fn follow_disk(mut m: Model) -> bool needs { std.sys.Fs } {
+    if !m.gone.is_empty() { return false }
+    let changed = false
+    if m.section == .Themes && !m.theme.is_empty() {
+        let fresh = files_in(folder_of(m.now.folder, m.theme)) ?? []
+        if fresh != m.files { m.files = move fresh; changed = true }
+    }
+    with_draft(mut m) { mut m, mut d =>
+        if d.fresh || !d.readable || d.moved || dirty(d) { return }
+        if (try { std.sys.Fs.stat(pattern_path(m.now.folder, d.name))? }) is .Ok(stat) {
+            if stat.modified.ns != d.stamp { read_pattern(m.now.folder, mut d); changed = true }
+        }
+    }
+    changed
+}
+
+priv fn declare(_m: Model, mut sh: ui.app.Shell<Win, Act>, visible: bool) {
+    sh.window_with(.Menu, "trance menus", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.app.Size.new(WIDTH, HEIGHT), min: .Some(ui.app.Size.new(MIN_W, MIN_H)), close: .Ask, visible }
+        motion: .Reduced
+        capacity: 1024
+    })
+    sh.on_close(.Shut)
+}
+
+pub struct Menu {
+    pub m: Model
+    priv runner: ui.app.Runner<Win, Act>
+    priv visible: bool
+    priv looked_ns: u64 = 0
+    priv looks: u64 = 0
+}
+
+/// Opens the window. `visible: false` is for tests, which must not put anything on the desktop.
+pub fn open(visible: bool) -> Menu needs { ui.WindowHost, Player } {
+    let m = Model {}
+    // Asked first, so that the first picture is already the right one.
+    let _ = refresh(mut m)
+    let runner = ui.app.Runner.open<Win, Act>()
+    runner.set_idle_wait_ms(LOOK_MS)
+    Menu { m: move m, runner: move runner, visible }
+}
+
+/// One turn: waits for input or the next look, acts on it, and draws. Answers false once the window is closed.
+pub fn Menu.turn(mut p: Menu) -> bool needs { ui.WindowHost, Player, std.sys.Fs } {
+    let visible = p.visible
+    if !p.runner.next(mut p.m, { m, mut sh => declare(m, mut sh, visible) }, { _, m, mut v => draw(m, mut v) }, on) { return false }
+    if !p.runner.is_open(.Menu) { return false }
+    let dirty = serve(mut p.m)
+    let now = std.perf.now_ns()
+    if now - p.looked_ns >= LOOK_MS * NS && !p.m.dragging {
+        p.looked_ns = now
+        p.looks += 1
+        dirty = refresh(mut p.m) || dirty
+        let often = p.looks % 4 == 0
+        if often { dirty = follow_disk(mut p.m) || dirty }
+        if (often || p.m.limits_of != p.m.now.pattern) && !p.m.now.inputs.is_empty() { dirty = read_limits(mut p.m) || dirty }
+    }
+    p.clipboard()
+    p.scroll()
+    if picture_waiting(p.m) {
+        let _ = p.runner.with_window(.Menu) { mut sh => upload(mut p.m, mut sh) }
+        dirty = true
+    }
+    if dirty { p.runner.invalidate_all() }
+    true
+}
+
+pub fn Menu.close(mut p: Menu) needs { ui.WindowHost } { p.runner.close() }
+
+/// `on` cannot reach the window, so it leaves clipboard work here.
+priv fn Menu.clipboard(mut p: Menu) needs { ui.WindowHost } {
+    if p.m.clip is .None { return }
+    let clip = std.mem.replace(mut p.m.clip, .None)
+    let text: Option<str> = .None
+    let _ = p.runner.with_window(.Menu) { mut sh =>
+        match clip {
+            .Put { text: put } => { let _ = sh.clipboard_write(put) }
+            .Get => text = sh.clipboard_read()
+            .None => {}
+        }
+    }
+    if move text is .Some(got) { let _ = p.runner.send(mut p.m, .Menu, .Pasted { text: move got }, on) }
+}
+
+/// `ui` only scrolls for a wheel, so a scroll key becomes one, over the middle of the page. It arrives next turn.
+priv fn Menu.scroll(mut p: Menu) needs { ui.WindowHost } {
+    if p.m.scroll == 0.0 { return }
+    let units = (p.m.scroll * -16.0).to_i32()
+    p.m.scroll = 0.0
+    let at = p.runner.window(.Menu) ?? ui.WindowInfo { w: WIDTH, h: HEIGHT }
+    let _ = p.runner.with_window(.Menu) { mut sh =>
+        let _ = sh.post_event(ui.engine.EV_MOVE, 0, (at.w * 0.6 * 16.0).to_i32(), (at.h * 0.5 * 16.0).to_i32())
+        let _ = sh.post_event(ui.engine.EV_SCROLL, 0, 0, units)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn picture_waiting(m: Model) -> bool {
+    let .Some(p) = m.preview else { return false }
+    p.name != m.image_name && !p.rgba.is_empty()
+}
+
+/// Sends a picture to the graphics card once, reusing the last one's place.
+priv fn upload(mut m: Model, mut sh: ui.Window) needs { ui.WindowHost } {
+    let .Some(p) = m.preview else { return }
+    let w = p.w.to_u64()
+    let h = p.h.to_u64()
+    m.image = if m.image.is_none() { sh.upload_image(p.rgba, w, h) } else { sh.replace_image(m.image, p.rgba, w, h) }
+    m.image_name = p.name.clone()
+}
+
+priv fn run() -> u8 needs { ui.WindowHost, Player, std.sys.Fs } {
+    let p = open(true)
+    while p.turn() {}
+    let ok = p.looks > 0
+    p.close()
+    if ok { 0 } else { 2 }
+}
+
+/// To connect it, replace `Player.Absent` with the layer that speaks to the pipe.
+pub fn main() -> u8 { provide { ui.WindowHost, std.sys.SystemFs, Player.Absent } { run() } }

@@ -1,0 +1,94 @@
+/// Small text helpers for the pages.
+namespace menu
+
+@derive(Copy, Eq)
+priv struct Rgba { r: u8 = 0, g: u8 = 0, b: u8 = 0, a: u8 = 255 }
+
+priv fn push_hex(mut s: str, b: u8) {
+    let digits = "0123456789ABCDEF"
+    let hi = (b >> 4).to_u64()
+    let lo = (b & 15).to_u64()
+    s.push(digits[hi..hi + 1])
+    s.push(digits[lo..lo + 1])
+}
+
+/// `#RRGGBB`, with `AA` added when it is not opaque.
+priv fn hex_of(c: Rgba) -> str {
+    let s = "#"
+    push_hex(mut s, c.r)
+    push_hex(mut s, c.g)
+    push_hex(mut s, c.b)
+    if c.a != 255 { push_hex(mut s, c.a) }
+    s
+}
+
+/// Six or eight hex digits, with or without `#`.
+priv fn colour_of(text: str) -> Option<Rgba> {
+    let t = text.trim()
+    let from: u64 = if t.starts_with("#") { 1 } else { 0 }
+    let n = t.len() - from
+    if n != 6 && n != 8 { return .None }
+    let v: [u8; 4] = [0, 0, 0, 255]
+    for i in 0..n / 2 { v[i] = digit(t.byte(from + i * 2))? * 16 + digit(t.byte(from + i * 2 + 1))? }
+    .Some(Rgba { r: v[0], g: v[1], b: v[2], a: v[3] })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn digit(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
+    .None
+}
+
+/// `x` with a fixed number of decimals, so a value does not change width while it moves.
+priv fn fixed(x: f32, places: u32) -> str {
+    let scale: f64 = 1.0
+    for _ in 0..places { scale *= 10.0 }
+    let whole = std.f64.round(std.f64.abs(x.to_f64()) * scale)
+    // A pattern may read any number as an input, and the largest do not fit an integer.
+    if !(whole < 1.0e18) { return if x < 0.0 { "-huge" } else { "huge" } }
+    let n = whole.to_u64()
+    let s = if x < 0.0 && n > 0 { "-" } else { "" }
+    let unit = scale.to_u64()
+    s.push_u64(n / unit)
+    if places > 0 {
+        s.push(".")
+        let rest = n % unit
+        let pad = unit / 10
+        while pad > 1 && rest < pad { s.push("0"); pad /= 10 }
+        s.push_u64(rest)
+    }
+    s
+}
+
+/// As few decimals as say the number to within a thousandth.
+priv fn plain(x: f32) -> str {
+    let s = fixed(x, 3)
+    let n = s.len()
+    if !s.contains(".") { return s }
+    while n > 0 && s.byte(n - 1) == '0' { n -= 1 }
+    if n > 0 && s.byte(n - 1) == '.' { n -= 1 }
+    s[..n].clone()
+}
+
+/// Case only folds for ASCII, which is enough to find a folder by name.
+@budget(max_heap_allocs: 0)
+priv fn matches(name: str, filter: str) -> bool {
+    let n = filter.len()
+    if n == 0 { return true }
+    if n > name.len() { return false }
+    for at in 0..name.len() - n + 1 {
+        let same = for i in 0..n { if lower(name.byte(at + i)) != lower(filter.byte(i)) { break false } } else { true }
+        if same { return true }
+    }
+    false
+}
+
+/// The end of a long name, which is the part that tells files apart.
+priv fn tail(path: str, max: u64) -> str {
+    if path.len() <= max { return path.clone() }
+    let at = path.len() - max
+    while !path.is_char_boundary(at) { at += 1 }
+    "…${path[at..]}"
+}

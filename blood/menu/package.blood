@@ -1,0 +1,15 @@
+/// `menu`: the graphical menus, `trance-menu`. It shows what the player says and asks it for changes; it plays nothing.
+Package {
+    name: "menu"
+    entry: "menu.main"
+    caps: [.Fs]
+    // No C of its own. This keeps a console window from opening beside the menus, and Blood wants it said before `main`
+    // may provide a `Player` that calls Windows.
+    ffi: Ffi { symbols: [], windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] } }
+    deps: [
+        Dep { name: "live" },
+        Dep { name: "image", source: .Blood },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+    ]
+}
