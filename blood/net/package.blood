@@ -1,0 +1,5 @@
+/// `net`: command protocol, TCP and MCP.
+Package {
+    name: "net"
+    deps: [Dep { name: "core" }]
+}

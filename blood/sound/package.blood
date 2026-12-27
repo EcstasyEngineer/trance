@@ -1,0 +1,5 @@
+/// `sound`: audio output and mixer.
+Package {
+    name: "sound"
+    deps: [Dep { name: "core" }]
+}

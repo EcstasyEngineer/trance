@@ -1,0 +1,15 @@
+/// `stage`: the native output window. Win32 and OpenGL called directly from Blood, with no C sources.
+Package {
+    name: "stage"
+    entry: "stage.probe.main"
+    ffi: Ffi {
+        symbols: [
+            "@indirect", "stage_wndproc", "gl*",
+            "GetModuleHandleA", "GetProcAddress", "RegisterClassA", "CreateWindowExA", "DestroyWindow",
+            "DefWindowProcA", "PostMessageA", "PeekMessageA", "TranslateMessage", "DispatchMessageA",
+            "ShowWindow", "GetClientRect", "GetDC", "ReleaseDC", "ChoosePixelFormat", "SetPixelFormat",
+            "SwapBuffers", "wglCreateContext", "wglMakeCurrent", "wglDeleteContext", "wglGetProcAddress",
+        ]
+        windows: Link { libs: ["user32", "gdi32", "opengl32"] }
+    }
+}

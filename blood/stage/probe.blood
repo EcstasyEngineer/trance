@@ -1,0 +1,76 @@
+/// Proves the graphics path: opens a hidden window, draws the trance spiral, writes the pixels to a BMP.
+namespace stage.probe
+
+const W: i32 = 1280
+const H: i32 = 720
+
+fn bmp(pixels: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(pixels.len() + 54)
+    b.push_str("BM")
+    b.push_u32_le((pixels.len() + 54).to_u32())
+    b.push_u32_le(0)
+    b.push_u32_le(54)
+    b.push_u32_le(40)
+    b.push_u32_le(W.to_u32())
+    b.push_u32_le(H.to_u32())
+    b.push_u16_le(1)
+    b.push_u16_le(32)
+    for _ in 0..6u64 { b.push_u32_le(0) }
+    b.push_bytes(pixels)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn draw() -> Vec<u8> needs { stage.Win32, stage.Gl11, stage.GlCall } fails { stage.Error } {
+    let win = stage.open_window(c"trance stage probe", W, H)?
+    let r = stage.Rect { left: 0, top: 0, right: 0, bottom: 0 }
+    let _ = stage.Win32.client_rect(win.hwnd, mut r)
+    let gl = stage.load_gl()?
+    let main_program = gl.program(stage.NEW_VERTEX, stage.NEW_FRAGMENT)?
+    let p = gl.program(stage.SPIRAL_VERTEX, stage.SPIRAL_FRAGMENT)?
+    gl.bind(main_program)
+    gl.bind(p)
+    stage.Gl11.viewport(0, 0, W, H)
+    gl.set1(p, c"near_plane", 1.0)
+    gl.set1(p, c"far_plane", 6.0)
+    gl.set1(p, c"eye_offset", 0.0)
+    gl.set1(p, c"aspect_ratio", 1280.0 / 720.0)
+    gl.set1(p, c"width", 60.0)
+    gl.set1(p, c"spiral_type", 3.0)
+    gl.set1(p, c"time", 0.25)
+    gl.set4(p, c"acolour", 0.9, 0.1, 0.5, 1.0)
+    gl.set4(p, c"bcolour", 0.05, 0.0, 0.15, 1.0)
+    gl.vertices(p, c"device_position", 2, [-1.0, -1.0, 3.0, -1.0, -1.0, 3.0])
+    stage.Gl11.clear(stage.COLOR_BUFFER_BIT)
+    stage.Gl11.draw_arrays(stage.TRIANGLES, 0, 3)
+    stage.Gl11.finish()
+    let px: Vec<u8> = Vec.filled(W.to_u64() * H.to_u64() * 4, 0)
+    // 0x80E1 is GL_BGRA, the byte order BMP stores.
+    stage.Gl11.read_pixels(0, 0, W, H, 0x80E1, stage.UNSIGNED_BYTE, mut px)
+    stage.close_window(win)
+    px
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+        let r = try { draw()? }
+        match move r {
+            .Ok(px) => {
+                let out = std.os.args()
+                let path = if out.len() > 0 { out[0].clone() } else { "probe.bmp" }
+                let _ = try { std.sys.Fs.write(path, bmp(px))? }
+                std.sys.Stdio.eprintln("drew ${px.len()} bytes")
+                0
+            }
+            .Err(e) => {
+                match e {
+                    .Window => std.sys.Stdio.eprintln("window")
+                    .PixelFormat => std.sys.Stdio.eprintln("pixel format")
+                    .Context => std.sys.Stdio.eprintln("context")
+                    .MissingGl { name } => std.sys.Stdio.eprintln("missing $name")
+                    .Shader { log } => std.sys.Stdio.eprintln("shader: $log")
+                }
+                1
+            }
+        }
+    } }
+}

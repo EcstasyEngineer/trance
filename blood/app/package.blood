@@ -1,0 +1,5 @@
+/// `app`: the trance program.
+Package {
+    name: "app"
+    deps: [Dep { name: "core" }]
+}

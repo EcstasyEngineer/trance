@@ -1,0 +1,5 @@
+/// `decode`: audio file decoding.
+Package {
+    name: "decode"
+    deps: [Dep { name: "core" }]
+}

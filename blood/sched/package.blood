@@ -1,0 +1,5 @@
+/// `sched`: cyclers and pattern compiler.
+Package {
+    name: "sched"
+    deps: [Dep { name: "core" }]
+}

@@ -1,0 +1,5 @@
+/// `session`: session and system JSON.
+Package {
+    name: "session"
+    deps: [Dep { name: "core" }]
+}

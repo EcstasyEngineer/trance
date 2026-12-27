@@ -1,0 +1,5 @@
+/// `media`: still images and GIF.
+Package {
+    name: "media"
+    deps: [Dep { name: "core" }]
+}

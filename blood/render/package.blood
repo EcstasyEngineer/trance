@@ -1,0 +1,5 @@
+/// `render`: GL renderer.
+Package {
+    name: "render"
+    deps: [Dep { name: "core" }]
+}

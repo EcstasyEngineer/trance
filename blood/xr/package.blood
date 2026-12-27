@@ -1,0 +1,5 @@
+/// `xr`: OpenXR output.
+Package {
+    name: "xr"
+    deps: [Dep { name: "core" }]
+}

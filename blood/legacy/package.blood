@@ -1,0 +1,5 @@
+/// `legacy`: legacy .session import.
+Package {
+    name: "legacy"
+    deps: [Dep { name: "core" }]
+}

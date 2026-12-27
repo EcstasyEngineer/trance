@@ -1,0 +1,5 @@
+/// `entrain`: entrainment synthesis.
+Package {
+    name: "entrain"
+    deps: [Dep { name: "core" }]
+}

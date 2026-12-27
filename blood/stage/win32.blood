@@ -1,0 +1,107 @@
+/// Win32 window and WGL context, called straight from Blood.
+namespace stage
+
+pub const WM_STAGE_CLOSE: u32 = 0x8001
+
+@repr(C) @derive(Copy)
+pub struct Msg { pub hwnd: u64, pub message: u32, pub pad: u32, pub wparam: u64, pub lparam: i64, pub time: u32, pub x: i32, pub y: i32, pub priv_: u32 }
+
+@repr(C) @derive(Copy)
+pub struct Rect { pub left: i32, pub top: i32, pub right: i32, pub bottom: i32 }
+
+@repr(C) @derive(Copy)
+struct WndClass {
+    style: u32
+    pad: u32
+    proc: std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>
+    cls_extra: i32
+    wnd_extra: i32
+    instance: u64
+    icon: u64
+    cursor: u64
+    brush: u64
+    menu_name: u64
+    class_name: u64
+}
+
+@repr(C) @derive(Copy)
+struct PixelFormat {
+    size: u16, version: u16, flags: u32
+    pixel_type: u8, color_bits: u8, r_bits: u8, r_shift: u8, g_bits: u8, g_shift: u8, b_bits: u8, b_shift: u8
+    a_bits: u8, a_shift: u8, accum_bits: u8, accum_r: u8, accum_g: u8, accum_b: u8, accum_a: u8
+    depth_bits: u8, stencil_bits: u8, aux: u8, layer: u8, reserved: u8
+    layer_mask: u32, visible_mask: u32, damage_mask: u32
+}
+
+pub extern service Win32 {
+    @c_symbol("stage_wndproc")
+    fn wndproc_address() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>
+    fn module_handle(name: Option<std.ffi.CStr>) -> u64 = "GetModuleHandleA"
+    fn proc_address(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
+    fn register_class(c: WndClass) -> u16 = "RegisterClassA"
+    fn create_window(ex: u32, class: std.ffi.CStr, title: std.ffi.CStr, style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, instance: u64, param: u64) -> u64 = "CreateWindowExA"
+    fn destroy_window(hwnd: u64) -> i32 = "DestroyWindow"
+    fn def_window_proc(hwnd: u64, msg: u32, w: u64, l: i64) -> i64 = "DefWindowProcA"
+    fn post_message(hwnd: u64, msg: u32, w: u64, l: i64) -> i32 = "PostMessageA"
+    fn peek_message(mut m: Msg, hwnd: u64, lo: u32, hi: u32, remove: u32) -> i32 = "PeekMessageA"
+    fn translate_message(m: Msg) -> i32 = "TranslateMessage"
+    fn dispatch_message(m: Msg) -> i64 = "DispatchMessageA"
+    fn show_window(hwnd: u64, how: i32) -> i32 = "ShowWindow"
+    fn client_rect(hwnd: u64, mut r: Rect) -> i32 = "GetClientRect"
+    fn get_dc(hwnd: u64) -> u64 = "GetDC"
+    fn release_dc(hwnd: u64, dc: u64) -> i32 = "ReleaseDC"
+    fn choose_pixel_format(dc: u64, p: PixelFormat) -> i32 = "ChoosePixelFormat"
+    fn set_pixel_format(dc: u64, n: i32, p: PixelFormat) -> i32 = "SetPixelFormat"
+    fn swap_buffers(dc: u64) -> i32 = "SwapBuffers"
+    fn wgl_create(dc: u64) -> u64 = "wglCreateContext"
+    fn wgl_make_current(dc: u64, rc: u64) -> i32 = "wglMakeCurrent"
+    fn wgl_delete(rc: u64) -> i32 = "wglDeleteContext"
+    fn wgl_proc(name: std.ffi.CStr) -> u64 = "wglGetProcAddress"
+}
+
+/// Holds no state: a close request is reposted so the frame loop sees it with the queued input.
+@c_fn("stage_wndproc")
+fn wndproc(hwnd: u64, msg: u32, w: u64, l: i64) -> i64 {
+    provide { Win32 } {
+        if msg == 0x0010 {
+            let _ = Win32.post_message(hwnd, WM_STAGE_CLOSE, 0, 0)
+            return 0
+        }
+        Win32.def_window_proc(hwnd, msg, w, l)
+    }
+}
+
+pub enum Error { Window, PixelFormat, Context, MissingGl { name: str }, Shader { log: str } }
+
+@derive(Copy)
+pub struct Window { pub hwnd: u64, pub dc: u64, pub rc: u64 }
+
+pub fn open_window(title: std.ffi.CStr, w: i32, h: i32) -> Window needs { Win32 } fails { Error } {
+    let inst = Win32.module_handle(.None)
+    let class = c"trance_stage"
+    let _ = Win32.register_class(WndClass {
+        style: 0x23, pad: 0, proc: Win32.wndproc_address(), cls_extra: 0, wnd_extra: 0, instance: inst,
+        icon: 0, cursor: 0, brush: 0, menu_name: 0, class_name: class.as_ptr(),
+    })
+    let hwnd = Win32.create_window(0, class, title, 0x00CF_0000, 100, 100, w, h, 0, 0, inst, 0)
+    if hwnd == 0 { fail .Window }
+    let dc = Win32.get_dc(hwnd)
+    let pf = PixelFormat {
+        size: 40, version: 1, flags: 0x25, pixel_type: 0, color_bits: 32,
+        r_bits: 0, r_shift: 0, g_bits: 0, g_shift: 0, b_bits: 0, b_shift: 0, a_bits: 8, a_shift: 0,
+        accum_bits: 0, accum_r: 0, accum_g: 0, accum_b: 0, accum_a: 0, depth_bits: 0, stencil_bits: 0,
+        aux: 0, layer: 0, reserved: 0, layer_mask: 0, visible_mask: 0, damage_mask: 0,
+    }
+    let n = Win32.choose_pixel_format(dc, pf)
+    if n == 0 || Win32.set_pixel_format(dc, n, pf) == 0 { fail .PixelFormat }
+    let rc = Win32.wgl_create(dc)
+    if rc == 0 || Win32.wgl_make_current(dc, rc) == 0 { fail .Context }
+    Window { hwnd, dc, rc }
+}
+
+pub fn close_window(w: Window) needs { Win32 } {
+    let _ = Win32.wgl_make_current(0, 0)
+    let _ = Win32.wgl_delete(w.rc)
+    let _ = Win32.release_dc(w.hwnd, w.dc)
+    let _ = Win32.destroy_window(w.hwnd)
+}

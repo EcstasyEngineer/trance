@@ -1,0 +1,5 @@
+/// `glyphs`: font loading and glyph atlas.
+Package {
+    name: "glyphs"
+    deps: [Dep { name: "core" }]
+}

@@ -1,0 +1,5 @@
+/// `webm`: WebM animation.
+Package {
+    name: "webm"
+    deps: [Dep { name: "core" }]
+}

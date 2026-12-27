@@ -1,0 +1,5 @@
+/// `playlist`: playlist runner.
+Package {
+    name: "playlist"
+    deps: [Dep { name: "core" }]
+}

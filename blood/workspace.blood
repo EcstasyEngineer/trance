@@ -1,0 +1,7 @@
+Workspace {
+    members: [
+        "core", "stage",
+        "lang", "sched", "visual", "session", "legacy", "archive", "themes", "playlist", "media", "webm",
+        "sound", "decode", "entrain", "render", "glyphs", "net", "panel", "xr", "app",
+    ]
+}

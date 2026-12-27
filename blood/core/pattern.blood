@@ -1,0 +1,75 @@
+/// The compiled form of a v3 pattern, mirroring `src/trance/visual/pattern_ast.h`; read that header for field semantics.
+namespace core
+
+@derive(Copy, Eq)
+pub enum Slot { None, Primary, Secondary, Runtime }
+
+@derive(Copy, Eq)
+pub enum EffectKind { Image, Text, Anim, Themes, Font, SpiralNew, Subtext, SmallSub, Set, Toggle, Roll, Pulse, Copy, SpiralSet, Audio, AudioStop }
+
+@derive(Copy, Eq)
+pub enum Guard { None, Truthy, Eq, Ge }
+
+@derive(Copy, Eq)
+pub enum Split { Word, Line, OnceOnly }
+
+pub struct Effect {
+    pub kind: EffectKind = .Image
+    pub slot: Slot = .None
+    pub slot_reg: str = ""
+    pub target: str = "current"
+    pub src: str = ""
+    pub split: Split = .Word
+    pub rate: f32 = 0.0
+    pub force: bool = false
+    pub ivalue: i32 = 0
+    pub choices: Vec<i32>
+    pub mod_reg: str = ""
+    pub mod_literal: i32 = 0
+    pub flag: str = ""
+    pub guard: Guard = .None
+    pub guard_reg: str = ""
+    pub guard_value: i32 = 0
+}
+
+@derive(Copy, Eq)
+pub enum DrawOp { Image, Text, Subtext, SmallText, Spiral, Warp, AudioVolume }
+
+/// Numeric parameters are `[expr]` source text; empty means the op's default.
+pub struct RenderStmt {
+    pub op: DrawOp = .Image
+    pub image_reg: str = "current"
+    pub has_anim: bool = false
+    pub anim_gate: str = ""
+    pub alpha: str = ""
+    pub origin: str = ""
+    pub zoom: str = ""
+    pub shadow_origin: str = ""
+    pub shadow_zoom: str = ""
+    pub speed: str = ""
+    pub cond: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum NodeKind { Action, Seq, Par, One, Rep, Off, Phase, Burst }
+
+pub struct Node {
+    pub kind: NodeKind = .Action
+    pub id: str = ""
+    pub phase: str = ""
+    pub image_slot: Slot = .None
+    pub image_label: str = "img"
+    pub length: u32 = 0
+    pub effects: Vec<Effect>
+    pub divide: u32 = 1
+    pub count: u32 = 0
+    pub sequence: bool = false
+    pub burst_period: u32 = 0
+    pub burst_chance_den: u32 = 0
+    pub burst_cooldown: u32 = 0
+    pub burst_dur_min: u32 = 0
+    pub burst_dur_max: u32 = 0
+    pub children: Vec<Node>
+}
+
+pub struct Parsed { pub name: str, pub weight: u32 = 1, pub render_block: Vec<RenderStmt>, pub root: Node }

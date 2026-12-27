@@ -1,0 +1,5 @@
+/// `panel`: control panel UI.
+Package {
+    name: "panel"
+    deps: [Dep { name: "core" }]
+}

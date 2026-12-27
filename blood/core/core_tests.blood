@@ -1,0 +1,36 @@
+namespace core.tests
+
+struct Recorder { log: Vec<str> }
+
+fn poke<H: core.Control>(mut h: H) { h.change_font(true) }
+
+impl core.Control for Recorder {
+    fn get_image(mut h: Self, alternate: bool) -> core.Pick { core.Pick { picture: core.Picture {}, current: alternate } }
+    fn get_current_theme_image(mut h: Self, alternate: bool) -> core.Picture { core.Picture {} }
+    fn lane_generation(h: Self, alternate: bool) -> u32 { 0 }
+    fn get_theme_audio(mut h: Self, alternate: bool) -> str { "" }
+    fn rotate_spiral(mut h: Self, amount: f32) {}
+    fn change_spiral(mut h: Self) {}
+    fn set_spiral(mut h: Self, kind: u32, width: u32) {}
+    fn change_animation(mut h: Self, alternate: bool) {}
+    fn change_font(mut h: Self, force: bool) { h.log.push("font $force") }
+    fn change_text(mut h: Self, split: core.Split, alternate: bool) {}
+    fn change_subtext(mut h: Self, alternate: bool) {}
+    fn change_small_subtext(mut h: Self, force: bool, alternate: bool) {}
+    fn change_themes(mut h: Self) -> bool { false }
+    fn play_theme_audio(mut h: Self, path: str, loops: bool) {}
+    fn stop_theme_audio(mut h: Self) {}
+    fn set_theme_audio_volume(mut h: Self, volume: f32) {}
+    fn random(mut h: Self, n: u32) -> u32 { 0 }
+}
+
+test "a recorder struct can stand in for the host" {
+    let r = Recorder { log: [] }
+    poke(mut r)
+    assert r.log[0] == "font true"
+}
+
+test "effect defaults match the C++ header" {
+    let e = core.Effect { choices: [] }
+    assert e.target == "current" && e.kind == .Image
+}

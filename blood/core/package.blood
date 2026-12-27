@@ -1,0 +1,2 @@
+/// `core`: the data and traits every other trance package shares. No host access.
+Package { name: "core", caps: [] }

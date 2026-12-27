@@ -1,0 +1,55 @@
+/// What a running visual asks of its host. The app implements these over themes, audio and the
+/// renderer; tests implement them with a plain recorder struct.
+namespace core
+
+/// A decoded picture by handle. `id == 0` is the empty picture. Pixels live in the theme bank and textures in
+/// the renderer, so registers copy freely; `themes` keeps an id alive while the app reports it as held.
+@derive(Copy, Eq)
+pub struct Picture { pub id: u64 = 0, pub width: u32 = 0, pub height: u32 = 0 }
+
+/// A pick, and whether it came from the lane's current theme rather than its last-good fallback.
+@derive(Copy, Eq)
+pub struct Pick { pub picture: Picture, pub current: bool }
+
+/// Texture traffic from `themes` to `render`, drained in order once per frame. RGBA8, top row first.
+pub enum TextureOp { Upload { picture: Picture, rgba: Vec<u8> }, Drop { id: u64 } }
+
+/// Mirrors `VisualControl` in `src/trance/visual/api.h`.
+pub trait Control {
+    fn get_image(mut h: Self, alternate: bool) -> Pick
+    fn get_current_theme_image(mut h: Self, alternate: bool) -> Picture
+    fn lane_generation(h: Self, alternate: bool) -> u32
+    fn get_theme_audio(mut h: Self, alternate: bool) -> str
+    fn rotate_spiral(mut h: Self, amount: f32)
+    fn change_spiral(mut h: Self)
+    fn set_spiral(mut h: Self, kind: u32, width: u32)
+    fn change_animation(mut h: Self, alternate: bool)
+    fn change_font(mut h: Self, force: bool)
+    fn change_text(mut h: Self, split: Split, alternate: bool)
+    fn change_subtext(mut h: Self, alternate: bool)
+    fn change_small_subtext(mut h: Self, force: bool, alternate: bool)
+    fn change_themes(mut h: Self) -> bool
+    fn play_theme_audio(mut h: Self, path: str, loops: bool)
+    fn stop_theme_audio(mut h: Self)
+    fn set_theme_audio_volume(mut h: Self, volume: f32)
+    /// Uniform in `0..n`; `n` must not be 0. The only randomness a visual may use.
+    fn random(mut h: Self, n: u32) -> u32
+}
+
+@derive(Copy, Eq)
+pub enum Anim { None, Primary, Alternate }
+
+/// Mirrors `VisualRender` in `src/trance/visual/api.h`.
+pub trait Draw {
+    fn draw_animation_or_image(mut h: Self, anim: Anim, picture: Picture, alpha: f32, origin: f32, zoom: f32, slot: Slot)
+    fn draw_image(mut h: Self, picture: Picture, alpha: f32, origin: f32, zoom: f32, slot: Slot)
+    fn draw_text(mut h: Self, origin: f32, zoom: f32, shadow_origin: f32, shadow_zoom: f32)
+    fn draw_subtext(mut h: Self, alpha: f32, origin: f32)
+    fn draw_small_subtext(mut h: Self, alpha: f32, origin: f32)
+    fn draw_spiral(mut h: Self)
+    fn set_warp(mut h: Self, amp: f32, wavelength: f32, speed: f32)
+    /// True only on the first pass of a frame; accumulating state must not advance on later passes.
+    fn mutations_enabled(h: Self) -> bool
+    /// Playback time this frame covers, in 60 Hz reference frames. 0 when paused and on later passes.
+    fn mutation_frames(h: Self) -> f64
+}

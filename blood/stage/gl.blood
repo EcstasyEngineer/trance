@@ -1,0 +1,151 @@
+/// OpenGL. 1.1 entry points link directly; newer ones are loaded and called through typed `@indirect` ops.
+namespace stage
+
+pub const COLOR_BUFFER_BIT: u32 = 0x4000
+pub const TRIANGLES: u32 = 0x0004
+pub const RGBA: u32 = 0x1908
+pub const UNSIGNED_BYTE: u32 = 0x1401
+const FLOAT: u32 = 0x1406
+const ARRAY_BUFFER: u32 = 0x8892
+const STREAM_DRAW: u32 = 0x88E0
+const VERTEX_SHADER: u32 = 0x8B31
+const FRAGMENT_SHADER: u32 = 0x8B30
+const COMPILE_STATUS: u32 = 0x8B81
+const LINK_STATUS: u32 = 0x8B82
+
+pub extern service Gl11 {
+    fn clear_color(r: f32, g: f32, b: f32, a: f32) = "glClearColor"
+    fn clear(mask: u32) = "glClear"
+    fn viewport(x: i32, y: i32, w: i32, h: i32) = "glViewport"
+    fn enable(cap: u32) = "glEnable"
+    fn blend_func(s: u32, d: u32) = "glBlendFunc"
+    fn draw_arrays(mode: u32, first: i32, count: i32) = "glDrawArrays"
+    fn read_pixels(x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, @ptr mut out: [u8]) = "glReadPixels"
+    fn finish() = "glFinish"
+    fn get_error() -> u32 = "glGetError"
+}
+
+pub extern service GlCall {
+    @indirect fn u32_u32(fp: u64, a: u32) -> u32
+    @indirect fn unit_u32(fp: u64, a: u32)
+    @indirect fn unit_u32x2(fp: u64, a: u32, b: u32)
+    @indirect fn make_program(fp: u64) -> u32
+    @indirect fn shader_source(fp: u64, shader: u32, count: i32, mut text: u64, mut len: i32)
+    @indirect fn get_iv(fp: u64, obj: u32, name: u32, mut out: i32)
+    @indirect fn info_log(fp: u64, obj: u32, cap: i32, mut len: i32, @ptr mut out: [u8])
+    @indirect fn location(fp: u64, program: u32, name: std.ffi.CStr) -> i32
+    @indirect fn uniform1f(fp: u64, loc: i32, x: f32)
+    @indirect fn uniform4f(fp: u64, loc: i32, x: f32, y: f32, z: f32, w: f32)
+    @indirect fn gen(fp: u64, n: i32, mut id: u32)
+    @indirect fn buffer_data(fp: u64, target: u32, bytes: i64, @ptr data: [f32], usage: u32)
+    @indirect fn attrib_pointer(fp: u64, index: u32, size: i32, kind: u32, norm: u8, stride: i32, offset: u64)
+}
+
+/// Loaded entry points. Valid only for the context that was current in `load_gl`.
+@derive(Copy)
+pub struct Gl {
+    create_shader: u64
+    shader_source: u64
+    compile_shader: u64
+    get_shader: u64
+    shader_log: u64
+    create_program: u64
+    attach: u64
+    link: u64
+    get_program: u64
+    use_program: u64
+    uniform_loc: u64
+    attrib_loc: u64
+    uniform1f: u64
+    uniform4f: u64
+    gen_buffers: u64
+    bind_buffer: u64
+    buffer_data: u64
+    enable_attrib: u64
+    attrib_pointer: u64
+}
+
+fn load(name: std.ffi.CStr) -> u64 needs { Win32 } fails { Error } {
+    let fp = Win32.wgl_proc(name)
+    // wglGetProcAddress reports failure as 0, 1, 2, 3 or -1 depending on the driver.
+    if fp <= 3 || fp == std.u64.MAX { fail .MissingGl { name: name.to_str() ?? "?" } }
+    fp
+}
+
+pub fn load_gl() -> Gl needs { Win32 } fails { Error } {
+    Gl {
+        create_shader: load(c"glCreateShader")?
+        shader_source: load(c"glShaderSource")?
+        compile_shader: load(c"glCompileShader")?
+        get_shader: load(c"glGetShaderiv")?
+        shader_log: load(c"glGetShaderInfoLog")?
+        create_program: load(c"glCreateProgram")?
+        attach: load(c"glAttachShader")?
+        link: load(c"glLinkProgram")?
+        get_program: load(c"glGetProgramiv")?
+        use_program: load(c"glUseProgram")?
+        uniform_loc: load(c"glGetUniformLocation")?
+        attrib_loc: load(c"glGetAttribLocation")?
+        uniform1f: load(c"glUniform1f")?
+        uniform4f: load(c"glUniform4f")?
+        gen_buffers: load(c"glGenBuffers")?
+        bind_buffer: load(c"glBindBuffer")?
+        buffer_data: load(c"glBufferData")?
+        enable_attrib: load(c"glEnableVertexAttribArray")?
+        attrib_pointer: load(c"glVertexAttribPointer")?
+    }
+}
+
+fn Gl.compile(g: Gl, kind: u32, source: str) -> u32 needs { GlCall } fails { Error } {
+    let id = GlCall.u32_u32(g.create_shader, kind)
+    provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(source) catch { std.Malformed {} => fail .Shader { log: "source contains NUL" } }
+        let at = text.as_ptr()
+        let len = text.len().to_i32()
+        GlCall.shader_source(g.shader_source, id, 1, mut at, mut len)
+    }
+    GlCall.unit_u32(g.compile_shader, id)
+    let ok: i32 = 0
+    GlCall.get_iv(g.get_shader, id, COMPILE_STATUS, mut ok)
+    if ok == 0 {
+        let log: Vec<u8> = Vec.filled(4096, 0)
+        let n: i32 = 0
+        GlCall.info_log(g.shader_log, id, 4096, mut n, mut log)
+        fail .Shader { log: std.text.from_utf8_slice(log[0..n.to_u64()]) ?? "unreadable log" }
+    }
+    id
+}
+
+pub fn Gl.program(g: Gl, vertex: str, fragment: str) -> u32 needs { GlCall } fails { Error } {
+    let vs = g.compile(VERTEX_SHADER, vertex)?
+    let fs = g.compile(FRAGMENT_SHADER, fragment)?
+    let id = GlCall.make_program(g.create_program)
+    GlCall.unit_u32x2(g.attach, id, vs)
+    GlCall.unit_u32x2(g.attach, id, fs)
+    GlCall.unit_u32(g.link, id)
+    let ok: i32 = 0
+    GlCall.get_iv(g.get_program, id, LINK_STATUS, mut ok)
+    if ok == 0 { fail .Shader { log: "link failed" } }
+    id
+}
+
+pub fn Gl.bind(g: Gl, program: u32) needs { GlCall } { GlCall.unit_u32(g.use_program, program) }
+
+pub fn Gl.set1(g: Gl, program: u32, name: std.ffi.CStr, x: f32) needs { GlCall } {
+    GlCall.uniform1f(g.uniform1f, GlCall.location(g.uniform_loc, program, name), x)
+}
+
+pub fn Gl.set4(g: Gl, program: u32, name: std.ffi.CStr, x: f32, y: f32, z: f32, w: f32) needs { GlCall } {
+    GlCall.uniform4f(g.uniform4f, GlCall.location(g.uniform_loc, program, name), x, y, z, w)
+}
+
+/// Uploads tightly packed vertices and points attribute `name` at them.
+pub fn Gl.vertices(g: Gl, program: u32, name: std.ffi.CStr, width: i32, data: [f32]) needs { GlCall } {
+    let id: u32 = 0
+    GlCall.gen(g.gen_buffers, 1, mut id)
+    GlCall.unit_u32x2(g.bind_buffer, ARRAY_BUFFER, id)
+    GlCall.buffer_data(g.buffer_data, ARRAY_BUFFER, (data.len() * 4).to_i64(), data, STREAM_DRAW)
+    let loc = GlCall.location(g.attrib_loc, program, name).to_u32()
+    GlCall.unit_u32(g.enable_attrib, loc)
+    GlCall.attrib_pointer(g.attrib_pointer, loc, width, FLOAT, 0, 0, 0)
+}
