@@ -1,0 +1,451 @@
+/// Render expressions: `[expr]` text compiled once to postfix code, then run against live clocks and registers.
+///
+/// The grammar and its forgiving corners follow `pattern::detail::Eval` in `src/trance/visual/render_eval.h`: `?:`, then
+/// `or`, `and`, one comparison, `+ -`, `* / %`, right-associative `^`, unary `! -`, and `min`, `max`, `abs`. Booleans
+/// are 1 and 0, dividing by 0 gives 0, an unknown name is 0, and whatever does not parse is skipped, not refused.
+namespace visual
+
+/// A numeral with no digits, such as a lone `.`. The C++ throws on it at the first draw; here the pattern is refused.
+@derive(Eq, Show)
+pub struct BadNumber { pub text: str }
+
+/// One expression's slice of the visual's code.
+@derive(Copy)
+priv struct Code { start: u32, end: u32 }
+
+@derive(Copy)
+priv struct Built { code: Code, depth: u32 }
+
+@derive(Copy)
+priv enum Unary { Neg, Not, Abs, Truth }
+
+@derive(Copy)
+priv enum Binary { Add, Sub, Mul, Div, Rem, Pow, Min, Max, Eq, Ne, Lt, Le, Gt, Ge }
+
+/// The skips are relative, so a finished operand can be moved.
+@derive(Copy)
+priv enum Op {
+    Const(f64)
+    Scalar(u32)
+    Progress(u32)
+    Frame(u32)
+    Length(u32)
+    Position(u32)
+    Index(u32)
+    Active(u32)
+    One(Unary)
+    Two(Binary)
+    /// `and`: a zero settles it as 0 and skips the other operand.
+    IfAll(u32)
+    /// `or`: a non-zero settles it as 1.
+    IfAny(u32)
+    /// `?`: drops the condition, skipping to the other branch when it was zero.
+    Unless(u32)
+    Skip(u32)
+}
+
+priv fn truth(b: bool) -> f64 { if b { 1.0 } else { 0.0 } }
+
+priv fn one(op: Unary, x: f64) -> f64 {
+    match op {
+        .Neg => -x
+        .Not => truth(x == 0.0)
+        .Abs => x.abs()
+        .Truth => truth(x != 0.0)
+    }
+}
+
+/// `min` and `max` pick as `std::min` and `std::max` do, so a NaN on the right loses.
+priv fn two(op: Binary, a: f64, b: f64) -> f64 {
+    match op {
+        .Add => a + b
+        .Sub => a - b
+        .Mul => a * b
+        .Div => if b != 0.0 { a / b } else { 0.0 }
+        .Rem => if b != 0.0 { a % b } else { 0.0 }
+        .Pow => a.pow(b)
+        .Min => if b < a { b } else { a }
+        .Max => if a < b { b } else { a }
+        .Eq => truth(a == b)
+        .Ne => truth(a != b)
+        .Lt => truth(a < b)
+        .Le => truth(a <= b)
+        .Gt => truth(a > b)
+        .Ge => truth(a >= b)
+    }
+}
+
+/// Runs `code`. `stack` must hold the depth [[compile_expr]] reported; the top of the stack stays in a local.
+priv fn run<K: Clocks>(ops: [Op], code: Code, clocks: K, scalars: [i32], mut stack: [f64]) -> f64 {
+    let top: f64 = 0.0
+    let sp: u64 = 0
+    let pc = code.start.to_u64()
+    let end = code.end.to_u64()
+    while pc < end {
+        let op = ops[pc]
+        pc += 1
+        let next: f64 = match op {
+            .Const(k) => k
+            .Scalar(reg) => scalars[reg.to_u64()].to_f64()
+            .Progress(node) => clocks.progress(node).to_f64()
+            .Frame(node) => clocks.frame(node).to_f64()
+            .Length(node) => clocks.length(node).to_f64()
+            .Position(node) => clocks.position(node).to_f64()
+            .Index(node) => clocks.index(node).to_f64()
+            .Active(node) => truth(clocks.active(node))
+            .One(f) => {
+                top = one(f, top)
+                continue
+            }
+            .Two(f) => {
+                sp -= 1
+                top = two(f, stack[sp], top)
+                continue
+            }
+            .IfAll(skip) => {
+                if top == 0.0 {
+                    top = 0.0
+                    pc += skip.to_u64()
+                } else {
+                    sp -= 1
+                    top = stack[sp]
+                }
+                continue
+            }
+            .IfAny(skip) => {
+                if top != 0.0 {
+                    top = 1.0
+                    pc += skip.to_u64()
+                } else {
+                    sp -= 1
+                    top = stack[sp]
+                }
+                continue
+            }
+            .Unless(skip) => {
+                if top == 0.0 { pc += skip.to_u64() }
+                sp -= 1
+                top = stack[sp]
+                continue
+            }
+            .Skip(skip) => {
+                pc += skip.to_u64()
+                continue
+            }
+        }
+        stack[sp] = top
+        sp += 1
+        top = next
+    }
+    top
+}
+
+/// Appends the code for `text` to `ops`; empty text is the constant `absent`.
+priv fn compile_expr<K: Clocks>(
+    mut ops: Vec<Op>,
+    text: str,
+    absent: f64,
+    mut scalars: Map<str, u32>,
+    clocks: K,
+) -> Built fails { BadNumber } {
+    let start = ops.len().to_u32()
+    if text.is_empty() {
+        ops.push(.Const(absent))
+        return Built { code: Code { start, end: start + 1 }, depth: 1 }
+    }
+    let p = Parser { text, at: 0 }
+    let depth = p.ternary(mut ops, mut scalars, clocks)?
+    Built { code: Code { start, end: ops.len().to_u32() }, depth }
+}
+
+/// Recursive descent over the text. Each rule appends its code and returns how deep a stack that code needs.
+@derive(Copy)
+priv struct Parser { text: view str, at: u64 }
+
+/// The byte at the cursor, or 0 at the end; no rule starts with a 0.
+priv fn Parser.peek(p: Parser) -> u8 { if p.at < p.text.len() { p.text.byte(p.at) } else { 0 } }
+
+priv fn Parser.ws(mut p: Parser) {
+    while p.peek() == ' ' || (p.peek() >= 9 && p.peek() <= 13) { p.at += 1 }
+}
+
+/// Takes `mark` after any space, if it is next.
+priv fn Parser.eat(mut p: Parser, mark: str) -> bool {
+    p.ws()
+    if p.text.len() - p.at < mark.len() { return false }
+    for i in 0..mark.len() {
+        if p.text.byte(p.at + i) != mark.byte(i) { return false }
+    }
+    p.at += mark.len()
+    true
+}
+
+/// As `eat`, but not the start of a longer name.
+priv fn Parser.eat_word(mut p: Parser, word: str) -> bool {
+    p.ws()
+    let start = p.at
+    if !p.eat(word) { return false }
+    if !in_name(p.peek()) { return true }
+    p.at = start
+    false
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn starts_name(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+
+priv fn in_name(c: u8) -> bool { starts_name(c) || is_digit(c) || c == '.' }
+
+priv fn only_const(ops: [Op], from: u64, to: u64) -> Option<f64> {
+    if to == from + 1 && ops[from] is .Const(k) { .Some(k) } else { .None }
+}
+
+/// Applies `op` to the operand that begins at `start`.
+priv fn emit_one(mut ops: Vec<Op>, start: u64, op: Unary) {
+    if only_const(ops, start, ops.len()) is .Some(x) {
+        ops[start] = .Const(one(op, x))
+    } else {
+        ops.push(.One(op))
+    }
+}
+
+/// Applies `op` to the operands that begin at `start` and `mid`.
+priv fn emit_two(mut ops: Vec<Op>, start: u64, mid: u64, op: Binary) {
+    if only_const(ops, start, mid) is .Some(a) && only_const(ops, mid, ops.len()) is .Some(b) {
+        ops.truncate(start)
+        ops.push(.Const(two(op, a, b)))
+    } else {
+        ops.push(.Two(op))
+    }
+}
+
+/// Joins two operands so the cheaper runs first and can settle the result alone. Reading a clock has no effect, so the
+/// order cannot be seen; and the parser writes `(window) and scene.active`, whose tail is false for most statements.
+priv fn emit_logic(mut ops: Vec<Op>, start: u64, mid: u64, all: bool) {
+    let end = ops.len()
+    let left = mid - start
+    let right = end - mid
+    let first = left
+    if right < left {
+        std.slice.rotate(mut ops, start, mid, end)
+        first = right
+    }
+    let skip = (left + right - first + 1).to_u32()
+    ops.push(if all { .IfAll(skip) } else { .IfAny(skip) })
+    std.slice.rotate(mut ops, start + first, end, end + 1)
+    ops.push(.One(.Truth))
+}
+
+priv fn Parser.ternary<K: Clocks>(mut p: Parser, mut ops: Vec<Op>, mut scalars: Map<str, u32>, clocks: K) -> u32 fails { BadNumber } {
+    let depth = p.any(mut ops, mut scalars, clocks)?
+    if !p.eat("?") { return depth }
+    let branch = ops.len()
+    ops.push(.Unless(0))
+    let yes = p.ternary(mut ops, mut scalars, clocks)?
+    let jump = ops.len()
+    ops.push(.Skip(0))
+    let _ = p.eat(":")
+    let no = p.ternary(mut ops, mut scalars, clocks)?
+    ops[branch] = .Unless((jump - branch).to_u32())
+    ops[jump] = .Skip((ops.len() - jump - 1).to_u32())
+    std.num.max(depth, std.num.max(yes, no))
+}
+
+priv fn Parser.any<K: Clocks>(mut p: Parser, mut ops: Vec<Op>, mut scalars: Map<str, u32>, clocks: K) -> u32 fails { BadNumber } {
+    let start = ops.len()
+    let depth = p.all(mut ops, mut scalars, clocks)?
+    while p.eat_word("or") {
+        let mid = ops.len()
+        depth = std.num.max(depth, p.all(mut ops, mut scalars, clocks)?)
+        emit_logic(mut ops, start, mid, false)
+    }
+    depth
+}
+
+priv fn Parser.all<K: Clocks>(mut p: Parser, mut ops: Vec<Op>, mut scalars: Map<str, u32>, clocks: K) -> u32 fails { BadNumber } {
+    let start = ops.len()
+    let depth = p.compare(mut ops, mut scalars, clocks)?
+    while p.eat_word("and") {
+        let mid = ops.len()
+        depth = std.num.max(depth, p.compare(mut ops, mut scalars, clocks)?)
+        emit_logic(mut ops, start, mid, true)
+    }
+    depth
+}
+
+priv fn Parser.compare<K: Clocks>(mut p: Parser, mut ops: Vec<Op>, mut scalars: Map<str, u32>, clocks: K) -> u32 fails { BadNumber } {
+    let start = ops.len()
+    let depth = p.sum(mut ops, mut scalars, clocks)?
+    let op: Binary = if p.eat("==") {
+        .Eq
+    } else if p.eat("!=") {
+        .Ne
+    } else if p.eat("<=") {
+        .Le
+    } else if p.eat(">=") {
+        .Ge
+    } else if p.eat("<") {
+        .Lt
+    } else if p.eat(">") {
+        .Gt
+    } else {
+        return depth
+    }
+    let mid = ops.len()
+    let right = p.sum(mut ops, mut scalars, clocks)?
+    emit_two(mut ops, start, mid, op)
+    std.num.max(depth, right + 1)
+}
+
+priv fn Parser.sum<K: Clocks>(mut p: Parser, mut ops: Vec<Op>, mut scalars: Map<str, u32>, clocks: K) -> u32 fails { BadNumber } {
+    let start = ops.len()
+    let depth = p.product(mut ops, mut scalars, clocks)?
+    while true {
+        let op: Binary = if p.eat("+") {
+            .Add
+        } else if p.eat("-") {
+            .Sub
+        } else {
+            break
+        }
+        let mid = ops.len()
+        depth = std.num.max(depth, p.product(mut ops, mut scalars, clocks)? + 1)
+        emit_two(mut ops, start, mid, op)
+    }
+    depth
+}
+
+priv fn Parser.product<K: Clocks>(mut p: Parser, mut ops: Vec<Op>, mut scalars: Map<str, u32>, clocks: K) -> u32 fails { BadNumber } {
+    let start = ops.len()
+    let depth = p.power(mut ops, mut scalars, clocks)?
+    while true {
+        let op: Binary = if p.eat("*") {
+            .Mul
+        } else if p.eat("/") {
+            .Div
+        } else if p.eat("%") {
+            .Rem
+        } else {
+            break
+        }
+        let mid = ops.len()
+        depth = std.num.max(depth, p.power(mut ops, mut scalars, clocks)? + 1)
+        emit_two(mut ops, start, mid, op)
+    }
+    depth
+}
+
+priv fn Parser.power<K: Clocks>(mut p: Parser, mut ops: Vec<Op>, mut scalars: Map<str, u32>, clocks: K) -> u32 fails { BadNumber } {
+    let start = ops.len()
+    let depth = p.prefix(mut ops, mut scalars, clocks)?
+    if !p.eat("^") { return depth }
+    let mid = ops.len()
+    let right = p.power(mut ops, mut scalars, clocks)?
+    emit_two(mut ops, start, mid, .Pow)
+    std.num.max(depth, right + 1)
+}
+
+priv fn Parser.prefix<K: Clocks>(mut p: Parser, mut ops: Vec<Op>, mut scalars: Map<str, u32>, clocks: K) -> u32 fails { BadNumber } {
+    let start = ops.len()
+    let op: Unary = if p.eat("!") {
+        .Not
+    } else if p.eat("-") {
+        .Neg
+    } else {
+        return p.primary(mut ops, mut scalars, clocks)?
+    }
+    let depth = p.prefix(mut ops, mut scalars, clocks)?
+    emit_one(mut ops, start, op)
+    depth
+}
+
+priv fn Parser.primary<K: Clocks>(mut p: Parser, mut ops: Vec<Op>, mut scalars: Map<str, u32>, clocks: K) -> u32 fails { BadNumber } {
+    if p.eat("(") {
+        let depth = p.ternary(mut ops, mut scalars, clocks)?
+        let _ = p.eat(")")
+        return depth
+    }
+    let start = p.at
+    let c = p.peek()
+    if is_digit(c) || c == '.' {
+        while is_digit(p.peek()) || p.peek() == '.' { p.at += 1 }
+        let x = number(p.text[start..p.at].clone())?
+        ops.push(.Const(x))
+        return 1
+    }
+    if !starts_name(c) {
+        // An unexpected byte counts as 0 and is stepped over, so a bad expression still ends.
+        if p.at < p.text.len() { p.at += 1 }
+        ops.push(.Const(0.0))
+        return 1
+    }
+    while in_name(p.peek()) { p.at += 1 }
+    let name = p.text[start..p.at].clone()
+    if !p.eat("(") {
+        ops.push(resolve(name, mut scalars, clocks))
+        return 1
+    }
+    call(mut p, name, mut ops, mut scalars, clocks)?
+}
+
+/// The arguments of `name(`. An unknown function is its first argument, and so are `min` and `max` of only one.
+priv fn call<K: Clocks>(mut p: Parser, name: str, mut ops: Vec<Op>, mut scalars: Map<str, u32>, clocks: K) -> u32 fails { BadNumber } {
+    let start = ops.len()
+    let depth = p.ternary(mut ops, mut scalars, clocks)?
+    if p.eat(",") {
+        let mid = ops.len()
+        let right = p.ternary(mut ops, mut scalars, clocks)?
+        if name == "min" {
+            emit_two(mut ops, start, mid, .Min)
+            depth = std.num.max(depth, right + 1)
+        } else if name == "max" {
+            emit_two(mut ops, start, mid, .Max)
+            depth = std.num.max(depth, right + 1)
+        } else {
+            ops.truncate(mid)
+        }
+    }
+    let _ = p.eat(")")
+    if name == "abs" { emit_one(mut ops, start, .Abs) }
+    depth
+}
+
+/// `id.attr` reads a clock, a bare name a scalar register. An unknown clock or attribute is 0.
+priv fn resolve<K: Clocks>(name: str, mut scalars: Map<str, u32>, clocks: K) -> Op {
+    let dot = name.find(".") catch { NotFound => return .Scalar(intern(mut scalars, name)) }
+    let id: view str = name[..dot]
+    let found: Option<u32> = if id == "root" { .Some(clocks.root()) } else { clocks.lookup(id) }
+    let .Some(node) = found else { return .Const(0.0) }
+    let attr: view str = name[dot + 1..]
+    if attr == "progress" {
+        .Progress(node)
+    } else if attr == "frame" {
+        .Frame(node)
+    } else if attr == "length" {
+        .Length(node)
+    } else if attr == "position" {
+        .Position(node)
+    } else if attr == "index" {
+        .Index(node)
+    } else if attr == "active" {
+        .Active(node)
+    } else {
+        .Const(0.0)
+    }
+}
+
+/// Reads a run of digits and dots as `std::stod` does: up to a second dot, ignoring the rest.
+priv fn number(digits: str) -> f64 fails { BadNumber } {
+    let dots: u64 = 0
+    let end: u64 = 0
+    while end < digits.len() {
+        if digits.byte(end) == '.' { dots += 1 }
+        if dots == 2 { break }
+        end += 1
+    }
+    if digits[..end] == "." { fail BadNumber { text: digits.clone() } }
+    let whole: str = "0"
+    whole.push(digits[..end])
+    let x = std.num.parse_f64(whole) catch { std.Malformed { .. } => fail BadNumber { text: digits.clone() } }
+    if x.is_finite() { x } else { fail BadNumber { text: digits.clone() } }
+}
