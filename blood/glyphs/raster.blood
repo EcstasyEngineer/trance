@@ -1,0 +1,185 @@
+/// Antialiasing by exact area: each edge adds its signed coverage to the cells it crosses, and a running sum along
+/// the row turns that into alpha. Cost follows the outline's length plus the bitmap's size, not their product.
+namespace glyphs
+
+/// A glyph's place on the pixel grid, y down from the baseline.
+@derive(Copy)
+priv struct Box { left: i32 = 0, top: i32 = 0, width: u32 = 0, height: u32 = 0 }
+
+/// Moves an outline from font units to pixels, on FreeType's 1/64 grid, and returns the pixels it needs.
+/// Control points count towards the box, as they do in FreeType.
+priv fn fit(mut segs: Vec<Seg>, scale: f64) -> Box {
+    if segs.len() == 0 { return Box {} }
+    let lo = P { x: std.f32.INFINITY, y: std.f32.INFINITY }
+    let hi = P { x: std.f32.NEG_INFINITY, y: std.f32.NEG_INFINITY }
+    for i in 0..segs.len() {
+        segs[i] = match segs[i] {
+            .Move(a) => .Move(place(a, scale, mut lo, mut hi)),
+            .Line(a) => .Line(place(a, scale, mut lo, mut hi)),
+            .Quad(a, b) => .Quad(place(a, scale, mut lo, mut hi), place(b, scale, mut lo, mut hi)),
+            .Cubic(a, b, c) => .Cubic(
+                place(a, scale, mut lo, mut hi),
+                place(b, scale, mut lo, mut hi),
+                place(c, scale, mut lo, mut hi),
+            ),
+        }
+    }
+    let left = std.f32.floor(lo.x).to_i32()
+    let top = std.f32.floor(lo.y).to_i32()
+    let right = std.f32.ceil(hi.x).to_i32()
+    let bottom = std.f32.ceil(hi.y).to_i32()
+    if right <= left || bottom <= top || right > 32767 || bottom > 32767 || left < -32768 || top < -32768 {
+        return Box {}
+    }
+    Box { left, top, width: (right - left).to_u32(), height: (bottom - top).to_u32() }
+}
+
+priv fn place(p: P, scale: f64, mut lo: P, mut hi: P) -> P {
+    let x = (std.f64.floor(p.x.to_f64() * scale * 64.0 + 0.5) / 64.0).to_f32()
+    let y = (std.f64.floor(-p.y.to_f64() * scale * 64.0 + 0.5) / 64.0).to_f32()
+    lo = P { x: std.f32.min(lo.x, x), y: std.f32.min(lo.y, y) }
+    hi = P { x: std.f32.max(hi.x, x), y: std.f32.max(hi.y, y) }
+    P { x, y }
+}
+
+/// Where a rasterised glyph goes: `at` is the first byte and `stride` the row length of the target.
+@derive(Copy)
+priv struct Target { at: u64, stride: u64 }
+
+/// Fills `out` with the glyph's alpha. `cover` is scratch space that the caller keeps between calls; it is
+/// all zeros before and after.
+priv fn paint(segs: Vec<Seg>, box: Box, mut cover: Vec<f32>, mut out: Vec<u8>, to: Target) {
+    let w = box.width.to_u64()
+    let h = box.height.to_u64()
+    // An edge on the right border still writes one cell past it.
+    let row = w + 2
+    let need = row * h
+    if cover.len() < need {
+        cover.reserve(need - cover.len())
+        while cover.len() < need { cover.push(0.0) }
+    }
+    let cells: [f32] = cover.view_of_mut()
+    let ox = box.left.to_f32()
+    let oy = box.top.to_f32()
+    let start = P { x: 0.0, y: 0.0 }
+    let at = start
+    for s in segs {
+        match s {
+            .Move(p) => {
+                edge(mut cells, row, at, start)
+                start = P { x: p.x - ox, y: p.y - oy }
+                at = start
+            },
+            .Line(p) => {
+                let end = P { x: p.x - ox, y: p.y - oy }
+                edge(mut cells, row, at, end)
+                at = end
+            },
+            .Quad(c, p) => {
+                let c = P { x: c.x - ox, y: c.y - oy }
+                let end = P { x: p.x - ox, y: p.y - oy }
+                let bend = std.f32.hypot(at.x - 2.0 * c.x + end.x, at.y - 2.0 * c.y + end.y)
+                let n = std.f32.ceil(std.f32.sqrt(bend * 2.5)) + 1.0
+                let from = at
+                for i in 1..n.to_u32() {
+                    let t = i.to_f32() / n
+                    let u = 1.0 - t
+                    let next = P {
+                        x: u * u * from.x + 2.0 * u * t * c.x + t * t * end.x,
+                        y: u * u * from.y + 2.0 * u * t * c.y + t * t * end.y,
+                    }
+                    edge(mut cells, row, at, next)
+                    at = next
+                }
+                edge(mut cells, row, at, end)
+                at = end
+            },
+            .Cubic(b, c, p) => {
+                let b = P { x: b.x - ox, y: b.y - oy }
+                let c = P { x: c.x - ox, y: c.y - oy }
+                let end = P { x: p.x - ox, y: p.y - oy }
+                let bend = std.f32.max(
+                    std.f32.hypot(at.x - 2.0 * b.x + c.x, at.y - 2.0 * b.y + c.y),
+                    std.f32.hypot(b.x - 2.0 * c.x + end.x, b.y - 2.0 * c.y + end.y),
+                )
+                let n = std.f32.ceil(std.f32.sqrt(bend * 7.5)) + 1.0
+                let from = at
+                for i in 1..n.to_u32() {
+                    let t = i.to_f32() / n
+                    let u = 1.0 - t
+                    let next = P {
+                        x: u * u * (u * from.x + 3.0 * t * b.x) + t * t * (3.0 * u * c.x + t * end.x),
+                        y: u * u * (u * from.y + 3.0 * t * b.y) + t * t * (3.0 * u * c.y + t * end.y),
+                    }
+                    edge(mut cells, row, at, next)
+                    at = next
+                }
+                edge(mut cells, row, at, end)
+                at = end
+            },
+        }
+    }
+    edge(mut cells, row, at, start)
+    let pixels: [u8] = out.view_of_mut()
+    for y in 0..h {
+        let line = y * row
+        let dest = to.at + y * to.stride
+        let sum: f32 = 0.0
+        let shade: u8 = 0
+        for x in 0..w {
+            // Only cells an edge crossed can change the shade, and most are not.
+            let change = cells[line + x]
+            if change != 0.0 {
+                sum += change
+                cells[line + x] = 0.0
+                shade = (std.f32.min(std.f32.abs(sum), 1.0) * 255.0 + 0.5).to_u8()
+            }
+            pixels[dest + x] = shade
+        }
+        cells[line + w] = 0.0
+        cells[line + w + 1] = 0.0
+    }
+}
+
+/// Adds one straight edge. Points lie inside the bitmap, borders included; rounding is clamped back to it.
+priv fn edge(mut cells: [f32], row: u64, a: P, b: P) {
+    if a.y == b.y { return }
+    let (sign, top, end): (f32, P, P) = if a.y < b.y { (1.0, a, b) } else { (-1.0, b, a) }
+    let slope = (end.x - top.x) / (end.y - top.y)
+    let width = (row - 2).to_f32()
+    let x = top.x
+    for y in std.f32.floor(top.y).to_u64()..std.f32.ceil(end.y).to_u64() {
+        let dy = std.f32.min((y + 1).to_f32(), end.y) - std.f32.max(y.to_f32(), top.y)
+        let next = std.f32.min(std.f32.max(x + slope * dy, 0.0), width)
+        let d = dy * sign
+        let (x0, x1): (f32, f32) = if x < next { (x, next) } else { (next, x) }
+        let floor = std.f32.floor(x0)
+        let ceil = std.f32.ceil(x1)
+        let first = floor.to_u64()
+        let last = ceil.to_u64()
+        let line = y * row
+        if last <= first + 1 {
+            let mean = 0.5 * (x + next) - floor
+            cells[line + first] += d - d * mean
+            cells[line + first + 1] += d * mean
+        } else {
+            let s = 1.0 / (x1 - x0)
+            let from = x0 - floor
+            let into = x1 - ceil + 1.0
+            let head = 0.5 * s * (1.0 - from) * (1.0 - from)
+            let tail = 0.5 * s * into * into
+            cells[line + first] += d * head
+            if last == first + 2 {
+                cells[line + first + 1] += d * (1.0 - head - tail)
+            } else {
+                let second = s * (1.5 - from)
+                cells[line + first + 1] += d * (second - head)
+                for i in first + 2..last - 1 { cells[line + i] += d * s }
+                let done = second + (last - first - 3).to_f32() * s
+                cells[line + last - 1] += d * (1.0 - done - tail)
+            }
+            cells[line + last] += d * tail
+        }
+        x = next
+    }
+}

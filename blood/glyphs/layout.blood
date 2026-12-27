@@ -1,0 +1,109 @@
+/// Where text goes on screen. Positions follow the C++ shader input: `offset + 2 * scale * vertex / view`, y up.
+namespace glyphs
+
+/// One pass's target in pixels. `vr` is set for eye passes, which use smaller text.
+@derive(Copy)
+pub struct View { pub width: f32, pub height: f32, pub vr: bool = false }
+
+/// Vertices `first..first + count` drawn together. `zoomed` is false for the one subtitle row that stays at zero
+/// zoom origin.
+@derive(Copy, Eq, Show)
+pub struct Run {
+    pub first: u64
+    pub count: u64
+    pub scale: f32
+    pub dx: f32 = 0.0
+    pub dy: f32 = 0.0
+    pub zoomed: bool = true
+}
+
+/// The shadow is the same run drawn first at this multiple of its scale.
+pub const SHADOW_SCALE: f32 = 1.2
+
+priv fn View.of(v: View, s: Size) -> Size { Size { x: s.x / v.width, y: s.y / v.height } }
+
+priv fn Size.empty(s: Size) -> bool { s.x == 0.0 || s.y == 0.0 }
+
+/// Lays out the main text, scaled to fit a box in the middle of the view.
+pub fn Font.main_text(mut f: Font, text: str, px: u32, view: View, mut out: Vec<Vertex>) -> Option<Run> {
+    if text.is_empty() { return .None }
+    let first = out.len()
+    let size = view.of(f.quads(text, px, mut out))
+    if size.empty() { return .None }
+    let target: f32 = if view.vr { 0.375 } else { 0.625 }
+    let scale = std.f32.min(target / size.x, (1.0 / 3.0) / size.y)
+    .Some(Run { first, count: out.len() - first, scale })
+}
+
+/// Fills the view with rows of `lines` repeated end to end, one in the middle and the rest in pairs above and below.
+/// Replaces both buffers; keep them between frames and a frame allocates nothing.
+pub fn Font.subtext(mut f: Font, lines: Vec<str>, px: u32, view: View, mut out: Vec<Vertex>, mut runs: Vec<Run>) {
+    out.clear()
+    runs.clear()
+    if lines.is_empty() { return }
+    let page = page_of(mut f, px)
+    for line in lines { prepare(mut f, line, px) }
+    let target: f32 = if view.vr { 1.0 / 32.0 } else { 1.0 / 16.0 }
+    let next: u64 = 0
+    let size = f.row(page, lines, mut next, view, target, mut out)
+    if size.empty() {
+        out.clear()
+        return
+    }
+    let scale = target / size.y
+    runs.push(Run { first: 0, count: out.len(), scale, zoomed: false })
+    let step = 2.0 * target + 1.0 / 512.0
+    let i: u32 = 1
+    while (i - 1).to_f32() * 2.0 * target < 1.0 {
+        for dy in [i.to_f32() * step, -i.to_f32() * step] {
+            let first = out.len()
+            f.row(page, lines, mut next, view, target, mut out)
+            runs.push(Run { first, count: out.len() - first, scale, dy })
+        }
+        i += 1
+    }
+}
+
+/// Appends lines, starting from `next`, until the row is as wide as the view.
+priv fn Font.row(f: Font, page: u64, lines: Vec<str>, mut next: u64, view: View, target: f32, mut out: Vec<Vertex>) -> Size {
+    let first = out.len()
+    let pen = Pen {}
+    for _ in 0..64 {
+        lay(f, page, " ", true, mut pen, mut out)
+        lay(f, page, lines[next], true, mut pen, mut out)
+        next = (next + 1) % lines.len()
+        let size = view.of(pen_size(pen))
+        if !(size.x * target / size.y < 1.0) { break }
+    }
+    centre(pen, mut out, first)
+    view.of(pen_size(pen))
+}
+
+/// Lays out the small floating text at `spot`.
+pub fn Font.small_subtext(mut f: Font, text: str, px: u32, view: View, spot: Spot, mut out: Vec<Vertex>) -> Option<Run> {
+    if text.is_empty() { return .None }
+    let first = out.len()
+    let size = view.of(f.quads(text, px, mut out))
+    if size.empty() { return .None }
+    let target: f32 = if view.vr { 1.0 / 24.0 } else { 0.125 }
+    .Some(Run { first, count: out.len() - first, scale: target / size.y, dx: spot.x / 2.0, dy: spot.y / 2.0 })
+}
+
+/// Where the small text floats, each axis in -1..1.
+@derive(Copy, Eq, Show)
+pub struct Spot { pub x: f32 = 0.0, pub y: f32 = 0.0 }
+
+/// A new spot clearly away from the last one and off the middle row. `random(n)` is uniform in `0..n`.
+pub fn Spot.next(last: Spot, random: u32 -> u32) -> Spot {
+    let x = last.x
+    let y = last.y
+    while std.f32.abs(x - last.x) < 0.125 {
+        let sign: f32 = if random(2) == 0 { 1.0 } else { -1.0 }
+        x = sign * random(64).to_f32() / 128.0
+    }
+    while std.f32.abs(y - last.y) < 0.25 {
+        let sign: f32 = if random(2) == 0 { 1.0 } else { -1.0 }
+        y = sign * (16 + random(112)).to_f32() / 128.0
+    }
+    Spot { x, y }
+}
