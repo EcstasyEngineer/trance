@@ -128,7 +128,7 @@ priv fn watch_headset(mut p: Player, mut o: Outside, mut done: Applied, mut scre
 }
 
 /// Makes the sound follow the intent: bed, mute, and a pause that also covers a hide.
-priv fn settle_sound(mut p: Player, mut done: Applied, c: stage.Change, s: sound.Sound<Track, BedSource>, inaudible: bool) needs { std.sys.Clock } {
+priv fn settle_sound(mut p: Player, mut done: Applied, hid: bool, showed: bool, s: sound.Sound<Track, BedSource>, inaudible: bool) needs { std.sys.Clock } {
     if p.bed_due {
         p.bed_due = false
         let none = core.Entrainment { layers: [] }
@@ -137,12 +137,12 @@ priv fn settle_sound(mut p: Player, mut done: Applied, c: stage.Change, s: sound
         // A bed switched on during a pause waits for its end.
         if done.silenced { s.pause() }
     }
-    if c.hid {
+    if hid {
         done.muted_before_hide = p.muted
         p.muted = true
         s.pause()
         done.silenced = true
-    } else if c.showed {
+    } else if showed {
         p.muted = done.muted_before_hide
         if !p.wanted.paused && done.silenced {
             s.resume()
@@ -346,7 +346,7 @@ fn play_frames(mut p: Player, move variables: std.OrderedMap<str, str>, setup: S
         answer_tray(mut p, mut outside, f.mcp)
         let change = screen.reconcile(mut p.wanted)
         if change.hid { p.panel_on = false }
-        settle_sound(mut p, mut done, change, s, unmapped)
+        settle_sound(mut p, mut done, change.hid, change.showed, s, unmapped)
         for i in 0..outside.tray.len_linear() { outside.tray[i].set_status(p.wanted.status()) }
 
         let elapsed = began - last
