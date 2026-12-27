@@ -1,0 +1,110 @@
+namespace media
+
+/// How long a frame shows when its file says 0 or 1 hundredths: what every browser does, and what many
+/// GIFs are authored against.
+priv const FAST_DELAY: f32 = 0.1
+
+/// A GIF played one composited canvas at a time. It keeps the encoded file and a single canvas, not every
+/// decoded frame.
+pub struct Gif {
+    priv bytes: Vec<u8>
+    priv reader: image.GifReader
+    priv delay: f32
+    priv done: bool
+}
+
+/// Refuses a file with broken structure up front, like the C++ player, rather than playing part of it.
+pub fn Gif.open(move bytes: Vec<u8>) -> Gif fails { Error } {
+    let _ = gif_frames(bytes)?
+    let reader = gif_reader(bytes)?
+    Gif { bytes, reader, delay: FAST_DELAY, done: false }
+}
+
+priv fn gif_reader(bytes: [u8]) -> image.GifReader fails { Error } {
+    try { image.gif_open(bytes, CAPS)? } catch {
+        image.Error.PixelLimit { w, h } => { fail .GifSize { width: w, height: h } },
+        _ => { fail .GifRead(.Defective) },
+    }
+}
+
+pub fn Gif.width(g: Gif) -> u32 { g.reader.frame().w }
+pub fn Gif.height(g: Gif) -> u32 { g.reader.frame().h }
+
+/// Composes the next frame into [[Gif.rgba]]; false after the last one until [[Gif.reset]].
+/// Allocates nothing once its buffers have grown, except for frames that restore what they covered.
+pub fn Gif.next(mut g: Gif) -> bool fails { Error } {
+    if g.done { return false }
+    let frame = try { image.gif_next(g.bytes, mut g.reader)? } catch {
+        _ => { g.done = true; fail .GifRead(.Defective) },
+    }
+    let .Some(f) = frame else {
+        g.done = true
+        return false
+    }
+    g.delay = frame_delay(f.delay_ms / 10)
+    true
+}
+
+/// The canvas after the last [[Gif.next]], valid until the next one.
+pub fn Gif.rgba(g: Gif) -> [u8] from { g } { g.reader.frame().pixels.view_of() }
+
+/// Seconds to show the current frame; never zero.
+pub fn Gif.delay(g: Gif) -> f32 { g.delay }
+
+pub fn Gif.reset(mut g: Gif) fails { Error } {
+    g.reader = gif_reader(g.bytes)?
+    g.done = false
+}
+
+priv fn frame_delay(hundredths: u32) -> f32 {
+    if hundredths > 1 { hundredths.to_f32() / 100.0 } else { FAST_DELAY }
+}
+
+/// Counts frames by walking the records without decompressing them, so it is cheap enough to classify a
+/// library: the C++ `is_gif_animated` decoded the whole file.
+pub fn gif_frames(d: [u8]) -> u64 fails { Error } {
+    if d.len() < 6 { fail .GifOpen(.Truncated) }
+    if !d.starts_with(b"GIF") { fail .GifOpen(.NotGif) }
+    if d.len() < 13 { fail .GifOpen(.NoScreen) }
+    let width = std.bytes.load_u16_le(d, 6).to_u32()
+    let height = std.bytes.load_u16_le(d, 8).to_u32()
+    let at = 13 + color_table(d[10])
+    let global = d[10] & 0x80 != 0
+    if at > d.len() { fail .GifOpen(.Truncated) }
+    let frames: u64 = 0
+    while true {
+        match record(d, at)? {
+            0x3b => { break },
+            0x21 => { at = skip_blocks(d, at + 2)? },
+            0x2c => {
+                let packed = record(d, at + 9)?
+                if !global && packed & 0x80 == 0 { fail .GifRead(.NoColorMap) }
+                at = skip_blocks(d, at + 11 + color_table(packed))?
+                frames += 1
+            },
+            _ => { fail .GifRead(.WrongRecord) },
+        }
+    }
+    if frames == 0 { fail .GifRead(.NoImage) }
+    if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE { fail .GifSize { width, height } }
+    frames
+}
+
+priv fn record(d: [u8], at: u64) -> u8 fails { Error } {
+    if at >= d.len() { fail .GifRead(.Truncated) }
+    d[at]
+}
+
+priv fn color_table(packed: u8) -> u64 {
+    if packed & 0x80 == 0 { 0 } else { 6u64 << (packed & 7) }
+}
+
+priv fn skip_blocks(d: [u8], start: u64) -> u64 fails { Error } {
+    let at = start
+    while true {
+        let n = record(d, at)?.to_u64()
+        at += 1 + n
+        if n == 0 { break }
+    }
+    at
+}

@@ -1,0 +1,108 @@
+namespace media
+
+/// How one stored TGA texel becomes RGBA.
+@derive(Copy, Eq)
+priv enum Texel { Gray, GrayAlpha, Rgb555, Bgr, Bgra }
+
+priv fn Texel.size(t: Texel) -> u64 {
+    match t { .Gray => 1, .GrayAlpha | .Rgb555 => 2, .Bgr => 3, .Bgra => 4 }
+}
+
+priv fn Texel.of(bits: u8, gray: bool) -> Option<Texel> {
+    match bits {
+        8 => .Some(.Gray),
+        15 => .Some(.Rgb555),
+        16 => .Some(if gray { .GrayAlpha } else { .Rgb555 }),
+        24 => .Some(.Bgr),
+        32 => .Some(.Bgra),
+        _ => .None,
+    }
+}
+
+@inline
+priv fn Texel.read(t: Texel, d: [u8], at: u64) -> u32 {
+    match t {
+        .Gray => d[at].to_u32() * 0x01_0101 | 0xff00_0000,
+        .GrayAlpha => d[at].to_u32() * 0x01_0101 | (d[at + 1].to_u32() << 24),
+        .Rgb555 => {
+            // The spare bit is not alpha: files that leave it clear would vanish.
+            let v = std.bytes.load_u16_le(d, at).to_u32()
+            (v >> 10 & 31) * 255 / 31 | ((v >> 5 & 31) * 255 / 31) << 8 | ((v & 31) * 255 / 31) << 16 | 0xff00_0000
+        },
+        .Bgr => d[at + 2].to_u32() | (d[at + 1].to_u32() << 8) | (d[at].to_u32() << 16) | 0xff00_0000,
+        .Bgra => d[at + 2].to_u32() | (d[at + 1].to_u32() << 8) | (d[at].to_u32() << 16) | (d[at + 3].to_u32() << 24),
+    }
+}
+
+/// Whether the header could be a TGA. Any file of another kind lands here, so it checks every field that
+/// has only a few legal values.
+priv fn tga_plausible(d: [u8]) -> bool {
+    if d.len() < 18 { return false }
+    let kind = d[2]
+    let mapped = d[1] == 1
+    if mapped {
+        if (kind != 1 && kind != 9) || Texel.of(d[7], false) is .None || (d[16] != 8 && d[16] != 16) { return false }
+    } else if d[1] != 0 || (kind != 2 && kind != 3 && kind != 10 && kind != 11) { return false }
+    std.bytes.load_u16_le(d, 12) > 0 && std.bytes.load_u16_le(d, 14) > 0 && Texel.of(d[16], false) is .Some(_)
+}
+
+/// Raw and run-length TGA: gray, 15/16/24/32-bit and colour-mapped, either way up.
+priv fn tga_decode(d: [u8]) -> image.Image fails { image.Error } {
+    let w = std.bytes.load_u16_le(d, 12).to_u32()
+    let h = std.bytes.load_u16_le(d, 14).to_u32()
+    let mapped = d[1] == 1
+    let .Some(texel) = Texel.of(if mapped { d[7] } else { d[16] }, d[2] & 7 == 3) else { fail .Unsupported }
+    let at = 18 + d[0].to_u64()
+    let palette: Vec<u32> = []
+    if mapped {
+        // The first-entry field skips bytes, as stb_image does; it is 0 in practice.
+        at += std.bytes.load_u16_le(d, 3).to_u64()
+        let entries = std.bytes.load_u16_le(d, 5).to_u64()
+        if entries == 0 { fail .Malformed }
+        need(d, at, entries * texel.size())?
+        palette = Vec.with_capacity(entries)
+        for i in 0..entries { palette.push(texel.read(d, at + i * texel.size())) }
+        at += entries * texel.size()
+    }
+    let size = if mapped { d[16].to_u64() / 8 } else { texel.size() }
+    let rle = d[2] >= 8
+    let total = w.to_u64() * h.to_u64()
+    // A run covers at most 128 pixels, so this refuses a lying header before allocating for it.
+    need(d, at, if rle { (total + 127) / 128 * (1 + size) } else { total * size })?
+    let picture = raster(w, h)?
+    let out = picture.pixels.view_of_mut()
+    let width = w.to_u64()
+    let top_down = d[17] & 0x20 != 0
+    let x: u64 = 0
+    let y: u64 = 0
+    let left: u64 = 0
+    let repeating = false
+    let color: u32 = 0
+    while y < h.to_u64() {
+        let fresh = !repeating
+        if rle && left == 0 {
+            need(d, at, 1)?
+            left = (d[at] & 127).to_u64() + 1
+            repeating = d[at] & 128 != 0
+            fresh = true
+            at += 1
+        }
+        if fresh {
+            need(d, at, size)?
+            color = if !mapped { texel.read(d, at) } else {
+                let i = if size == 1 { d[at].to_u64() } else { std.bytes.load_u16_le(d, at).to_u64() }
+                palette[if i < palette.len() { i } else { 0 }]
+            }
+            at += size
+        }
+        if rle { left -= 1 }
+        let row = if top_down { y } else { h.to_u64() - 1 - y }
+        std.bytes.store_u32_le_slice(mut out, (row * width + x) * 4, color)
+        x += 1
+        if x == width {
+            x = 0
+            y += 1
+        }
+    }
+    picture
+}
