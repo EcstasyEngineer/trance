@@ -1,23 +1,30 @@
-/// The part of Matroska that playing a WebM needs: the track table, clusters, blocks and lacing. It accepts and
-/// refuses the same files as the libwebm calls the C++ made, works on borrowed bytes and allocates nothing per packet.
+/// The part of Matroska that playing a WebM needs: the track table, clusters, blocks, lacing, and the second picture that
+/// carries transparency. It accepts and refuses the same files as libwebm, works on borrowed bytes and allocates nothing
+/// per packet.
 namespace webm.demux
 
 @derive(Copy, Eq)
 pub enum Codec { Vp8, Vp9 }
 
-@derive(Copy, Eq)
-pub enum Error { SegmentCreate, SegmentLoad, NoVideoTrack, FirstBlock, NextBlock }
+@derive(Copy, Eq, Show)
+pub enum Error { NotWebm, Damaged, NoVideo, Av1, H264, H265, OtherCodec }
 
-/// The wording the C++ player prints after the file name.
+/// In words, to follow the name of the file.
 pub fn Error.text(e: Error) -> str {
     match e {
-        .SegmentCreate => "segment create failed"
-        .SegmentLoad => "segment load failed"
-        .NoVideoTrack => "no video track found"
-        .FirstBlock => "couldn't parse first block of cluster"
-        .NextBlock => "couldn't parse next block of cluster"
+        .NotWebm => "is not a WebM file"
+        .Damaged => "is damaged"
+        .NoVideo => "has no video in it"
+        .Av1 => "is AV1 video, and trance plays VP8 and VP9"
+        .H264 => "is H.264 video, and trance plays VP8 and VP9"
+        .H265 => "is H.265 video, and trance plays VP8 and VP9"
+        .OtherCodec => "is video of a kind trance does not know; it plays VP8 and VP9"
     }
 }
+
+/// What the file says of its colours, as the numbers of ITU-T H.273; 0 is unsaid.
+@derive(Copy, Eq)
+pub struct Colour { pub matrix: u64 = 0, pub full: bool = false }
 
 /// A cluster whose size was not `sized` in the file ends at the next cluster or cue table.
 @derive(Copy)
@@ -29,23 +36,32 @@ pub struct Movie {
     pub default_duration_ns: u64
     /// 0 when the file does not say.
     pub frame_rate: f64
+    pub colour: Colour
+    /// Packets come with a second picture whose brightness is how solid this one is.
+    pub alpha: bool
     priv track: u64
     priv tick_ns: i64
     priv clusters: Vec<Cluster>
 }
 
 @derive(Copy, Eq, Show)
-pub struct Packet { pub at: u64, pub len: u64, pub time_ns: i64 }
+pub struct Packet {
+    pub at: u64
+    pub len: u64
+    pub time_ns: i64
+    /// The transparency that goes with it, or nothing.
+    pub alpha_at: u64 = 0
+    pub alpha_len: u64 = 0
+}
 
 @derive(Copy, Eq)
 priv enum Lacing { None, Xiph, Fixed, Ebml }
 
-/// A playback position.
+/// A playback position. A copy can be sent ahead to see what comes.
+@derive(Copy)
 pub struct Cursor {
     priv cluster: u64 = 0
     priv opened: bool = false
-    /// Whether the open cluster has produced a block, which decides between the two parse errors.
-    priv started: bool = false
     priv at: u64 = 0
     priv timecode: i64 = 0
     priv block: Block = Block {}
@@ -66,7 +82,12 @@ priv struct Block {
     first: bool = true
     at: u64 = 0
     stop: u64 = 0
+    alpha_at: u64 = 0
+    alpha_len: u64 = 0
 }
+
+/// Later than any film; keeps the sums of a damaged file in range.
+priv const LATEST: i64 = 1 << 61
 
 priv const ID_EBML: u64 = 0x1A45DFA3
 priv const ID_SEGMENT: u64 = 0x18538067
@@ -89,6 +110,14 @@ priv const ID_TIMECODE: u64 = 0xE7
 priv const ID_SIMPLE_BLOCK: u64 = 0xA3
 priv const ID_GROUP: u64 = 0xA0
 priv const ID_BLOCK: u64 = 0xA1
+priv const ID_ADDITIONS: u64 = 0x75A1
+priv const ID_MORE: u64 = 0xA6
+priv const ID_ADD_ID: u64 = 0xEE
+priv const ID_ADDITIONAL: u64 = 0xA5
+priv const ID_ALPHA_MODE: u64 = 0x53C0
+priv const ID_COLOUR: u64 = 0x55B0
+priv const ID_MATRIX: u64 = 0x55B1
+priv const ID_RANGE: u64 = 0x55B9
 
 @derive(Copy)
 priv struct Element { id: u64, at: u64, size: u64, unknown: bool }
@@ -143,26 +172,45 @@ priv fn child(d: [u8], at: u64, stop: u64) -> Option<Element> {
 }
 
 @derive(Copy)
-priv struct Track { number: u64, kind: u64, codec: Option<Codec>, default_duration_ns: u64, frame_rate: f64 }
+priv struct Track { number: u64, kind: u64, codec: Result<Codec, Error>, default_duration_ns: u64, video: Video = Video {} }
 
-priv fn read_video(d: [u8], video: Element) -> Option<f64> {
-    let rate: f64 = 0.0
+@derive(Copy)
+priv struct Video { frame_rate: f64 = 0.0, colour: Colour = Colour {}, alpha: bool = false }
+
+priv fn read_video(d: [u8], video: Element) -> Option<Video> {
+    let v = Video {}
     let at = video.at
     let stop = video.at + video.size
     while at < stop {
         let e = child(d, at, stop)?
         if e.id == ID_WIDTH || e.id == ID_HEIGHT { let _ = positive(d, e)? }
         if e.id == ID_FRAME_RATE {
-            rate = float(d, e)?
-            if !(rate > 0.0) { return .None }
+            v.frame_rate = float(d, e)?
+            if !(v.frame_rate > 0.0) { return .None }
         }
+        if e.id == ID_ALPHA_MODE { v.alpha = uint(d, e) == .Some(1) }
+        if e.id == ID_COLOUR { v.colour = read_colour(d, e) }
         at = e.at + e.size
     }
-    .Some(rate)
+    .Some(v)
+}
+
+/// Colours are only a hint, so what cannot be read of them is left unsaid.
+priv fn read_colour(d: [u8], colour: Element) -> Colour {
+    let c = Colour {}
+    let at = colour.at
+    let stop = colour.at + colour.size
+    while at < stop {
+        let .Some(e) = child(d, at, stop) else { break }
+        if e.id == ID_MATRIX { c.matrix = uint(d, e) ?? 0 }
+        if e.id == ID_RANGE { c.full = uint(d, e) == .Some(2) }
+        at = e.at + e.size
+    }
+    c
 }
 
 priv fn read_track(d: [u8], entry: Element) -> Option<Track> {
-    let t = Track { number: 0, kind: 0, codec: .None, default_duration_ns: 0, frame_rate: 0.0 }
+    let t = Track { number: 0, kind: 0, codec: .Err(.OtherCodec), default_duration_ns: 0 }
     let video: Option<Element> = .None
     let audio = false
     let at = entry.at
@@ -187,19 +235,22 @@ priv fn read_track(d: [u8], entry: Element) -> Option<Track> {
         at = e.at + e.size
     }
     if t.number == 0 || t.kind == 0 || audio != (t.kind == 2) || video.is_some() != (t.kind == 1) { return .None }
-    if video is .Some(e) { t.frame_rate = read_video(d, e)? }
+    if video is .Some(e) { t.video = read_video(d, e)? }
     .Some(t)
 }
 
-priv fn codec_named(id: [u8]) -> Option<Codec> {
-    // The id is a C string to the C++, so nothing after a NUL counts.
-    let end = id.find_byte(0, id.len(), 0)
-    if id.find(0, end, b"VP8") < end { return .Some(.Vp8) }
-    if id.find(0, end, b"VP9") < end { return .Some(.Vp9) }
-    .None
+priv fn codec_named(id: [u8]) -> Result<Codec, Error> {
+    // The id is a C string, so nothing after a NUL counts.
+    let name = id[..id.find_byte(0, id.len(), 0)]
+    if name.starts_with(b"V_VP8") { return .Ok(.Vp8) }
+    if name.starts_with(b"V_VP9") { return .Ok(.Vp9) }
+    if name.starts_with(b"V_AV1") { return .Err(.Av1) }
+    if name.starts_with(b"V_MPEG4/ISO/AVC") { return .Err(.H264) }
+    if name.starts_with(b"V_MPEGH/ISO/HEVC") { return .Err(.H265) }
+    .Err(.OtherCodec)
 }
 
-/// The first VP8 or VP9 video track. The outer `None` is a malformed table, the inner one a table without video.
+/// The first VP8 or VP9 video track, or else the first video track of any kind. The outer `None` is a malformed table, the inner one a table without video.
 priv fn read_tracks(d: [u8], tracks: Element) -> Option<Option<Track>> {
     let found: Option<Track> = .None
     let seen: [u64; 2] = [0; 2]
@@ -212,7 +263,8 @@ priv fn read_tracks(d: [u8], tracks: Element) -> Option<Option<Track>> {
             let bit: u64 = 1 << t.number % 64
             if seen[t.number / 64] & bit != 0 { return .None }
             seen[t.number / 64] |= bit
-            if found.is_none() && t.kind == 1 && t.codec.is_some() { found = .Some(t) }
+            let better = match found { .Some(f) => f.codec.is_err() && t.codec.is_ok(), .None => true }
+            if t.kind == 1 && better { found = .Some(t) }
         }
         at = e.at + e.size
     }
@@ -320,14 +372,16 @@ priv fn read_segment(d: [u8], segment: Element) -> Option<Layout> {
 
 /// Reads the headers and finds every cluster.
 pub fn open(d: [u8]) -> Movie fails { Error } {
-    let .Some(segment) = find_segment(d) else { fail .SegmentCreate }
-    let .Some(layout) = read_segment(d, segment) else { fail .SegmentLoad }
+    let .Some(segment) = find_segment(d) else { fail .NotWebm }
+    let .Some(layout) = read_segment(d, segment) else { fail .Damaged }
     let Layout { tick_ns, track, clusters } = move layout
-    let .Some(t) = track else { fail .NoVideoTrack }
+    let .Some(t) = track else { fail .NoVideo }
     Movie {
-        codec: t.codec ?? .Vp8
+        codec: t.codec?
         default_duration_ns: t.default_duration_ns
-        frame_rate: t.frame_rate
+        frame_rate: t.video.frame_rate
+        colour: t.video.colour
+        alpha: t.video.alpha
         track: t.number
         tick_ns
         clusters
@@ -346,7 +400,7 @@ priv fn open_cluster(d: [u8], c: Cluster) -> Option<(i64, u64)> {
         if e.id == ID_SIMPLE_BLOCK || e.id == ID_GROUP { return .Some((timecode?.to_i64(), at)) }
         if e.id == ID_TIMECODE {
             if e.size > stop - e.at { return .None }
-            timecode = .Some(uint(d, e)?)
+            timecode = .Some(std.num.min(uint(d, e)?, LATEST.to_u64()))
         }
         at = e.at + e.size
     }
@@ -414,14 +468,44 @@ priv fn next_size(d: [u8], mut b: Block) -> Option<()> {
 
 priv fn read_group(d: [u8], group: Element) -> Option<Block> {
     let found: Option<Block> = .None
+    let alpha: Option<Element> = .None
     let at = group.at
     let stop = group.at + group.size
     while at < stop {
         let e = child(d, at, stop)?
         if e.id == ID_BLOCK && e.size > 0 && found.is_none() { found = .Some(read_block(d, e.at, e.at + e.size)?) }
+        if e.id == ID_ADDITIONS { alpha = read_alpha(d, e) }
         at = e.at + e.size
     }
-    found
+    let b = found?
+    // One addition cannot belong to several laced frames.
+    if alpha is .Some(e) && b.left == 1 {
+        b.alpha_at = e.at
+        b.alpha_len = e.size
+    }
+    .Some(b)
+}
+
+/// Addition 1 of a block, which in WebM is its transparency. A malformed one is as good as none.
+priv fn read_alpha(d: [u8], additions: Element) -> Option<Element> {
+    let at = additions.at
+    let stop = additions.at + additions.size
+    while at < stop {
+        let more = child(d, at, stop)?
+        at = more.at + more.size
+        if more.id != ID_MORE { continue }
+        let which: u64 = 1
+        let data: Option<Element> = .None
+        let inner = more.at
+        while inner < at {
+            let e = child(d, inner, at)?
+            if e.id == ID_ADD_ID { which = uint(d, e)? }
+            if e.id == ID_ADDITIONAL { data = .Some(e) }
+            inner = e.at + e.size
+        }
+        if which == 1 { return data }
+    }
+    .None
 }
 
 priv enum Step { Block(Block), End }
@@ -463,7 +547,7 @@ pub fn next(m: Movie, d: [u8], mut c: Cursor) -> Option<Packet> fails { Error } 
             } else if b.lacing is .Xiph | .Ebml {
                 let _ = next_size(d, mut b)
             }
-            let p = Packet { at: b.at, len: b.size, time_ns: if b.time < 0 { -1 } else { b.time * m.tick_ns } }
+            let p = Packet { at: b.at, len: b.size, time_ns: if b.time < 0 { -1 } else { std.num.min(b.time, LATEST / m.tick_ns) * m.tick_ns }, alpha_at: b.alpha_at, alpha_len: b.alpha_len }
             b.at += b.size
             c.block = b
             return .Some(p)
@@ -471,23 +555,18 @@ pub fn next(m: Movie, d: [u8], mut c: Cursor) -> Option<Packet> fails { Error } 
         if c.cluster >= m.clusters.len() { return .None }
         let cluster = m.clusters[c.cluster]
         if !c.opened {
-            let .Some((timecode, at)) = open_cluster(d, cluster) else { fail .FirstBlock }
+            let .Some((timecode, at)) = open_cluster(d, cluster) else { fail .Damaged }
             c.opened = true
-            c.started = false
             c.timecode = timecode
             c.at = at
         }
-        let .Some(step) = next_block(d, cluster, mut c) else {
-            if c.started { fail .NextBlock }
-            fail .FirstBlock
-        }
+        let .Some(step) = next_block(d, cluster, mut c) else { fail .Damaged }
         match step {
             .End => {
                 c.cluster += 1
                 c.opened = false
             }
             .Block(b) => {
-                c.started = true
                 if b.track == m.track {
                     c.block = b
                     c.block.time = c.timecode + b.time
