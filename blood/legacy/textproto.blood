@@ -1,0 +1,308 @@
+/// A protobuf TextFormat reader: the tokenizer and the value and message forms `TextFormat::ParseFromString`
+/// accepts, including lists (`[a, b]`), `<...>` messages, adjacent string joining and `,`/`;` separators.
+namespace legacy
+
+@derive(Copy, Eq)
+priv enum Token { End, Ident, Integer, Float, Text, Symbol }
+
+/// One token of lookahead over `src`; the token is `src[start..pos]`.
+priv struct Parser { src: str, pos: u64 = 0, start: u64 = 0, token: Token = .End, fixed: u64 = 0 }
+
+/// Where in the source reading stopped, and why.
+priv struct Bad { at: u64, what: str }
+
+priv fn open_parser(text: str) -> Parser fails { Bad } {
+    let p = Parser { src: text.clone() }
+    advance(mut p)?
+    p
+}
+
+priv fn reject(p: Parser, what: str) fails { Bad } { fail Bad { at: p.start, what: what.clone() } }
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+
+priv fn is_space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+
+priv fn is_hex(c: u8) -> bool { is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') }
+
+/// The byte at `at`, or 0 past the end. Never used to detect the end: a NUL in the text is an error.
+priv fn byte_at(p: Parser, at: u64) -> u8 { if at < p.src.len() { p.src.byte(at) } else { 0 } }
+
+priv fn advance(mut p: Parser) fails { Bad } {
+    let n = p.src.len()
+    let comment = false
+    while p.pos < n {
+        let c = p.src.byte(p.pos)
+        if comment { comment = c != '\n' } else if c == '#' { comment = true } else if !is_space(c) { break }
+        p.pos += 1
+    }
+    p.start = p.pos
+    if p.pos == n {
+        p.token = .End
+        return
+    }
+    let c = p.src.byte(p.pos)
+    if is_letter(c) {
+        while is_letter(byte_at(p, p.pos)) || is_digit(byte_at(p, p.pos)) { p.pos += 1 }
+        p.token = .Ident
+    } else if is_digit(c) || (c == '.' && is_digit(byte_at(p, p.pos + 1))) {
+        scan_number(mut p)?
+    } else if c == '"' || c == '\'' {
+        scan_text(mut p, c)?
+    } else if c <= ' ' || c >= 127 {
+        reject(p, "Invalid character encountered in text.")?
+    } else {
+        p.pos += 1
+        p.token = .Symbol
+    }
+}
+
+priv fn skip_digits(mut p: Parser) { while is_digit(byte_at(p, p.pos)) { p.pos += 1 } }
+
+priv fn scan_number(mut p: Parser) fails { Bad } {
+    p.token = .Integer
+    let first = byte_at(p, p.pos)
+    let second = byte_at(p, p.pos + 1)
+    if first == '0' && (second == 'x' || second == 'X') {
+        p.pos += 2
+        if !is_hex(byte_at(p, p.pos)) { reject(p, "\"0x\" must be followed by hex digits.")? }
+        while is_hex(byte_at(p, p.pos)) { p.pos += 1 }
+    } else if first == '0' && is_digit(second) {
+        while is_digit(byte_at(p, p.pos)) {
+            if byte_at(p, p.pos) > '7' { reject(p, "Numbers starting with leading zero must be in octal.")? }
+            p.pos += 1
+        }
+    } else {
+        skip_digits(mut p)
+        if byte_at(p, p.pos) == '.' {
+            p.token = .Float
+            p.pos += 1
+            skip_digits(mut p)
+        }
+        if byte_at(p, p.pos) == 'e' || byte_at(p, p.pos) == 'E' {
+            p.token = .Float
+            p.pos += 1
+            if byte_at(p, p.pos) == '-' || byte_at(p, p.pos) == '+' { p.pos += 1 }
+            if !is_digit(byte_at(p, p.pos)) { reject(p, "\"e\" must be followed by exponent.")? }
+            skip_digits(mut p)
+        }
+        if byte_at(p, p.pos) == 'f' || byte_at(p, p.pos) == 'F' {
+            p.token = .Float
+            p.pos += 1
+        }
+    }
+    if is_letter(byte_at(p, p.pos)) { reject(p, "Need space between number and identifier.")? }
+    if byte_at(p, p.pos) == '.' { reject(p, "Already saw decimal point or exponent; can't have another one.")? }
+}
+
+/// What the character after a backslash stands for, or `.None` when protobuf has no such escape.
+priv fn escape(c: u8) -> Option<str> {
+    match c {
+        'a' => .Some("\x07"),
+        'b' => .Some("\x08"),
+        'f' => .Some("\x0c"),
+        'n' => .Some("\n"),
+        'r' => .Some("\r"),
+        't' => .Some("\t"),
+        'v' => .Some("\x0b"),
+        '\\' => .Some("\\"),
+        '?' => .Some("?"),
+        '\'' => .Some("'"),
+        '"' => .Some("\""),
+        _ => .None,
+    }
+}
+
+/// Old files write Windows paths with bare backslashes, so `\103827022.png` must not decode as an octal escape.
+/// Nothing in that era used numeric escapes, so a backslash before a digit, `x` or `u` is a path separator.
+priv fn is_separator(next: u8) -> bool {
+    is_digit(next) || next == 'x' || next == 'X' || next == 'u' || next == 'U'
+}
+
+priv fn scan_text(mut p: Parser, quote: u8) fails { Bad } {
+    p.token = .Text
+    p.pos += 1
+    while byte_at(p, p.pos) != quote {
+        if p.pos == p.src.len() { reject(p, "Unexpected end of string.")? }
+        let c = p.src.byte(p.pos)
+        if c == '\n' { reject(p, "String literals cannot cross line boundaries.")? }
+        p.pos += 1
+        if c == '\\' {
+            let next = byte_at(p, p.pos)
+            if is_separator(next) {
+                p.fixed += 1
+            } else {
+                if escape(next).is_none() { reject(p, "Invalid escape sequence in string literal.")? }
+                p.pos += 1
+            }
+        }
+    }
+    p.pos += 1
+}
+
+priv fn token_text(p: Parser) -> view str { p.src[p.start..p.pos] }
+
+priv fn looking_at(p: Parser, symbol: u8) -> bool { p.token == .Symbol && p.src.byte(p.start) == symbol }
+
+priv fn accept(mut p: Parser, symbol: u8) -> bool fails { Bad } {
+    let hit = looking_at(p, symbol)
+    if hit { advance(mut p)? }
+    hit
+}
+
+priv fn expect_colon(mut p: Parser) fails { Bad } {
+    if !accept(mut p, ':')? { reject(p, "Expected \":\".")? }
+}
+
+/// Fields may be followed by one comma or semicolon.
+priv fn end_field(mut p: Parser) fails { Bad } {
+    if !accept(mut p, ';')? { let _ = accept(mut p, ',')? }
+}
+
+/// Protobuf refuses a second value for a singular field, but only once the first differs from its default.
+priv fn once(p: Parser, unset: bool) fails { Bad } {
+    if !unset { reject(p, "Non-repeated field is specified multiple times.")? }
+}
+
+priv fn read_ident(mut p: Parser) -> str fails { Bad } {
+    if p.token != .Ident { reject(p, "Expected identifier.")? }
+    let name = token_text(p).to_owned()
+    advance(mut p)?
+    name
+}
+
+/// One or more adjacent string literals, joined.
+priv fn read_text(mut p: Parser) -> str fails { Bad } {
+    if p.token != .Text { reject(p, "Expected string.")? }
+    let out = ""
+    while p.token == .Text {
+        let run = p.start + 1
+        let end = p.pos - 1
+        let at = run
+        while at < end {
+            if p.src.byte(at) == '\\' {
+                if escape(p.src.byte(at + 1)) is .Some(c) {
+                    out.push(p.src[run..at])
+                    out.push(c)
+                    at += 1
+                    run = at + 1
+                }
+            }
+            at += 1
+        }
+        out.push(p.src[run..end])
+        advance(mut p)?
+    }
+    out
+}
+
+/// A decimal, `0x` hexadecimal or `0`-led octal integer no larger than `max`.
+priv fn read_integer(mut p: Parser, max: u64) -> u64 fails { Bad } {
+    if p.token != .Integer { reject(p, "Expected integer.")? }
+    let digits: view str = token_text(p)
+    let hex = digits.starts_with("0x") || digits.starts_with("0X")
+    let base: u64 = if hex { 16 } else if digits.starts_with("0") { 8 } else { 10 }
+    let value: u64 = 0
+    let first: u64 = if hex { 2 } else { 0 }
+    for i in first..digits.len() {
+        let c = digits.byte(i)
+        let digit = if is_digit(c) { c - '0' } else { (c | 32) - 'a' + 10 }
+        value = value * base + digit.to_u64()
+        if value > max { reject(p, "Integer out of range.")? }
+    }
+    advance(mut p)?
+    value
+}
+
+priv fn read_float(mut p: Parser) -> f32 fails { Bad } {
+    let negative = accept(mut p, '-')?
+    let text = token_text(p).to_owned()
+    let value: f64 = match p.token {
+        .Integer | .Float => {
+            // Unlike integer fields, a float may not be written in hexadecimal or octal.
+            if p.token == .Integer && text.len() > 1 && text.starts_with("0") { reject(p, "Expect a decimal number.")? }
+            let digits: view str = if text.ends_with("f") || text.ends_with("F") { text[..text.len() - 1] } else { text[..] }
+            try { std.num.parse_f64(digits)? } catch { std.Malformed { .. } => fail Bad { at: p.start, what: "Expected double." } }
+        }
+        .Ident => match std.text.ascii_lower_str(text) {
+            "inf" | "infinity" => std.f64.INFINITY,
+            "nan" => std.f64.NAN,
+            _ => fail Bad { at: p.start, what: "Expected double." },
+        },
+        .End | .Text | .Symbol => fail Bad { at: p.start, what: "Expected double." },
+    }
+    advance(mut p)?
+    (if negative { -value } else { value }).to_f32()
+}
+
+priv fn read_bool(mut p: Parser) -> bool fails { Bad } {
+    if p.token == .Integer { return read_integer(mut p, 1)? == 1 }
+    match read_ident(mut p)? {
+        "true" | "True" | "t" => true,
+        "false" | "False" | "f" => false,
+        _ => fail Bad { at: p.start, what: "Invalid value for boolean field." },
+    }
+}
+
+/// An enum value's number. `names[i]` is value `i`; proto3 also takes any `i32` unnamed.
+priv fn read_enum(mut p: Parser, names: [str]) -> i64 fails { Bad } {
+    if accept(mut p, '-')? { return -(read_integer(mut p, 2_147_483_648)?.to_i64()) }
+    if p.token == .Integer { return read_integer(mut p, 2_147_483_647)?.to_i64() }
+    let at = p.start
+    let name = read_ident(mut p)?
+    for i in 0..names.len() { if names[i] == name { return i.to_i64() } }
+    fail Bad { at, what: "Unknown enumeration value of \"$name\"." }
+}
+
+priv fn at_field(p: Parser) -> bool { p.token != .End && !looking_at(p, '>') && !looking_at(p, '}') }
+
+/// Fields up to `>`, `}` or the end of the text. `field` returns false for a name the message does not have.
+priv fn read_fields(mut p: Parser, kind: str, field: (mut Parser, str) -> bool fails E) fails { Bad, E } {
+    while at_field(p) {
+        let at = p.start
+        let name = read_ident(mut p)?
+        if !field(mut p, name)? {
+            fail Bad { at, what: "Message type \"trance_legacy_pb.$kind\" has no field named \"$name\"." }
+        }
+        end_field(mut p)?
+    }
+}
+
+/// Steps into `{ fields }` or `< fields >` and returns the byte that ends it.
+priv fn open_message(mut p: Parser) -> u8 fails { Bad } {
+    if accept(mut p, '<')? { return '>' }
+    if !accept(mut p, '{')? { reject(p, "Expected \"{\".")? }
+    '}'
+}
+
+priv fn close_message(mut p: Parser, close: u8) fails { Bad } {
+    if !accept(mut p, close)? { reject(p, "Expected the end of a message.")? }
+}
+
+priv fn read_message(mut p: Parser, kind: str, field: (mut Parser, str) -> bool fails E) fails { Bad, E } {
+    let close = open_message(mut p)?
+    read_fields(mut p, kind, field)?
+    close_message(mut p, close)?
+}
+
+/// A repeated field's value is one item, or a bracketed list of them. Use as
+/// `let list = open_list(p)`, then `while next_item(p, list)` around reading each item.
+@derive(Copy, Eq)
+priv enum List { Bare, First, Rest, Done }
+
+priv fn open_list(mut p: Parser) -> List fails { Bad } { if accept(mut p, '[')? { .First } else { .Bare } }
+
+priv fn next_item(mut p: Parser, mut list: List) -> bool fails { Bad } {
+    let more = match list {
+        .Bare => true,
+        .First => !accept(mut p, ']')?,
+        .Rest => if accept(mut p, ']')? { false } else if accept(mut p, ',')? { true } else {
+            fail Bad { at: p.start, what: "Expected \",\"." }
+        },
+        .Done => false,
+    }
+    list = if list == .Bare { .Done } else { .Rest }
+    more
+}
