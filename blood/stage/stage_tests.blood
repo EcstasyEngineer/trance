@@ -280,9 +280,27 @@ test "tray and hotkey messages become requests, in order" {
         // An id that is on no menu carries no request.
         assert soon(c) == Option<Request>.Some(.Quit)
         assert soon(c) == Option<Request>.Some(.ShowPanel)
+        // Asked from outside to close, it passes that on and stays, so the icon does too.
+        let _ = Win32.post_message(c.hwnd, 0x0010, 0, 0)
+        assert soon(c) == Option<Request>.Some(.Quit)
+        assert Win32.is_window(c.hwnd) != 0
         let hwnd = c.hwnd
         c.stop()
         assert Win32.is_window(hwnd) == 0
+    }
+}
+
+@target(os: "windows")
+test "a close request to an idle hidden window is reported, not obeyed" {
+    provide { Win32, std.sys.Host } {
+        let w = open_window(c"trance test", 64, 64)?
+        while pump() {}
+        assert !pump()
+        let _ = Win32.post_message(w.hwnd, 0x0010, 0, 0)
+        assert pump()
+        assert !pump()
+        assert Win32.is_window(w.hwnd) != 0
+        close_window(w)
     }
 }
 

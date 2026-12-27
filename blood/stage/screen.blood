@@ -80,6 +80,7 @@ pub fn Screen.open(title: std.ffi.CStr, o: Options) -> Screen needs { Win32, Wgl
         s.vsync = false
     }
     s.pace()
+    s.raise()
     s
 }
 
@@ -100,7 +101,12 @@ pub fn Screen.show(s: Screen) needs { Win32 } { if !s.unmapped { let _ = Win32.s
 pub fn Screen.hide(mut s: Screen) needs { Win32, std.sys.Stdio } {
     if s.before is .Some(_) { s.overlay_off() }
     let _ = Win32.show_window(s.win.hwnd, 0)
+    s.raise()
 }
+
+/// Puts the hidden window above the process's other hidden ones, which OpenGL drivers make. Tools that ask a program
+/// without a visible window to close, such as `taskkill`, ask the topmost, and a driver's would swallow the request.
+pub fn Screen.raise(s: Screen) needs { Win32 } { let _ = Win32.set_pos(s.win.hwnd, 0, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE) }
 
 /// Client size in pixels; (0, 0) while minimised.
 pub fn Screen.size(s: Screen) -> (u32, u32) needs { Win32 } {
@@ -136,13 +142,20 @@ pub fn Screen.poll(s: Screen) -> Option<Event> needs { Win32 } {
     decode(w)
 }
 
-/// Delivers this thread's waiting window messages, for a thread with windows that nobody is using.
-pub fn pump() needs { Win32 } {
+/// Delivers this thread's waiting window messages, for a thread with windows that nobody is using. True if one of
+/// them was asked to close: nobody can have meant a window they cannot see, so that is for the program as a whole.
+pub fn pump() -> bool needs { Win32 } {
     let m = NO_MSG
+    let closing = false
     while Win32.peek_message(mut m, 0, 0, 0, 1) != 0 {
+        if m.message == 0x0010 {
+            closing = true
+            continue
+        }
         let _ = Win32.translate_message(m)
         let _ = Win32.dispatch_message(m)
     }
+    closing
 }
 
 /// The primary display's size in pixels.

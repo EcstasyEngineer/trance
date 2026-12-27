@@ -213,7 +213,7 @@ priv fn serve_panel(block: u64) needs { Booth, ui.WindowHost, stage.Win32 } {
         // 0x4FF is QS_ALLINPUT. A panel that is up may be animating, so it turns without input too.
         let _ = Booth.wait_input(1, [event], 0, if up { TURN_MS } else { HIDDEN_MS }, 0x4FF)
         // A hidden window still has to answer the messages Windows sends to every window.
-        if !up { stage.pump() }
+        if !up && stage.pump() { say_back(block, .Msg(.Quit)) }
     }
     for p in mut window { p.close(mut out) }
     for msg in move std.mem.take(mut out) { say_back(block, .Msg(move msg)) }
