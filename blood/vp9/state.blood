@@ -98,6 +98,8 @@ struct State {
     /// The reference common to all pairs, and the two it is paired with.
     fixed: i8 = 0
     pair: [i8; 2] = [0; 2]
+    /// One for each tile column.
+    readers: Vec<Arith> = []
     segments: Vec<u8> = []
     segments_before: Vec<u8> = []
     edges: Vec<Edges> = []

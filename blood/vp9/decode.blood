@@ -268,11 +268,10 @@ fn decode_tiles(mut s: State, mut out: Frame, frames: [Frame], data: [u8], start
     let row_bits = s.h.row_bits.to_i32()
     let columns = 1i32 << column_bits
     let rows = 1i32 << row_bits
-    let readers = Vec.with_capacity<Arith>(columns.to_u64())
     for i in 0..s.above_split.len() { s.above_split[i] = 0 }
     for plane in 0..3u64 { for i in 0..s.above_full[plane].len() { s.above_full[plane][i] = 0 } }
     for tr in 0..rows {
-        readers.clear()
+        s.readers.clear()
         for tc in 0..columns {
             let end = data.len()
             if tr < rows - 1 || tc < columns - 1 {
@@ -283,7 +282,7 @@ fn decode_tiles(mut s: State, mut out: Frame, frames: [Frame], data: [u8], start
                 if end > data.len() { fail .Damaged }
             }
             let .Some(r) = Arith.start(data, at, end) else { fail .Damaged }
-            readers.push(r)
+            s.readers.push(r)
             at = end
         }
         let row = tile_edge(tr, row_bits, s.rows)
@@ -293,13 +292,13 @@ fn decode_tiles(mut s: State, mut out: Frame, frames: [Frame], data: [u8], start
                 let right = tile_edge(tc + 1, column_bits, s.cols)
                 s.left_split = [0; 8]
                 s.left_full = [[0; 16]; 3]
-                let r = readers[tc.to_u64()]
+                let r = s.readers[tc.to_u64()]
                 let col = left
                 while col < right {
                     decode_square(mut s, mut out, frames, data, mut r, row, col, 4, left, right)?
                     col += 8
                 }
-                readers[tc.to_u64()] = r
+                s.readers[tc.to_u64()] = r
             }
             if s.h.level > 0 && row > 0 { filter_row(mut s, mut out, (row >> 3) - 1) }
             row += 8

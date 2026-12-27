@@ -72,20 +72,23 @@ pub fn Decoder.close(move d: Decoder) {
 }
 
 /// Forgets all pictures, for playing again from the start.
-pub fn Decoder.reset(mut d: Decoder) {
+pub fn Decoder.reset(mut d: Decoder) { reset(mut d) }
+
+priv fn reset(mut d: Decoder) {
     d.slots = [255; 8]
     d.shown = .None
     d.wants_key = true
 }
 
 /// Takes one packet of a file: a frame, or several in one with an index at the end. True when there is a picture to show; a
-/// frame may also only be for later ones to use. After an error, decoding goes on at the next key frame.
+/// frame may also only be for later ones to use. An error loses all stored frames, and decoding
+/// goes on at the next key frame.
 @overflow(wrap)
 pub fn Decoder.decode(mut d: Decoder, packet: [u8]) -> bool fails { Error } {
     d.shown = .None
     let n = packet.len()
     if n == 0 { return false }
-    errdefer lose(mut d)
+    errdefer reset(mut d)
     let mark = packet[n - 1].to_u32()
     if mark & 0xe0 == 0xc0 {
         let count = (mark & 7).to_u64() + 1
@@ -105,11 +108,6 @@ pub fn Decoder.decode(mut d: Decoder, packet: [u8]) -> bool fails { Error } {
     }
     decode_frame(mut d, packet)?
     d.shown.is_some()
-}
-
-priv fn lose(mut d: Decoder) {
-    d.shown = .None
-    d.wants_key = true
 }
 
 /// The picture the last `decode` left to show.
@@ -145,10 +143,12 @@ priv fn decode_frame(mut d: Decoder, data: [u8]) fails { Error } {
     let lasting = d.state[0].lasting
     let h = read_header(data, sizes, mut lasting)?
     if h.existing is .Some(slot) {
-        if d.slots[slot] > 8 { fail .NeedsKeyFrame }
+        // Nothing to show while waiting for a key frame.
+        if d.slots[slot] > 8 { return }
         d.shown = .Some(d.slots[slot].to_u64())
         return
     }
+    // The stored frames went with the last error, so only one that needs none of them will do.
     if d.wants_key && !h.intra { fail .NeedsKeyFrame }
     if h.width.to_u64() * h.height.to_u64() > MAX_PIXELS { fail .Unsupported }
     let current = spare(d)
