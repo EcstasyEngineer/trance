@@ -1,0 +1,726 @@
+/// A runtime and a GL driver that live in this file. They are real C functions reached by address, so the tests go
+/// through the same calls and layouts as a headset would, and they count every breach of OpenXR's call order.
+namespace xr
+
+@derive(Copy, Eq, Show)
+enum Fault {
+    None
+    Enumerate, ZeroExtensions, ListExtensions, NoOpenGl, CreateInstance, InstanceProperties, NoHmd, GetSystem, ToString
+    Lookup, Requirements, CreateSession, CreateSpace, Views, Blends, Formats, CreateSwapchain, Images, Framebuffer
+    Poll, BeginSession, EndSession, WaitFrame, BeginFrame, Acquire, WaitImage, Release, EndFrame, DestroySession
+}
+
+/// Handles are this record's address plus a small tag: 0 instance, 1 session, 2 space, 4 and 5 swapchains.
+@derive(Copy)
+struct Fake {
+    fail: Fault = .None
+    /// How many calls of the faulty kind still work. After that they all fail, as a wedged runtime's do.
+    after: u32 = 0
+    violations: u32 = 0
+    instances: u32 = 0
+    sessions: u32 = 0
+    spaces: u32 = 0
+    swapchains: u32 = 0
+    fbos: u32 = 0
+    gl_major: i32 = 4
+    gl_floor: u64 = 0
+    gl_ceiling: u64 = 6
+    asked: bool = false
+    /// Session states; 0 is an event nobody handles, -1 instance loss.
+    events: [i32; 8] = [0; 8]
+    event_count: u64 = 0
+    next_event: u64 = 0
+    ready: bool = false
+    stopping: bool = false
+    running: bool = false
+    waited: bool = false
+    frame_open: bool = false
+    unwanted: bool = false
+    /// Per eye: 0 free, 1 acquired, 2 waited for.
+    hold: [u32; 2] = [0, 0]
+    released: [bool; 2] = [false, false]
+    bound: u32 = 0
+    /// Frames waited for, frames ended, and the layer count of the last.
+    frames: u32 = 0
+    ended: u32 = 0
+    layers: u32 = 0
+}
+
+/// Reads and edits the record behind a handle.
+@derive(Copy)
+struct Tap { at: std.ffi.MutPtr<Fake> }
+
+fn fake(handle: u64) -> Tap needs { std.Unsafe } { Tap { at: std.ffi.MutPtr.from_raw<Fake>(handle & ~15) } }
+fn Tap.raw(p: Tap) -> u64 { p.at.raw() }
+fn Tap.read(p: Tap) -> Fake needs { std.Unsafe } { p.at.read() }
+fn Tap.write(p: Tap, s: Fake) needs { std.Unsafe } { p.at.write(s) }
+
+fn Tap.allow(p: Tap, call: Fault) -> bool needs { std.Unsafe } {
+    let s = p.read()
+    if s.fail != call { return true }
+    if s.after == 0 { return false }
+    s.after -= 1
+    p.write(s)
+    true
+}
+
+fn Tap.expect(p: Tap, ok: bool) needs { std.Unsafe } {
+    if ok { return }
+    let s = p.read()
+    s.violations += 1
+    p.write(s)
+}
+
+/// GL calls, and OpenXR calls made before there is an instance, carry no handle, so the record's address travels in
+/// the environment. Tests that use the fake therefore run one after another.
+fn share(at: u64) needs { Native } {
+    provide { std.mem.Arena } {
+        let _ = Native.set_env(c"XR_FAKE_AT", std.ffi.CStr.from_str("$at") ?? c"0")
+    }
+}
+
+fn shared() -> u64 needs { Native, std.Unsafe } {
+    let block = native_alloc(32)
+    let _ = Native.get_env(c"XR_FAKE_AT", block, 32)
+    let text = std.ffi.Ptr.from_raw<[u8; 32]>(block).read()
+    native_free(block)
+    let n: u64 = 0
+    for b in text { if b >= '0' && b <= '9' { n = n * 10 + (b - '0').to_u64() } }
+    n
+}
+
+fn put(mut into: [u8], text: str) {
+    let b: [u8] = text
+    for i in 0..b.len() { into[i] = b[i] }
+}
+
+extern service F {
+    @c_symbol("xr_fake_get_proc")
+    fn get_proc() -> std.ffi.CFn<fn(u64, std.ffi.CStr, mut u64) -> i32>
+    @c_symbol("xr_fake_enumerate")
+    fn enumerate() -> std.ffi.CFn<fn(u64, u32, mut u32, u64) -> i32>
+    @c_symbol("xr_fake_create_instance")
+    fn create_instance() -> std.ffi.CFn<fn(InstanceCreateInfo, mut u64) -> i32>
+    @c_symbol("xr_fake_destroy_instance")
+    fn destroy_instance() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("xr_fake_to_string")
+    fn to_string() -> std.ffi.CFn<fn(u64, i32, u64) -> i32>
+    @c_symbol("xr_fake_instance_properties")
+    fn instance_properties() -> std.ffi.CFn<fn(u64, mut InstanceProperties) -> i32>
+    @c_symbol("xr_fake_get_system")
+    fn get_system() -> std.ffi.CFn<fn(u64, SystemGetInfo, mut u64) -> i32>
+    @c_symbol("xr_fake_system_properties")
+    fn system_properties() -> std.ffi.CFn<fn(u64, u64, mut SystemProperties) -> i32>
+    @c_symbol("xr_fake_requirements")
+    fn requirements() -> std.ffi.CFn<fn(u64, u64, mut GraphicsRequirements) -> i32>
+    @c_symbol("xr_fake_poll")
+    fn poll() -> std.ffi.CFn<fn(u64, mut Event) -> i32>
+    @c_symbol("xr_fake_create_session")
+    fn create_session() -> std.ffi.CFn<fn(u64, SessionCreateInfo, mut u64) -> i32>
+    @c_symbol("xr_fake_destroy_session")
+    fn destroy_session() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("xr_fake_begin_session")
+    fn begin_session() -> std.ffi.CFn<fn(u64, SessionBeginInfo) -> i32>
+    @c_symbol("xr_fake_end_session")
+    fn end_session() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("xr_fake_create_space")
+    fn create_space() -> std.ffi.CFn<fn(u64, SpaceCreateInfo, mut u64) -> i32>
+    @c_symbol("xr_fake_destroy_space")
+    fn destroy_space() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("xr_fake_views")
+    fn views() -> std.ffi.CFn<fn(u64, u64, i32, u32, mut u32, u64) -> i32>
+    @c_symbol("xr_fake_blends")
+    fn blends() -> std.ffi.CFn<fn(u64, u64, i32, u32, mut u32, u64) -> i32>
+    @c_symbol("xr_fake_formats")
+    fn formats() -> std.ffi.CFn<fn(u64, u32, mut u32, u64) -> i32>
+    @c_symbol("xr_fake_create_swapchain")
+    fn create_swapchain() -> std.ffi.CFn<fn(u64, SwapchainCreateInfo, mut u64) -> i32>
+    @c_symbol("xr_fake_destroy_swapchain")
+    fn destroy_swapchain() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("xr_fake_images")
+    fn images() -> std.ffi.CFn<fn(u64, u32, mut u32, u64) -> i32>
+    @c_symbol("xr_fake_acquire")
+    fn acquire() -> std.ffi.CFn<fn(u64, Info, mut u32) -> i32>
+    @c_symbol("xr_fake_wait_image")
+    fn wait_image() -> std.ffi.CFn<fn(u64, ImageWaitInfo) -> i32>
+    @c_symbol("xr_fake_release")
+    fn release() -> std.ffi.CFn<fn(u64, Info) -> i32>
+    @c_symbol("xr_fake_wait_frame")
+    fn wait_frame() -> std.ffi.CFn<fn(u64, Info, mut FrameState) -> i32>
+    @c_symbol("xr_fake_begin_frame")
+    fn begin_frame() -> std.ffi.CFn<fn(u64, Info) -> i32>
+    @c_symbol("xr_fake_end_frame")
+    fn end_frame() -> std.ffi.CFn<fn(u64, FrameEndInfo) -> i32>
+    @c_symbol("xr_fake_gl_integer")
+    fn gl_integer() -> std.ffi.CFn<fn(u32, mut i32) -> ()>
+    @c_symbol("xr_fake_gl_error")
+    fn gl_error() -> std.ffi.CFn<fn() -> u32>
+    @c_symbol("xr_fake_gl_string")
+    fn gl_string() -> std.ffi.CFn<fn(u32) -> u64>
+    @c_symbol("xr_fake_gl_u32")
+    fn gl_u32() -> std.ffi.CFn<fn(u32) -> ()>
+    @c_symbol("xr_fake_gl_viewport")
+    fn gl_viewport() -> std.ffi.CFn<fn(i32, i32, i32, i32) -> ()>
+    @c_symbol("xr_fake_gl_gen")
+    fn gl_gen() -> std.ffi.CFn<fn(i32, mut u32) -> ()>
+    @c_symbol("xr_fake_gl_delete")
+    fn gl_delete() -> std.ffi.CFn<fn(i32, u32) -> ()>
+    @c_symbol("xr_fake_gl_bind")
+    fn gl_bind() -> std.ffi.CFn<fn(u32, u32) -> ()>
+    @c_symbol("xr_fake_gl_attach")
+    fn gl_attach() -> std.ffi.CFn<fn(u32, u32, u32, u32, i32) -> ()>
+    @c_symbol("xr_fake_gl_check")
+    fn gl_check() -> std.ffi.CFn<fn(u32) -> u32>
+}
+
+fn fake_address(name: str) -> u64 needs { F } {
+    match name {
+        "xrEnumerateInstanceExtensionProperties" => F.enumerate().raw()
+        "xrCreateInstance" => F.create_instance().raw()
+        "xrDestroyInstance" => F.destroy_instance().raw()
+        "xrResultToString" => F.to_string().raw()
+        "xrGetInstanceProperties" => F.instance_properties().raw()
+        "xrGetSystem" => F.get_system().raw()
+        "xrGetSystemProperties" => F.system_properties().raw()
+        "xrGetOpenGLGraphicsRequirementsKHR" => F.requirements().raw()
+        "xrPollEvent" => F.poll().raw()
+        "xrCreateSession" => F.create_session().raw()
+        "xrDestroySession" => F.destroy_session().raw()
+        "xrBeginSession" => F.begin_session().raw()
+        "xrEndSession" => F.end_session().raw()
+        "xrCreateReferenceSpace" => F.create_space().raw()
+        "xrDestroySpace" => F.destroy_space().raw()
+        "xrEnumerateViewConfigurationViews" => F.views().raw()
+        "xrEnumerateEnvironmentBlendModes" => F.blends().raw()
+        "xrEnumerateSwapchainFormats" => F.formats().raw()
+        "xrCreateSwapchain" => F.create_swapchain().raw()
+        "xrDestroySwapchain" => F.destroy_swapchain().raw()
+        "xrEnumerateSwapchainImages" => F.images().raw()
+        "xrAcquireSwapchainImage" => F.acquire().raw()
+        "xrWaitSwapchainImage" => F.wait_image().raw()
+        "xrReleaseSwapchainImage" => F.release().raw()
+        "xrWaitFrame" => F.wait_frame().raw()
+        "xrBeginFrame" => F.begin_frame().raw()
+        "xrEndFrame" => F.end_frame().raw()
+        _ => 0
+    }
+}
+
+fn fake_gl() -> Gl needs { F } {
+    Gl {
+        dc: 0xD0, rc: 0xC0, integer: F.gl_integer().raw(), error: F.gl_error().raw(), string: F.gl_string().raw()
+        disable: F.gl_u32().raw(), clear: F.gl_u32().raw(), viewport: F.gl_viewport().raw(), gen: F.gl_gen().raw()
+        bind: F.gl_bind().raw(), attach: F.gl_attach().raw(), check: F.gl_check().raw(), delete: F.gl_delete().raw()
+    }
+}
+
+@c_fn("xr_fake_get_proc")
+fn fake_get_proc(instance: u64, name: std.ffi.CStr, mut out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Native, F } {
+        let at = fake_address(name.to_str() ?? "")
+        // The specification lets only these two be asked for without an instance.
+        if (instance == 0) != (at == F.enumerate().raw() || at == F.create_instance().raw()) || at == 0 { return -7 }
+        if instance != 0 {
+            let s = fake(instance).read()
+            if s.fail is .Lookup && s.after == 0 { return -7 }
+            if s.fail is .Lookup { s.after -= 1; fake(instance).write(s) }
+        }
+        out = at
+        0
+    } }
+}
+
+@c_fn("xr_fake_enumerate")
+fn fake_enumerate(layer: u64, capacity: u32, mut count: u32, items: u64) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(shared())
+        if !p.allow(.Enumerate) { return -51 }
+        let s = p.read()
+        if capacity != 0 && !p.allow(.ListExtensions) { return -2 }
+        count = if s.fail is .ZeroExtensions { 0 } else { 2 }
+        if capacity == 0 { return 0 }
+        let list = std.ffi.MutPtr.from_raw<ExtensionProperties>(items)
+        for i in 0..2u64 {
+            let x = list.read_at(i)
+            p.expect(x.kind == TYPE_EXTENSION_PROPERTIES)
+            put(mut x.name, if i == 0 { "XR_KHR_opengl_enable_not" } else if s.fail is .NoOpenGl { "XR_KHR_vulkan_enable" } else { "XR_KHR_opengl_enable" })
+            list.write_at(i, x)
+        }
+        0
+    } }
+}
+
+@c_fn("xr_fake_create_instance")
+fn fake_create_instance(info: InstanceCreateInfo, mut out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(shared())
+        if !p.allow(.CreateInstance) { return -2 }
+        p.expect(info.kind == TYPE_INSTANCE_CREATE_INFO && info.next == 0 && info.api_version == API_VERSION_1_0)
+        p.expect(c_text(info.app_name) == "trance" && info.app_version == 1 && info.layer_count == 0 && info.extension_count == 1)
+        let name = std.ffi.Ptr.from_raw<[u8; 21]>(std.ffi.Ptr.from_raw<u64>(info.extensions).read()).read()
+        p.expect(name == b"XR_KHR_opengl_enable\0")
+        let s = p.read()
+        s.instances += 1
+        p.write(s)
+        out = p.raw()
+        0
+    } }
+}
+
+@c_fn("xr_fake_destroy_instance")
+fn fake_destroy_instance(h: u64) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(h)
+        let s = p.read()
+        p.expect(h == p.raw() && s.instances == 1 && s.sessions == 0 && s.spaces == 0 && s.swapchains == 0 && s.fbos == 0)
+        s = p.read()
+        s.instances -= 1
+        p.write(s)
+        0
+    } }
+}
+
+@c_fn("xr_fake_to_string")
+fn fake_to_string(h: u64, code: i32, out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        if !fake(h).allow(.ToString) { return -1 }
+        let text: [u8; 64] = [0; 64]
+        put(mut text, "XR_FAKE_$code")
+        std.ffi.MutPtr.from_raw<[u8; 64]>(out).write(text)
+        0
+    } }
+}
+
+@c_fn("xr_fake_instance_properties")
+fn fake_instance_properties(h: u64, mut out: InstanceProperties) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(h)
+        p.expect(out.kind == TYPE_INSTANCE_PROPERTIES)
+        if !p.allow(.InstanceProperties) { return -2 }
+        out.version = make_version(1, 2) + 3
+        put(mut out.name, "Fake Runtime")
+        0
+    } }
+}
+
+@c_fn("xr_fake_get_system")
+fn fake_get_system(h: u64, info: SystemGetInfo, mut out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(h)
+        p.expect(info.kind == TYPE_SYSTEM_GET_INFO && info.form_factor == FORM_FACTOR_HMD)
+        if !p.allow(.NoHmd) { return ERROR_FORM_FACTOR_UNAVAILABLE }
+        if !p.allow(.GetSystem) { return -13 }
+        out = 77
+        0
+    } }
+}
+
+@c_fn("xr_fake_system_properties")
+fn fake_system_properties(h: u64, system: u64, mut out: SystemProperties) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        fake(h).expect(out.kind == TYPE_SYSTEM_PROPERTIES && system == 77)
+        put(mut out.name, "Fake Headset")
+        0
+    } }
+}
+
+@c_fn("xr_fake_requirements")
+fn fake_requirements(h: u64, system: u64, mut out: GraphicsRequirements) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(h)
+        p.expect(out.kind == TYPE_GRAPHICS_REQUIREMENTS_GL && system == 77)
+        if !p.allow(.Requirements) { return -2 }
+        let s = p.read()
+        s.asked = true
+        p.write(s)
+        out.min = make_version(4, s.gl_floor)
+        out.max = make_version(4, s.gl_ceiling)
+        0
+    } }
+}
+
+@c_fn("xr_fake_poll")
+fn fake_poll(h: u64, mut e: Event) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(h)
+        p.expect(e.kind == TYPE_EVENT_DATA_BUFFER && e.next == 0)
+        if !p.allow(.Poll) { return -13 }
+        let s = p.read()
+        if s.next_event == s.event_count { return EVENT_UNAVAILABLE }
+        let event = s.events[s.next_event]
+        s.next_event += 1
+        if event == 2 { s.ready = true }
+        if event == 6 { s.stopping = true }
+        p.write(s)
+        match event {
+            0 => { e.kind = 49 }
+            -1 => { e.kind = TYPE_INSTANCE_LOSS_PENDING }
+            _ => {
+                e.kind = TYPE_SESSION_STATE_CHANGED
+                e.session = p.raw() + 1
+                e.state = event
+            }
+        }
+        0
+    } }
+}
+
+@c_fn("xr_fake_create_session")
+fn fake_create_session(h: u64, info: SessionCreateInfo, mut out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(h)
+        if !p.allow(.CreateSession) { return -38 }
+        let s = p.read()
+        p.expect(info.kind == TYPE_SESSION_CREATE_INFO && info.system == 77 && s.asked)
+        let b = std.ffi.Ptr.from_raw<GraphicsBinding>(info.next).read()
+        p.expect(b.kind == TYPE_GRAPHICS_BINDING_WIN32 && b.next == 0 && b.dc == 0xD0 && b.rc == 0xC0)
+        s = p.read()
+        s.sessions += 1
+        p.write(s)
+        out = p.raw() + 1
+        0
+    } }
+}
+
+@c_fn("xr_fake_destroy_session")
+fn fake_destroy_session(h: u64) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(h)
+        let s = p.read()
+        p.expect(h == p.raw() + 1 && s.sessions == 1)
+        s = p.read()
+        s.sessions -= 1
+        p.write(s)
+        if p.allow(.DestroySession) { 0 } else { -13 }
+    } }
+}
+
+@c_fn("xr_fake_begin_session")
+fn fake_begin_session(h: u64, info: SessionBeginInfo) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(h)
+        if !p.allow(.BeginSession) { return -17 }
+        p.expect(info.kind == TYPE_SESSION_BEGIN_INFO && info.views == PRIMARY_STEREO)
+        let s = p.read()
+        if h != p.raw() + 1 || !s.ready || s.running { s.violations += 1 }
+        s.ready = false
+        s.running = true
+        p.write(s)
+        0
+    } }
+}
+
+@c_fn("xr_fake_end_session")
+fn fake_end_session(h: u64) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(h)
+        if !p.allow(.EndSession) { return -17 }
+        let s = p.read()
+        if h != p.raw() + 1 || !s.stopping || !s.running || s.frame_open { s.violations += 1 }
+        s.stopping = false
+        s.running = false
+        p.write(s)
+        0
+    } }
+}
+
+@c_fn("xr_fake_create_space")
+fn fake_create_space(h: u64, info: SpaceCreateInfo, mut out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(h)
+        if !p.allow(.CreateSpace) { return -31 }
+        p.expect(h == p.raw() + 1 && info.kind == TYPE_REFERENCE_SPACE_CREATE_INFO && info.space == REFERENCE_SPACE_VIEW)
+        p.expect(info.pose.qw == 1.0 && info.pose.x == 0.0 && info.pose.z == 0.0)
+        let s = p.read()
+        s.spaces += 1
+        p.write(s)
+        out = p.raw() + 2
+        0
+    } }
+}
+
+@c_fn("xr_fake_destroy_space")
+fn fake_destroy_space(h: u64) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(h)
+        let s = p.read()
+        if h != p.raw() + 2 || s.sessions != 1 { s.violations += 1 }
+        s.spaces -= 1
+        p.write(s)
+        0
+    } }
+}
+
+@c_fn("xr_fake_views")
+fn fake_views(h: u64, system: u64, config: i32, capacity: u32, mut count: u32, items: u64) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(h)
+        p.expect(system == 77 && config == PRIMARY_STEREO)
+        if !p.allow(.Views) { return -41 }
+        count = 2
+        if capacity == 0 { return 0 }
+        let list = std.ffi.MutPtr.from_raw<View>(items)
+        for i in 0..2u64 {
+            let v = list.read_at(i)
+            p.expect(v.kind == TYPE_VIEW_CONFIGURATION_VIEW)
+            v.width = 1600
+            v.height = 1200
+            list.write_at(i, v)
+        }
+        0
+    } }
+}
+
+@c_fn("xr_fake_blends")
+fn fake_blends(h: u64, system: u64, config: i32, capacity: u32, mut count: u32, items: u64) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(h)
+        p.expect(system == 77 && config == PRIMARY_STEREO)
+        if !p.allow(.Blends) { return -2 }
+        count = 1
+        if capacity != 0 { std.ffi.MutPtr.from_raw<i32>(items).write(3) }
+        0
+    } }
+}
+
+@c_fn("xr_fake_formats")
+fn fake_formats(h: u64, capacity: u32, mut count: u32, items: u64) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(h)
+        if !p.allow(.Formats) { return -2 }
+        count = 2
+        if capacity == 0 { return 0 }
+        let list = std.ffi.MutPtr.from_raw<i64>(items)
+        list.write_at(0, GL_RGBA8)
+        list.write_at(1, GL_SRGB8_ALPHA8)
+        0
+    } }
+}
+
+@c_fn("xr_fake_create_swapchain")
+fn fake_create_swapchain(h: u64, info: SwapchainCreateInfo, mut out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(h)
+        if !p.allow(.CreateSwapchain) { return -26 }
+        p.expect(h == p.raw() + 1 && info.kind == TYPE_SWAPCHAIN_CREATE_INFO && info.format == GL_SRGB8_ALPHA8 && info.usage == 0x21)
+        p.expect(info.width == 1600 && info.height == 1200 && info.samples == 1 && info.faces == 1 && info.array_size == 1 && info.mips == 1)
+        let s = p.read()
+        out = p.raw() + 4 + s.swapchains.to_u64()
+        s.swapchains += 1
+        p.write(s)
+        0
+    } }
+}
+
+@c_fn("xr_fake_destroy_swapchain")
+fn fake_destroy_swapchain(h: u64) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(h)
+        let s = p.read()
+        s.swapchains -= 1
+        p.write(s)
+        0
+    } }
+}
+
+@c_fn("xr_fake_images")
+fn fake_images(h: u64, capacity: u32, mut count: u32, items: u64) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(h)
+        if !p.allow(.Images) { return -2 }
+        count = 3
+        if capacity == 0 { return 0 }
+        let list = std.ffi.MutPtr.from_raw<SwapchainImage>(items)
+        for i in 0..3u64 {
+            let image = list.read_at(i)
+            p.expect(image.kind == TYPE_SWAPCHAIN_IMAGE_GL)
+            image.texture = (100 * (h & 15) + i).to_u32()
+            list.write_at(i, image)
+        }
+        0
+    } }
+}
+
+@c_fn("xr_fake_acquire")
+fn fake_acquire(h: u64, info: Info, mut index: u32) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(h)
+        if !p.allow(.Acquire) { return -17 }
+        let s = p.read()
+        let eye = (h & 15) - 4
+        if info.kind != TYPE_IMAGE_ACQUIRE_INFO || !s.frame_open || s.hold[eye] != 0 { s.violations += 1 }
+        s.hold[eye] = 1
+        index = s.frames % 3
+        p.write(s)
+        0
+    } }
+}
+
+@c_fn("xr_fake_wait_image")
+fn fake_wait_image(h: u64, info: ImageWaitInfo) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(h)
+        if !p.allow(.WaitImage) { return -17 }
+        let s = p.read()
+        let eye = (h & 15) - 4
+        if info.kind != TYPE_IMAGE_WAIT_INFO || info.timeout != std.i64.MAX || s.hold[eye] != 1 { s.violations += 1 }
+        s.hold[eye] = 2
+        p.write(s)
+        0
+    } }
+}
+
+@c_fn("xr_fake_release")
+fn fake_release(h: u64, info: Info) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(h)
+        if !p.allow(.Release) { return -17 }
+        let s = p.read()
+        let eye = (h & 15) - 4
+        if info.kind != TYPE_IMAGE_RELEASE_INFO || s.hold[eye] != 2 || s.bound != 0 { s.violations += 1 }
+        s.hold[eye] = 0
+        s.released[eye] = true
+        p.write(s)
+        0
+    } }
+}
+
+@c_fn("xr_fake_wait_frame")
+fn fake_wait_frame(h: u64, info: Info, mut out: FrameState) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(h)
+        if !p.allow(.WaitFrame) { return -17 }
+        let s = p.read()
+        if h != p.raw() + 1 || info.kind != TYPE_FRAME_WAIT_INFO || out.kind != TYPE_FRAME_STATE || !s.running || s.waited || s.frame_open { s.violations += 1 }
+        s.waited = true
+        s.frames += 1
+        p.write(s)
+        out.display_time = s.frames.to_i64()
+        out.should_render = if s.unwanted { 0 } else { 1 }
+        0
+    } }
+}
+
+@c_fn("xr_fake_begin_frame")
+fn fake_begin_frame(h: u64, info: Info) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(h)
+        if !p.allow(.BeginFrame) { return -17 }
+        let s = p.read()
+        if info.kind != TYPE_FRAME_BEGIN_INFO || !s.waited { s.violations += 1 }
+        s.waited = false
+        s.frame_open = true
+        p.write(s)
+        // XR_FRAME_DISCARDED
+        9
+    } }
+}
+
+@c_fn("xr_fake_end_frame")
+fn fake_end_frame(h: u64, info: FrameEndInfo) -> i32 {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(h)
+        if !p.allow(.EndFrame) { return -17 }
+        let s = p.read()
+        if h != p.raw() + 1 || info.kind != TYPE_FRAME_END_INFO || !s.frame_open || info.display_time != s.frames.to_i64() || info.blend != 3 { s.violations += 1 }
+        if info.layer_count == 2 {
+            let layers = std.ffi.Ptr.from_raw<u64>(info.layers)
+            for eye in 0..2u64 {
+                let q = std.ffi.Ptr.from_raw<Quad>(layers.read_at(eye)).read()
+                let placed = q.kind == TYPE_COMPOSITION_LAYER_QUAD && q.next == 0 && q.flags == 0 && q.space == p.raw() + 2 && q.eye == eye.to_i32() + 1
+                let sourced = q.swapchain == p.raw() + 4 + eye && q.x == 0 && q.y == 0 && q.width == 1600 && q.height == 1200 && q.array_index == 0
+                let posed = q.pose.qw == 1.0 && q.pose.x == 0.0 && q.pose.z == -1.0 && q.size_x == 2.0 && q.size_y == 1.5
+                if !(placed && sourced && posed && s.released[eye] && s.hold[eye] == 0) || s.unwanted { s.violations += 1 }
+            }
+        } else if info.layer_count != 0 || info.layers != 0 { s.violations += 1 }
+        s.frame_open = false
+        s.layers = info.layer_count
+        s.ended += 1
+        p.write(s)
+        0
+    } }
+}
+
+@c_fn("xr_fake_gl_integer")
+fn fake_gl_integer(name: u32, mut out: i32) {
+    provide { std.Unsafe } { provide { Native } {
+        let s = fake(shared()).read()
+        if s.gl_major != 0 { out = if name == 0x821B { s.gl_major } else { 5 } }
+    } }
+}
+
+@c_fn("xr_fake_gl_error")
+fn fake_gl_error() -> u32 {
+    provide { std.Unsafe } { provide { Native } {
+        0
+    } }
+}
+
+@c_fn("xr_fake_gl_string")
+fn fake_gl_string(name: u32) -> u64 {
+    provide { std.Unsafe } { provide { Native } {
+        if name == 0x1F02 { c"2.1 old driver".as_ptr() } else { 0 }
+    } }
+}
+
+@c_fn("xr_fake_gl_u32")
+fn fake_gl_u32(x: u32) {
+    provide { std.Unsafe } { provide { Native } {
+        fake(shared()).expect(x == 0x8DB9 || x == 0x4000)
+    } }
+}
+
+@c_fn("xr_fake_gl_viewport")
+fn fake_gl_viewport(x: i32, y: i32, w: i32, h: i32) {
+    provide { std.Unsafe } { provide { Native } {
+        fake(shared()).expect(x == 0 && y == 0 && w == 1600 && h == 1200)
+    } }
+}
+
+@c_fn("xr_fake_gl_gen")
+fn fake_gl_gen(n: i32, mut id: u32) {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(shared())
+        let s = p.read()
+        if n != 1 { s.violations += 1 }
+        s.fbos += 1
+        id = s.fbos
+        p.write(s)
+    } }
+}
+
+@c_fn("xr_fake_gl_delete")
+fn fake_gl_delete(n: i32, id: u32) {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(shared())
+        let s = p.read()
+        if n != 1 || id == 0 { s.violations += 1 }
+        s.fbos -= 1
+        p.write(s)
+    } }
+}
+
+@c_fn("xr_fake_gl_bind")
+fn fake_gl_bind(target: u32, id: u32) {
+    provide { std.Unsafe } { provide { Native } {
+        let p = fake(shared())
+        let s = p.read()
+        if target != GL_FRAMEBUFFER { s.violations += 1 }
+        s.bound = id
+        p.write(s)
+    } }
+}
+
+@c_fn("xr_fake_gl_attach")
+fn fake_gl_attach(target: u32, slot: u32, kind: u32, texture: u32, level: i32) {
+    provide { std.Unsafe } { provide { Native } {
+        fake(shared()).expect(target == GL_FRAMEBUFFER && slot == 0x8CE0 && kind == 0x0DE1 && texture >= 400 && level == 0)
+    } }
+}
+
+@c_fn("xr_fake_gl_check")
+fn fake_gl_check(target: u32) -> u32 {
+    provide { std.Unsafe } { provide { Native } {
+        if target == GL_FRAMEBUFFER && fake(shared()).allow(.Framebuffer) { 0x8CD5 } else { 0 }
+    } }
+}

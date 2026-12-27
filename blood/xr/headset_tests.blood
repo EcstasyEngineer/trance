@@ -1,0 +1,410 @@
+/// The whole output against the fake runtime of `fake_tests`.
+namespace xr
+
+const SECOND: u64 = 1_000_000_000
+
+/// A fake at a 16-byte aligned address, which HeapAlloc gives on x86-64.
+fn new_fake(s: Fake) -> Tap needs { Native, std.Unsafe } {
+    let p = fake(native_alloc(std.mem.size_of<Fake>()))
+    p.write(s)
+    share(p.raw())
+    p
+}
+
+fn Tap.send(p: Tap, events: [i32]) needs { std.Unsafe } {
+    let s = p.read()
+    s.next_event = 0
+    s.event_count = events.len()
+    for i in 0..events.len() { s.events[i] = events[i] }
+    p.write(s)
+}
+
+/// Everything released, and no rule of OpenXR broken on the way.
+fn Fake.is_clean(s: Fake) -> bool {
+    s.violations == 0 && s.instances == 0 && s.sessions == 0 && s.spaces == 0 && s.swapchains == 0 && s.fbos == 0
+}
+
+/// Runs the probe thread against the fake until it answers.
+fn probe_fake(mut p: Probe, now: u64) -> Option<Verdict> needs { Native, std.Unsafe, std.sys.Stdio, F } {
+    p.start(now, F.get_proc().raw())
+    if p.thread == 0 { return .None }
+    let _ = Native.wait_for(p.thread, 10_000)
+    p.poll(now)
+}
+
+fn finds_nothing(mut p: Probe) -> bool needs { Native, std.Unsafe, std.sys.Stdio, F } {
+    let .Some(v) = probe_fake(mut p, 0) else { return true }
+    let Verdict { instance, .. } = move v
+    let _ = instance.destroy()
+    false
+}
+
+/// A headset attached to `s`, or not, when the fake refuses.
+fn attached(s: Fake) -> (Headset, Tap) needs { Native, std.Unsafe, std.sys.Stdio, F } {
+    let p = new_fake(s)
+    let h = Headset.new(0)
+    if probe_fake(mut h.probe, 0) is .Some(v) { h.attach(move v, .Some(fake_gl()), 0) }
+    (move h, p)
+}
+
+fn close_clean(move h: Headset, p: Tap) -> bool needs { Native, std.Unsafe, std.sys.Stdio } {
+    h.close()
+    let clean = p.read().is_clean()
+    native_free(p.raw())
+    clean
+}
+
+fn stderr() -> str needs { std.sys.Stdio.CaptureControl } {
+    let t = std.sys.Stdio.CaptureControl.stderr_text() ?? "?"
+    std.sys.Stdio.CaptureControl.clear_stderr()
+    t
+}
+
+test "a probe finds the headset, and each failure says what to do" {
+    provide { std.Unsafe } { provide { Native, F, std.sys.Stdio.Capture } {
+        let fake_at = new_fake(Fake {})
+        let p = Probe.new(0)
+        let .Some(v) = probe_fake(mut p, 0) else { p.close(); std.test.fail_msg("no verdict"); return }
+        assert v.system == 77
+        assert v.runtime_name == "Fake Runtime 1.2.3 (Fake Headset)"
+        let Verdict { instance, .. } = move v
+        assert instance.destroy() == 0
+        assert stderr() == ""
+
+        let cases: Vec<(Fault, State, str)> = [
+            (.Enumerate, .Unreachable, "could not connect to the OpenXR runtime (XR_ERROR_RUNTIME_UNAVAILABLE (no active OpenXR runtime)): is Quest Link or SteamVR running? trance retries every 5 seconds\n")
+            (.NoOpenGl, .NoOpenGl, "the active OpenXR runtime does not support XR_KHR_opengl_enable; no headset output is possible against it\n")
+            (.ZeroExtensions, .Unreachable, "the OpenXR runtime is registered but answered with zero instance extensions; trance retries every 5 seconds\n")
+            (.NoHmd, .NoHmd, "no OpenXR HMD available (is the headset connected / Quest Link active?); trance retries every 5 seconds\n")
+            (.CreateInstance, .Unreachable, "could not create an OpenXR instance (XR_ERROR_RUNTIME_FAILURE); trance retries every 5 seconds\n")
+        ]
+        for (fault, state, text) in cases {
+            fake_at.write(Fake { fail: fault })
+            assert finds_nothing(mut p)
+            assert p.watch.state == state
+            assert stderr() == text
+            assert fake_at.read().is_clean()
+            // The same answer again is not news.
+            assert finds_nothing(mut p)
+            assert stderr() == ""
+            assert !p.watch.in_flight && p.block == 0 && p.watch.next == PROBE_INTERVAL
+        }
+        for (fault, text) in [
+            (Fault.ListExtensions, "xrEnumerateInstanceExtensionProperties failed: XR_ERROR_RUNTIME_FAILURE\n  trance retries every 5 seconds\n"),
+            (Fault.GetSystem, "xrGetSystem failed: XR_FAKE_-13; trance retries every 5 seconds\n"),
+        ] {
+            p.note_detached(0)
+            fake_at.write(Fake { fail: fault })
+            assert finds_nothing(mut p)
+            assert p.watch.state is .Unreachable
+            assert stderr() == text
+            assert fake_at.read().is_clean()
+        }
+
+        fake_at.write(Fake { fail: .InstanceProperties })
+        if probe_fake(mut p, 0) is .Some(unnamed) {
+            assert unnamed.runtime_name == "(unnamed OpenXR runtime) (Fake Headset)"
+            let Verdict { instance, .. } = move unnamed
+            let _ = instance.destroy()
+        }
+        assert fake_at.read().is_clean()
+
+        // Dropped with an answer nobody took.
+        p.start(0, F.get_proc().raw())
+        let _ = Native.wait_for(p.thread, 10_000)
+        p.close()
+        assert fake_at.read().is_clean()
+        native_free(fake_at.raw())
+    } }
+}
+
+test "a missing or foreign loader DLL is not a loader" {
+    provide { std.Unsafe } { provide { Native, std.sys.Stdio.Capture } {
+        assert open_loader(c"trance_no_such_openxr_loader.dll") == 0
+        assert open_loader(c"version.dll") == 0
+        assert discover(0).leaf is .NoLoader
+        assert discover(0).message().starts_with("openxr_loader.dll is missing or unusable")
+        let _ = runtime_registered()
+        // Asked before a loader is ever opened, whatever the machine has registered.
+        assert Native.get_env(c"XR_LOADER_DEBUG", 0, 0) != 0 || Probe.new(0).watch_only().state is .Unknown
+        assert Native.get_env(c"XR_LOADER_DEBUG", 0, 0) != 0
+    } }
+}
+
+fn Probe.watch_only(move p: Probe) -> Watch needs { Native, std.Unsafe } {
+    let w = p.watch
+    p.close()
+    w
+}
+
+test "an attach reports the runtime, then follows the session through a doff" {
+    provide { std.Unsafe } { provide { Native, F, std.sys.Stdio.Capture } {
+        let (h, p) = attached(Fake {})
+        assert stderr() == "OpenGL context: 4.5 (OpenXR runtime accepts 4.0 to 4.6)\nOpenXR attached: Fake Runtime 1.2.3 (Fake Headset), 1600x1200 per eye\n"
+        assert h.attached() && !h.running() && h.status() == "attached-idle" && h.detail() == ""
+        assert h.eye_size() == (1600, 1200)
+        assert p.read().fbos == 6 && p.read().swapchains == 2
+        // Attached but not running: the desktop paces and nothing is submitted.
+        assert !h.idle(false)
+        assert p.read().frames == 0
+
+        p.send([1, 0, 2])
+        h.update(SECOND)
+        assert h.running() && h.status() == "attached"
+
+        // Nothing has been drawn yet, so there is nothing to show again.
+        assert h.idle(false) && p.read().layers == 0
+        let seen: Vec<Eye> = []
+        h.render(false) { eye =>
+            seen.push(eye)
+            let s = p.read()
+            // Eye by eye, into the acquired image of that eye.
+            assert s.bound == (if eye is .Left { 1 } else { 4 }) + s.frames % 3
+        }
+        assert seen == [Eye.Left, Eye.Right] && p.read().layers == 2
+        assert h.idle(false) && p.read().layers == 2
+        h.render(true) { eye => seen.push(eye) }
+        assert seen.len() == 2 && p.read().layers == 0
+        assert h.idle(true) && p.read().layers == 0
+        assert p.read().ended == 5
+
+        // The runtime does not want this frame: still ended, not drawn.
+        let s = p.read()
+        s.unwanted = true
+        p.write(s)
+        h.render(false) { eye => seen.push(eye) }
+        assert seen.len() == 2 && p.read().ended == 6 && p.read().layers == 0
+        assert h.idle(false) && p.read().layers == 0
+
+        p.send([6, 1])
+        h.update(2 * SECOND)
+        assert h.attached() && !h.running() && h.status() == "attached-idle"
+        h.render(false) { eye => seen.push(eye) }
+        assert seen.len() == 2
+        p.send([2, 3, 4, 5])
+        h.update(3 * SECOND)
+        assert h.running() && stderr() == ""
+        assert close_clean(move h, p)
+    } }
+}
+
+test "every way an attach can fail releases everything and is reported once" {
+    provide { std.Unsafe } { provide { Native, F, std.sys.Stdio.Capture } {
+        let tail = "could not create an OpenXR session on the window's GL context; trance retries every 5 seconds\n"
+        let cases: Vec<(Fault, u32, str)> = [
+            (.Lookup, 0, "xrGetInstanceProcAddr(xrGetOpenGLGraphicsRequirementsKHR) failed: XR_FAKE_-7\n")
+            (.Requirements, 0, "xrGetOpenGLGraphicsRequirementsKHR failed: XR_FAKE_-2\n")
+            (.CreateSession, 0, "xrCreateSession failed: XR_FAKE_-38\n")
+            (.CreateSpace, 0, "xrCreateReferenceSpace failed: XR_FAKE_-31\n")
+            (.Views, 0, "xrEnumerateViewConfigurationViews failed: XR_FAKE_-41\n")
+            (.Views, 1, "xrEnumerateViewConfigurationViews failed: XR_FAKE_-41\n")
+            (.Blends, 1, "xrEnumerateEnvironmentBlendModes failed: XR_FAKE_-2\n")
+            (.Formats, 0, "xrEnumerateSwapchainFormats failed: XR_FAKE_-2\n")
+            (.CreateSwapchain, 1, "xrCreateSwapchain failed: XR_FAKE_-26\n")
+            (.Images, 3, "xrEnumerateSwapchainImages failed: XR_FAKE_-2\n")
+            (.Framebuffer, 4, "framebuffer failed\n")
+        ]
+        for (fault, after, text) in cases {
+            let p = new_fake(Fake {})
+            let h = Headset.new(0)
+            // The probe looks entry points up too, so the fault goes in after it.
+            for again in 0..2u64 {
+                p.write(Fake {})
+                let v = probe_fake(mut h.probe, 0)
+                let s = p.read()
+                s.fail = fault
+                s.after = after
+                p.write(s)
+                if move v is .Some(x) { h.attach(move x, .Some(fake_gl()), SECOND) }
+                let said = stderr()
+                if again == 0 { assert said.ends_with("$text$tail") } else { assert said == "" }
+                assert p.read().is_clean()
+                assert !h.attached() && h.status() == "unattached"
+                assert h.detail() == "no headset output: the OpenXR session could not be created (see the console)"
+                assert h.probe.watch.next == SECOND + PROBE_INTERVAL
+            }
+            assert close_clean(move h, p)
+        }
+    } }
+}
+
+test "the GL version decides whether a session is tried" {
+    provide { std.Unsafe } { provide { Native, F, std.sys.Stdio.Capture } {
+        let (low, a) = attached(Fake { gl_floor: 6 })
+        assert !low.attached() && stderr().contains("OpenGL context is below the OpenXR runtime's minimum; not creating a session\n")
+        assert close_clean(move low, a)
+        // The pre-3.0 fallback reads GL_VERSION, which here says 2.1.
+        let (old, b) = attached(Fake { gl_major: 0 })
+        assert !old.attached() && stderr().starts_with("OpenGL context: 2.1 (")
+        assert close_clean(move old, b)
+        let (high, c) = attached(Fake { gl_ceiling: 1 })
+        assert high.attached() && stderr().contains("above the OpenXR runtime's maximum tested version; continuing")
+        assert close_clean(move high, c)
+
+        let d = new_fake(Fake {})
+        let h = Headset.new(0)
+        if probe_fake(mut h.probe, 0) is .Some(v) { h.attach(move v, .None, 0) }
+        assert !h.attached() && stderr().starts_with("no current WGL context for OpenXR session\n")
+        assert close_clean(move h, d)
+    } }
+}
+
+test "each failure while attached detaches with one line naming it, and the search resumes" {
+    provide { std.Unsafe } { provide { Native, F, std.sys.Stdio.Capture } {
+        let cases: Vec<(Fault, i32, str)> = [
+            (.Poll, 0, "event polling failed")
+            (.None, -1, "instance loss pending")
+            (.None, 7, "session loss pending")
+            (.None, 8, "session exited at the runtime's request")
+            (.EndSession, 6, "session end failed")
+            (.WaitFrame, 0, "frame wait failed")
+            (.BeginFrame, 0, "frame begin failed")
+            (.Acquire, 0, "swapchain acquire failed")
+            (.WaitImage, 0, "swapchain wait failed (the swapchain is wedged)")
+            (.Release, 0, "swapchain release failed (the swapchain is wedged)")
+            (.EndFrame, 0, "frame submission failed")
+        ]
+        for (fault, event, what) in cases {
+            for after in 0..2u32 {
+                let (h, p) = attached(Fake {})
+                p.send([2])
+                h.update(0)
+                assert h.running()
+                let _ = stderr()
+                let s = p.read()
+                s.fail = fault
+                // A session ends only once here, so that fault cannot wait for a second call.
+                s.after = if fault is .EndSession { 0 } else { after }
+                p.write(s)
+                p.send([event])
+                for _ in 0..3u64 {
+                    if h.attached() { h.render(false) { _ => () } }
+                    let _ = h.idle(false)
+                    // Not past the retry interval, so the real registry is never consulted.
+                    h.update(SECOND)
+                }
+                let said = stderr()
+                assert said.split("detaching the headset output").len() == 2
+                assert said.contains("OpenXR $what; detaching the headset output (the desktop keeps playing, and trance re-attaches when the runtime returns)\n")
+                assert !h.attached() && h.status() == "unattached" && h.detail() == ""
+                assert h.probe.watch.next == SECOND + PROBE_INTERVAL
+                assert close_clean(move h, p)
+            }
+        }
+        // READY, and then a refusal to begin.
+        let (h, p) = attached(Fake { fail: .BeginSession })
+        p.send([2])
+        h.update(0)
+        assert !h.attached() && stderr().contains("OpenXR session failed to begin; detaching")
+        assert close_clean(move h, p)
+    } }
+}
+
+test "a refused frame is never shown again" {
+    provide { std.Unsafe } { provide { Native, F, std.sys.Stdio.Null } {
+        let (h, p) = attached(Fake {})
+        p.send([2])
+        h.update(0)
+        let s = p.read()
+        s.fail = .EndFrame
+        p.write(s)
+        h.render(false) { _ => () }
+        assert p.read().layers == 0 && !(h.out is .Some(o) && o.has_content)
+        // Nothing more reaches a session that is about to be destroyed, and the caller is told to pace itself.
+        let waits = p.read().frames
+        assert !h.idle(false) && p.read().frames == waits
+        assert close_clean(move h, p)
+    } }
+}
+
+test "a hung probe turns the headset off for the run and cleans up after itself" {
+    provide { std.Unsafe } { provide { Native, F, std.sys.Stdio.Capture } {
+        let p = new_fake(Fake {})
+        let h = Headset.new(0)
+        // The thread takes the lock to post, so holding it stands in for a runtime that never answers.
+        let block = native_alloc(SLOT_AT + std.mem.size_of<Slot>())
+        slot_of(block).write(Slot { done: false, abandoned: false, get_proc: F.get_proc().raw(), found: empty_finding() })
+        Native.lock(block)
+        let thread = Native.create_thread(0, 0, Native.probe_thread(), block, 0, 0)
+        assert thread != 0
+        h.probe.block = block
+        h.probe.thread = thread
+        h.probe.watch.in_flight = true
+        h.update(PROBE_WATCHDOG - 1)
+        assert h.status() == "unattached" && stderr() == ""
+        assert h.probe.watch.due(PROBE_WATCHDOG, false) is .GiveUp
+        // What abandoning does, with the lock already held.
+        let s = slot_of(block).read()
+        s.abandoned = true
+        slot_of(block).write(s)
+        Native.unlock(block)
+        assert Native.wait_for(thread, 10_000) == 0
+        assert p.read().is_clean()
+        h.probe.release(true)
+        h.probe.set_state(.Disabled, "")
+        assert h.status() == "off" && h.detail() == "no headset output: the XR probe stopped responding; XR is off until restart"
+        h.update(std.u64.MAX)
+        assert h.status() == "off" && !h.attached()
+        assert close_clean(move h, p)
+    } }
+}
+
+test "random events and faults never break the call order or leak" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let faults: [Fault; 10] = [.None, .Poll, .BeginSession, .EndSession, .WaitFrame, .BeginFrame, .Acquire, .WaitImage, .Release, .EndFrame]
+    provide { std.Unsafe } { provide { Native, F, std.sys.Stdio.Capture } {
+        for _ in 0..25u64 {
+            let (h, p) = attached(Fake {})
+            let s = p.read()
+            s.fail = faults[r.below(10)]
+            s.after = r.below(30).to_u32()
+            p.write(s)
+            let _ = stderr()
+            let running = false
+            for _ in 0..60u64 {
+                if !h.attached() { break }
+                match r.below(5) {
+                    0 => {
+                        // Only what a conformant runtime could send next.
+                        let next: i32 = if running { 6 } else { 2 }
+                        running = !running
+                        p.send([next, 0, if r.below(20) == 0 { 7 } else { 5 }])
+                    }
+                    1 => { let _ = h.idle(r.below(2) == 0) }
+                    2 => {
+                        let f = p.read()
+                        f.unwanted = r.below(4) == 0
+                        p.write(f)
+                    }
+                    _ => h.render(r.below(6) == 0) { _ => () }
+                }
+                h.update(0)
+            }
+            let lines = stderr().split("detaching the headset output").len() - 1
+            assert lines == (if h.attached() { 0 } else { 1 })
+            assert close_clean(move h, p)
+        }
+    } }
+}
+
+@budget(max_heap_allocs: 0)
+fn hundred_frames(mut h: Headset) -> u64 needs { Native, std.Unsafe, std.sys.Stdio } {
+    let eyes: u64 = 0
+    for _ in 0..100u64 {
+        h.update(0)
+        h.render(false) { _ => eyes += 1 }
+        let _ = h.idle(false)
+    }
+    eyes
+}
+
+test "a running frame loop allocates nothing" {
+    provide { std.Unsafe } { provide { Native, F, std.sys.Stdio.Null } {
+        let (h, p) = attached(Fake {})
+        p.send([2])
+        h.update(0)
+        assert hundred_frames(mut h) == 200
+        assert p.read().ended == 200
+        assert close_clean(move h, p)
+    } }
+}

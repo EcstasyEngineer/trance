@@ -1,5 +1,16 @@
-/// `xr`: OpenXR output.
+/// `xr`: OpenXR output. The loader is opened at run time, so nothing here links against OpenXR and the program
+/// starts without it.
 Package {
     name: "xr"
     deps: [Dep { name: "core" }]
+    ffi: Ffi {
+        symbols: [
+            "@indirect", "xr_probe_thread", "xr_fake_*",
+            "GetModuleHandleA", "GetProcAddress", "LoadLibraryExA", "GetProcessHeap", "HeapAlloc", "HeapFree",
+            "CreateThread", "CloseHandle", "WaitForSingleObject", "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive",
+            "GetEnvironmentVariableA", "SetEnvironmentVariableA", "GetLastError", "RegGetValueA",
+        ]
+        windows: Link { libs: ["advapi32"] }
+    }
+    caps: []
 }
