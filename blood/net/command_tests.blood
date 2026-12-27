@@ -1,0 +1,144 @@
+namespace net
+
+priv fn refusal(line: str) -> str {
+    match try parse_command(line) {
+        .Ok(cmd) => "accepted: $cmd",
+        .Err(e) => e.message.clone(),
+    }
+}
+
+test "verbs without arguments" {
+    assert parse_command("pause")? == .Pause
+    assert parse_command("resume")? == .Resume
+    assert parse_command("hide")? == .Hide
+    assert parse_command("show")? == .Show
+    assert parse_command("status")? == .Status
+    assert parse_command("themes")? == .Themes
+    assert parse_command("visuals")? == .Visuals
+    assert parse_command(" \t status \r")? == .Status
+    assert parse_command("unload  pattern")? == .UnloadPattern
+    assert parse_command("theme unpin")? == .ThemeUnpin
+    assert parse_command("text unpin")? == .TextUnpin
+    assert parse_command("bed layers")? == .BedLayers
+    assert parse_command("bed layer add")? == .BedLayerAdd
+}
+
+test "switches" {
+    assert parse_command("overlay on")? == .Overlay { on: true }
+    assert parse_command("overlay off")? == .Overlay { on: false }
+    assert parse_command("ui on")? == .Panel { on: true }
+    assert parse_command("ui off")? == .Panel { on: false }
+    assert parse_command("mute on")? == .Mute { on: true }
+    assert parse_command("mute off")? == .Mute { on: false }
+    assert parse_command("bed on")? == .Bed { on: true }
+    assert parse_command("bed off")? == .Bed { on: false }
+}
+
+test "numbers clamp to the panel's ranges" {
+    assert parse_command("overlay opacity 0.5")? == .OverlayOpacity { value: 0.5 }
+    assert parse_command("overlay opacity 2.0")? == .OverlayOpacity { value: 1.0 }
+    assert parse_command("overlay opacity -inf")? == .OverlayOpacity { value: 0.0 }
+    assert parse_command("bed master -30")? == .BedMaster { db: -30.0 }
+    assert parse_command("bed master -100")? == .BedMaster { db: -60.0 }
+    assert parse_command("bed master 0")? == .BedMaster { db: -6.0 }
+    assert parse_command("bed layer 0 carrier 5")? == .BedLayerSet { index: 0, field: .Carrier, value: 20.0 }
+    assert parse_command("bed layer 1 binaural 99")? == .BedLayerSet { index: 1, field: .Binaural, value: 40.0 }
+    assert parse_command("bed layer 2 pulse -1")? == .BedLayerSet { index: 2, field: .Pulse, value: 0.0 }
+    assert parse_command("bed layer 3 level 3")? == .BedLayerSet { index: 3, field: .Level, value: 0.0 }
+    assert parse_command("bed layer remove 2")? == .BedLayerRemove { index: 2 }
+    assert parse_command("bed layer remove 99999999999999999999999")? == .BedLayerRemove { index: 2147483647 }
+}
+
+test "free text keeps its inner spaces" {
+    assert parse_command("load pattern  C:\\my media\\a  b.txt ")? == .LoadPattern { file: "C:\\my media\\a  b.txt" }
+    assert parse_command("load pattern source")? == .LoadPattern { file: "source" }
+    assert parse_command("load pattern source # hi\\npattern x")? == .LoadPatternSource { source: "# hi\npattern x" }
+    assert parse_command("visual my pattern")? == .Visual { name: "my pattern" }
+    assert parse_command("screenshot a b.png")? == .Screenshot { file: "a b.png" }
+    assert parse_command("theme pin Deep Blue, , caf\u{e9} ")? == .ThemePin { names: ["Deep Blue", "caf\u{e9}"] }
+    assert parse_command("theme pin ,")? == .ThemePin { names: [] }
+    assert parse_command("text pin one,two,a whole phrase")? == .TextPin { words: ["one", "two", "a whole phrase"] }
+}
+
+priv const BED: str = "usage: bed on|off | bed layers | bed master DB | bed layer add | bed layer remove I | bed layer I carrier|binaural|pulse|level VALUE"
+priv const OVERLAY: str = "usage: overlay on|off|opacity VALUE"
+priv const LOAD: str = "usage: load pattern FILE | load pattern source V3-SOURCE"
+priv const THEME: str = "usage: theme pin NAME[,NAME...] | theme unpin (and `themes` to list)"
+
+test "refusals say what the C++ said" {
+    let cases: Vec<(str, str)> = [
+        ("", "empty command"),
+        (" \t ", "empty command"),
+        ("frobnicate", "unknown verb: frobnicate"),
+        ("pause now", "unknown verb: pause"),
+        ("PAUSE", "unknown verb: PAUSE"),
+        ("overlay", OVERLAY),
+        ("overlay on now", OVERLAY),
+        ("overlay opacity", OVERLAY),
+        ("overlay opacity 1 2", OVERLAY),
+        ("overlay opacity potato", "overlay opacity: not a number: potato"),
+        ("overlay opacity 0.5x", "overlay opacity: not a number: 0.5x"),
+        ("overlay opacity nan", "overlay opacity: not a number: nan"),
+        ("load", LOAD),
+        ("load pattern", LOAD),
+        ("unload", "usage: unload pattern"),
+        ("theme", THEME),
+        ("theme pin", THEME),
+        ("theme unpin x", THEME),
+        ("visual", "usage: visual NAME (and `visuals` to list, `unload pattern` to release)"),
+        ("text", "usage: text pin WORD[,WORD] | text unpin"),
+        ("text pin , ,", "text pin: no words given (`text unpin` to release)"),
+        ("ui", "usage: ui on|off"),
+        ("screenshot", "usage: screenshot FILE.png"),
+        ("mute", "usage: mute on|off"),
+        ("bed", BED),
+        ("bed layer", BED),
+        ("bed layer 0 carrier", BED),
+        ("bed layer 0 carrier 1 2", BED),
+        ("bed master potato", "bed master: not a number: potato"),
+        ("bed layer remove -1", "bed layer remove: not a layer index: -1"),
+        ("bed layer remove x", "bed layer remove: not a layer index: x"),
+        ("bed layer remove 1 2", "bed layer: not a layer index: remove"),
+        ("bed layer 0x carrier 1", "bed layer: not a layer index: 0x"),
+        ("bed layer 0 carrier x", "bed layer carrier: not a number: x"),
+        ("bed layer 0 bogus x", "bed layer bogus: not a number: x"),
+        ("bed layer 0 bogus 1", "bed layer: unknown field: bogus (carrier|binaural|pulse|level)"),
+    ]
+    for case in cases { std.test.assert_eq(case.0, refusal(case.0), case.1) }
+}
+
+/// Either an arbitrary byte soup or real words shuffled, since soup alone rarely gets past the verb.
+priv fn any_line(mut t: std.Tape) -> str {
+    let words = [
+        "bed", "layer", "remove", "carrier", "level", "master", "0", "-1", "1e999", "nan", "+", "overlay", "opacity",
+        "load", "pattern", "source", "\\n", "theme", "pin", ",", "text", "caf\u{e9}", "\u{2003}", "visual", "ui", "on",
+    ]
+    let line = std.bytes.Bytes.new()
+    for _ in 0..t.pick(8) {
+        if t.pick(4) == 0 {
+            for _ in 0..t.pick(12) { line.push_byte(t.pick(256).to_u8()) }
+        } else {
+            line.push_str(words[t.pick(words.len())])
+        }
+        if t.pick(5) > 0 { line.push_byte(' ') }
+    }
+    std.text.from_utf8_lossy(line)
+}
+
+test "any line parses or is refused with one line of text" (seed: u64, mut t: std.Tape) {
+    let refused: u64 = 0
+    for _ in 0..100 {
+        let line = any_line(mut t)
+        match try parse_command(line) {
+            .Ok(.OverlayOpacity { value }) => assert value >= 0.0 && value <= 1.0,
+            .Ok(.BedMaster { db }) => assert db >= -60.0 && db <= -6.0,
+            .Ok(.TextPin { words }) => assert !words.is_empty(),
+            .Ok(_) => (),
+            .Err(e) => {
+                assert !e.message.is_empty() && !e.message.contains("\n")
+                refused += 1
+            }
+        }
+    }
+    assert refused > 0
+}

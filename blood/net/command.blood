@@ -1,0 +1,218 @@
+/// The command grammar: one text line in, one `Command` out. Pure, so TCP and MCP share it.
+namespace net
+
+/// One entrainment layer setting a controller may change.
+@derive(Copy, Eq, Show)
+pub enum LayerField { Carrier, Binaural, Pulse, Level }
+
+/// Everything a controller can ask for. Numbers are already clamped to the ranges the settings panel uses.
+@derive(Eq, Show)
+pub enum Command {
+    Pause
+    Resume
+    Hide
+    Show
+    Status
+    Overlay { on: bool }
+    OverlayOpacity { value: f32 }
+    LoadPattern { file: str }
+    /// `\n` escapes are already real line breaks, which only a `#` comment needs.
+    LoadPatternSource { source: str }
+    UnloadPattern
+    Themes
+    ThemePin { names: Vec<str> }
+    ThemeUnpin
+    Visuals
+    Visual { name: str }
+    /// Never empty.
+    TextPin { words: Vec<str> }
+    TextUnpin
+    Panel { on: bool }
+    Screenshot { file: str }
+    Mute { on: bool }
+    Bed { on: bool }
+    BedMaster { db: f32 }
+    BedLayers
+    BedLayerAdd
+    BedLayerRemove { index: u64 }
+    BedLayerSet { index: u64, field: LayerField, value: f32 }
+}
+
+/// Why a line was refused, worded for the `err ` reply.
+@derive(Eq, Show)
+pub struct Refused { pub message: str }
+
+/// Parses one line, without its line break. Extra words after a complete command are refused rather than ignored.
+pub fn parse_command(line: str) -> Command fails { Refused } {
+    let at: u64 = 0
+    let verb = word(line, mut at)
+    let after_verb = at
+    let a = word(line, mut at)
+    let after_a = at
+    let b = word(line, mut at)
+    let after_b = at
+    let c = word(line, mut at)
+    let d = word(line, mut at)
+    let more = !word(line, mut at).is_empty()
+    let one = a.is_empty()
+    let two = !one && b.is_empty()
+    let three = !b.is_empty() && c.is_empty()
+    match verb {
+        "" => refuse("empty command")?,
+        "pause" if one => .Pause,
+        "resume" if one => .Resume,
+        "status" if one => .Status,
+        "hide" if one => .Hide,
+        "show" if one => .Show,
+        "themes" if one => .Themes,
+        "visuals" if one => .Visuals,
+        "overlay" => {
+            if two && on_off(a) is .Some(on) { return .Overlay { on } }
+            if !three || a != "opacity" { refuse("usage: overlay on|off|opacity VALUE")? }
+            .OverlayOpacity { value: number(b, "overlay opacity")?.clamp(0.0, 1.0) }
+        }
+        "load" => {
+            if a != "pattern" || b.is_empty() {
+                refuse("usage: load pattern FILE | load pattern source V3-SOURCE")?
+            }
+            // A pattern file literally named `source` is only reachable with nothing after it.
+            if b == "source" && !c.is_empty() {
+                .LoadPatternSource { source: rest(line, after_b).replace("\\n", "\n") }
+            } else {
+                .LoadPattern { file: rest(line, after_a) }
+            }
+        }
+        "unload" => if two && a == "pattern" { .UnloadPattern } else { refuse("usage: unload pattern")? },
+        "theme" => {
+            if two && a == "unpin" { return .ThemeUnpin }
+            if a != "pin" || b.is_empty() {
+                refuse("usage: theme pin NAME[,NAME...] | theme unpin (and `themes` to list)")?
+            }
+            .ThemePin { names: comma_list(rest(line, after_a)) }
+        }
+        "visual" => {
+            if one { refuse("usage: visual NAME (and `visuals` to list, `unload pattern` to release)")? }
+            .Visual { name: rest(line, after_verb) }
+        }
+        "text" => {
+            if two && a == "unpin" { return .TextUnpin }
+            if a != "pin" || b.is_empty() { refuse("usage: text pin WORD[,WORD] | text unpin")? }
+            let words = comma_list(rest(line, after_a))
+            if words.is_empty() { refuse("text pin: no words given (`text unpin` to release)")? }
+            .TextPin { words }
+        }
+        "ui" => {
+            if two && on_off(a) is .Some(on) { return .Panel { on } }
+            refuse("usage: ui on|off")?
+        }
+        "screenshot" => {
+            if one { refuse("usage: screenshot FILE.png")? }
+            .Screenshot { file: rest(line, after_verb) }
+        }
+        "mute" => {
+            if two && on_off(a) is .Some(on) { return .Mute { on } }
+            refuse("usage: mute on|off")?
+        }
+        "bed" => {
+            if two && on_off(a) is .Some(on) { return .Bed { on } }
+            if two && a == "layers" { return .BedLayers }
+            // Below 0 dB both for loudness and because a stored 0 means "default".
+            if three && a == "master" { return .BedMaster { db: number(b, "bed master")?.clamp(-60.0, -6.0) } }
+            if a == "layer" {
+                if three && b == "add" { return .BedLayerAdd }
+                if b == "remove" && !c.is_empty() && d.is_empty() {
+                    return .BedLayerRemove { index: layer_index(c, "bed layer remove")? }
+                }
+                if !d.is_empty() && !more { return layer_set(b, c, d)? }
+            }
+            refuse(
+                "usage: bed on|off | bed layers | bed master DB | bed layer add | bed layer remove I | bed layer I carrier|binaural|pulse|level VALUE",
+            )?
+        }
+        _ => refuse("unknown verb: $verb")?,
+    }
+}
+
+priv fn layer_set(index_word: str, field: str, value_word: str) -> Command fails { Refused } {
+    let index = layer_index(index_word, "bed layer")?
+    let value = number(value_word, "bed layer $field")?
+    match field {
+        "carrier" => .BedLayerSet { index, field: .Carrier, value: value.clamp(20.0, 1000.0) },
+        "binaural" => .BedLayerSet { index, field: .Binaural, value: value.clamp(0.0, 40.0) },
+        "pulse" => .BedLayerSet { index, field: .Pulse, value: value.clamp(0.0, 40.0) },
+        "level" => .BedLayerSet { index, field: .Level, value: value.clamp(-24.0, 0.0) },
+        _ => refuse("bed layer: unknown field: $field (carrier|binaural|pulse|level)")?,
+    }
+}
+
+priv fn refuse(message: str) -> Command fails { Refused } { fail Refused { message: message.clone() } }
+
+priv fn on_off(s: str) -> Option<bool> {
+    match s {
+        "on" => .Some(true),
+        "off" => .Some(false),
+        _ => .None,
+    }
+}
+
+/// `nan` is refused too: it would survive every clamp and reach the window and the audio graph.
+priv fn number(s: str, what: str) -> f32 fails { Refused } {
+    let n = std.num.parse_f64(s) catch { std.Malformed { .. } => fail Refused { message: "$what: not a number: $s" } }
+    if n.is_nan() { fail Refused { message: "$what: not a number: $s" } }
+    n.to_f32()
+}
+
+/// Decimal digits with an optional sign, saturating, as `strtol` reads them. No bed has `i32.MAX` layers.
+priv fn layer_index(s: str, what: str) -> u64 fails { Refused } {
+    let max: u64 = 2147483647
+    let bytes: [u8] = s
+    let signed = bytes.len() > 0 && (bytes[0] == '-' || bytes[0] == '+')
+    let digits = if signed { bytes[1..] } else { bytes }
+    let n: u64 = 0
+    let good = digits.len() > 0
+    for d in digits {
+        if d < '0' || d > '9' {
+            good = false
+            break
+        }
+        n = std.num.min(n * 10 + (d - '0').to_u64(), max)
+    }
+    if !good || (n > 0 && bytes[0] == '-') { fail Refused { message: "$what: not a layer index: $s" } }
+    n
+}
+
+/// ASCII white space only, so bytes inside a multi-byte character never split a word.
+priv fn is_space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+
+/// The next word at or after `at`, moving `at` past it; empty at the end of the line.
+priv fn word(line: str, mut at: u64) -> view str from { line } {
+    let bytes: [u8] = line
+    while at < bytes.len() && is_space(bytes[at]) { at += 1 }
+    let start = at
+    while at < bytes.len() && !is_space(bytes[at]) { at += 1 }
+    line[start..at]
+}
+
+/// Everything after `at`, trimmed, inner spacing intact: paths, names and pattern sources contain spaces.
+priv fn rest(line: str, at: u64) -> str {
+    let bytes: [u8] = line
+    let start = at
+    while start < bytes.len() && is_space(bytes[start]) { start += 1 }
+    let end = bytes.len()
+    while end > start && is_space(bytes[end - 1]) { end -= 1 }
+    line[start..end].clone()
+}
+
+/// Commas separate because theme names and phrases contain spaces. Items are trimmed and blanks dropped.
+priv fn comma_list(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in s.split(",") {
+        let bytes: [u8] = item
+        let start: u64 = 0
+        let end = bytes.len()
+        while start < end && (bytes[start] == ' ' || bytes[start] == '\t') { start += 1 }
+        while end > start && (bytes[end - 1] == ' ' || bytes[end - 1] == '\t') { end -= 1 }
+        if start < end { out.push(item[start..end].clone()) }
+    }
+    out
+}

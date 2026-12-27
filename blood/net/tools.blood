@@ -1,0 +1,139 @@
+/// The MCP tool table: one tool per command, with the descriptions a model reads.
+namespace net
+
+/// What a tool takes. Its JSON schema and its argument checks both come from this.
+priv enum Argument {
+    None
+    Number { name: str, about: str }
+    Text { name: str, about: str }
+    /// `index`: a layer.
+    Index
+    /// `index`, `field` and `value`: one setting of one layer.
+    LayerSetting
+}
+
+/// Calling a tool sends `command` followed by its arguments, so MCP and TCP share one grammar.
+priv struct Tool { priv name: str, priv command: str, priv argument: Argument, priv about: str }
+
+priv const TOOLS: [Tool; 30] = [
+    Tool {
+        name: "status", command: "status", argument: .None,
+        about: "One-line status of the running trance instance: current visual, bed on/off, muted, overlay, hidden, uptime, headset (xr), the four theme queue slots (prev|primary|secondary|next), and whether a theme or text pin is in effect. Cheap and side-effect-free -- call it before anything else to see where you are.",
+    },
+    Tool {
+        name: "pause", command: "pause", argument: .None,
+        about: "Freeze playback in place (program state retained; the frame stays up).",
+    },
+    Tool {
+        name: "resume", command: "resume", argument: .None,
+        about: "Unfreeze playback after a pause.",
+    },
+    Tool {
+        name: "hide", command: "hide", argument: .None,
+        about: "Silent running: window invisible, playback paused, audio muted, process alive. Idempotent. The instant off-switch for 'screen share starting' / 'someone walked in'.",
+    },
+    Tool {
+        name: "show", command: "show", argument: .None,
+        about: "Restore from hide (idempotent).",
+    },
+    Tool {
+        name: "overlay_on", command: "overlay on", argument: .None,
+        about: "Switch the click-through overlay mode on for the running window.",
+    },
+    Tool {
+        name: "overlay_off", command: "overlay off", argument: .None,
+        about: "Switch the click-through overlay mode off.",
+    },
+    Tool {
+        name: "overlay_opacity", command: "overlay opacity", argument: .Number { name: "opacity", about: "0..1" },
+        about: "Set overlay opacity, 0..1 (clamped by trance).",
+    },
+    Tool {
+        name: "load_pattern", command: "load pattern", argument: .Text { name: "file", about: "pattern source path" },
+        about: "Load and pin a v3 pattern from a source file, resolved ON THE TRANCE MACHINE (replaces the playing visual until unload_pattern). If you did not put that file on that machine yourself, use load_pattern_source instead.",
+    },
+    Tool {
+        name: "load_pattern_source", command: "load pattern source", argument: .Text { name: "source", about: "v3 pattern source text" },
+        about: "Load and pin a v3 pattern from source text sent over this connection -- no file on the trance machine needed. Newlines are ordinary whitespace to the grammar, so a one-line source is fine; write \\n where you need a real line break (only a `#` comment requires one). A parse error comes back as the parser's line:col diagnostic and the playing visual is left alone. Released by unload_pattern.",
+    },
+    Tool {
+        name: "unload_pattern", command: "unload pattern", argument: .None,
+        about: "Release whatever visual is pinned -- by load_pattern, load_pattern_source or visual -- and return to the program's own visual schedule. Idempotent.",
+    },
+    Tool {
+        name: "themes", command: "themes", argument: .None,
+        about: "List every theme in the session (the answer to 'what may I pin?'), as name:weight with markers: * pinned, + live on one of the two theme slots right now, ! nothing to draw so it cannot be pinned. weight is the program's rotation weight; 0 means it is not in the rotation but can still be pinned.",
+    },
+    Tool {
+        name: "theme_pin", command: "theme pin", argument: .Text { name: "names", about: "one or more theme names, comma-separated" },
+        about: "Hold the session on a live set of themes (solo). One name puts that theme on BOTH live slots; two names are the live pair; three or more lottery among themselves for the two slots. Takes a few seconds to become visible -- the bank has to load the theme in -- so do not read a screenshot taken immediately as a failed pin. Released by theme_unpin. This does not edit the session file.",
+    },
+    Tool {
+        name: "theme_unpin", command: "theme unpin", argument: .None,
+        about: "Release the theme pin: back to the program's own theme rotation.",
+    },
+    Tool {
+        name: "visuals", command: "visuals", argument: .None,
+        about: "List what `visual` accepts: the built-in visuals and the active program's custom patterns, as name:weight with * marking the one playing now, plus whether a force is currently in effect (forced=yes means someone pinned it, not that the schedule chose it).",
+    },
+    Tool {
+        name: "visual", command: "visual", argument: .Text { name: "name", about: "built-in or custom pattern name; send `visuals` to list" },
+        about: "Force every visual selection to one built-in (accelerate, slow_flash, sub_text, flash_text, simple, super_parallel, animation, super_fast) or to one of the active program's custom patterns, by name. Themes, audio and the playlist are unaffected -- only the visual schedule. Released by unload_pattern.",
+    },
+    Tool {
+        name: "text_pin", command: "text pin", argument: .Text { name: "words", about: "comma-separated words or phrases" },
+        about: "Display exactly these words: every text draw (word/caption/subtext/line) serves from this list, round-robin, instead of the themes' own text pools. The words are yours, not a theme's, so both theme slots draw from the same list. Released by text_unpin. Note that a visual with no text draws in it shows none of this -- pair it with `visual sub_text` or `visual flash_text` if nothing appears.",
+    },
+    Tool {
+        name: "text_unpin", command: "text unpin", argument: .None,
+        about: "Release pinned text: back to drawing text from the themes.",
+    },
+    Tool {
+        name: "ui_on", command: "ui on", argument: .None,
+        about: "Open the in-app F2 control panel (debug/validation).",
+    },
+    Tool {
+        name: "ui_off", command: "ui off", argument: .None,
+        about: "Close the in-app F2 control panel.",
+    },
+    Tool {
+        name: "screenshot", command: "screenshot", argument: .Text { name: "file", about: "output .png path" },
+        about: "Dump the next rendered frame to a PNG on this machine -- lets a controller see what is being drawn without keyboard access to the window.",
+    },
+    Tool {
+        name: "mute_on", command: "mute on", argument: .None,
+        about: "Global audio mute (same toggle as the M key).",
+    },
+    Tool {
+        name: "mute_off", command: "mute off", argument: .None,
+        about: "Release the global audio mute.",
+    },
+    Tool {
+        name: "bed_on", command: "bed on", argument: .None,
+        about: "Enable the entrainment bed (restores the program's default bed if it has none).",
+    },
+    Tool {
+        name: "bed_off", command: "bed off", argument: .None,
+        about: "Disable the entrainment bed.",
+    },
+    Tool {
+        name: "bed_master", command: "bed master", argument: .Number { name: "db", about: "master level, dB" },
+        about: "Set the bed's master level in dB, clamped to -60..-6. THIS is the bed's absolute volume control: the mix is normalised to this level, so a layer's own `level` cannot make the bed quieter (see bed_layer_set).",
+    },
+    Tool {
+        name: "bed_layers", command: "bed layers", argument: .None,
+        about: "Read the bed back: layer count, master level, and every layer's carrier/binaural/pulse/level. Read-only. Call it BEFORE bed_layer_remove or a level change -- nothing else can recover a layer's parameters afterwards.",
+    },
+    Tool {
+        name: "bed_layer_add", command: "bed layer add", argument: .None,
+        about: "Append a new entrainment layer (carrier 200 Hz, binaural 3 Hz, level -6 dB) to the active program's bed. Returns the layer count AFTER the append, as `layers=N`.",
+    },
+    Tool {
+        name: "bed_layer_remove", command: "bed layer remove", argument: .Index,
+        about: "Remove the entrainment layer at the given index. Returns the layer count AFTER the removal, as `layers=N`. Read bed_layers first if you might want it back -- the parameters are gone once it is removed.",
+    },
+    Tool {
+        name: "bed_layer_set", command: "bed layer", argument: .LayerSetting,
+        about: "Set one field of one entrainment layer; the reconfigure morphs live rather than cutting. Two things worth knowing before you diagnose anything from what you hear: (1) every layer emits a binaural beat AND an independent isochronic pulse, and both are audible at once, so a layer with binaural 10 and pulse 4 is producing two perceived rates -- it is not a leftover layer that failed to tear down; (2) `level` is a RELATIVE balance between layers, not a volume: the bed normalises its summed level to the master, so turning the only layer down to -60 dB just raises the master gain to compensate and produces no silence. Use bed_master for absolute level, bed_off or mute_on for silence.",
+    },
+]

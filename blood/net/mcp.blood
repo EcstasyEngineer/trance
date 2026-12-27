@@ -1,0 +1,367 @@
+/// MCP over the process's own stdin and stdout: newline-delimited JSON-RPC 2.0, tools only.
+///
+/// Blood's own `mcp` package is not used because it negotiates: it answers a host asking for `2024-11-05` with a
+/// later revision and refuses calls before the handshake. This server echoes the host's version, as the C++ did.
+namespace net
+
+/// Bytes taken per read of stdin.
+priv const READ_CHUNK: u64 = 65536
+
+/// The server's half of the conversation. A thread blocks on stdin, answers the protocol by itself and queues
+/// tool calls for the frame loop. Consume it with `Mcp.close`.
+///
+/// stdout belongs to the protocol while this is open; log to stderr.
+pub linear struct Mcp {
+    priv inbox: std.sync.Shared<std.sync.Mutex<Inbox>>
+    /// Held for a whole frame, so the two threads never interleave bytes on stdout.
+    priv output: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>>
+    priv reader: std.sync.Shared<std.sync.Mutex<Reader>>
+}
+
+priv struct Inbox {
+    priv calls: std.VecDeque<Call>
+    /// The host closed stdin. The reader is finished and touches nothing after setting this.
+    priv ended: bool = false
+    /// `Mcp.close` ran first. The reader must then never finish; see there.
+    priv abandoned: bool = false
+}
+
+priv struct Call { priv id: str, priv command: Command }
+
+priv linear struct Reader { priv thread: Option<std.sys.Thread<()>> }
+
+/// What the reader thread owns.
+priv linear struct Feed {
+    priv inbox: std.sync.Shared<std.sync.Mutex<Inbox>>
+    priv output: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>>
+    priv reader: std.sync.Shared<std.sync.Mutex<Reader>>
+    priv version: str
+}
+
+/// Starts serving. `version` is the app's own, reported to the host.
+pub fn Mcp.open(version: str) -> Mcp needs { std.sys.Threads, std.sys.Stdio } fails { std.sys.IoError } {
+    let m = mcp_new()
+    let feed = Feed {
+        inbox: m.inbox.share(), output: m.output.share(), reader: m.reader.share(), version: version.clone(),
+    }
+    match std.sys.Thread.spawn(move feed, { move feed => read_until_closed(move feed) }) {
+        .Ok(thread) => {
+            std.sync.Shared.with_mutex(m.reader) { mut r => join(std.mem.replace(mut r.thread, .Some(move thread))) }
+            m
+        }
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error } = move refused
+            release_feed(move arg)
+            let _ = m.close()
+            fail error
+        }
+    }
+}
+
+priv fn mcp_new() -> Mcp {
+    Mcp {
+        inbox: std.sync.Shared.new_mutex(Inbox { calls: std.VecDeque.new<Call>() }),
+        output: std.sync.Shared.new_mutex(std.bytes.Bytes.new()),
+        reader: std.sync.Shared.new_mutex(Reader { thread: .None }),
+    }
+}
+
+/// The next tool call, if one has arrived. Never waits on the host.
+pub fn Mcp.next(m: Mcp) -> Option<Request> {
+    let call = std.sync.Shared.with_mutex(m.inbox) { mut inbox => inbox.calls.pop_front() }
+    match move call {
+        .Some(call) => .Some(Request { command: call.command, to: .Call { id: call.id } }),
+        .None => .None,
+    }
+}
+
+/// Writes the reply as the tool result. A host that has gone away is noticed through `ended`, not here.
+pub fn Mcp.answer(m: Mcp, move request: Request, reply: Reply) needs { std.sys.Stdio } {
+    let Request { to, .. } = move request
+    if to is .Call { id } {
+        std.sync.Shared.with_mutex(m.output) { mut out =>
+            out.clear()
+            push_reply(mut out, id, reply)
+            let _ = try std.sys.Stdio.write_out_no_sigpipe(out.view_of())
+        }
+    }
+}
+
+/// True once the host has closed stdin, which is how it asks the player to quit.
+pub fn Mcp.ended(m: Mcp) -> bool {
+    std.sync.Shared.with_mutex(m.inbox) { mut inbox => inbox.ended }
+}
+
+/// Stops serving; call it last, when the process is about to exit. Returns whether the reader was joined.
+///
+/// If the host still holds stdin open the reader is stuck in a read that only process exit ends. It keeps its share
+/// of the handles, so nothing here is freed under it.
+pub fn Mcp.close(move m: Mcp) -> bool {
+    let Mcp { inbox, output, reader } = move m
+    let ended = std.sync.Shared.with_mutex(inbox) { mut i =>
+        if !i.ended { i.abandoned = true }
+        i.ended
+    }
+    if ended {
+        join(std.sync.Shared.with_mutex(reader) { mut r => std.mem.replace(mut r.thread, .None) })
+    }
+    std.sync.Shared.release_mutex(move inbox)
+    std.sync.Shared.release_mutex(move output)
+    release_reader(move reader)
+    ended
+}
+
+priv fn release_reader(move reader: std.sync.Shared<std.sync.Mutex<Reader>>) {
+    std.sync.Shared.release_mutex_with(move reader) { move r =>
+        let Reader { thread } = move r
+        join(move thread)
+    }
+}
+
+priv fn join(move thread: Option<std.sys.Thread<()>>) {
+    match move thread { .Some(t) => std.sys.Thread.join(move t), .None => () }
+}
+
+priv fn release_feed(move feed: Feed) {
+    let Feed { inbox, output, reader, .. } = move feed
+    std.sync.Shared.release_mutex(move inbox)
+    std.sync.Shared.release_mutex(move output)
+    release_reader(move reader)
+}
+
+priv fn read_until_closed(move feed: Feed) needs { std.sys.Stdio } {
+    read_messages(feed)
+    let abandoned = std.sync.Shared.with_mutex(feed.inbox) { mut inbox =>
+        if !inbox.abandoned { inbox.ended = true }
+        inbox.abandoned
+    }
+    if abandoned {
+        // Releasing the last share of our own thread handle would join ourselves. Wait for process exit instead.
+        let never = std.sync.WaitFlag.new()
+        loop {
+            if never.wait_timeout(3600000000000) { break }
+        }
+        std.sync.WaitFlag.close(move never)
+    }
+    release_feed(move feed)
+}
+
+/// Serves stdin line by line until end of input, including an unterminated last line.
+priv fn read_messages(feed: Feed) needs { std.sys.Stdio } {
+    let received = std.bytes.Bytes.new()
+    let scanned: u64 = 0
+    loop {
+        let got = std.sys.Stdio.read_in_max(mut received, READ_CHUNK) catch { std.sys.IoError { .. } => 0 }
+        if got == 0 { break }
+        let bytes = received.view_of()
+        let start: u64 = 0
+        let at = std.bytes.find_byte(bytes, scanned, bytes.len(), '\n')
+        while at < bytes.len() {
+            serve(feed, bytes[start..at])
+            start = at + 1
+            at = std.bytes.find_byte(bytes, start, bytes.len(), '\n')
+        }
+        received.consume(start)
+        scanned = received.len()
+    }
+    serve(feed, received.view_of())
+}
+
+priv fn serve(feed: Feed, line: [u8]) needs { std.sys.Stdio } {
+    let end = if line.len() > 0 && line[line.len() - 1] == '\r' { line.len() - 1 } else { line.len() }
+    if end == 0 { return }
+    let out = std.bytes.Bytes.new()
+    if handle(line[..end], feed.version, mut out) is .Some(call) {
+        std.sync.Shared.with_mutex(feed.inbox) { mut inbox => inbox.calls.push_back(call.clone()) }
+    }
+    if out.len() > 0 {
+        std.sync.Shared.with_mutex(feed.output) { mut _held =>
+            let _ = try std.sys.Stdio.write_out_no_sigpipe(out.view_of())
+        }
+    }
+}
+
+/// One message: appends the frame it can answer alone, or returns the call the player must run.
+priv fn handle(message: [u8], version: str, mut out: std.bytes.Bytes) -> Option<Call> {
+    let doc = std.json.Doc.parse_bytes_with(message, std.json.ParseOptions { surrogates: .Reject }) catch {
+        std.json.Bad { .. } => {
+            push_error(mut out, b"null", -32700, "parse error")
+            return .None
+        }
+    }
+    let root = doc.root()
+    let method: Option<str> = match root.get("method") {
+        .Some(m) => m.as_str(),
+        .None => .Some(""),
+    }
+    let .Some(method) = method else {
+        push_error(mut out, b"null", -32600, "invalid request")
+        return .None
+    }
+    if !(root.kind() is .Object) {
+        push_error(mut out, b"null", -32600, "invalid request")
+        return .None
+    }
+    let id = match root.get("id") {
+        .Some(node) => node.raw_bytes(),
+        .None => b"null"[..],
+    }
+    let params = match root.get("params") {
+        .Some(p) => p.to_value(),
+        .None => std.json.Value.Null,
+    }
+    match method {
+        "initialize" => {
+            begin_result(mut out, id)
+            out.push_str("{\"capabilities\":{\"tools\":{\"listChanged\":false}},\"protocolVersion\":")
+            std.json.push_str(mut out, member(params, "protocolVersion").as_str() ?? "2024-11-05")
+            out.push_str(",\"serverInfo\":{\"name\":\"trance\",\"version\":")
+            std.json.push_str(mut out, version)
+            out.push_str("}}}\n")
+        }
+        "notifications/initialized" => (),
+        "ping" => {
+            begin_result(mut out, id)
+            out.push_str("{}}\n")
+        }
+        "tools/list" => {
+            begin_result(mut out, id)
+            push_tools(mut out)
+            out.push_str("}\n")
+        }
+        "tools/call" => {
+            let name = member(params, "name").as_str() ?? ""
+            match try tool_command(name, member(params, "arguments")) {
+                .Ok(command) => return .Some(Call { id: std.text.from_utf8_lossy(id), command }),
+                .Err(refused) => push_result(mut out, id, refused.message, true),
+            }
+        }
+        _ => if root.get("id") is .Some(_) { push_error(mut out, id, -32601, "method not found: $method") },
+    }
+    .None
+}
+
+/// `null` when `object` lacks `name` or is no object, so a wrong shape reads as a missing argument.
+priv fn member(object: std.json.Value, name: str) -> std.json.Value { object.get(name) ?? .Null }
+
+/// Builds the command line a socket client would have typed and parses that, so both transports clamp and refuse alike.
+priv fn tool_command(name: str, arguments: std.json.Value) -> Command fails { Refused } {
+    for tool in TOOLS {
+        if tool.name != name { continue }
+        let line = tool.command.clone()
+        match tool.argument {
+            .None => (),
+            .Number { name: key, .. } => push_number(mut line, name, arguments, key)?,
+            .Text { name: key, .. } => {
+                line.push(" ")
+                line.push(member(arguments, key).as_str() ?? missing(name, "string", key)?)
+            }
+            .Index => push_index(mut line, name, arguments)?,
+            .LayerSetting => {
+                let field = member(arguments, "field").as_str() ?? missing(name, "string", "field")?
+                match field {
+                    "carrier" | "binaural" | "pulse" | "level" => (),
+                    _ => fail Refused { message: "bad arguments for $name: field must be carrier|binaural|pulse|level" },
+                }
+                push_index(mut line, name, arguments)?
+                line.push(" $field")
+                push_number(mut line, name, arguments, "value")?
+            }
+        }
+        return parse_command(line) catch {
+            Refused { message } => fail Refused { message: "err $message" },
+        }
+    }
+    fail Refused { message: "unknown tool: $name" }
+}
+
+priv fn missing(tool: str, kind: str, key: str) -> str fails { Refused } {
+    fail Refused { message: "bad arguments for $tool: missing or non-$kind argument: $key" }
+}
+
+priv fn push_number(mut line: str, tool: str, arguments: std.json.Value, key: str) fails { Refused } {
+    let .Some(value) = member(arguments, key).as_f64() else {
+        let _ = missing(tool, "numeric", key)?
+        return
+    }
+    line.push(" ")
+    line.push_f64_shortest(value)
+}
+
+/// JSON `3.0` is a number but not an integer here, as in the C++.
+priv fn push_index(mut line: str, tool: str, arguments: std.json.Value) fails { Refused } {
+    let index: Option<i64> = match member(arguments, "index") {
+        .Number { value } => (try std.num.parse_i64(value.text)).ok(),
+        _ => .None,
+    }
+    let .Some(index) = index else {
+        let _ = missing(tool, "integer", "index")?
+        return
+    }
+    line.push(" $index")
+}
+
+priv fn begin_result(mut out: std.bytes.Bytes, id: [u8]) {
+    out.push_str("{\"id\":")
+    out.push_bytes(id)
+    out.push_str(",\"jsonrpc\":\"2.0\",\"result\":")
+}
+
+/// A tool result. A failed command is an ordinary result with `isError`, so the model reads why.
+priv fn push_result(mut out: std.bytes.Bytes, id: [u8], text: str, failed: bool) {
+    begin_result(mut out, id)
+    out.push_str("{\"content\":[{\"text\":")
+    std.json.push_str(mut out, text)
+    out.push_str(",\"type\":\"text\"}],\"isError\":")
+    out.push_str(if failed { "true}}\n" } else { "false}}\n" })
+}
+
+priv fn push_reply(mut out: std.bytes.Bytes, id: str, reply: Reply) {
+    match reply {
+        .Ok { body } => push_result(mut out, id, if body.is_empty() { "ok" } else { body }, false),
+        .Err { .. } => push_result(mut out, id, reply.line(), true),
+    }
+}
+
+priv fn push_error(mut out: std.bytes.Bytes, id: [u8], code: i64, message: str) {
+    out.push_str("{\"error\":{\"code\":")
+    out.push_i64(code)
+    out.push_str(",\"message\":")
+    std.json.push_str(mut out, message)
+    out.push_str("},\"id\":")
+    out.push_bytes(id)
+    out.push_str(",\"jsonrpc\":\"2.0\"}\n")
+}
+
+priv fn push_tools(mut out: std.bytes.Bytes) {
+    out.push_str("{\"tools\":[")
+    let first = true
+    for tool in TOOLS {
+        if !first { out.push_byte(',') }
+        first = false
+        out.push_str("{\"description\":")
+        std.json.push_str(mut out, tool.about)
+        out.push_str(",\"inputSchema\":{\"properties\":{")
+        match tool.argument {
+            .None => out.push_str("}"),
+            .Number { name, about } => push_property(mut out, name, "number", about),
+            .Text { name, about } => push_property(mut out, name, "string", about),
+            .Index => push_property(mut out, "index", "integer", "layer index, 0-based"),
+            .LayerSetting => out.push_str(LAYER_SETTING),
+        }
+        out.push_str(",\"type\":\"object\"},\"name\":")
+        std.json.push_str(mut out, tool.name)
+        out.push_byte('}')
+    }
+    out.push_str("]}")
+}
+
+/// The one property of a single-argument tool, closing `properties`.
+priv fn push_property(mut out: std.bytes.Bytes, name: str, kind: str, about: str) {
+    std.json.push_str(mut out, name)
+    out.push_str(":{\"description\":")
+    std.json.push_str(mut out, about)
+    out.push_str(",\"type\":\"$kind\"}},\"required\":[\"$name\"]")
+}
+
+priv const LAYER_SETTING: str = r#""field":{"description":"carrier Hz (tone centre) | binaural Hz (L/R difference) | pulse Hz (isochronic gate, independent of and simultaneous with binaural) | level dB (relative balance between layers, not absolute volume)","enum":["carrier","binaural","pulse","level"],"type":"string"},"index":{"description":"layer index, 0-based","type":"integer"},"value":{"type":"number"}},"required":["index","field","value"]"#

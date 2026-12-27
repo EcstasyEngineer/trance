@@ -1,0 +1,142 @@
+namespace net
+
+priv fn dial(l: Listener) -> std.os.Fd needs { std.sys.Net } {
+    let port: u16 = l.port() catch { std.sys.IoError { .. } => 0 }
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None) catch { std.sys.IoError { .. } => std.os.from_raw(-1) }
+    assert (try std.sys.Net.set_nonblocking(fd, true)) is .Ok(_)
+    fd
+}
+
+priv fn say(fd: std.os.Fd, bytes: [u8]) needs { std.sys.Net } {
+    assert (try std.sys.Net.send(fd, bytes)) is .Ok(_)
+}
+
+/// Whatever has arrived so far.
+priv fn heard(fd: std.os.Fd) -> str needs { std.sys.Net } {
+    let got = std.bytes.Bytes.new()
+    let _ = try std.sys.Net.recv_upto(fd, mut got, 1048576)
+    std.text.from_utf8_lossy(got)
+}
+
+/// One frame of an app that echoes each command's name back.
+priv fn frame(mut l: Listener) -> u64 needs { std.sys.Net } {
+    let count: u64 = 0
+    l.poll()
+    while l.next() is .Some(request) {
+        let reply = match request.command {
+            .Visual { name } => ok(name),
+            .TextPin { words } => ok(words[0]),
+            _ => ok(""),
+        }
+        l.answer(move request, reply)
+        count += 1
+    }
+    count
+}
+
+test "one reply per line, in order, across partial and malformed lines" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let l = Listener.open(0)?
+        let a = dial(l)
+        say(a, b"visual one\r\nfrobnicate\n\nvisual tw")
+        assert frame(mut l) == 1
+        assert heard(a) == "ok one\nerr unknown verb: frobnicate\nerr empty command\n"
+        say(a, b"o words")
+        assert frame(mut l) == 0 && heard(a) == ""
+        say(a, b"\nvisual \xff\n")
+        assert frame(mut l) == 2
+        assert heard(a) == "ok two words\nok \u{fffd}\n"
+        std.sys.Net.close_quiet(move a)
+        l.close()
+        assert std.sim.NetCtrl.open_socket_count() == 0
+    }
+}
+
+test "a reply cannot span lines" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let l = Listener.open(0)?
+        let a = dial(l)
+        say(a, b"status\n")
+        l.poll()
+        while l.next() is .Some(request) { l.answer(move request, ok("a\nb")) }
+        assert heard(a) == "ok a b\n"
+        std.sys.Net.close_quiet(move a)
+        l.close()
+    }
+}
+
+test "clients interleave, and hanging up early still gets the replies" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let l = Listener.open(0)?
+        let a = dial(l)
+        let b = dial(l)
+        say(a, b"visual a")
+        say(b, b"visual b\nvisual bb\nlost")
+        assert (try std.sys.Net.shutdown_write(b)) is .Ok(_)
+        assert frame(mut l) == 2
+        assert heard(b) == "ok b\nok bb\n" && heard(a) == ""
+        say(a, b"1\n")
+        assert frame(mut l) == 1 && heard(a) == "ok a1\n"
+        assert l.clients.len() == 1
+        // Gone before its command is answered: the reply has nowhere to go and nothing breaks.
+        say(a, b"visual x\n")
+        std.sys.Net.close_quiet(move a)
+        assert frame(mut l) == 1
+        assert frame(mut l) == 0 && l.clients.len() == 0
+        std.sys.Net.close_quiet(move b)
+        l.close()
+        assert std.sim.NetCtrl.open_socket_count() == 0
+    }
+}
+
+test "any chunking frames the same lines" (seed: u64, mut t: std.Tape) {
+    let wire: str = "visual one\r\nvisual two words\n\nvisual caf\u{e9}\nbad\n"
+    let bytes: [u8] = wire
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let l = Listener.open(0)?
+        let a = dial(l)
+        let all = ""
+        let at: u64 = 0
+        while at < bytes.len() {
+            let n = std.num.min(1 + t.pick(9), bytes.len() - at)
+            say(a, bytes[at..at + n])
+            at += n
+            let _ = frame(mut l)
+            all.push(heard(a))
+        }
+        assert all == "ok one\nok two words\nerr empty command\nok caf\u{e9}\nerr unknown verb: bad\n"
+        std.sys.Net.close_quiet(move a)
+        l.close()
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn idle_frames(mut l: Listener, n: u64) needs { std.sys.Net } {
+    for _ in 0..n {
+        l.poll()
+        if l.next() is .Some(request) { l.answer(move request, .Ok { body: "" }) }
+    }
+}
+
+test "real loopback: replies arrive, two clients, and an idle frame allocates nothing" {
+    provide { std.sys.Net.Live } {
+        let l = Listener.open(0)?
+        let a = dial(l)
+        let b = dial(l)
+        say(a, b"visual one\nfrobnicate\n")
+        say(b, b"visual two\n")
+        let (from_a, from_b) = ("", "")
+        let until = std.perf.now_ns() + 5000000000
+        while (from_a.len() < 35 || from_b.len() < 7) && std.perf.now_ns() < until {
+            let _ = frame(mut l)
+            from_a.push(heard(a))
+            from_b.push(heard(b))
+        }
+        assert from_a == "ok one\nerr unknown verb: frobnicate\n"
+        assert from_b == "ok two\n"
+        idle_frames(mut l, 1000)
+        std.sys.Net.close_quiet(move a)
+        std.sys.Net.close_quiet(move b)
+        l.close()
+    }
+}

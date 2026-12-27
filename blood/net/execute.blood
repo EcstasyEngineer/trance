@@ -1,0 +1,304 @@
+/// What each command does and answers. The app supplies the player; every reply a script may read is worded here.
+namespace net
+
+/// The answer to one command. `Ok` with an empty body is the bare `ok`.
+@derive(Eq, Show)
+pub enum Reply { Ok { body: str }, Err { message: str } }
+
+/// The headset output as the hot-attach machine sees it.
+@derive(Copy, Eq, Show)
+pub enum Headset { Off, Unattached, Attached, AttachedIdle }
+
+pub struct Status {
+    pub visual: str
+    pub bed: bool
+    pub muted: bool
+    pub overlay: bool
+    pub hidden: bool
+    pub uptime_seconds: u64
+    pub headset: Headset
+    /// The bank's queue in order: previous, primary, secondary, next. `None` is an empty slot.
+    pub slots: Vec<Option<str>>
+    pub pinned_themes: Vec<str>
+    /// How many words `text pin` holds; 0 means text comes from the themes.
+    pub pinned_words: u64
+}
+
+pub struct ThemeRow { pub name: str, pub weight: u32, pub pinned: bool = false, pub live: bool = false, pub drawable: bool = true }
+
+pub struct VisualRow { pub name: str, pub weight: u32, pub playing: bool = false }
+
+pub struct Visuals { pub forced: bool, pub builtins: Vec<VisualRow>, pub customs: Vec<VisualRow> }
+
+/// The active program's entrainment block.
+pub enum Bed { NoProgram, Absent, Present { bed: core.Entrainment } }
+
+pub enum Forced { Builtin, Custom, Broken { error: str }, Unknown }
+
+/// What a command may do to the running player. Setters write intent and must accept the state they already have.
+pub trait Player {
+    fn status(h: Self) -> Status
+    fn set_paused(mut h: Self, on: bool)
+    fn set_hidden(mut h: Self, on: bool)
+    fn set_overlay(mut h: Self, on: bool)
+    fn set_overlay_opacity(mut h: Self, value: f32)
+    fn set_muted(mut h: Self, on: bool)
+    /// False when the panel could not start. Showing it must also clear the overlay, unhide and take focus:
+    /// a panel on a click-through or invisible window cannot be reached.
+    fn show_panel(mut h: Self, on: bool) -> bool
+    /// Capture the next composited frame.
+    fn request_screenshot(mut h: Self, file: str)
+    /// Compile and pin a pattern. On an error the playing visual stays.
+    fn force_source(mut h: Self, source: str, name: str) -> Result<(), str>
+    /// Built-ins first, then the program's customs.
+    fn force_visual(mut h: Self, name: str) -> Forced
+    /// Back to the program's schedule; false when nothing was forced.
+    fn release_visual(mut h: Self) -> bool
+    fn visuals(h: Self) -> Visuals
+    fn themes(h: Self) -> Vec<ThemeRow>
+    fn pin_themes(mut h: Self, names: Vec<str>) -> Result<(), str>
+    fn unpin_themes(mut h: Self)
+    /// An empty list releases the pin.
+    fn pin_text(mut h: Self, words: Vec<str>)
+    fn bed(h: Self) -> Bed
+    /// The bed `bed on` restores when the program has none.
+    fn default_bed(h: Self) -> core.Entrainment
+    /// Replace the active program's bed and apply it live, without saving the session.
+    fn set_bed(mut h: Self, move bed: Option<core.Entrainment>)
+}
+
+/// Runs one command. `Fs` is only for `load pattern FILE`.
+pub fn execute<P: Player>(command: Command, mut p: P) -> Reply needs { std.sys.Fs } {
+    match command {
+        .Pause => p.set_paused(true),
+        .Resume => p.set_paused(false),
+        .Hide => p.set_hidden(true),
+        .Show => p.set_hidden(false),
+        .Overlay { on } => p.set_overlay(on),
+        .OverlayOpacity { value } => p.set_overlay_opacity(value),
+        .Mute { on } => p.set_muted(on),
+        .Status => return ok(status_line(p.status())),
+        .Panel { on } => if !p.show_panel(on) { return err("ui: unavailable (the F2 panel failed to initialize this run)") },
+        .Screenshot { file } => {
+            p.request_screenshot(file)
+            return ok("writing $file after the next frame")
+        }
+        .LoadPattern { file } => {
+            let bytes = std.sys.Fs.read(file) catch { std.sys.IoError { .. } => return err("load pattern: could not open $file") }
+            if p.force_source(std.text.from_utf8_lossy(bytes), file) is .Err(e) { return err("load pattern: $e") }
+        }
+        .LoadPatternSource { source } => {
+            if p.force_source(source, "(inline)") is .Err(e) { return err("load pattern source: $e") }
+            return ok("pinned the inline pattern (`unload pattern` releases it)")
+        }
+        .UnloadPattern => {
+            return ok(if p.release_visual() { "released; back to the program's visual schedule" } else { "nothing was forced" })
+        }
+        .Visuals => return ok(visuals_line(p.visuals())),
+        .Visual { name } => return force_visual(name, mut p),
+        .Themes => return ok(themes_line(p.themes(), p.status().pinned_themes)),
+        .ThemePin { names } => {
+            if p.pin_themes(names) is .Err(e) { return err("theme pin: $e") }
+            return ok(pinned_line(p.status().pinned_themes))
+        }
+        .ThemeUnpin => {
+            let was = !p.status().pinned_themes.is_empty()
+            p.unpin_themes()
+            return ok(if was { "back to the program's theme rotation" } else { "no runtime theme pin was set" })
+        }
+        .TextPin { words } => {
+            p.pin_text(words)
+            return ok("every text draw now serves from ${words.len()} pinned word(s); `text unpin` releases")
+        }
+        .TextUnpin => {
+            let was = p.status().pinned_words > 0
+            p.pin_text([])
+            return ok(if was { "back to the themes' own text" } else { "no pinned text was set" })
+        }
+        .Bed { .. } | .BedMaster { .. } | .BedLayers | .BedLayerAdd | .BedLayerRemove { .. } | .BedLayerSet { .. } => {
+            return edit_bed(command, mut p)
+        }
+    }
+    ok("")
+}
+
+priv fn ok(body: str) -> Reply { .Ok { body: body.clone() } }
+priv fn err(message: str) -> Reply { .Err { message: message.clone() } }
+
+/// The reply as clients see it, without a line break.
+pub fn Reply.line(r: Reply) -> str {
+    match r {
+        .Ok { body } => if body.is_empty() { "ok" } else { "ok $body" },
+        .Err { message } => "err $message",
+    }
+}
+
+priv fn force_visual<P: Player>(name: str, mut p: P) -> Reply {
+    match p.force_visual(name) {
+        .Builtin => ok("forced built-in $name (`unload pattern` releases it)"),
+        .Custom => ok("forced custom pattern $name (`unload pattern` releases it)"),
+        .Broken { error } => err("visual: pattern '$name' $error"),
+        .Unknown => {
+            let valid = ""
+            for v in p.visuals().builtins {
+                if !valid.is_empty() { valid.push(", ") }
+                valid.push(v.name)
+            }
+            err("visual: no built-in or custom pattern named '$name'. Built-ins: $valid (send `visuals` for this program's customs too)")
+        }
+    }
+}
+
+priv fn on_off_text(on: bool) -> str { if on { "on" } else { "off" } }
+
+priv fn push_names(mut out: str, names: Vec<str>) {
+    if names.is_empty() { out.push("-") }
+    for i in 0..names.len() {
+        if i > 0 { out.push(",") }
+        out.push(names[i])
+    }
+}
+
+priv fn status_line(s: Status) -> str {
+    let headset = match s.headset {
+        .Off => "off",
+        .Unattached => "unattached",
+        .Attached => "attached",
+        .AttachedIdle => "attached-idle",
+    }
+    let out = "visual=${s.visual} bed=${on_off_text(s.bed)} muted=${on_off_text(s.muted)} overlay=${on_off_text(s.overlay)}"
+    out.push(" hidden=${on_off_text(s.hidden)} uptime=${s.uptime_seconds} xr=$headset themes=")
+    for i in 0..s.slots.len() {
+        if i > 0 { out.push("|") }
+        match s.slots[i] {
+            .Some(name) => out.push(name),
+            .None => out.push("(empty)"),
+        }
+    }
+    out.push(" themepin=")
+    push_names(mut out, s.pinned_themes)
+    if s.pinned_words == 0 { out.push(" text=theme") } else { out.push(" text=pinned:${s.pinned_words}") }
+    out
+}
+
+/// Markers: `*` pinned, `+` live, `!` nothing to draw. One line, so a client knows when to stop reading.
+priv fn themes_line(rows: Vec<ThemeRow>, pin: Vec<str>) -> str {
+    let out = "count=${rows.len()} pin="
+    push_names(mut out, pin)
+    out.push(" themes=")
+    for i in 0..rows.len() {
+        if i > 0 { out.push(",") }
+        out.push("${rows[i].name}:${rows[i].weight}")
+        if rows[i].pinned { out.push("*") }
+        if rows[i].live { out.push("+") }
+        if !rows[i].drawable { out.push("!") }
+    }
+    out
+}
+
+/// Loading takes seconds, and saying so stops a controller reading the old theme as a failed pin.
+priv fn pinned_line(pin: Vec<str>) -> str {
+    match pin.len() {
+        1 => "pinned ${pin[0]} to both live theme slots (takes a few seconds to load in)",
+        2 => "pinned ${pin[0]} and ${pin[1]} to one live theme slot each (takes a few seconds to load in)",
+        n => "pinned $n themes; the two live slots lottery among them (takes a few seconds to load in)",
+    }
+}
+
+priv fn push_visuals(mut out: str, rows: Vec<VisualRow>) {
+    for i in 0..rows.len() {
+        if i > 0 { out.push(",") }
+        out.push("${rows[i].name}:${rows[i].weight}")
+        if rows[i].playing { out.push("*") }
+    }
+}
+
+priv fn visuals_line(v: Visuals) -> str {
+    let out = if v.forced { "forced=yes builtins=" } else { "forced=no builtins=" }
+    push_visuals(mut out, v.builtins)
+    out.push(" customs=")
+    if v.customs.is_empty() { out.push("-") }
+    push_visuals(mut out, v.customs)
+    out
+}
+
+priv fn edit_bed<P: Player>(command: Command, mut p: P) -> Reply {
+    let current: Option<core.Entrainment> = match p.bed() {
+        .NoProgram => return err("bed: no active session program"),
+        .Absent => .None,
+        .Present { bed } => .Some(bed.clone()),
+    }
+    let had = current is .Some(_)
+    let bed = current ?? core.Entrainment { layers: [] }
+    let count = bed.layers.len()
+    match command {
+        .Bed { on: true } => {
+            if count == 0 { p.set_bed(.Some(p.default_bed())) }
+            return ok("")
+        }
+        .Bed { on: false } => {
+            if had { p.set_bed(.None) }
+            return ok("")
+        }
+        .BedLayers => return ok(layers_line(bed)),
+        .BedMaster { db } => {
+            if count == 0 { return err("bed master: bed is off (send `bed on` first)") }
+            bed.master_db = db
+        }
+        .BedLayerAdd => bed.layers.push(core.EntrainmentLayer { center_hz: 200.0, binaural_hz: 3.0, amplitude_db: -6.0 }),
+        .BedLayerRemove { index } => {
+            let _ = bed.layers.remove(index) catch { NotFound {} => return err("bed layer remove: no layer $index (bed has $count)") }
+        }
+        .BedLayerSet { index, field, value } => {
+            if index >= count { return err("bed layer: no layer $index (bed has $count)") }
+            match field {
+                .Carrier => bed.layers[index].center_hz = value,
+                .Binaural => bed.layers[index].binaural_hz = value,
+                .Pulse => bed.layers[index].pulse_hz = value,
+                .Level => bed.layers[index].amplitude_db = value,
+            }
+        }
+        _ => return err("unhandled verb"),
+    }
+    let body = if command is .BedLayerAdd | .BedLayerRemove { .. } { "layers=${bed.layers.len()}" } else { "" }
+    p.set_bed(.Some(move bed))
+    ok(body)
+}
+
+/// A stored 0 means "unset", so it reads back as what is in effect.
+priv fn layers_line(bed: core.Entrainment) -> str {
+    let out = "layers=${bed.layers.len()} master_db="
+    if bed.master_db == 0.0 { out.push("-28(default)") } else { push_g6(mut out, bed.master_db) }
+    for i in 0..bed.layers.len() {
+        let layer = bed.layers[i]
+        out.push(" [$i] carrier=")
+        push_g6(mut out, layer.center_hz)
+        out.push(" binaural=")
+        push_g6(mut out, layer.binaural_hz)
+        out.push(" pulse=")
+        push_g6(mut out, layer.pulse_hz)
+        out.push(" level=")
+        if layer.amplitude_db == 0.0 { out.push("0(unset)") } else { push_g6(mut out, layer.amplitude_db) }
+    }
+    out
+}
+
+/// C's `%g`: six significant digits, trailing zeros dropped, exponent form outside 1e-4..1e6.
+priv fn push_g6(mut out: str, x: f32) {
+    if x == 0.0 {
+        out.push("0")
+        return
+    }
+    let sci = std.text.fmt_f32_sci(x, 5)
+    let e = sci.find("e") ?? sci.len()
+    let exponent = std.num.parse_f64(sci[std.num.min(e + 1, sci.len())..]) ?? 0.0
+    if exponent < -4.0 || exponent >= 6.0 {
+        let digits = e
+        while digits > 0 && sci.byte(digits - 1) == '0' { digits -= 1 }
+        if digits > 0 && sci.byte(digits - 1) == '.' { digits -= 1 }
+        out.push(sci[..digits])
+        out.push(sci[e..])
+    } else {
+        out.push_f64_trimmed(x.to_f64(), (5.0 - exponent).to_u8())
+    }
+}

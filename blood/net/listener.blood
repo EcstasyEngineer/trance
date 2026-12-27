@@ -1,0 +1,169 @@
+/// The TCP side: many loopback connections, one command per line, polled from the frame loop.
+///
+/// Sockets are non-blocking and nothing here waits, so no reader thread is needed and a slow, idle or dead
+/// controller costs the frame a system call, never a stall.
+namespace net
+
+/// Bytes taken from one connection per poll. The rest stays in the kernel, so a flood cannot hold up a frame.
+priv const READ_LIMIT: u64 = 65536
+
+/// A client this far behind on reading its replies is dropped.
+priv const UNSENT_LIMIT: u64 = 1048576
+
+/// The listening socket and its clients. Close it with `Listener.close`.
+pub linear struct Listener {
+    priv socket: std.os.Fd
+    priv clients: Vec<Client>
+    priv lines: std.VecDeque<Line>
+    priv next_id: u64
+}
+
+priv struct Line { priv from: u64, priv text: str }
+
+priv linear struct Client {
+    priv id: u64
+    priv socket: std.os.Fd
+    priv received: std.bytes.Bytes
+    /// How much of `received` is known to hold no line break, so a long line is not rescanned every frame.
+    priv scanned: u64
+    priv unsent: std.bytes.Bytes
+    /// Lines handed out or queued but not yet answered.
+    priv pending: u64
+    /// The peer has finished sending. The socket stays until its last reply is out, so `echo status | nc` works.
+    priv ended: bool
+    priv dead: bool
+}
+
+@derive(Eq, Show)
+pub struct ListenFailed { pub message: str }
+
+/// Listens on 127.0.0.1 only: loopback is the channel's whole access boundary. Port 0 picks a free one.
+pub fn Listener.open(port: u16) -> Listener needs { std.sys.Net } fails { ListenFailed } {
+    let socket = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions { backlog: 8 }) catch {
+        std.sys.IoError { kind, .. } => fail listen_failed(port, kind),
+    }
+    std.sys.Net.set_nonblocking(socket, true) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Net.close_quiet(move socket)
+            fail listen_failed(port, kind)
+        }
+    }
+    Listener { socket, clients: Vec.new_linear<Client>(), lines: std.VecDeque.new<Line>(), next_id: 1 }
+}
+
+priv fn listen_failed(port: u16, kind: std.sys.IoKind) -> ListenFailed {
+    ListenFailed { message: "CommandChannel: bind(127.0.0.1:$port) failed: ${kind.message()}" }
+}
+
+pub fn Listener.port(l: Listener) -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.local_port(l.socket)?
+}
+
+/// Accepts, reads and writes whatever is ready. Call once per frame, then drain `next`.
+pub fn Listener.poll(mut l: Listener) needs { std.sys.Net } {
+    while (try std.sys.Net.accept_nonblocking(l.socket)).ok() is .Some(socket) {
+        l.clients.push_linear(Client {
+            id: l.next_id, socket, received: std.bytes.Bytes.new(), scanned: 0, unsent: std.bytes.Bytes.new(),
+            pending: 0, ended: false, dead: false,
+        })
+        l.next_id += 1
+    }
+    for i in 0..l.clients.len() {
+        receive(mut l.clients[i], mut l.lines)
+        flush(mut l.clients[i])
+    }
+    let i: u64 = 0
+    while i < l.clients.len() {
+        let c = l.clients[i]
+        if c.dead || (c.ended && c.pending == 0 && c.unsent.is_empty()) {
+            if (try l.clients.swap_remove(i)).ok() is .Some(gone) { close_client(move gone) }
+        } else {
+            i += 1
+        }
+    }
+}
+
+/// The next command in arrival order. Malformed lines are answered here and skipped.
+pub fn Listener.next(mut l: Listener) -> Option<Request> needs { std.sys.Net } {
+    while l.lines.pop_front() is .Some(line) {
+        match try parse_command(line.text) {
+            .Ok(command) => return .Some(Request { command, to: .Connection { id: line.from } }),
+            .Err(Refused { message }) => send_line(mut l, line.from, Reply.Err { message: message.clone() }),
+        }
+    }
+    .None
+}
+
+/// Sends the reply on the connection the request came from; a client that has gone is skipped.
+pub fn Listener.answer(mut l: Listener, move request: Request, reply: Reply) needs { std.sys.Net } {
+    let Request { to, .. } = move request
+    if to is .Connection { id } { send_line(mut l, id, reply) }
+}
+
+/// Closes every socket. Replies still unsent are dropped.
+pub fn Listener.close(move l: Listener) needs { std.sys.Net } {
+    let Listener { socket, clients, .. } = move l
+    std.sys.Net.close_quiet(move socket)
+    for c in move clients { close_client(move c) }
+}
+
+priv fn close_client(move c: Client) needs { std.sys.Net } {
+    let Client { socket, .. } = move c
+    std.sys.Net.close_quiet(move socket)
+}
+
+priv fn receive(mut c: Client, mut lines: std.VecDeque<Line>) needs { std.sys.Net } {
+    if c.ended || c.dead { return }
+    let got = std.sys.Net.recv_upto(c.socket, mut c.received, READ_LIMIT) catch {
+        std.sys.IoError { kind, .. } => {
+            if !(kind is .WouldBlock) { c.dead = true }
+            return
+        }
+    }
+    if got == 0 {
+        c.ended = true
+        return
+    }
+    let bytes = c.received.view_of()
+    let start: u64 = 0
+    let at = std.bytes.find_byte(bytes, c.scanned, bytes.len(), '\n')
+    while at < bytes.len() {
+        // `nc` and telnet send CRLF.
+        let end = if at > start && bytes[at - 1] == '\r' { at - 1 } else { at }
+        lines.push_back(Line { from: c.id, text: std.text.from_utf8_lossy(bytes[start..end]) })
+        c.pending += 1
+        start = at + 1
+        at = std.bytes.find_byte(bytes, start, bytes.len(), '\n')
+    }
+    c.received.consume(start)
+    c.scanned = c.received.len()
+}
+
+priv fn send_line(mut l: Listener, id: u64, reply: Reply) needs { std.sys.Net } {
+    for i in 0..l.clients.len() {
+        if l.clients[i].id == id {
+            l.clients[i].pending -= 1
+            // One reply is one line: a break inside a diagnostic would desynchronise the client.
+            let line = reply.line()
+            let bytes: [u8] = line
+            for b in bytes { l.clients[i].unsent.push_byte(if b == '\n' || b == '\r' { ' ' } else { b }) }
+            l.clients[i].unsent.push_byte('\n')
+            flush(mut l.clients[i])
+            return
+        }
+    }
+}
+
+priv fn flush(mut c: Client) needs { std.sys.Net } {
+    let sent: u64 = 0
+    while !c.dead && sent < c.unsent.len() {
+        sent += std.sys.Net.send_from(c.socket, c.unsent, sent) catch {
+            std.sys.IoError { kind, .. } => {
+                if !(kind is .WouldBlock) { c.dead = true }
+                break
+            }
+        }
+    }
+    if sent > 0 { c.unsent.consume(sent) }
+    if c.unsent.len() > UNSENT_LIMIT { c.dead = true }
+}
