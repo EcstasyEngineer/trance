@@ -1,0 +1,230 @@
+/// WASAPI shared-mode, event-driven output. COM is called through vtable slots; there is no C.
+namespace sound
+
+/// Memory owned by COM or the device, only ever handed to `memcpy`.
+@repr(transparent) @derive(Copy)
+priv struct Raw { priv raw: u64 }
+
+@repr(C) @derive(Copy)
+priv struct WaveFormat { tag: u16, channels: u16, rate: u32, bytes_per_second: u32, frame_bytes: u16, bits: u16, extra: u16 }
+
+pub shareable extern service Wasapi {
+    priv fn co_initialize(reserved: u64, model: u32) -> i32 = "CoInitializeEx"
+    priv fn co_uninitialize() = "CoUninitialize"
+    priv fn co_create(@ptr class: [u8], outer: u64, context: u32, @ptr iid: [u8], mut out: u64) -> i32 = "CoCreateInstance"
+    priv fn co_free(p: u64) = "CoTaskMemFree"
+    priv fn create_event(security: u64, manual: i32, initial: i32, name: u64) -> u64 = "CreateEventA"
+    priv fn wait(handle: u64, ms: u32) -> u32 = "WaitForSingleObject"
+    priv fn close_handle(handle: u64) -> i32 = "CloseHandle"
+    priv fn boost(task: std.ffi.CStr, mut index: u32) -> u64 = "AvSetMmThreadCharacteristicsA"
+    priv fn unboost(handle: u64) -> i32 = "AvRevertMmThreadCharacteristics"
+    priv fn wide_len(text: u64) -> i32 = "lstrlenW"
+    priv fn copy_out(to: Option<Raw>, @ptr from: [f32], bytes: std.ffi.CSize) -> Option<Raw> = "memcpy"
+    priv fn copy_in(@ptr mut to: [u64], from: Option<Raw>, bytes: std.ffi.CSize) -> Option<Raw> = "memcpy"
+
+    @indirect priv fn release(fp: u64, this: u64) -> u32
+    @indirect priv fn method(fp: u64, this: u64) -> i32
+    @indirect priv fn default_endpoint(fp: u64, this: u64, flow: u32, role: u32, mut out: u64) -> i32
+    @indirect priv fn activate(fp: u64, this: u64, @ptr iid: [u8], context: u32, params: u64, mut out: u64) -> i32
+    @indirect priv fn get_u64(fp: u64, this: u64, mut out: u64) -> i32
+    @indirect priv fn get_u32(fp: u64, this: u64, mut out: u32) -> i32
+    @indirect priv fn set_u64(fp: u64, this: u64, value: u64) -> i32
+    @indirect priv fn initialize(fp: u64, this: u64, share: u32, flags: u32, duration: i64, period: i64, format: WaveFormat, session: u64) -> i32
+    @indirect priv fn service_of(fp: u64, this: u64, @ptr iid: [u8], mut out: u64) -> i32
+    @indirect priv fn get_buffer(fp: u64, this: u64, frames: u32, mut out: Option<Raw>) -> i32
+    @indirect priv fn release_buffer(fp: u64, this: u64, frames: u32, flags: u32) -> i32
+}
+
+// GUIDs in memory order.
+priv const CLSID_ENUMERATOR: [u8; 16] = [0x95, 0x03, 0xDE, 0xBC, 0x2F, 0xE5, 0x7C, 0x46, 0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E]
+priv const IID_ENUMERATOR: [u8; 16] = [0xD2, 0x64, 0x56, 0xA9, 0x14, 0x96, 0x35, 0x4F, 0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6]
+priv const IID_CLIENT: [u8; 16] = [0x4C, 0xAD, 0xB9, 0x1C, 0xFA, 0xDB, 0x32, 0x4C, 0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2]
+priv const IID_RENDER: [u8; 16] = [0xFC, 0xAC, 0x94, 0xF2, 0x46, 0x31, 0x83, 0x44, 0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2]
+
+priv const CLSCTX_ALL: u32 = 0x17
+/// Event-driven, with Windows converting our stereo float to whatever channel layout and format the device mixes.
+/// The rate is already the device's own, so its resampler stays idle.
+priv const STREAM_FLAGS: u32 = 0x8804_0000
+/// 60 ms in 100 ns units: the most a volume change lags, and how long the audio thread itself may be held up.
+priv const BUFFER_100NS: i64 = 600_000
+priv const SECOND: u64 = 1_000_000_000
+priv const BLOCK_NS: i64 = 10_000_000
+
+/// Which COM or Win32 step failed; every one leads to the same retry.
+@derive(Copy)
+priv struct Lost { code: i32 }
+
+priv struct Device { client: u64, render: u64, event: u64, frames: u32, rate: u32, id: Vec<u64> }
+
+/// Function pointer `slot` of COM object `this`.
+priv fn slot(this: u64, at: u64) -> u64 needs { Wasapi } { peek(peek(this) + at * 8) }
+
+priv fn peek(addr: u64) -> u64 needs { Wasapi } {
+    let out: [u64; 1] = [0]
+    let _ = Wasapi.copy_in(mut out, raw(addr), std.ffi.CSize.from_u64(8))
+    out[0]
+}
+
+priv fn raw(addr: u64) -> Option<Raw> { if addr == 0 { .None } else { .Some(Raw { raw: addr }) } }
+
+priv fn check(hr: i32) fails { Lost } { if hr < 0 { fail Lost { code: hr } } }
+
+priv fn drop_com(this: u64) needs { Wasapi } {
+    if this != 0 { let _ = Wasapi.release(slot(this, 2), this) }
+}
+
+/// The default output endpoint, which the caller releases.
+priv fn default_endpoint(enumerator: u64) -> u64 needs { Wasapi } fails { Lost } {
+    let dev: u64 = 0
+    check(Wasapi.default_endpoint(slot(enumerator, 4), enumerator, 0, 0, mut dev))?
+    dev
+}
+
+/// Reads the endpoint id into `id`, packed four UTF-16 units to a word. Reuses `id`'s storage.
+priv fn endpoint_id(dev: u64, mut id: Vec<u64>) needs { Wasapi } fails { Lost } {
+    let text: u64 = 0
+    check(Wasapi.get_u64(slot(dev, 5), dev, mut text))?
+    let bytes = Wasapi.wide_len(text).to_u64() * 2
+    id.clear()
+    for _ in 0..(bytes + 7) / 8 { id.push(0) }
+    let _ = Wasapi.copy_in(mut id, raw(text), std.ffi.CSize.from_u64(bytes))
+    Wasapi.co_free(text)
+}
+
+/// Whether the user has moved the default output away from `id`. An endpoint that cannot be read counts as moved.
+priv fn default_moved(enumerator: u64, id: Vec<u64>, mut scratch: Vec<u64>) -> bool needs { Wasapi } {
+    let r = try {
+        let dev = default_endpoint(enumerator)?
+        defer drop_com(dev)
+        endpoint_id(dev, mut scratch)?
+    }
+    r is .Err(_) || scratch != id
+}
+
+priv fn open_device(enumerator: u64) -> Device needs { Wasapi } fails { Lost } {
+    let dev = default_endpoint(enumerator)?
+    defer drop_com(dev)
+    let id: Vec<u64> = []
+    endpoint_id(dev, mut id)?
+    let client: u64 = 0
+    check(Wasapi.activate(slot(dev, 3), dev, IID_CLIENT, CLSCTX_ALL, 0, mut client))?
+    errdefer drop_com(client)
+    let mix: u64 = 0
+    check(Wasapi.get_u64(slot(client, 8), client, mut mix))?
+    // WAVEFORMATEX: the rate is the 32-bit word at offset 4.
+    let rate = (peek(mix) >> 32).to_u32()
+    Wasapi.co_free(mix)
+    let format = WaveFormat { tag: 3, channels: 2, rate, bytes_per_second: rate * 8, frame_bytes: 8, bits: 32, extra: 0 }
+    check(Wasapi.initialize(slot(client, 3), client, 0, STREAM_FLAGS, BUFFER_100NS, 0, format, 0))?
+    let event = Wasapi.create_event(0, 0, 0, 0)
+    if event == 0 { fail Lost { code: -1 } }
+    errdefer close_event(event)
+    check(Wasapi.set_u64(slot(client, 13), client, event))?
+    let frames: u32 = 0
+    check(Wasapi.get_u32(slot(client, 4), client, mut frames))?
+    let render: u64 = 0
+    check(Wasapi.service_of(slot(client, 14), client, IID_RENDER, mut render))?
+    Device { client, render, event, frames, rate, id }
+}
+
+priv fn close_event(event: u64) needs { Wasapi } { let _ = Wasapi.close_handle(event) }
+
+priv fn close_device(d: Device) needs { Wasapi } {
+    let _ = Wasapi.method(slot(d.client, 11), d.client)
+    drop_com(d.render)
+    drop_com(d.client)
+    close_event(d.event)
+}
+
+/// The audio thread: plays on the default device, follows it when it changes, and keeps sounds advancing in
+/// silence while there is none, so one-shots still end and free their channels.
+fn feed<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(mix: Mutex<Mixer<S, B>>, line: Line) needs { Wasapi, std.sys.Clock } {
+    let owns_com = Wasapi.co_initialize(0, 0) >= 0
+    defer leave_com(owns_com)
+    let index: u32 = 0
+    let boost = Wasapi.boost(c"Pro Audio", mut index)
+    defer leave_boost(boost)
+    let block: Vec<f32> = []
+    while !line.closing.load(.Acquire) {
+        let end = try { play_on_default(mix, line, mut block)? }
+        line.rate.store(0, .Relaxed)
+        // A device that is gone or busy is tried again shortly; a new default device is opened at once.
+        if end is .Err(lost) {
+            line.error.store(lost.code, .Relaxed)
+            run_silent(mix, line, mut block)
+        }
+    }
+}
+
+priv fn leave_com(owned: bool) needs { Wasapi } { if owned { Wasapi.co_uninitialize() } }
+
+priv fn leave_boost(handle: u64) needs { Wasapi } { if handle != 0 { let _ = Wasapi.unboost(handle) } }
+
+/// Mixes the next block into the first `frames` of `out`, one lock per block so a command never waits for more than 10 ms of audio to be mixed.
+priv fn next_block<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(mix: Mutex<Mixer<S, B>>, line: Line, mut out: Vec<f32>, frames: u64) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    mix.with { mut m =>
+        m.update(now)
+        m.render(mut out[0..frames * 2])
+    }
+    let _ = line.blocks.fetch_add(1, .Relaxed)
+}
+
+/// Returns when closing, or fails when the device is lost or no longer the default.
+priv fn play_on_default<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(mix: Mutex<Mixer<S, B>>, line: Line, mut block: Vec<f32>) needs { Wasapi, std.sys.Clock } fails { Lost } {
+    let enumerator: u64 = 0
+    check(Wasapi.co_create(CLSID_ENUMERATOR, 0, CLSCTX_ALL, IID_ENUMERATOR, mut enumerator))?
+    defer drop_com(enumerator)
+    let d = open_device(enumerator)?
+    defer close_device(d)
+    mix.with { mut m => if m.rate() != d.rate { m.set_rate(d.rate) } }
+    let per_block = std.num.max(d.rate / 100, 1).to_u64()
+    silence(mut block, per_block * 2)
+    let scratch_id: Vec<u64> = []
+    let padding_fn = slot(d.client, 6)
+    top_up(mix, line, d, d.frames, mut block)?
+    check(Wasapi.method(slot(d.client, 10), d.client))?
+    line.rate.store(d.rate, .Relaxed)
+    let looked = std.sys.Clock.now()
+    while !line.closing.load(.Acquire) {
+        // The device signals every period; a second of silence means it is gone without saying so.
+        if Wasapi.wait(d.event, 1000) != 0 { fail Lost { code: -2 } }
+        let queued: u32 = 0
+        check(Wasapi.get_u32(padding_fn, d.client, mut queued))?
+        if queued == 0 { let _ = line.underruns.fetch_add(1, .Relaxed) }
+        top_up(mix, line, d, d.frames - queued, mut block)?
+        let now = std.sys.Clock.now()
+        if now - looked >= SECOND {
+            looked = now
+            if default_moved(enumerator, d.id, mut scratch_id) { return }
+        }
+    }
+}
+
+priv fn top_up<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(mix: Mutex<Mixer<S, B>>, line: Line, d: Device, free: u32, mut block: Vec<f32>) needs { Wasapi, std.sys.Clock } fails { Lost } {
+    let per_block = block.len() / 2
+    let left = free.to_u64()
+    while left > 0 {
+        let n = std.num.min(left, per_block)
+        next_block(mix, line, mut block, n)
+        let to: Option<Raw> = .None
+        check(Wasapi.get_buffer(slot(d.render, 3), d.render, n.to_u32(), mut to))?
+        let _ = Wasapi.copy_out(to, block, std.ffi.CSize.from_u64(n * 8))
+        check(Wasapi.release_buffer(slot(d.render, 4), d.render, n.to_u32(), 0))?
+        left -= n
+    }
+}
+
+/// Plays into nothing at real speed for 200 ms.
+priv fn run_silent<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(mix: Mutex<Mixer<S, B>>, line: Line, mut block: Vec<f32>) needs { std.sys.Clock } {
+    let rate = mix.with { mut m => m.rate() }.to_u64()
+    silence(mut block, rate / 100 * 2)
+    let start = std.sys.Clock.now()
+    for i in 0..20u64 {
+        while std.sys.Clock.now() - start < i * BLOCK_NS.to_u64() {
+            if line.closing.load(.Acquire) { return }
+            std.sys.Clock.sleep(std.time.Duration { ns: BLOCK_NS })
+        }
+        next_block(mix, line, mut block, block.len() / 2)
+    }
+}

@@ -1,0 +1,396 @@
+namespace sound.tests
+
+const MS: u64 = 1_000_000
+const SEC: u64 = 1_000_000_000
+
+/// Left counts up from `from`, right is its negative, so every output frame says which input frame it was.
+@derive(Copy)
+struct Ramp { hz: u32, len: u64, from: f32 = 0.0, at: u64 = 0 }
+
+impl sound.Source for Ramp {
+    fn rate(s: Self) -> u32 { s.hz }
+    fn fill(mut s: Self, mut out: [f32]) -> u64 {
+        let n = std.num.min(out.len() / 2, s.len - s.at)
+        for i in 0..n {
+            let x = s.from + (s.at + i).to_f32() / 4096.0
+            out[i * 2] = x
+            out[i * 2 + 1] = - x
+        }
+        s.at += n
+        n
+    }
+    fn rewind(mut s: Self) { s.at = 0 }
+}
+
+/// Sine for ever.
+@derive(Copy)
+struct Tone { hz: u32, freq: f64, amp: f64 = 0.5, at: u64 = 0 }
+
+impl sound.Source for Tone {
+    fn rate(s: Self) -> u32 { s.hz }
+    fn fill(mut s: Self, mut out: [f32]) -> u64 {
+        for i in 0..out.len() / 2 {
+            let x = (s.amp * std.f64.sin(2.0 * std.f64.PI * s.freq * (s.at + i).to_f64() / s.hz.to_f64())).to_f32()
+            out[i * 2] = x
+            out[i * 2 + 1] = x
+        }
+        s.at += out.len() / 2
+        out.len() / 2
+    }
+    fn rewind(mut s: Self) { s.at = 0 }
+}
+
+/// Constant level, for reading gains straight off the output.
+@derive(Copy)
+struct Flat { level: f32 = 1.0 }
+
+impl sound.Source for Flat {
+    fn rate(s: Self) -> u32 { 48000 }
+    fn fill(mut s: Self, mut out: [f32]) -> u64 {
+        for x in mut out { x = s.level }
+        out.len() / 2
+    }
+    fn rewind(mut s: Self) {}
+}
+
+fn ramps() -> sound.Mixer<Ramp, Flat> { sound.Mixer.new(Flat {}, 48000) }
+
+fn flats() -> sound.Mixer<Flat, Flat> { sound.Mixer.new(Flat {}, 48000) }
+
+/// Left channel of the next `n` frames.
+fn left<S: sound.Source, B: sound.Source>(mut m: sound.Mixer<S, B>, n: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(n * 2, 9.0)
+    m.render(mut out)
+    [out[i * 2] for i in 0..n]
+}
+
+/// Gain reached at the end of a 10 ms block.
+fn heard<S: sound.Source, B: sound.Source>(mut m: sound.Mixer<S, B>) -> f32 { left(mut m, 480)[479] }
+
+fn near(a: f32, b: f32, tolerance: f32) -> bool { (a - b).abs() <= tolerance }
+
+fn play(channel: u32) -> core.AudioEvent { core.AudioEvent { kind: .Play, channel, path: "a", volume: 100 } }
+
+test "a source at the device rate comes out bit for bit, both sides, then stops" {
+    let m = ramps()
+    let _ = m.play(0, Ramp { hz: 48000, len: 3000 }, false, 100)
+    let out: Vec<f32> = Vec.filled(8000, 9.0)
+    m.render(mut out)
+    for i in 0..3000u64 {
+        assert out[i * 2] == i.to_f32() / 4096.0
+        assert out[i * 2 + 1] == -(i.to_f32() / 4096.0)
+    }
+    for i in 6000..8000u64 { assert out[i] == 0.0 }
+    let (status, volume) = m.status(0)
+    assert status == .Stopped && volume == 100
+}
+
+test "loops join without a gap, and an empty loop ends" {
+    let m = ramps()
+    let _ = m.play(0, Ramp { hz: 48000, len: 700 }, true, 100)
+    let out = left(mut m, 5000)
+    for i in 0..5000u64 { assert out[i] == (i % 700).to_f32() / 4096.0 }
+    let _ = m.play(0, Ramp { hz: 48000, len: 0 }, true, 100)
+    assert left(mut m, 10)[0] == 0.0
+    assert m.status(0).0 == .Stopped
+}
+
+test "block sizes do not change the output" (seed: u64, mut t: std.Tape) {
+    let rate: u32 = [8000u32, 22050, 44100, 48000, 96000, 384000][t.pick(6)]
+    let a = ramps()
+    let b = ramps()
+    let _ = a.play(0, Ramp { hz: rate, len: 900 }, true, 100)
+    let _ = b.play(0, Ramp { hz: rate, len: 900 }, true, 100)
+    let whole = left(mut a, 600)
+    let at: u64 = 0
+    while at < 600 {
+        let n = std.num.min(t.pick(150) + 1, 600 - at)
+        let part = left(mut b, n)
+        for i in 0..n { assert part[i] == whole[at + i] }
+        at += n
+    }
+    assert at == 600 && whole[599] != 0.0
+}
+
+/// Largest error against the ideal sine once the filter has filled.
+fn tone_error(from: u32, to: u32, freq: f64) -> f64 {
+    let m: sound.Mixer<Tone, Flat> = sound.Mixer.new(Flat {}, to)
+    let _ = m.play(0, Tone { hz: from, freq }, false, 100)
+    let out = left(mut m, 4000)
+    let worst: f64 = 0.0
+    for i in 100..4000u64 {
+        let want = 0.5 * std.f64.sin(2.0 * std.f64.PI * freq * i.to_f64() / to.to_f64())
+        worst = std.num.max(worst, (out[i].to_f64() - want).abs())
+    }
+    worst
+}
+
+test "rate conversion keeps a tone within 0.1 percent" {
+    assert tone_error(44100, 48000, 1000.0) < 0.0005
+    assert tone_error(44100, 48000, 10000.0) < 0.0005
+    assert tone_error(48000, 44100, 1000.0) < 0.0005
+    assert tone_error(22050, 48000, 312.0) < 0.0005
+    assert tone_error(96000, 48000, 1000.0) < 0.0005
+    // Past the exact-phase table: 11025 to 48000 needs 640 rows.
+    assert tone_error(11025, 48000, 312.0) < 0.0005
+}
+
+test "what the device rate cannot hold is filtered out, not folded back" {
+    let m: sound.Mixer<Tone, Flat> = sound.Mixer.new(Flat {}, 48000)
+    let _ = m.play(0, Tone { hz: 96000, freq: 34000.0 }, false, 100)
+    let out = left(mut m, 2000)
+    for i in 100..2000u64 { assert out[i].abs() < 0.001 }
+}
+
+test "a device change keeps the position" {
+    let m = ramps()
+    let _ = m.play(0, Ramp { hz: 48000, len: 4000 }, false, 100)
+    let _ = left(mut m, 1000)
+    m.set_rate(96000)
+    let out = left(mut m, 1000)
+    assert near(out[0], 1000.0 / 4096.0, 0.0001)
+    assert near(out[999], 1499.5 / 4096.0, 0.0001)
+    assert m.rate() == 96000
+}
+
+test "next_unused_channel walks past playing channels only" {
+    let m = flats()
+    let ev = core.AudioEvent { next_unused_channel: true, ..play(2) }
+    assert m.pick(ev) == 2
+    let _ = m.play(2, Flat {}, true, 100)
+    let _ = m.play(3, Flat {}, true, 100)
+    assert m.pick(ev) == 4
+    assert m.pick(play(2)) == 2
+    assert m.pick(core.AudioEvent { next_unused_channel: true, kind: .Stop, channel: 2 }) == 2
+    m.pause(0)
+    assert m.pick(ev) == 2
+    // The highest channel has nowhere further to go.
+    let _ = m.play(4_294_967_295, Flat {}, true, 100)
+    assert m.pick(core.AudioEvent { next_unused_channel: true, ..play(4_294_967_295) }) == 4_294_967_295
+}
+
+test "volume, stop and replacement" {
+    let m = flats()
+    let _ = m.play(1, Flat {}, true, 25)
+    assert heard(mut m) == 0.25
+    let old = m.play(1, Flat { level: 0.5 }, true, 50)
+    assert old is .Some(_)
+    assert heard(mut m) == 0.25
+    assert m.stop(1) is .Some(_)
+    assert m.stop(1) is .None
+    assert heard(mut m) == 0.0
+    let (status, volume) = m.status(1)
+    assert status == .Stopped && volume == 50
+}
+
+test "fades run on the clock, land on target, and start from the rounded volume" {
+    let m = flats()
+    let _ = m.play(0, Flat {}, true, 100)
+    m.fade(0, 0, 2, 5 * SEC)
+    m.update(5 * SEC + 500 * MS)
+    assert near(heard(mut m), 0.75, 0.0001)
+    m.update(5 * SEC + 505 * MS)
+    // 74.75 is played as is but remembered as 75.
+    assert near(heard(mut m), 0.7475, 0.0001)
+    assert m.status(0).1 == 75
+    m.fade(0, 100, 1, 6 * SEC)
+    m.update(6 * SEC)
+    assert near(heard(mut m), 0.75, 0.0001)
+    m.update(7 * SEC)
+    // The ramp up sums rounded steps; the block after it is exact.
+    assert near(heard(mut m), 1.0, 0.0001)
+    assert heard(mut m) == 1.0
+    assert m.status(0).1 == 100
+    m.fade(0, 40, 0, 7 * SEC)
+    m.update(7 * SEC)
+    assert m.status(0).1 == 40
+}
+
+test "a volume step is ramped, not jumped" {
+    let m = flats()
+    let _ = m.play_theme(Flat {}, true)
+    let _ = heard(mut m)
+    m.set_theme_volume(0.0)
+    let out = left(mut m, 480)
+    let last: f32 = 1.0
+    for x in out {
+        assert x <= last && last - x < 0.0022
+        last = x
+    }
+    assert near(last, 0.0, 0.0001)
+}
+
+test "stop leaves a fade running, and a new sound on the channel inherits it" {
+    let m = flats()
+    let _ = m.play(0, Flat {}, true, 100)
+    m.fade(0, 0, 2, 0)
+    let _ = m.stop(0)
+    let _ = m.play(0, Flat {}, true, 80)
+    m.update(SEC)
+    assert m.status(0).1 == 50
+}
+
+test "pause suspends what plays, freezes fades, and resume restores exactly that" {
+    let m = flats()
+    let _ = m.play(0, Flat {}, true, 100)
+    let _ = m.play(1, Flat {}, true, 100)
+    let _ = m.stop(1)
+    let _ = m.play_theme(Flat {}, true)
+    m.configure_bed({ mut _b, _live => true })
+    m.fade(0, 0, 4, 0)
+    m.update(2 * SEC)
+    m.pause(2 * SEC)
+    assert m.paused() && heard(mut m) == 0.0
+    m.update(50 * SEC)
+    // A second pause, as the hide key sends, must not restart the clock.
+    m.pause(60 * SEC)
+    m.resume(100 * SEC)
+    assert !m.paused()
+    assert m.status(0).0 == .Playing && m.status(1).0 == .Stopped
+    assert m.theme_status().0 == .Playing && m.bed_status() == .Playing
+    m.update(101 * SEC)
+    assert m.status(0).1 == 25
+    m.resume(200 * SEC)
+    m.update(101 * SEC)
+    assert m.status(0).1 == 25
+}
+
+test "a sound started while paused plays at once" {
+    let m = flats()
+    m.pause(0)
+    let _ = m.play(0, Flat {}, true, 100)
+    assert heard(mut m) == 1.0
+}
+
+test "theme slot is loud by default and keeps its volume across tracks" {
+    let m = flats()
+    let _ = m.play_theme(Flat {}, true)
+    assert heard(mut m) == 1.0
+    m.set_theme_volume(0.333)
+    let _ = m.stop_theme()
+    assert heard(mut m) == 0.0
+    let _ = m.play_theme(Flat {}, false)
+    assert near(heard(mut m), 0.33, 0.0001)
+    m.set_theme_volume(-3.0)
+    assert m.theme_status().1 == 0
+    m.set_theme_volume(7.0)
+    assert m.theme_status().1 == 100
+    m.set_theme_volume(0.0)
+    m.set_theme_volume(std.f32.NAN)
+    assert m.theme_status().1 == 100
+}
+
+test "mute silences everything but time still passes" {
+    let m = ramps()
+    let _ = m.play(0, Ramp { hz: 48000, len: 4000 }, false, 100)
+    m.set_muted(true)
+    let _ = heard(mut m)
+    for x in left(mut m, 520) { assert x == 0.0 }
+    m.set_muted(false)
+    let _ = heard(mut m)
+    assert left(mut m, 1)[0] == 1480.0 / 4096.0
+    assert m.status(0).1 == 100
+}
+
+test "the bed starts only when asked, is told when it is live, and clips with the rest" {
+    let m = flats()
+    m.configure_bed({ mut _b, live =>
+        assert !live
+        false
+    })
+    assert heard(mut m) == 0.0
+    m.configure_bed({ mut b, _live =>
+        b.level = 0.5
+        true
+    })
+    assert heard(mut m) == 0.5
+    m.configure_bed({ mut _b, live =>
+        assert live
+        false
+    })
+    assert m.bed_status() == .Playing
+    let _ = m.play(0, Flat {}, true, 100)
+    assert heard(mut m) == 1.0
+}
+
+@budget(max_heap_allocs: 0)
+fn render_quietly(mut m: sound.Mixer<Tone, Tone>, mut out: [f32]) {
+    for i in 0..200u64 {
+        m.update(i * 10 * MS)
+        m.render(mut out)
+    }
+}
+
+test "rendering never allocates" {
+    let m: sound.Mixer<Tone, Tone> = sound.Mixer.new(Tone { hz: 44100, freq: 60.0 }, 48000)
+    m.configure_bed({ mut _b, _live => true })
+    let _ = m.play(0, Tone { hz: 44100, freq: 440.0 }, true, 100)
+    let _ = m.play_theme(Tone { hz: 96000, freq: 220.0 }, true)
+    m.fade(0, 0, 1, 0)
+    let out: Vec<f32> = Vec.filled(960, 0.0)
+    render_quietly(mut m, mut out)
+    assert out[2] != 0.0
+}
+
+fn open_flat(path: str) -> Option<Flat> {
+    if path == "root/good.ogg" { .Some(Flat {}) } else { .None }
+}
+
+test "events open files under the root, and a bad file stops its channel, warns and lets the rest run" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
+        let s: sound.Sound<Flat, Flat> = sound.Sound.new("root", Flat {})
+        s.trigger([
+            core.AudioEvent { kind: .Play, path: "good.ogg", loops: true, volume: 40 },
+            core.AudioEvent { kind: .Play, path: "good.ogg", loops: true, volume: 60, next_unused_channel: true },
+        ], { p => open_flat(p) })
+        assert s.with { mut m => m.status(0) } == (sound.Status.Playing, 40u32)
+        assert s.with { mut m => m.status(1) } == (sound.Status.Playing, 60u32)
+        s.trigger([
+            core.AudioEvent { kind: .Play, path: "bad.ogg", volume: 90 },
+            core.AudioEvent { kind: .Stop, channel: 1 },
+        ], { p => open_flat(p) })
+        assert s.with { mut m => m.status(0) } == (sound.Status.Stopped, 40u32)
+        assert s.with { mut m => m.status(1) } == (sound.Status.Stopped, 60u32)
+        s.close()
+        assert std.sys.Stdio.CaptureControl.stderr_text()? == "\ncouldn't load bad.ogg\n"
+    }
+}
+
+test "theme cues apply in order and are used up" {
+    provide { std.sys.Stdio.Capture } {
+        let s: sound.Sound<Flat, Flat> = sound.Sound.new("root", Flat {})
+        let cues: Vec<sound.Cue> = [.Volume(0.5), .Play { path: "good.ogg", loops: true }]
+        s.apply(mut cues, { p => open_flat(p) })
+        assert cues.len() == 0
+        assert s.with { mut m => m.theme_status() } == (sound.Status.Playing, 50u32)
+        cues.push(.Stop)
+        s.apply(mut cues, { p => open_flat(p) })
+        assert s.with { mut m => m.theme_status() } == (sound.Status.Stopped, 50u32)
+        s.toggle_mute()
+        assert s.muted()
+        s.toggle_mute()
+        assert !s.muted()
+        s.close()
+    }
+}
+
+namespace sound
+
+test "with no device sounds still advance at real speed, so one-shots end" {
+    provide { std.tasks.SimClock } {
+        let m: Mixer<sound.tests.Ramp, sound.tests.Flat> = Mixer.new(sound.tests.Flat {}, 48000)
+        let _ = m.play(0, sound.tests.Ramp { hz: 48000, len: 4800 }, false, 100)
+        let _ = m.play(1, sound.tests.Ramp { hz: 48000, len: 48000 }, false, 100)
+        m.fade(1, 0, 10, 0)
+        let mix = Mutex.new(move m)
+        let line = Line { closing: Atomic.new(false), blocks: Atomic.new(0), underruns: Atomic.new(0), rate: Atomic.new(0), error: Atomic.new(0) }
+        let block: Vec<f32> = []
+        run_silent(mix, line, mut block)
+        assert line.blocks.load(.Relaxed) == 20
+        assert std.sys.Clock.now() == 190_000_000
+        let end = Mutex.into_inner(move mix)
+        assert end.status(0).0 == .Stopped
+        assert end.status(1).0 == .Playing
+        assert end.status(1).1 == 98
+    }
+}

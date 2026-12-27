@@ -1,0 +1,212 @@
+/// The rules of `src/trance/media/audio.cpp`, with time passed in and no device.
+namespace sound
+
+@derive(Copy)
+priv struct Fade { from: u32, to: u32, seconds: u32, start: i64 }
+
+/// Playlist channel `id`. Kept in a list rather than indexed, so a session naming channel 4000000000 costs one entry.
+priv struct Channel<S> {
+    id: u32
+    voice: Voice<S>
+    /// 0 to 100, as last set by a play event or reached by a fade.
+    volume: u32 = 0
+    fade: Option<Fade> = .None
+}
+
+/// Every sound the player makes: playlist channels, the theme-audio slot and the entrainment bed. `S` is the
+/// decoded file type, `B` the bed.
+pub struct Mixer<S, B> {
+    priv rate: u32
+    priv channels: Vec<Channel<S>>
+    priv theme: Voice<S>
+    priv theme_volume: u32 = 100
+    priv bed: Voice<B>
+    priv muted: bool = false
+    /// Applied mute gain; follows `muted` over one block.
+    priv master: f32 = 1.0
+    priv paused_at: Option<i64> = .None
+}
+
+priv fn level(volume: u32) -> f32 { volume.to_f32() / 100.0 }
+
+/// `rate` is the output rate until a device sets its own.
+pub fn Mixer.new<S: Source, B: Source>(move bed: B, rate: u32) -> Mixer<S, B> {
+    let voice: Voice<B> = Voice.empty(1.0)
+    let _ = voice.load(move bed, rate)
+    voice.loops = true
+    // The theme slot starts at full volume: a bare `audio primary` must be audible.
+    Mixer { rate, channels: [], theme: Voice.empty(1.0), bed: move voice }
+}
+
+/// Index of channel `id`, created silent on first use.
+priv fn Mixer.channel<S: Source, B: Source>(mut m: Mixer<S, B>, id: u32) -> u64 {
+    for i in 0..m.channels.len() {
+        if m.channels[i].id == id { return i }
+    }
+    m.channels.push(Channel { id, voice: Voice.empty(0.0) })
+    m.channels.len() - 1
+}
+
+/// The channel a play event lands on. With `next_unused_channel` that is the first one from `event.channel` up
+/// that is not playing; a paused channel counts as unused, as it does in the C++.
+pub fn Mixer.pick<S: Source, B: Source>(mut m: Mixer<S, B>, event: core.AudioEvent) -> u32 {
+    let id = event.channel
+    let _ = m.channel(id)
+    if event.next_unused_channel && event.kind is .Play {
+        while id < std.u32.MAX {
+            let at = m.channel(id)
+            if m.channels[at].voice.status != .Playing { break }
+            id += 1
+        }
+    }
+    id
+}
+
+/// Starts `src` on channel `id`. A fade already running on the channel keeps running. Returns the replaced source,
+/// so the caller can drop it outside the audio lock.
+pub fn Mixer.play<S: Source, B: Source>(mut m: Mixer<S, B>, id: u32, move src: S, loops: bool, volume: u32) -> Option<S> {
+    let at = m.channel(id)
+    let old = m.channels[at].voice.load(move src, m.rate)
+    m.channels[at].volume = volume
+    m.channels[at].voice.loops = loops
+    m.channels[at].voice.gain = level(volume)
+    m.channels[at].voice.target = level(volume)
+    m.channels[at].voice.status = .Playing
+    move old
+}
+
+/// Stops channel `id`. Its volume and any fade stay.
+pub fn Mixer.stop<S: Source, B: Source>(mut m: Mixer<S, B>, id: u32) -> Option<S> {
+    let at = m.channel(id)
+    m.channels[at].voice.unload()
+}
+
+/// Ramps channel `id` from its current volume to `to`. `now` is in nanoseconds on the clock given to `update`.
+pub fn Mixer.fade<S: Source, B: Source>(mut m: Mixer<S, B>, id: u32, to: u32, seconds: u32, now: u64) {
+    let at = m.channel(id)
+    let from = m.channels[at].volume
+    m.channels[at].fade = .Some(Fade { from, to, seconds, start: now.to_i64() })
+}
+
+/// Starts `src` in the theme slot at the slot's last volume.
+pub fn Mixer.play_theme<S: Source, B: Source>(mut m: Mixer<S, B>, move src: S, loops: bool) -> Option<S> {
+    let old = m.theme.load(move src, m.rate)
+    m.theme.loops = loops
+    m.theme.gain = level(m.theme_volume)
+    m.theme.target = m.theme.gain
+    m.theme.status = .Playing
+    move old
+}
+
+pub fn Mixer.stop_theme<S: Source, B: Source>(mut m: Mixer<S, B>) -> Option<S> { m.theme.unload() }
+
+/// 0 to 1, clamped and rounded to whole percent. Applies to later tracks too.
+pub fn Mixer.set_theme_volume<S: Source, B: Source>(mut m: Mixer<S, B>, volume: f32) {
+    // `std::min(1.f, NaN)` is 1 in the C++, so an undefined curve is loud there and here.
+    let v: f32 = if !(volume < 1.0) { 1.0 } else if volume > 0.0 { volume } else { 0.0 }
+    m.theme_volume = (v * 100.0 + 0.5).to_u32()
+    m.theme.target = level(m.theme_volume)
+}
+
+/// Edits the bed. `edit` is told whether the bed is playing (glide) or not (start fresh) and answers whether it
+/// should play. Runs under the audio lock: do slow work, such as measuring loudness, before calling this.
+pub fn Mixer.configure_bed<S: Source, B: Source>(mut m: Mixer<S, B>, edit: (mut B, bool) -> bool from { edit }) {
+    let live = m.bed.status == .Playing
+    let play = edit(mut m.bed.source[0], live)
+    if live || !play { return }
+    if m.bed.status == .Stopped { m.bed.reset() }
+    m.bed.status = .Playing
+}
+
+pub fn Mixer.set_muted<S: Source, B: Source>(mut m: Mixer<S, B>, muted: bool) { m.muted = muted }
+
+pub fn Mixer.muted<S: Source, B: Source>(m: Mixer<S, B>) -> bool { m.muted }
+
+pub fn Mixer.paused<S: Source, B: Source>(m: Mixer<S, B>) -> bool { m.paused_at is .Some(_) }
+
+/// Suspends what is playing and freezes fades. Pausing again also suspends sounds started since, but only the
+/// first pause starts the fade clock.
+pub fn Mixer.pause<S: Source, B: Source>(mut m: Mixer<S, B>, now: u64) {
+    m.swap_status(.Playing, .Paused)
+    if m.paused_at is .None { m.paused_at = .Some(now.to_i64()) }
+}
+
+/// Resumes exactly what a pause suspended, with every fade where it was.
+pub fn Mixer.resume<S: Source, B: Source>(mut m: Mixer<S, B>, now: u64) {
+    m.swap_status(.Paused, .Playing)
+    let .Some(since) = m.paused_at else { return }
+    let held = now.to_i64() - since
+    for c in mut m.channels {
+        if c.fade is .Some(f) { c.fade = .Some(Fade { start: f.start + held, ..f }) }
+    }
+    m.paused_at = .None
+}
+
+priv fn Mixer.swap_status<S: Source, B: Source>(mut m: Mixer<S, B>, from: Status, to: Status) {
+    for c in mut m.channels {
+        if c.voice.status == from { c.voice.status = to }
+    }
+    if m.theme.status == from { m.theme.status = to }
+    if m.bed.status == from { m.bed.status = to }
+}
+
+/// Advances fades to `now`. They follow wall time, so a fade ends on time even across a device change.
+pub fn Mixer.update<S: Source, B: Source>(mut m: Mixer<S, B>, now: u64) {
+    if m.paused_at is .Some(_) { return }
+    for c in mut m.channels {
+        let .Some(f) = c.fade else { continue }
+        let ms = (now.to_i64() - f.start) / 1_000_000
+        let total = f.seconds.to_i64() * 1000
+        if ms >= total {
+            c.volume = f.to
+            c.voice.target = level(f.to)
+            c.fade = .None
+            continue
+        }
+        let r = std.num.max(ms, 0).to_f32() / total.to_f32()
+        let volume = r * f.to.to_f32() + (1.0 - r) * f.from.to_f32()
+        c.volume = (volume + 0.5).to_u32()
+        c.voice.target = volume / 100.0
+    }
+}
+
+/// Follows a device whose rate is not the current one. Sounds keep their place.
+pub fn Mixer.set_rate<S: Source, B: Source>(mut m: Mixer<S, B>, rate: u32) {
+    m.rate = rate
+    for c in mut m.channels { c.voice.set_rate(rate) }
+    m.theme.set_rate(rate)
+    m.bed.set_rate(rate)
+}
+
+pub fn Mixer.rate<S: Source, B: Source>(m: Mixer<S, B>) -> u32 { m.rate }
+
+/// Status and volume of playlist channel `id`; an unused channel is stopped at 0.
+pub fn Mixer.status<S: Source, B: Source>(m: Mixer<S, B>, id: u32) -> (Status, u32) {
+    for c in m.channels {
+        if c.id == id { return (c.voice.status, c.volume) }
+    }
+    (.Stopped, 0)
+}
+
+pub fn Mixer.theme_status<S: Source, B: Source>(m: Mixer<S, B>) -> (Status, u32) { (m.theme.status, m.theme_volume) }
+
+pub fn Mixer.bed_status<S: Source, B: Source>(m: Mixer<S, B>) -> Status { m.bed.status }
+
+/// Writes the next interleaved stereo block, clipped to [-1, 1]. Muted sounds still advance.
+pub fn Mixer.render<S: Source, B: Source>(mut m: Mixer<S, B>, mut out: [f32]) {
+    for x in mut out { x = 0.0 }
+    for c in mut m.channels { c.voice.mix(mut out) }
+    m.theme.mix(mut out)
+    m.bed.mix(mut out)
+    let to: f32 = if m.muted { 0.0 } else { 1.0 }
+    let frames = out.len() / 2
+    let step = (to - m.master) / std.num.max(frames, 1).to_f32()
+    let still = step == 0.0
+    let gain = m.master
+    for i in 0..frames * 2 {
+        if !still && i % 2 == 0 { gain += step }
+        let y = out[i] * gain
+        out[i] = if y > 1.0 { 1.0 } else if y < -1.0 { -1.0 } else { y }
+    }
+    if frames > 0 { m.master = to }
+}

@@ -1,5 +1,15 @@
-/// `sound`: audio output and mixer.
+/// `sound`: audio output and mixer. The device is WASAPI called straight from Blood, with no C sources.
 Package {
     name: "sound"
+    entry: "sound.probe.main"
     deps: [Dep { name: "core" }]
+    caps: [.Clock, .Scheduler, .Stdio]
+    ffi: Ffi {
+        symbols: [
+            "@indirect", "CoInitializeEx", "CoUninitialize", "CoCreateInstance", "CoTaskMemFree", "CreateEventA",
+            "WaitForSingleObject", "CloseHandle", "AvSetMmThreadCharacteristicsA", "AvRevertMmThreadCharacteristics",
+            "lstrlenW", "memcpy",
+        ]
+        windows: Link { libs: ["ole32", "avrt"] }
+    }
 }
