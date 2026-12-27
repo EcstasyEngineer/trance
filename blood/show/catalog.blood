@@ -1,0 +1,108 @@
+/// What a show has to draw on, as the theme bank and the director see it.
+namespace show
+
+@derive(Eq)
+pub struct File {
+    /// Stays the same for as long as the file is there. Never used again for another file.
+    pub id: u32
+    /// Goes up when the contents change. Same `id` and `rev`: what was loaded is still right.
+    pub rev: u32
+    /// The theme whose folder holds it, which differs from the theme listing it when that one inherits.
+    pub home: u32
+    /// From the show's folder, with forward slashes.
+    pub path: str
+}
+
+@derive(Eq)
+pub struct Theme {
+    /// Stays the same for this name, even if the folder goes away and comes back.
+    pub id: u32
+    /// The folder's path from the show's folder. Loose files in the show's own folder make the theme `/`.
+    pub name: str
+    /// How often it comes up, with `on` and `only` worked in. 0 is never.
+    pub weight: u32
+    pub pictures: Vec<File>
+    pub clips: Vec<File>
+    pub sounds: Vec<File>
+    pub fonts: Vec<File>
+    pub words: Vec<str>
+}
+
+@derive(Eq)
+pub struct Pattern {
+    pub id: u32
+    /// Goes up when `source` changes.
+    pub rev: u32
+    /// The file's path from the show's folder, without `.pattern`; or a built-in's name.
+    pub name: str
+    pub weight: u32
+    /// The last version that parsed.
+    pub source: str
+}
+
+pub struct Catalog {
+    /// In order of `id`.
+    pub themes: Vec<Theme> = []
+    /// In order of `id`.
+    pub patterns: Vec<Pattern> = []
+}
+
+/// Everything that changed since the last one, and nothing that did not. It owns its data, so it can be sent to
+/// another task that keeps its own `Catalog` with `apply`.
+pub struct Update {
+    /// New themes and themes that differ in any way, whole.
+    pub themes: Vec<Theme> = []
+    /// Ids of themes that are gone.
+    pub gone: Vec<u32> = []
+    pub patterns: Vec<Pattern> = []
+    pub gone_patterns: Vec<u32> = []
+    /// The settings, when they changed.
+    pub show: Option<live.Show> = .None
+    /// Everything worth telling the owner, when that changed.
+    pub notes: Option<Vec<str>> = .None
+    /// Ids of single files, wherever they are listed.
+    pub added: Vec<u32> = []
+    pub changed: Vec<u32> = []
+    pub removed: Vec<u32> = []
+    /// More is still being found: call `poll` again without waiting.
+    pub more: bool = false
+}
+
+pub fn Catalog.apply(mut c: Catalog, u: Update) {
+    for id in u.gone { if theme_at(c.themes, id) is .Ok(i) { let _ = c.themes.try_remove(i) } }
+    for id in u.gone_patterns { if pattern_at(c.patterns, id) is .Ok(i) { let _ = c.patterns.try_remove(i) } }
+    for t in u.themes {
+        match theme_at(c.themes, t.id) {
+            .Ok(i) => c.themes[i] = t.clone(),
+            .Err(i) => { let _ = try c.themes.insert(i, t.clone()) },
+        }
+    }
+    for p in u.patterns {
+        match pattern_at(c.patterns, p.id) {
+            .Ok(i) => c.patterns[i] = p.clone(),
+            .Err(i) => { let _ = try c.patterns.insert(i, p.clone()) },
+        }
+    }
+}
+
+pub fn Catalog.theme(c: Catalog, id: u32) -> Option<view Theme> {
+    if theme_at(c.themes, id) is .Ok(i) { c.themes.get_view(i) } else { .None }
+}
+
+pub fn Catalog.pattern(c: Catalog, id: u32) -> Option<view Pattern> {
+    if pattern_at(c.patterns, id) is .Ok(i) { c.patterns.get_view(i) } else { .None }
+}
+
+/// Where `id` is, or where it belongs.
+priv fn theme_at(all: Vec<Theme>, id: u32) -> Result<u64, u64> { place(all.len(), id, { i => all[i].id }) }
+priv fn pattern_at(all: Vec<Pattern>, id: u32) -> Result<u64, u64> { place(all.len(), id, { i => all[i].id }) }
+
+priv fn place(count: u64, id: u32, id_at: u64 -> u32) -> Result<u64, u64> {
+    let low: u64 = 0
+    let high = count
+    while low < high {
+        let mid = (low + high) / 2
+        if id_at(mid) < id { low = mid + 1 } else { high = mid }
+    }
+    if low < count && id_at(low) == id { .Ok(low) } else { .Err(low) }
+}

@@ -1,0 +1,46 @@
+namespace show
+
+test "text in any encoding a Windows editor writes" {
+    assert text_of(b"caf\xC3\xA9") == "café"
+    assert text_of(b"\xEF\xBB\xBFcaf\xC3\xA9") == "café"
+    assert text_of(b"\xFF\xFEc\x00a\x00f\x00\xE9\x00") == "café"
+    assert text_of(b"\xFE\xFF\x00c\x00a\x00f\x00\xE9") == "café"
+    assert text_of(b"caf\xE9 \x93quoted\x94") == "café “quoted”"
+    assert text_of(b"") == "" && text_of(b"\xFF\xFE") == "" && text_of(b"\xFF\xFEa") == ""
+    // Half a surrogate pair is not text.
+    assert text_of(b"\xFF\xFE\x00\xD8") == ""
+}
+
+test "phrases are capitals, accents included, broken near the middle" {
+    assert phrases("sink deeper\r\n\r\n   \r\nlet go\n") == ["SINK\nDEEPER", "LET\nGO"]
+    assert phrases("café élan") == ["CAFÉ\nÉLAN"]
+    assert phrases("tiefer größe ñandú") == ["TIEFER GRÖßE\nÑANDÚ"]
+    assert phrases("a very long and winding phrase") == ["A VERY LONG AND\nWINDING PHRASE"]
+    assert phrases("one") == ["ONE"] && phrases("").is_empty()
+}
+
+test "capitals agree with Unicode in the scripts people write" {
+    // Only long s with a dot is missing, whose capital belongs to another letter.
+    let ranges: Vec<(u32, u32)> = [(0, 0x180), (0x384, 0x3CF), (0x400, 0x530), (0x1E00, 0x1E9B), (0x1E9C, 0x1F00), (0x4E00, 0x4E80), (0x3040, 0x3100)]
+    for (from, to) in ranges {
+        for c in from..to {
+            assert upper(c) == std.text.upper_char(std.text.Char(c))
+        }
+    }
+}
+
+test "kinds go by the last ending, whatever its case" {
+    assert kind_of("A.JPG") is .Picture && kind_of("a.b.gif") is .Clip && kind_of("Notes.TXT") is .Words
+    assert kind_of("x.mp4") is .Unreadable && kind_of("x.heic") is .Unreadable && kind_of("x.aiff") is .Unreadable
+    assert kind_of("README") is .Junk && kind_of("x.png.crdownload") is .Junk && kind_of("x.png~") is .Junk && kind_of("Thumbs.db") is .Junk
+    assert kind_of("") is .Junk && kind_of("x.") is .Junk
+}
+
+test "skip rules" {
+    assert fits("Beach.gif", "*.gif") && fits("beach.gif", "BEACH.GIF") && fits("é.png", "?.png") && fits("abcabd", "*ab?")
+    assert !fits("beach.gif", "*.png") && !fits("beach.gif", "beach") && !fits("a", "") && fits("", "*") && fits("x", "**")
+    // A rule made to be slow is not.
+    let name: str = ""
+    for _i in 0..2000 { name.push("a") }
+    assert !fits(name, "*a*a*a*a*a*a*a*a*a*b")
+}

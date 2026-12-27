@@ -1,0 +1,46 @@
+/// `show.probe.main FOLDER [SECONDS]`: times opening a real show, then prints what changes in it.
+namespace show.probe
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, show.Native } {
+        let args = std.os.args()
+        if args.is_empty() { return 1 }
+        let start = std.sys.Clock.now()
+        let f = show.open(args[0], show.Options { check: { _ => .None } }) catch {
+            show.Refused { why } => {
+                std.sys.Stdio.eprintln(why)
+                return 1
+            }
+        }
+        defer f.close()
+        let seconds: u64 = if args.len() > 1 { std.num.parse_u64(args[1]) ?? 0 } else { 0 }
+        let opened = since(start)
+        let first: u64 = 0
+        let longest: u64 = 0
+        let updates: u64 = 0
+        let done = false
+        while true {
+            let turn = std.sys.Clock.now()
+            let news = f.poll()
+            longest = std.num.max(longest, since(turn))
+            if news is .Some(u) {
+                updates += 1
+                if done { std.sys.Stdio.eprintln("${u.themes.len()} themes differ, ${u.gone.len()} gone; files: ${u.added.len()} new, ${u.changed.len()} changed, ${u.removed.len()} gone") }
+                if first == 0 && u.themes.any({ t => t.weight > 0 && t.pictures.len() > 0 }) { first = since(start) }
+                if u.notes is .Some(_) { for n in f.notes() { std.sys.Stdio.eprintln("- $n") } }
+                if u.more { continue }
+            }
+            if !done {
+                let files: u64 = 0
+                for t in f.catalog().themes { files += t.pictures.len() + t.clips.len() }
+                std.sys.Stdio.eprintln("opened $opened us, first pictures $first us, all ${since(start)} us in $updates updates, longest turn $longest us: ${f.catalog().themes.len()} themes, $files files, ${f.show().fps} fps")
+                done = true
+            }
+            if since(start) > seconds * 1_000_000 { break }
+            std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
+        }
+        0
+    }
+}
+
+fn since(start: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - start) / 1000 }

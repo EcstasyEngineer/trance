@@ -1,0 +1,242 @@
+/// A show's folder, kept in step with the disk.
+///
+/// `open` returns at once and `poll` does the rest in short turns, so the first pictures are known long before the whole
+/// folder is. `poll` never waits, but listing a slow drive can, so it belongs on a task of its own.
+///
+/// While the folder is open its drive cannot be ejected with "Safely remove": Windows needs it open to report changes.
+namespace show
+
+/// What is wrong with a pattern, and where. Lines and columns count from 1.
+pub struct Fault { pub line: u64, pub col: u64, pub why: str }
+
+pub struct Builtin { pub name: str, pub source: str }
+
+pub struct Options {
+    /// Reads a pattern and says what is wrong with it, if anything.
+    pub check: fn(str) -> Option<Fault>
+    /// A `.pattern` file of the same name in the show's own folder takes a built-in's place.
+    pub builtin: Vec<Builtin> = []
+}
+
+/// Why something asked for was not done, in plain words. Nothing has changed.
+@derive(Eq)
+pub struct Refused { pub why: str }
+
+priv struct Entry {
+    name: str
+    kind: Kind
+    size: u64
+    time: u64
+    id: u32
+    rev: u32
+    /// The phrases of a text file, or the last good source of a pattern.
+    lines: Vec<str> = []
+    fault: str = ""
+}
+
+priv struct Dir {
+    name: str
+    up: u32
+    /// Vanished folders keep their place, so a folder that returns is the same theme.
+    here: bool = false
+    entries: Vec<Entry> = []
+    /// Links to folders, and the endings of files that cannot be read.
+    links: Vec<str> = []
+    strange: Vec<str> = []
+    fault: str = ""
+    dirty: bool = false
+    /// The last listing of the parent that named this folder.
+    seen: u64 = 0
+    /// When it was first and last touched since it was listed, or 0.
+    first: u64 = 0
+    last: u64 = 0
+    deep: bool = false
+}
+
+/// What a listing says about a file, enough to tell that it changed.
+@derive(Copy, Eq)
+priv struct Stamp { size: u64 = 0, time: u64 = 0 }
+
+@derive(Copy)
+priv struct Job { dir: u32, deep: bool }
+
+pub linear struct Folder {
+    priv root: str
+    priv file: str
+    priv check: fn(str) -> Option<Fault>
+    priv builtin: Vec<Pattern>
+    /// By theme id. The first is the show's own folder.
+    priv dirs: Vec<Dir>
+    priv ids: Map<str, u32>
+    priv queue: Vec<Job> = []
+    priv next: u64 = 0
+    priv touched: Vec<u32> = []
+    priv watch: Option<Watch> = .None
+    priv beat: u64 = 0
+    priv pass: u64 = 0
+    priv last_file: u32
+    /// The first look at everything is not finished.
+    priv opening: bool = true
+    /// Something can be shown already.
+    priv started: bool = false
+    priv missing: bool = false
+    /// The settings file: its size and time, its last good text, and what is wrong with it now.
+    priv stamp: Stamp = Stamp {}
+    priv text: str = ""
+    priv fault: str = ""
+    priv layer: std.json.Value
+    priv show: live.Show
+    priv catalog: Catalog = Catalog {}
+    priv notes: Vec<str> = []
+    /// What the next update will say.
+    priv news: bool = false
+    priv restyled: bool = false
+    priv reset_show: bool = true
+    priv update: Update = Update {}
+}
+
+priv const MS: u64 = 1_000_000
+/// One turn of looking through folders.
+priv const TURN: u64 = 5 * MS
+/// A folder is listed again once it has been quiet this long, so a save in several steps is seen as one,
+priv const QUIET: u64 = 60 * MS
+/// or after this long if it never is.
+priv const PATIENCE: u64 = 500 * MS
+/// How often to try again a file somebody is still writing, or could not be read.
+priv const RETRY: u64 = 250 * MS
+/// How often to see that the folder is still there, or to look through it all where changes are not reported.
+priv const BEAT: u64 = 2000 * MS
+/// Larger settings, patterns and word lists are refused: they are mistakes, and reading them would hold up the rest.
+priv const LONGEST_TEXT: u64 = 1 << 20
+
+priv const ROOT: u32 = 0
+
+/// Opens a folder, or a settings file such as `night.json` in one.
+pub fn open(path: str, move options: Options) -> Folder needs { std.sys.Fs, std.sys.Clock, Disk } fails { Refused } {
+    let root = slashes(path)
+    let file = "show.json"
+    if extension(root) == "json" {
+        let (folder, name) = split(root)
+        root = if folder != "" { folder } else if name.len() < root.len() { "/" } else { "." }
+        file = name
+    }
+    while root.len() > 1 && root.ends_with("/") && !root.ends_with(":/") { root = root[..root.len() - 1].clone() }
+    let last_file: u32 = 0
+    let builtin: Vec<Pattern> = []
+    for b in options.builtin {
+        last_file += 1
+        builtin.push(Pattern { id: last_file, rev: 1, name: b.name.clone(), weight: 0, source: b.source.clone() })
+    }
+    let f = Folder {
+        root, file, check: options.check, builtin, last_file, ids: Map.new(), layer: nothing(), show: live.Show {}
+        dirs: [Dir { name: "", up: ROOT, here: true, dirty: true }]
+    }
+    // Listening starts first, so nothing that changes during the first look is missed.
+    f.watch = start_watch(f.root)
+    let now = std.sys.Clock.now()
+    f.beat = now + BEAT
+    look(mut f, Job { dir: ROOT, deep: false }, now)
+    if f.missing {
+        let why = "${f.root} cannot be opened: ${f.dirs[0].fault}"
+        f.close()
+        fail Refused { why }
+    }
+    f.news = true
+    move f
+}
+
+/// With forward slashes. `str.replace` would do, and is larger than everything else in this file.
+priv fn slashes(path: str) -> str {
+    let out = std.bytes.of_str(path)
+    for c in mut out { if c == '\\' { c = '/' } }
+    std.text.from_utf8_slice(out) ?? ""
+}
+
+pub fn Folder.close(move f: Folder) needs { std.sys.Fs } {
+    let Folder { watch, .. } = move f
+    if move watch is .Some(w) { end_watch(move w) }
+}
+
+/// Everything as of the last `poll`.
+pub fn Folder.catalog(f: Folder) -> view Catalog { f.catalog }
+/// The settings now: the file with the changes over it.
+pub fn Folder.show(f: Folder) -> view live.Show { f.show }
+pub fn Folder.notes(f: Folder) -> view Vec<str> { f.notes }
+pub fn Folder.root(f: Folder) -> view str { f.root }
+/// Whether there is anything for `save` to write or `reset` to drop.
+pub fn Folder.changed(f: Folder) -> bool { f.layer is .Object { keys, .. } && keys.len() > 0 }
+
+/// Hears what changed on disk, looks where needed for a few milliseconds, and says what is different.
+pub fn Folder.poll(mut f: Folder) -> Option<Update> needs { std.sys.Fs, std.sys.Clock, Disk } {
+    let now = std.sys.Clock.now()
+    listen(mut f, now)
+    while f.next < f.queue.len() {
+        let job = f.queue[f.next]
+        f.next += 1
+        look(mut f, job, now)
+        if !f.started && f.dirs[job.dir.to_u64()].entries.len() > 0 { break }
+        if std.sys.Clock.now() - now > TURN { break }
+    }
+    if f.next == f.queue.len() {
+        f.queue.clear()
+        f.next = 0
+        if f.opening && !f.missing {
+            f.opening = false
+            f.news = true
+        }
+    }
+    if !f.news { return .None }
+    f.news = false
+    settle(mut f)
+}
+
+priv fn listen(mut f: Folder, now: u64) needs { std.sys.Fs, Disk } {
+    let paths: Vec<Touched> = []
+    let beat = now >= f.beat
+    if beat { f.beat = now + BEAT }
+    if f.watch.take() is .Some(w) {
+        let heard = hear(mut w, mut paths)
+        if heard is .TooMuch { touch(mut f, ROOT, true, now) }
+        if heard is .Lost || (beat && (moved_away(w) || !Disk.there(f.root))) {
+            end_watch(move w)
+            // Look for it straight away.
+            beat = true
+        } else {
+            f.watch = .Some(move w)
+        }
+        for t in paths {
+            // A folder is "edited" whenever something in it is; that something has its own event.
+            if t.edited && f.ids.contains(t.path) { continue }
+            let (up, _) = split(t.path)
+            if id_of(f, up) is .Some(id) && f.dirs[id.to_u64()].here { touch(mut f, id, false, now) }
+        }
+    }
+    if beat && f.watch is .None {
+        f.watch = start_watch(f.root)
+        f.queue.push(Job { dir: ROOT, deep: true })
+    }
+    let i: u64 = 0
+    while i < f.touched.len() {
+        let id = f.touched[i]
+        let d = f.dirs[id.to_u64()]
+        if now < d.last + QUIET && now < d.first + PATIENCE {
+            i += 1
+            continue
+        }
+        f.queue.push(Job { dir: id, deep: d.deep })
+        f.dirs[id.to_u64()].last = 0
+        f.dirs[id.to_u64()].deep = false
+        let _ = f.touched.try_remove(i)
+    }
+}
+
+/// Has the folder listed again soon.
+priv fn touch(mut f: Folder, id: u32, deep: bool, when: u64) {
+    let i = id.to_u64()
+    if f.dirs[i].last == 0 {
+        f.dirs[i].first = when
+        f.touched.push(id)
+    }
+    f.dirs[i].last = when + 1
+    if deep { f.dirs[i].deep = true }
+}

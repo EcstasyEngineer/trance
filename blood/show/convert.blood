@@ -1,0 +1,386 @@
+/// Sessions saved by the C++ version, turned into shows. Reads no files and writes none; the caller does both.
+namespace show
+
+pub struct Made {
+    /// From the session's folder, with forward slashes. Never outside it. The caller must not write over a file that
+    /// is already there.
+    pub path: str
+    pub text: str
+}
+
+pub struct Converted {
+    /// One settings file for each program, the one the session starts with as `show.json`; then word lists that were
+    /// kept inside the session.
+    pub files: Vec<Made>
+    /// What is different or gone, in plain words.
+    pub lost: Vec<str>
+}
+
+/// An old theme and the folder that is that theme now.
+priv struct Place { old: str, folder: str, settings: std.json.ObjectBuilder }
+
+/// `builtins` are the names of the patterns this player has without any file.
+pub fn convert(session: str, builtins: Vec<str>) -> Converted fails { Refused } {
+    let s = std.json.decode<std.json.Value>(session) catch {
+        e => fail Refused { why: "The session cannot be read: ${plainly(e)}, at byte ${e.at}." }
+    }
+    if text_in(s, "format") != "trance-session" { fail Refused { why: "This is not a session saved by trance: its \"format\" is not \"trance-session\"." } }
+    if (whole(s, "format_version") ?? 0) > 1 { fail Refused { why: "This session comes from a newer version of trance than this can read." } }
+    let out = Converted { files: [], lost: [] }
+    unknown(s, "The session", ["format", "format_version", "first_playlist_item", "playlist", "program_map", "theme_map", "theme_scan_root", "variable_map"], mut out.lost)
+    let words: Vec<Made> = []
+    let places = place_themes(s, mut words, mut out.lost)
+    let first = say_what_plays(s, mut out.lost)
+
+    let programs = part(s, "program_map")
+    let taken: Vec<str> = []
+    let any = false
+    for only_first in [true, false] {
+        each(programs, { name, p =>
+            if (name == first) == only_first {
+                let file = if any { free_name(name, mut taken) } else { "show" }
+                if !any { taken.push("show") }
+                any = true
+                let text = merged("", program(s, name, p, places, builtins, mut out.lost))
+                // Never hand over a file the player would refuse.
+                if (try read_show(text)) is .Err(bad) {
+                    out.lost.push("The program \"$name\" could not be carried over: ${bad.why}.")
+                } else {
+                    out.files.push(Made { path: "$file.json", text })
+                }
+            }
+        })
+    }
+    if !any { out.lost.push("The session has no programs, so there are no settings to carry over. Every folder beside it plays.") }
+    if out.files.len() > 1 { out.lost.push("Each program is a show of its own now. trance plays show.json; to play another, open that file.") }
+    out.files.append_move(move words)
+    out
+}
+
+/// Works out which folder each old theme is, keeping what the theme said about itself.
+priv fn place_themes(s: std.json.Value, mut words: Vec<Made>, mut lost: Vec<str>) -> Vec<Place> {
+    let root = s.get_view("theme_scan_root")
+    let base = tidy(if root is .Some(r) && r is .Object { .. } { text_in(r, "dir") } else { text_in(s, "theme_scan_root") }) ?? "/"
+    if base != "/" { lost.push("Only the folder \"$base\" used to be searched for themes. Now every folder beside the session is a theme, until it is turned off.") }
+    if root is .Some(r) && r.get_view("auto_rescan") is .Some(a) && a.as_bool() == .Some(false) {
+        lost.push("The session kept out folders added later. Now new folders join by themselves, until they are turned off.")
+    }
+    let places: Vec<Place> = []
+    each(part(s, "theme_map"), { name, t =>
+        unknown(t, "The theme \"$name\"", ["scan", "image_path", "animation_path", "font_path", "text_line", "audio_path"], mut lost)
+        let settings = std.json.object()
+        let folder: Option<str> = .None
+        let listed = folders_of(t)
+        if t.get_view("scan") is .Some(scan) {
+            folder = tidy(if scan is .Str(dir) { dir.clone() } else { text_in(scan, "dir") })
+            if flag(scan, "inherit") { settings.push("inherit", yes(true)) }
+            let skip = std.buf.new<std.json.Value>()
+            for path in list(scan, "exclude") {
+                let whole_path = tidy(path.as_str() ?? "") ?? ""
+                let (at, file) = split(whole_path)
+                if (if at == "" { "/" } else { at }) == (folder ?? "") && file != "" {
+                    skip.push(.Str { value: file })
+                } else {
+                    lost.push("The theme \"$name\" left out \"$whole_path\", which is not in its folder. A theme can only leave out files it uses.")
+                }
+            }
+            if skip.len() > 0 { settings.push("skip", .List { items: move skip }) }
+            if listed.len() > 0 { lost.push("The theme \"$name\" listed single files besides its folder. Only the folder is carried over.") }
+        } else if listed.len() == 1 {
+            folder = .Some(listed[0].clone())
+            lost.push("The theme \"$name\" was a list of files from \"${listed[0]}\". Now it is that whole folder.")
+        } else if listed.len() > 1 {
+            lost.push("The theme \"$name\" was a list of files from ${listed.len()} folders (${std.text.join(listed, ", ")}). A theme is one folder now, so it is not carried over; put its files in a folder to have it back.")
+        } else if name == "/root/" {
+            folder = .Some(base.clone())
+        } else {
+            folder = tidy(if base == "/" { name.clone() } else { "$base/$name" })
+        }
+        let lines = list(t, "text_line")
+        if folder is .Some(at) {
+            if at.split("/").any({ p => p.starts_with(".") }) {
+                lost.push("The theme \"$name\" is in a hidden folder. Hidden folders are not looked at.")
+            } else if places.any({ p => p.folder == at }) {
+                lost.push("The theme \"$name\" uses the same folder as another one. They are one theme now, with the other's settings.")
+            } else {
+                if lines.len() > 0 { words.push(word_list(at, name, lines, mut lost)) }
+                places.push(Place { old: name.clone(), folder: at, settings: move settings })
+            }
+        } else if listed.is_empty() {
+            lost.push("The theme \"$name\" names a folder outside the session's own, so it is not carried over.")
+        }
+    })
+    places
+}
+
+priv fn word_list(folder: str, name: str, lines: [std.json.Value], mut lost: Vec<str>) -> Made {
+    let text: str = ""
+    for l in lines {
+        // The old player kept phrases already broken in two. They are broken again when read.
+        let line = (l.as_str() ?? "").replace("\n", " ").replace("\r", " ")
+        text.push("$line\n")
+    }
+    let path = if folder == "/" { "words from the session.txt" } else { "$folder/words from the session.txt" }
+    lost.push("The words of the theme \"$name\" were kept in the session. They are in \"$path\" now.")
+    Made { path, text }
+}
+
+/// Every folder that holds a file the theme lists.
+priv fn folders_of(theme: std.json.Value) -> Vec<str> {
+    let all: Vec<str> = []
+    for kind in ["image_path", "animation_path", "font_path", "audio_path"] {
+        for path in list(theme, kind) {
+            let (at, _) = split(tidy(path.as_str() ?? "") ?? "")
+            let folder = if at == "" { "/" } else { at }
+            if !all.contains(folder) { all.push(folder) }
+        }
+    }
+    all
+}
+
+/// Says what goes with the playlist, and returns the program that plays first.
+priv fn say_what_plays(s: std.json.Value, mut lost: Vec<str>) -> str {
+    let items = part(s, "playlist")
+    let names: Vec<str> = []
+    let sounds: Vec<str> = []
+    each(items, { name, item =>
+        names.push(name.clone())
+        for e in list(item, "audio_event") {
+            let path = text_in(e, "path")
+            if path != "" && !sounds.contains(path) { sounds.push(path) }
+        }
+    })
+    if names.len() > 1 { lost.push("The playlist (${std.text.join(names, ", ")}) is not carried over. A script or an agent can change shows, and react as well.") }
+    if sounds.len() > 0 { lost.push("Sounds started by the playlist are not carried over: ${std.text.join(sounds, ", ")}. A sound plays with the theme whose folder it is in.") }
+    let variables: Vec<str> = []
+    each(part(s, "variable_map"), { name, _ => variables.push(name.clone()) })
+    if variables.len() > 0 { lost.push("Variables are not carried over: ${std.text.join(variables, ", ")}.") }
+    // A list of items starts with its first. A session can name itself in a circle, so stop somewhere.
+    let at = text_in(s, "first_playlist_item")
+    for _i in 0..16 {
+        let .Some(item) = items.get_view(at) else { return "" }
+        if item.get_view("standard") is .Some(p) { return text_in(p, "program") }
+        let steps = list(item, "subroutine")
+        if steps.len() == 0 { return "" }
+        at = steps[0].as_str() ?? ""
+    }
+    ""
+}
+
+priv fn program(s: std.json.Value, name: str, p: std.json.Value, places: Vec<Place>, builtins: Vec<str>, mut lost: Vec<str>) -> std.json.Value {
+    let who = "The program \"$name\""
+    unknown(p, who, [
+        "enabled_theme", "visual_type", "custom_visual_pattern", "global_fps", "zoom_intensity", "spiral_colour_a",
+        "spiral_colour_b", "reverse_spiral_direction", "main_text_colour", "shadow_text_colour", "entrainment",
+    ], mut lost)
+    let show = std.json.object()
+    // The old file leaves out whatever is zero, and the old player then ran at the slowest speed it had.
+    show.push("fps", std.json.Value.from_u64(std.num.clamp(whole(p, "global_fps") ?? 0, 1, 240)))
+    show.push("zoom", share_in(p, "zoom_intensity"))
+    let spiral = std.json.object()
+    spiral.push("a", colour(p, "spiral_colour_a"))
+    spiral.push("b", colour(p, "spiral_colour_b"))
+    if flag(p, "reverse_spiral_direction") { spiral.push("reverse", yes(true)) }
+    show.push("spiral", object(move spiral))
+    let words = std.json.object()
+    words.push("colour", colour(p, "main_text_colour"))
+    words.push("shadow", colour(p, "shadow_text_colour"))
+    show.push("words", object(move words))
+    if p.get_view("entrainment") is .Some(bed) { show.push("sound", bed_of(bed)) }
+    show.push("themes", themes_of(s, p, who, places, mut lost))
+    show.push("patterns", patterns_of(s, p, who, builtins, mut lost))
+    object(move show)
+}
+
+priv fn bed_of(bed: std.json.Value) -> std.json.Value {
+    let tones = std.buf.new<std.json.Value>()
+    for l in list(bed, "layer") {
+        let tone = std.json.object()
+        for (old, new) in [("center_hz", "hz"), ("binaural_hz", "binaural"), ("pulse_hz", "pulse"), ("amplitude_db", "db")] {
+            tone.push(new, number(l, old))
+        }
+        tones.push(object(move tone))
+    }
+    let sound = std.json.object()
+    let level = number(bed, "master_db")
+    if level.as_f64() != .Some(0.0) { sound.push("bed_db", level) }
+    sound.push("bed", .List { items: move tones })
+    object(move sound)
+}
+
+/// One theme or pattern as the settings say it, or nothing when it is as it would be anyway.
+priv fn row(on: bool, weight: u64, only: bool, move o: std.json.ObjectBuilder) -> std.json.Value {
+    if !on {
+        o.push("on", yes(false))
+    } else if weight != 1 && !(only && weight == 0) {
+        o.push("weight", std.json.Value.from_u64(std.num.min(weight, std.u32.MAX.to_u64())))
+    }
+    if on && only { o.push("only", yes(true)) }
+    object(move o)
+}
+
+priv fn themes_of(s: std.json.Value, p: std.json.Value, who: str, places: Vec<Place>, mut lost: Vec<str>) -> std.json.Value {
+    let rows = list(p, "enabled_theme")
+    let known = part(s, "theme_map")
+    let playing: u64 = 0
+    let pins: Vec<str> = []
+    for r in rows {
+        let theme = text_in(r, "theme_name")
+        if known.get_view(theme).is_none() { continue }
+        playing += std.num.min(whole(r, "random_weight") ?? 0, 1)
+        if flag(r, "pinned") { pins.push(theme) }
+    }
+    if pins.len() == 1 { lost.push("$who kept the theme \"${pins[0]}\" on screen beside the others. Now it plays alone.") }
+    let out = std.json.object()
+    for place in places {
+        let weight: u64 = 0
+        let only = false
+        for r in rows {
+            if text_in(r, "theme_name") != place.old { continue }
+            weight = whole(r, "random_weight") ?? 0
+            only = flag(r, "pinned")
+        }
+        // With nothing turned on, the old player turned on everything.
+        if playing == 0 && pins.is_empty() { weight = 1 }
+        let said = row(weight > 0 || only, weight, only, place.settings.clone())
+        if said.len() > 0 { out.push(place.folder, said) }
+    }
+    object(move out)
+}
+
+priv fn patterns_of(s: std.json.Value, p: std.json.Value, who: str, builtins: Vec<str>, mut lost: Vec<str>) -> std.json.Value {
+    let out = std.json.object()
+    let rows = list(p, "visual_type")
+    let custom = list(p, "custom_visual_pattern")
+    let playing = false
+    for r in rows { if (whole(r, "random_weight") ?? 0) > 0 || flag(r, "pinned") { playing = true } }
+    for r in custom { if flag(r, "enabled") && flag(r, "pinned") { playing = true } }
+    let had: Vec<str> = []
+    let all_on = true
+    for old in ["accelerate", "slow_flash", "sub_text", "flash_text", "parallel", "super_parallel", "animation", "super_fast"] {
+        let weight: u64 = if playing { 0 } else { 1 }
+        let only = false
+        for r in rows {
+            if text_in(r, "type") != old || !playing { continue }
+            weight = whole(r, "random_weight") ?? 0
+            only = flag(r, "pinned")
+        }
+        let on = weight > 0 || only
+        if !on { all_on = false }
+        let name = if old == "parallel" && builtins.contains("simple") { "simple" } else { old.clone() }
+        if !builtins.contains(name) {
+            if on { lost.push("$who used the pattern \"$old\", which this version does not have.") }
+            continue
+        }
+        had.push(name.clone())
+        let said = row(on, weight, only, std.json.object())
+        if said.len() > 0 { out.push(name, said) }
+    }
+    // Somebody who chose among the old patterns did not choose the new ones.
+    if !all_on { for name in builtins { if !had.contains(name) { out.push(name, row(false, 0, false, std.json.object())) } } }
+    let mine: Vec<str> = []
+    for r in custom {
+        let file = text_in(r, "file")
+        let title = text_in(r, "name")
+        let .Some(path) = tidy(file) else {
+            lost.push("$who used the pattern \"$title\" from outside the session's folder.")
+            continue
+        }
+        if !(kind_of(path) is .Pattern) {
+            lost.push("$who used the pattern \"$title\" from \"$path\". Rename that file so it ends in .pattern and it plays again.")
+            continue
+        }
+        let name = path[..path.len() - ".pattern".len()].clone()
+        if mine.contains(name) {
+            lost.push("$who used the file \"$path\" for two patterns. It is one pattern now, with the first one's settings.")
+            continue
+        }
+        let on = flag(r, "enabled")
+        let said = row(on, whole(r, "random_weight") ?? 0, on && flag(r, "pinned"), std.json.object())
+        if said.len() > 0 { out.push(name, said) }
+        mine.push(name)
+    }
+    // Every pattern file in the folder plays now, so those of the other programs are turned off here.
+    each(part(s, "program_map"), { _, other =>
+        for r in list(other, "custom_visual_pattern") {
+            let path = tidy(text_in(r, "file")) ?? ""
+            if !(kind_of(path) is .Pattern) { continue }
+            let name = path[..path.len() - ".pattern".len()].clone()
+            if mine.contains(name) { continue }
+            out.push(name, row(false, 0, false, std.json.object()))
+            mine.push(name)
+        }
+    })
+    object(move out)
+}
+
+// Reading what may be missing or of the wrong type. Either way it is as if the old file had left it out.
+
+priv fn object(move o: std.json.ObjectBuilder) -> std.json.Value { .Object { keys: move o.keys, values: move o.values } }
+priv fn yes(value: bool) -> std.json.Value { .Bool { value } }
+priv fn part(v: std.json.Value, name: str) -> std.json.Value { if v.get_view(name) is .Some(x) && x.is_object() { x.to_owned() } else { nothing() } }
+priv fn text_in(v: std.json.Value, name: str) -> str { if v.get_view(name) is .Some(x) { x.as_str() ?? "" } else { "" } }
+priv fn flag(v: std.json.Value, name: str) -> bool { v.get_view(name) is .Some(x) && x.as_bool() == .Some(true) }
+priv fn whole(v: std.json.Value, name: str) -> Option<u64> { if v.get_view(name) is .Some(x) { x.as_u64() } else { .None } }
+
+priv fn list(v: std.json.Value, name: str) -> Vec<std.json.Value> {
+    let all: Vec<std.json.Value> = []
+    if v.get_view(name) is .Some(.List { items }) { for i in 0..items.len() { all.push(items[i].clone()) } }
+    all
+}
+
+priv fn number(v: std.json.Value, name: str) -> std.json.Value {
+    if v.get_view(name) is .Some(x) && x.as_f64() is .Some(n) && n > -1e6 && n < 1e6 { return x.to_owned() }
+    std.json.Value.from_u64(0)
+}
+
+priv fn share_in(v: std.json.Value, name: str) -> std.json.Value {
+    let x = number(v, name)
+    let n = x.as_f64() ?? 0.0
+    if n < 0.0 { std.json.Value.from_u64(0) } else if n > 1.0 { std.json.Value.from_u64(1) } else { x }
+}
+
+/// A colour the old file left out was fully transparent.
+priv fn colour(v: std.json.Value, name: str) -> std.json.Value {
+    let c = text_in(v, name)
+    .Str { value: if c == "" || bad_colour(c, "", "") is .Some(_) { "#00000000" } else { c } }
+}
+
+/// Members in order, without comments, which start with `_`.
+priv fn each(v: std.json.Value, do: (str, std.json.Value) -> ()) {
+    let .Object { keys, values } = v else { return }
+    for i in 0..keys.len() { if !keys[i].starts_with("_") { do(keys[i], values[i]) } }
+}
+
+priv fn unknown(v: std.json.Value, who: str, known: Vec<str>, mut lost: Vec<str>) {
+    each(v, { name, _ => if !known.contains(name) { lost.push("$who has something called \"$name\", which is not known here.") } })
+}
+
+/// A path from the session's folder in one form: forward slashes, no `.`, and `/` for the folder itself. Nothing when
+/// it would lead outside.
+priv fn tidy(path: str) -> Option<str> {
+    if path.contains(":") || path.starts_with("/") || path.starts_with("\\") { return .None }
+    let parts: Vec<str> = []
+    for p in slashes(path).split("/") {
+        if p == "" || p == "." { continue }
+        if p == ".." { return .None }
+        parts.push(p.clone())
+    }
+    .Some(if parts.is_empty() { "/" } else { std.text.join(parts, "/") })
+}
+
+/// A file name for a program that no other has: Windows refuses some characters, and ignores case.
+priv fn free_name(program: str, mut taken: Vec<str>) -> str {
+    let safe = std.bytes.of_str(program.trim())
+    for c in mut safe { if c < ' ' || "<>:\"/\\|?*.".contains(std.text.from_utf8_slice([c]) ?? "") && c < 0x80 { c = '_' } }
+    let name = std.text.from_utf8_slice(safe) ?? ""
+    if name.is_empty() { name = "program" }
+    let tried = name.clone()
+    let n: u64 = 1
+    while taken.any({ t => std.text.eq_ignore_ascii_case(t, tried) }) {
+        n += 1
+        tried = "$name-$n"
+    }
+    taken.push(tried.clone())
+    tried
+}

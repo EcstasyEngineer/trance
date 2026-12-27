@@ -1,0 +1,151 @@
+/// Real files, real events and real time, in a temporary folder.
+namespace show
+
+priv fn ms(n: i64) -> std.time.Duration { std.time.Duration { ns: n * 1_000_000 } }
+
+/// Polls as a program would until `done`, and says whether that came within ten seconds.
+priv fn until(mut f: Folder, mut copy: Catalog, done: (Folder, Catalog) -> bool) -> bool needs { std.sys.Fs, std.sys.Clock, Disk } {
+    let start = std.sys.Clock.now()
+    while std.sys.Clock.now() - start < 10_000 * MS {
+        while f.poll() is .Some(u) {
+            copy.apply(u)
+            if !u.more { break }
+        }
+        if !f.opening && done(f, copy) { return copy.themes == f.catalog().themes }
+        std.sys.Clock.sleep(ms(5))
+    }
+    false
+}
+
+/// Lets anything still on its way arrive, and counts what it changes.
+priv fn quietly(mut f: Folder, mut copy: Catalog) -> u64 needs { std.sys.Fs, std.sys.Clock, Disk } {
+    let n: u64 = 0
+    for _i in 0..60 {
+        while f.poll() is .Some(u) {
+            copy.apply(u)
+            n += 1
+        }
+        std.sys.Clock.sleep(ms(10))
+    }
+    n
+}
+
+priv fn count(c: Catalog) -> u64 {
+    let n: u64 = 0
+    for t in c.themes { n += t.pictures.len() }
+    n
+}
+
+test "files and folders on a real disk, as they change" {
+    provide { std.sys.Host, Native } {
+        let t = std.test.TempDir.with_prefix("show")?
+        defer std.test.TempDir.close_quiet(move t)
+        let s = "${t.path()}/séance"
+        file("$s/coast/été.png", "1")?
+        file("$s/coast/a.png", "1")?
+        file("$s/woods/w.png", "1")?
+        let f = open(s, plain())?
+        defer f.close()
+        let c = Catalog {}
+        assert f.watch is .Some(_)
+        assert until(mut f, mut c) { _, c => c.themes.len() == 2 }
+        assert paths(named(c, "coast").pictures) == "coast/a.png coast/été.png"
+        let woods = named(c, "woods")
+        assert quietly(mut f, mut c) == 0
+
+        // Written in place, and saved the way editors do: a new file moved over the old one.
+        let old = named(c, "coast").pictures[1]
+        std.sys.Fs.write("$s/coast/été.png", b"two")?
+        assert until(mut f, mut c) { _, c => named(c, "coast").pictures[1].rev == 2 }
+        std.sys.Fs.write("$s/coast/été.png.tmp", b"three")?
+        std.sys.Fs.rename("$s/coast/été.png.tmp", "$s/coast/été.png")?
+        assert until(mut f, mut c) { _, c => named(c, "coast").pictures[1].rev == 3 }
+        assert named(c, "coast").pictures[1].id == old.id && named(c, "coast").pictures.len() == 2
+
+        std.sys.Fs.rename("$s/coast/a.png", "$s/coast/b.png")?
+        assert until(mut f, mut c) { _, c => paths(named(c, "coast").pictures) == "coast/b.png coast/été.png" }
+        // A folder that is moved in whole is one event, however much is in it.
+        file("${t.path()}/deep/er/x.png", "1")?
+        file("${t.path()}/deep/y.png", "1")?
+        std.sys.Fs.rename("${t.path()}/deep", "$s/deep")?
+        assert until(mut f, mut c) { _, c => named(c, "deep/er").pictures.len() == 1 && named(c, "deep").pictures.len() == 1 }
+        std.sys.Fs.rename("$s/deep", "$s/deeper")?
+        assert until(mut f, mut c) { _, c => named(c, "deeper/er").pictures.len() == 1 && named(c, "deep").name == "" }
+        std.sys.Fs.remove_tree("$s/deeper")?
+        assert until(mut f, mut c) { _, c => c.themes.len() == 2 }
+        // Through all of that the other theme was never touched.
+        assert named(c, "woods") == woods
+        file("$s/show.json", "{ \"fps\": 42 }")?
+        assert until(mut f, mut c) { f, _ => f.show().fps == 42 }
+        assert quietly(mut f, mut c) == 0
+    }
+}
+
+test "a file is not used while it is still being written" {
+    provide { std.sys.Host, Native } {
+        let t = std.test.TempDir.with_prefix("show")?
+        defer std.test.TempDir.close_quiet(move t)
+        file("${t.path()}/a.png", "1")?
+        let f = open(t.path(), plain())?
+        defer f.close()
+        let c = Catalog {}
+        assert until(mut f, mut c) { _, c => count(c) == 1 }
+        let fd = std.sys.Fs.open("${t.path()}/slow.png", .Truncate)?
+        let _ = try std.sys.Fs.write_all(fd, b"half")
+        let early = quietly(mut f, mut c)
+        let _ = try std.sys.Fs.write_all(fd, b" and half")
+        std.sys.Fs.close(move fd)?
+        assert early == 0 && count(c) == 1
+        assert until(mut f, mut c) { _, c => count(c) == 2 }
+        assert named(c, "/").pictures[1].rev == 1
+        assert quietly(mut f, mut c) == 0
+    }
+}
+
+test "more changes at once than Windows will remember" {
+    provide { std.sys.Host, Native } {
+        let t = std.test.TempDir.with_prefix("show")?
+        defer std.test.TempDir.close_quiet(move t)
+        file("${t.path()}/a/first.png", "1")?
+        let f = open(t.path(), plain())?
+        defer f.close()
+        let c = Catalog {}
+        assert until(mut f, mut c) { _, c => count(c) == 1 }
+        // Nobody listens meanwhile, so what Windows keeps for us overflows.
+        for i in 0..1500 {
+            let fd = std.sys.Fs.open("${t.path()}/a/a rather long name for a picture, number $i.png", .CreateNew)?
+            std.sys.Fs.close(move fd)?
+        }
+        assert until(mut f, mut c) { _, c => count(c) == 1501 }
+        for i in 0..1500 { std.sys.Fs.remove("${t.path()}/a/a rather long name for a picture, number $i.png")? }
+        assert until(mut f, mut c) { _, c => count(c) == 1 }
+        assert named(c, "a").pictures[0].rev == 1
+    }
+}
+
+test "the show's own folder is moved away and brought back" {
+    provide { std.sys.Host, Native } {
+        let t = std.test.TempDir.with_prefix("show")?
+        defer std.test.TempDir.close_quiet(move t)
+        let s = "${t.path()}/s"
+        file("$s/a/x.png", "1")?
+        let f = open(s, plain())?
+        defer f.close()
+        let c = Catalog {}
+        assert until(mut f, mut c) { _, c => count(c) == 1 }
+        let was = c.themes.clone()
+        std.sys.Fs.rename(s, "$s.away")?
+        assert until(mut f, mut c) { f, _ => f.notes().len() == 1 }
+        assert c.themes == was
+        std.sys.Fs.rename("$s.away", s)?
+        file("$s/a/y.png", "1")?
+        assert until(mut f, mut c) { f, c => count(c) == 2 && f.notes().is_empty() }
+        assert named(c, "a").pictures[0] == was[0].pictures[0]
+        // Watching again, not only looking now and then.
+        assert f.watch is .Some(_)
+        std.sys.Fs.remove_tree(s)?
+        assert until(mut f, mut c) { f, _ => f.notes().len() == 1 }
+        file("$s/a/z.png", "1")?
+        assert until(mut f, mut c) { f, c => paths(named(c, "a").pictures) == "a/z.png" && f.notes().is_empty() }
+    }
+}

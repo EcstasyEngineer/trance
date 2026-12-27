@@ -1,0 +1,176 @@
+/// Writing changes into a JSON file without disturbing the rest of it: spacing, order and number formats stay as the
+/// owner wrote them. The text has already been read as valid JSON, so this scanner only has to find its way.
+namespace show
+
+priv struct Member { key: str, name_at: u64, at: u64, end: u64 }
+
+/// `text`, an object or nothing at all, with `layer` written over it. A `null` in the layer changes nothing.
+priv fn merged(text: str, layer: std.json.Value) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len() + 256)
+    if text.trim().is_empty() {
+        write_object(layer, "\n", mut out)
+        out.push_byte('\n')
+    } else {
+        let open = std.json.skip_ws(text, 0)
+        out.push_str(text[..open])
+        let end = merge_at(text, open, layer, "\n", mut out)
+        out.push_str(text[end..])
+    }
+    out.to_str() ?? ""
+}
+
+/// Writes the object at `open` with `layer` over it, and returns where it ended. `indent` is a line break and the
+/// spaces before its closing brace.
+priv fn merge_at(b: [u8], open: u64, layer: std.json.Value, indent: str, mut out: std.bytes.Bytes) -> u64 {
+    let all = members(b, open)
+    let end = value_end(b, open)
+    let .Object { keys, values } = layer else { return end }
+    let done = open
+    for m in all {
+        let .Some(v) = layer.get_view(m.key) else { continue }
+        if v.is_null() { continue }
+        out.push_bytes(b[done..m.at])
+        if v.is_object() && b[m.at] == '{' {
+            done = merge_at(b, m.at, v, line_of(b, m.name_at), mut out)
+        } else {
+            write_value(v, line_of(b, m.name_at), mut out)
+            done = m.end
+        }
+    }
+    if all.is_empty() {
+        if values.len() == 0 { out.push_bytes(b[done..end]) } else { write_object(layer, indent, mut out) }
+        return end
+    }
+    let last = all[all.len() - 1]
+    out.push_bytes(b[done..last.end])
+    // New members are spaced as the last one was.
+    let gap = b[if all.len() == 1 { open + 1 } else { all[all.len() - 2].end }..last.name_at]
+    let comma: u64 = if all.len() == 1 { 0 } else { comma_in(gap) + 1 }
+    let tight = last.at > 0 && b[last.at - 1] == ':'
+    for i in 0..keys.len() {
+        if values[i].is_null() || all.any({ m => m.key == keys[i] }) { continue }
+        out.push_byte(',')
+        out.push_bytes(gap[comma..])
+        write_name(keys[i], tight, mut out)
+        write_value(values[i], line_of(b, last.name_at), mut out)
+    }
+    out.push_bytes(b[last.end..end])
+    end
+}
+
+priv fn comma_in(gap: [u8]) -> u64 {
+    for i in 0..gap.len() { if gap[i] == ',' { return i } }
+    0
+}
+
+/// The line break and indentation before `at`, or nothing when the object is on one line.
+priv fn line_of(b: [u8], at: u64) -> str {
+    let i = at
+    while i > 0 && (b[i - 1] == ' ' || b[i - 1] == '\t') { i -= 1 }
+    if i == 0 || b[i - 1] != '\n' { return "" }
+    std.text.from_utf8_slice(b[i - 1..at]) ?? ""
+}
+
+priv fn members(b: [u8], open: u64) -> Vec<Member> {
+    let all: Vec<Member> = []
+    let i = std.json.skip_ws(b, open + 1)
+    while i < b.len() && b[i] == '"' {
+        let name_at = i
+        i = text_end(b, i)
+        let key = std.json.key_str(b[name_at + 1..i - 1]) ?? ""
+        i = std.json.skip_ws(b, i)
+        let at = std.json.skip_ws(b, i + 1)
+        let end = value_end(b, at)
+        all.push(Member { key, name_at, at, end })
+        i = std.json.skip_ws(b, end)
+        if i >= b.len() || b[i] != ',' { break }
+        i = std.json.skip_ws(b, i + 1)
+    }
+    all
+}
+
+priv fn text_end(b: [u8], open: u64) -> u64 {
+    let i = open + 1
+    while i < b.len() && b[i] != '"' { i += if b[i] == '\\' { 2 } else { 1 } }
+    std.num.min(i + 1, b.len())
+}
+
+priv fn value_end(b: [u8], at: u64) -> u64 {
+    let i = at
+    let depth: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == '"' {
+            i = text_end(b, i)
+            if depth == 0 { return i }
+            continue
+        }
+        if c == '{' || c == '[' {
+            depth += 1
+        } else if c == '}' || c == ']' {
+            if depth <= 1 { return i + depth }
+            depth -= 1
+        } else if depth == 0 && (c == ',' || c <= ' ') {
+            return i
+        }
+        i += 1
+    }
+    i
+}
+
+priv fn write_name(name: str, tight: bool, mut out: std.bytes.Bytes) {
+    std.json.push_str(mut out, name)
+    out.push_str(if tight { ":" } else { ": " })
+}
+
+priv fn write_value(v: std.json.Value, indent: str, mut out: std.bytes.Bytes) {
+    match v {
+        .Object { .. } => write_object(v, indent, mut out),
+        .List { items } => {
+            out.push_byte('[')
+            for i in 0..items.len() {
+                if i > 0 { out.push_str(", ") }
+                write_value(items[i], "", mut out)
+            }
+            out.push_byte(']')
+        },
+        _ => out.push_str(v.encode()),
+    }
+}
+
+/// Over several lines when that helps: when it holds objects itself, or is the file. Otherwise on one.
+priv fn write_object(v: std.json.Value, indent: str, mut out: std.bytes.Bytes) {
+    let .Object { keys, values } = v else { return }
+    let tall = false
+    for i in 0..values.len() { if values[i].is_object() { tall = true } }
+    let inner = if indent == "\n" || (tall && indent != "") { "$indent  " } else { "" }
+    let any = false
+    out.push_byte('{')
+    for i in 0..keys.len() {
+        if values[i].is_null() { continue }
+        if any { out.push_byte(',') }
+        any = true
+        out.push_str(if inner == "" { " " } else { inner })
+        write_name(keys[i], false, mut out)
+        write_value(values[i], inner, mut out)
+    }
+    if any { out.push_str(if inner == "" { " " } else { indent }) }
+    out.push_byte('}')
+}
+
+/// Where in `text` the value named by `path` is, for pointing at it. The start of the text when it is not there.
+priv fn place_of(text: str, path: Vec<str>) -> u64 {
+    let at = std.json.skip_ws(text, 0)
+    for name in path {
+        if at >= text.len() || text.byte(at) != '{' { return 0 }
+        let found = false
+        for m in members(text, at) {
+            if m.key == name {
+                at = m.at
+                found = true
+            }
+        }
+        if !found { return 0 }
+    }
+    at
+}

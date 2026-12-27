@@ -1,0 +1,94 @@
+/// Reading text files: whatever a Windows editor wrote, and the phrases in it.
+namespace show
+
+/// The text of a file: UTF-8, UTF-16 if it says so, and otherwise the Western Windows code page, which is what older
+/// editors wrote accents in.
+pub fn text_of(bytes: [u8]) -> str {
+    if bytes.starts_with(b"\xFF\xFE") || bytes.starts_with(b"\xFE\xFF") {
+        let low: u64 = if bytes[0] == 0xFF { 0 } else { 1 }
+        let units: Vec<u16> = Vec.with_capacity(bytes.len() / 2)
+        for i in 1..bytes.len() / 2 {
+            let unit = bytes[i * 2 + low].to_u16() | (bytes[i * 2 + 1 - low].to_u16() << 8)
+            if unit != 0 { units.push(unit) }
+        }
+        return std.sys.utf16_to_utf8(units) ?? ""
+    }
+    let body = if bytes.starts_with(b"\xEF\xBB\xBF") { bytes[3..] } else { bytes }
+    std.text.from_utf8_slice(body) ?? from_western(body)
+}
+
+/// Windows code page 1252, 0x80 to 0x9F. The rest of it is Latin-1, where the byte is the character.
+priv const WESTERN: [u32; 32] = [
+    0x20AC, 0x81, 0x201A, 0x192, 0x201E, 0x2026, 0x2020, 0x2021, 0x2C6, 0x2030, 0x160, 0x2039, 0x152, 0x8D, 0x17D, 0x8F,
+    0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x2DC, 0x2122, 0x161, 0x203A, 0x153, 0x9D, 0x17E, 0x178,
+]
+
+priv fn from_western(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(bytes.len() + 16)
+    for b in bytes {
+        let _ = out.push_scalar(if b >= 0x80 && b < 0xA0 { WESTERN[(b - 0x80).to_u64()] } else { b.to_u32() })
+    }
+    out.to_str() ?? ""
+}
+
+/// The phrases of a `.txt` file: one a line, in capitals, a longer one broken in two at the space nearest its middle.
+/// As in the C++, with four of its habits dropped: it capitalised only A to Z (`CAFé`), showed a byte order mark as
+/// part of the first phrase, showed lines of nothing but spaces, and found the middle in bytes rather than letters.
+priv fn phrases(text: str) -> Vec<str> {
+    let all: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..=text.len() {
+        if i < text.len() && text.byte(i) != '\n' { continue }
+        let phrase = text[from..i].trim()
+        if !phrase.is_empty() { all.push(in_two(phrase)) }
+        from = i + 1
+    }
+    all
+}
+
+/// The capital of a Latin, Greek or Cyrillic letter, and anything else as it is. std knows every script, and its table
+/// for that is 15 KB; the scripts left out here have no capitals, bar a few historical ones.
+priv fn upper(c: u32) -> u32 {
+    let odd = c & 1 == 1
+    let paired = c >= 0x100 && c <= 0x137 || c >= 0x14A && c <= 0x177 || c >= 0x460 && c <= 0x481
+        || c >= 0x48A && c <= 0x4BF || c >= 0x4D0 && c <= 0x52F || c >= 0x1E00 && c <= 0x1E95 || c >= 0x1EA0 && c <= 0x1EFF
+    let paired_late = c >= 0x139 && c <= 0x148 || c >= 0x179 && c <= 0x17E || c >= 0x4C1 && c <= 0x4CE
+    if c >= 'a' && c <= 'z' || c >= 0xE0 && c <= 0xFE && c != 0xF7 || c >= 0x3B1 && c <= 0x3CB && c != 0x3C2 || c >= 0x430 && c <= 0x44F { return c - 32 }
+    if c >= 0x450 && c <= 0x45F { return c - 80 }
+    if c == 0x131 { return 'I' }
+    if paired && odd || paired_late && !odd { return c - 1 }
+    match c {
+        0xB5 => 0x39C,
+        0xFF => 0x178,
+        0x17F => 'S',
+        0x3AC => 0x386,
+        0x3AD | 0x3AE | 0x3AF => c - 37,
+        0x3C2 => 0x3A3,
+        0x3CC => 0x38C,
+        0x3CD | 0x3CE => c - 63,
+        0x4CF => 0x4C0,
+        _ => c,
+    }
+}
+
+priv fn in_two(phrase: str) -> str {
+    let letters: u64 = 0
+    for _c in phrase.chars() { letters += 1 }
+    let out = std.bytes.Bytes.with_capacity(phrase.len() + 4)
+    let best: Option<u64> = .None
+    let nearest = letters
+    let i: u64 = 0
+    for c in phrase.chars() {
+        if c == ' ' {
+            let off = if i * 2 > letters { i * 2 - letters } else { letters - i * 2 }
+            if off <= nearest {
+                nearest = off
+                best = .Some(out.len())
+            }
+        }
+        let _ = out.push_scalar(upper(c))
+        i += 1
+    }
+    if best is .Some(at) { out.set(at, '\n') }
+    out.to_str() ?? phrase.clone()
+}

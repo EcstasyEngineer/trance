@@ -1,0 +1,90 @@
+/// What a file is, decided by its name alone, and which names the owner left out.
+namespace show
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Picture
+    /// Pictures that move: GIF and WebM.
+    Clip
+    Sound
+    Font
+    /// A `.txt` file: one phrase a line.
+    Words
+    Pattern
+    /// Never content: settings, notes, backups, half-finished downloads. Passed over in silence.
+    Junk
+    /// Everything else: this player has no way to show or play it. Reported.
+    Unreadable
+}
+
+/// The C++ took every unknown name for a picture that later failed to decode, and dropped MP4 films without a word. Here
+/// a name this player has no decoder for is left out and reported, so a folder of HEIC photographs is no mystery.
+pub fn kind_of(name: str) -> Kind {
+    if name.ends_with("~") { return .Junk }
+    match extension(name) {
+        "jpg" | "jpeg" | "jpe" | "jfif" | "png" | "bmp" | "dib" | "webp" | "tga" | "qoi" | "psd" | "hdr" | "ppm" | "pgm" | "pnm" => .Picture,
+        "gif" | "webm" => .Clip,
+        "mp3" | "ogg" | "flac" | "wav" => .Sound,
+        "ttf" | "otf" => .Font,
+        "txt" => .Words,
+        "pattern" => .Pattern,
+        "" | "json" | "session" | "cfg" | "ini" | "log" | "db" | "md" | "markdown" | "url" | "lnk" => .Junk,
+        "bak" | "tmp" | "temp" | "swp" | "swx" | "part" | "partial" | "crdownload" | "download" => .Junk,
+        _ => .Unreadable,
+    }
+}
+
+/// What follows the last dot, in lower case, or nothing.
+priv fn extension(name: str) -> str {
+    let i = name.len()
+    while i > 0 {
+        i -= 1
+        if name.byte(i) == '.' {
+            let end = std.bytes.of_str(name[i + 1..])
+            for c in mut end { c = std.text.ascii_lower(c) }
+            return std.text.from_utf8_slice(end) ?? ""
+        }
+    }
+    ""
+}
+
+/// Whether `skip` leaves `name` out. Each rule is a whole name or a pattern with `*` and `?`; case does not matter.
+priv fn skipped(name: str, skip: Vec<str>) -> bool {
+    for rule in skip { if fits(name, rule) { return true } }
+    false
+}
+
+/// `*` is any run of characters and `?` is any one. Steps back only to the latest `*`, so no rule is slow.
+priv fn fits(name: [u8], rule: [u8]) -> bool {
+    let n: u64 = 0
+    let r: u64 = 0
+    let star: Option<u64> = .None
+    let from: u64 = 0
+    while n < name.len() {
+        if r < rule.len() && rule[r] == '*' {
+            star = .Some(r)
+            from = n
+            r += 1
+        } else if r < rule.len() && rule[r] == '?' {
+            n = after(name, n)
+            r += 1
+        } else if r < rule.len() && std.text.ascii_lower(rule[r]) == std.text.ascii_lower(name[n]) {
+            n += 1
+            r += 1
+        } else {
+            let .Some(s) = star else { return false }
+            from += 1
+            n = from
+            r = s + 1
+        }
+    }
+    while r < rule.len() && rule[r] == '*' { r += 1 }
+    r == rule.len()
+}
+
+/// Past the whole character at `i`, so one `?` is one `é`.
+priv fn after(s: [u8], at: u64) -> u64 {
+    let i = at + 1
+    while i < s.len() && s[i] & 0xC0 == 0x80 { i += 1 }
+    i
+}

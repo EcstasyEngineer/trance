@@ -1,0 +1,414 @@
+/// Listing one folder and working out what is different, and turning what was found into themes and patterns.
+namespace show
+
+priv fn look(mut f: Folder, job: Job, now: u64) needs { Disk } {
+    let i = job.dir.to_u64()
+    if !f.dirs[i].here || (f.missing && job.dir != ROOT) { return }
+    let name = f.dirs[i].name.clone()
+    let place = if name == "" { f.root.clone() } else { under(f.root, name) }
+    let found = Disk.list(place) catch {
+        std.sys.IoError { kind, .. } => {
+            // If the whole show has just gone, this folder is not deleted, and neither is what was loaded from it.
+            let gone = job.dir != ROOT && !Disk.there(f.root)
+            unlisted(mut f, if gone { ROOT } else { job.dir }, kind, now)
+            return
+        }
+    }
+    found.sort_unstable_by { a, b => a.name.cmp(b.name) }
+    if job.dir == ROOT && f.missing {
+        f.missing = false
+        f.news = true
+    }
+    f.pass += 1
+    let pass = f.pass
+    let check = f.check
+    let old = std.mem.take(mut f.dirs[i].entries)
+    old.reverse()
+    let entries: Vec<Entry> = Vec.with_capacity(found.len())
+    let links: Vec<str> = []
+    let strange: Vec<str> = []
+    let settings: Option<Stamp> = .None
+    // When to look again although nothing may tell us to, or 0.
+    let again: u64 = 0
+    let same = true
+    for e in move found {
+        if e.what is .Folder {
+            enter(mut f, job, "${if name == "" { "" } else { "$name/" }}${e.name}", pass)
+            continue
+        }
+        if e.what is .Link {
+            links.push(e.name.clone())
+            continue
+        }
+        if job.dir == ROOT && same_name(e.name, f.file) {
+            settings = .Some(Stamp { size: e.size, time: e.time })
+            continue
+        }
+        let kind = kind_of(e.name)
+        if kind is .Junk { continue }
+        if kind is .Unreadable {
+            strange.push(extension(e.name))
+            continue
+        }
+        while old.len() > 0 && old[old.len() - 1].name < e.name {
+            forget(mut f, move old.pop() ?? entry())
+            same = false
+        }
+        let known = old.len() > 0 && old[old.len() - 1].name == e.name
+        let x = if known { old.pop() ?? entry() } else { entry() }
+        if known && x.size == e.size && x.time == e.time {
+            entries.push(move x)
+            continue
+        }
+        let path = under(place, e.name)
+        // Half a file is worse than the old one, or none. During the first look there is no old one to keep and
+        // thousands to ask about, and a file still being written then is seen to change when it is done.
+        if !f.opening && !Disk.finished(path) {
+            again = RETRY
+            if known { entries.push(move x) }
+            continue
+        }
+        same = false
+        x.size = e.size
+        x.time = e.time
+        if known {
+            x.rev += 1
+            f.update.changed.push(x.id)
+        } else {
+            f.last_file += 1
+            x.id = f.last_file
+            x.kind = kind
+            x.name = e.name.clone()
+            f.update.added.push(x.id)
+        }
+        if x.kind is .Words | .Pattern {
+            let text = read_text(path)
+            let bad: Option<Fault> = if x.kind is .Pattern && text is .Ok(source) { check(source).clone() } else { .None }
+            if !keep_text(mut x, move text, bad) {
+                // Different from any real time, so the next look reads it again.
+                x.time = 0
+                if again == 0 { again = BEAT }
+            }
+        }
+        entries.push(move x)
+    }
+    while old.len() > 0 {
+        forget(mut f, move old.pop() ?? entry())
+        same = false
+    }
+    for c in 0..f.dirs.len() {
+        let d = f.dirs[c]
+        if c != 0 && d.here && d.up == job.dir && d.seen != pass { leave(mut f, c) }
+    }
+    if !same || links != f.dirs[i].links || strange != f.dirs[i].strange || f.dirs[i].fault != "" {
+        f.dirs[i].dirty = true
+        f.news = true
+    }
+    f.dirs[i].entries = move entries
+    f.dirs[i].links = move links
+    f.dirs[i].strange = move strange
+    f.dirs[i].fault = ""
+    if job.dir == ROOT && !read_settings(mut f, settings) { again = RETRY }
+    if again > 0 { touch(mut f, job.dir, false, now + again) }
+}
+
+priv fn under(folder: str, name: str) -> str { if folder.ends_with("/") { "$folder$name" } else { "$folder/$name" } }
+
+priv fn entry() -> Entry { Entry { name: "", kind: .Junk, size: 0, time: 0, id: 0, rev: 1 } }
+
+priv fn forget(mut f: Folder, move x: Entry) { f.update.removed.push(x.id) }
+
+/// The folder `name` is in this one.
+priv fn enter(mut f: Folder, parent: Job, name: str, pass: u64) {
+    let id = id_of(f, name) ?? {
+        let id = f.dirs.len().to_u32()
+        f.ids.insert(name.clone(), id)
+        f.dirs.push(Dir { name: name.clone(), up: parent.dir })
+        id
+    }
+    let i = id.to_u64()
+    f.dirs[i].seen = pass
+    if f.dirs[i].here && !parent.deep { return }
+    f.dirs[i].here = true
+    f.queue.push(Job { dir: id, deep: parent.deep })
+    // If only some themes play, they are looked for first.
+    if f.opening && on_the_way(name, f.show.themes) { f.queue.swap(f.next, f.queue.len() - 1) }
+}
+
+priv fn on_the_way(name: str, themes: Map<str, live.Theme>) -> bool {
+    let keys = themes.keys_view()
+    let values = themes.values_view()
+    for i in 0..keys.len() {
+        if !values[i].only || keys[i].len() < name.len() || !keys[i].is_char_boundary(name.len()) { continue }
+        if same_name(keys[i][..name.len()], name) { return true }
+    }
+    false
+}
+
+/// The folder is gone, and everything in it.
+priv fn leave(mut f: Folder, i: u64) {
+    let old = std.mem.take(mut f.dirs[i].entries)
+    for x in old { f.update.removed.push(x.id) }
+    f.dirs[i].links.clear()
+    f.dirs[i].strange.clear()
+    f.dirs[i].fault = ""
+    f.dirs[i].here = false
+    f.dirs[i].dirty = true
+    f.news = true
+    for c in 1..f.dirs.len() { if f.dirs[c].here && f.dirs[c].up.to_u64() == i { leave(mut f, c) } }
+}
+
+priv fn unlisted(mut f: Folder, id: u32, kind: std.sys.IoKind, now: u64) {
+    let i = id.to_u64()
+    if id == ROOT {
+        if !f.missing { f.news = true }
+        f.missing = true
+        f.dirs[0].fault = in_words(kind)
+        return
+    }
+    if kind is .NotFound | .NotDir {
+        leave(mut f, i)
+        return
+    }
+    let why = "${f.dirs[i].name} cannot be opened: ${in_words(kind)}"
+    if f.dirs[i].fault != why {
+        f.dirs[i].fault = why
+        f.news = true
+    }
+    touch(mut f, id, false, now + BEAT)
+}
+
+/// std's own words come with a table of every error there is, network ones included.
+priv fn in_words(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound | .NotDir => "it is not there",
+        .Denied | .NotPermitted => "Windows does not allow it",
+        .Other { code } => "error $code",
+        _ => "it did not work",
+    }
+}
+
+priv const TOO_LONG: str = "is over 1 MB"
+
+/// Text from a file, or why not.
+priv fn read_text(path: str) -> Result<str, str> needs { Disk } {
+    let bytes = Disk.read(path, LONGEST_TEXT) catch {
+        std.sys.IoError { kind, .. } => return .Err(if kind is .Invalid { TOO_LONG } else { "cannot be read: ${in_words(kind)}" })
+    }
+    .Ok(text_of(bytes))
+}
+
+/// Fills in the phrases of a text file or the source of a pattern. False when it could not be read this time.
+priv fn keep_text(mut x: Entry, move read: Result<str, str>, bad: Option<Fault>) -> bool {
+    match move read {
+        .Err(why) => {
+            x.fault = why.clone()
+            why == TOO_LONG
+        },
+        .Ok(text) => {
+            x.fault = ""
+            if x.kind is .Words {
+                x.lines = phrases(text)
+            } else if bad is .Some(b) {
+                x.fault = ":${b.line}:${b.col}: ${b.why}"
+            } else {
+                x.lines = [text]
+            }
+            true
+        },
+    }
+}
+
+/// Parts a path at its last slash.
+priv fn split(path: str) -> (str, str) {
+    let i = path.len()
+    while i > 0 {
+        i -= 1
+        if path.byte(i) == '/' { return (path[..i].clone(), path[i + 1..].clone()) }
+    }
+    ("", path.clone())
+}
+
+priv fn id_of(f: Folder, name: str) -> Option<u32> {
+    if name == "" { .Some(ROOT) } else { f.ids.get_cloned(name) }
+}
+
+/// What the settings say about `name`. A capital or a backslash more or less is not a different folder on Windows.
+priv fn setting<T>(all: Map<str, T>, name: str) -> Option<view T> {
+    if all.get_view(name) is .Some(v) { return .Some(v) }
+    let keys = all.keys_view()
+    for i in 0..keys.len() {
+        if same_name(keys[i], name) { return all.get_view(keys[i]) }
+    }
+    .None
+}
+
+priv fn same_name(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let c: u8 = if a[i] == '\\' { '/' } else { std.text.ascii_lower(a[i]) }
+        if c != std.text.ascii_lower(b[i]) { return false }
+    }
+    true
+}
+
+/// Works out themes, patterns and notes again where something could have changed them, and reports the differences.
+priv fn settle(mut f: Folder) -> Option<Update> {
+    let any_dirty = false
+    for d in f.dirs { if d.dirty { any_dirty = true } }
+    if any_dirty || f.restyled {
+        settle_themes(mut f)
+        settle_patterns(mut f)
+    }
+    f.restyled = false
+    let u = std.mem.replace(mut f.update, Update {})
+    if f.reset_show { u.show = .Some(f.show.clone()) }
+    f.reset_show = false
+    f.catalog.apply(u)
+    let notes = notes_of(f)
+    if notes != f.notes {
+        f.notes = notes.clone()
+        u.notes = .Some(move notes)
+    }
+    u.more = f.next < f.queue.len()
+    let nothing = u.themes.is_empty() && u.gone.is_empty() && u.patterns.is_empty() && u.gone_patterns.is_empty()
+        && u.show is .None && u.notes is .None && u.changed.is_empty() && u.added.is_empty() && u.removed.is_empty()
+    if nothing { .None } else { .Some(move u) }
+}
+
+priv fn settle_themes(mut f: Folder) {
+    let any_only = f.show.themes.values_view().any({ t => t.only })
+    for i in 0..f.dirs.len() {
+        let old = f.catalog.theme(i.to_u32())
+        let inherits = setting(f.show.themes, name_of(f.dirs[i])) is .Some(s) && s.inherit
+        if !f.dirs[i].dirty && !f.restyled && !inherits { continue }
+        match theme_of(f, i, any_only) {
+            .None => if old is .Some(_) { f.update.gone.push(i.to_u32()) },
+            .Some(t) => {
+                if t.weight > 0 && t.pictures.len() + t.clips.len() > 0 { f.started = true }
+                if !(old is .Some(o) && t == o) { f.update.themes.push(move t) }
+            },
+        }
+    }
+    for d in mut f.dirs { d.dirty = false }
+}
+
+priv fn name_of(d: Dir) -> str { if d.name == "" { "/" } else { d.name.clone() } }
+
+priv fn weight_of(on: bool, only: bool, weight: u32, any_only: bool) -> u32 { if on && (only || !any_only) { weight } else { 0 } }
+
+priv fn has_media(d: Dir) -> bool { d.here && d.entries.any({ e => !(e.kind is .Pattern) }) }
+
+priv fn theme_of(f: Folder, i: u64, any_only: bool) -> Option<Theme> {
+    if !has_media(f.dirs[i]) { return .None }
+    let plain = live.Theme {}
+    let name = name_of(f.dirs[i])
+    let s: view live.Theme = setting(f.show.themes, name) ?? plain
+    let t = Theme {
+        id: i.to_u32(), weight: weight_of(s.on, s.only, s.weight, any_only), name
+        pictures: [], clips: [], sounds: [], fonts: [], words: []
+    }
+    gather(f, i, s.skip, [], mut t)
+    let at = i
+    let inherit = s.inherit
+    while inherit && at != 0 {
+        at = f.dirs[at].up.to_u64()
+        // A folder that only holds folders has nothing to pass on; look past it.
+        if !has_media(f.dirs[at]) { continue }
+        let from: view live.Theme = setting(f.show.themes, name_of(f.dirs[at])) ?? plain
+        gather(f, at, s.skip, from.skip, mut t)
+        inherit = from.inherit
+    }
+    .Some(move t)
+}
+
+/// Adds what folder `i` holds itself, except what this theme or that folder leaves out.
+priv fn gather(f: Folder, i: u64, skip: Vec<str>, also: Vec<str>, mut t: Theme) {
+    let d = f.dirs[i]
+    for e in d.entries {
+        if e.kind is .Pattern || skipped(e.name, skip) || skipped(e.name, also) { continue }
+        if e.kind is .Words {
+            t.words.append_cloned(e.lines)
+            continue
+        }
+        let path = if i == 0 { e.name.clone() } else { "${d.name}/${e.name}" }
+        let file = File { id: e.id, rev: e.rev, home: i.to_u32(), path }
+        match e.kind {
+            .Picture => t.pictures.push(move file),
+            .Clip => t.clips.push(move file),
+            .Sound => t.sounds.push(move file),
+            .Font => t.fonts.push(move file),
+            .Words | .Pattern | .Junk | .Unreadable => {},
+        }
+    }
+}
+
+priv fn settle_patterns(mut f: Folder) {
+    let any_only = f.show.patterns.values_view().any({ p => p.only })
+    let now: Vec<Pattern> = []
+    for d in f.dirs {
+        if !d.here { continue }
+        for e in d.entries {
+            if !(e.kind is .Pattern) || e.lines.is_empty() { continue }
+            let stem = e.name[..e.name.len() - ".pattern".len()].clone()
+            let name = if d.name == "" { stem } else { "${d.name}/$stem" }
+            now.push(Pattern { id: e.id, rev: e.rev, name, weight: 0, source: e.lines[0].clone() })
+        }
+    }
+    for b in f.builtin { if !now.any({ p => same_name(p.name, b.name) }) { now.push(b.clone()) } }
+    for p in f.catalog.patterns { if !now.any({ n => n.id == p.id }) { f.update.gone_patterns.push(p.id) } }
+    let plain = live.Pattern {}
+    for p in move now {
+        let s: view live.Pattern = setting(f.show.patterns, p.name) ?? plain
+        p.weight = weight_of(s.on, s.only, s.weight, any_only)
+        if f.catalog.pattern(p.id) is .Some(old) {
+            // A version that did not parse raised the number without changing what plays.
+            if p.source == old.source { p.rev = old.rev }
+            if p == old { continue }
+        }
+        f.update.patterns.push(move p)
+    }
+}
+
+/// Everything the owner should know, the most serious first.
+priv fn notes_of(f: Folder) -> Vec<str> {
+    let notes: Vec<str> = []
+    if f.missing { notes.push("${f.root} is not there now. What was loaded keeps playing until it is back.") }
+    if f.fault != "" { notes.push("${f.file}${f.fault}") }
+    let endings: Vec<str> = []
+    let counts: Vec<u64> = []
+    for d in f.dirs {
+        if !d.here { continue }
+        if d.fault != "" && d.up != ROOT || d.fault != "" && d.name != "" { notes.push(d.fault.clone()) }
+        let folder = if d.name == "" { "" } else { "${d.name}/" }
+        for e in d.entries {
+            if e.fault == "" { continue }
+            let kept = if e.kind is .Pattern && !e.lines.is_empty() { " (the last good version still plays)" } else { "" }
+            let gap = if e.fault.starts_with(":") { "" } else { " " }
+            notes.push("$folder${e.name}$gap${e.fault}$kept")
+        }
+        for l in d.links { notes.push("$folder$l is a link to another folder. Links are not followed.") }
+        for s in d.strange {
+            if (try endings.index_of(s)) is .Ok(i) {
+                counts[i] += 1
+            } else {
+                endings.push(s.clone())
+                counts.push(1)
+            }
+        }
+    }
+    for i in 0..endings.len() {
+        notes.push("${counts[i]} .${endings[i]} ${if counts[i] == 1 { "file is" } else { "files are" }} left out: trance cannot read that kind.")
+    }
+    if f.opening || f.missing { return notes }
+    for k in f.show.themes.keys_view() {
+        if !f.catalog.themes.any({ t => same_name(k, t.name) }) { notes.push("${f.file}: there is no theme \"$k\".") }
+    }
+    for k in f.show.patterns.keys_view() {
+        if !f.catalog.patterns.any({ p => same_name(k, p.name) }) { notes.push("${f.file}: there is no pattern \"$k\".") }
+    }
+    if !f.catalog.themes.any({ t => t.weight > 0 && t.pictures.len() + t.clips.len() > 0 }) {
+        notes.push("There is nothing to show: no theme that is on has a picture or a clip.")
+    }
+    notes
+}

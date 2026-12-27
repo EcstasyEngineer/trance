@@ -1,0 +1,15 @@
+/// `show`: a folder on disk as the only database. Themes, media, words, patterns and `show.json`, kept live.
+Package {
+    name: "show"
+    entry: "show.probe.main"
+    deps: [Dep { name: "live" }]
+    caps: [.Clock, .Env, .Fs, .Stdio]
+    test_caps: [.Process]
+    ffi: Ffi {
+        symbols: [
+            "FindFirstFileExW", "FindNextFileW", "FindClose", "CreateFileW", "CloseHandle", "GetLastError",
+            "GetFileAttributesW", "GetFileSizeEx", "ReadFile", "WriteFile", "MoveFileExW", "DeleteFileW",
+        ]
+        windows: Link { libs: ["kernel32"] }
+    }
+}
