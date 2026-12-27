@@ -1,0 +1,527 @@
+/// Ports of the schedule half of `tests/phase_execution_test.cpp`. The trees are what `pattern_parser_v3.cpp`
+/// builds for the pattern quoted above each; curves there are checked here as the clocks they read.
+namespace sched.tests
+
+fn image(slot: core.Slot) -> core.Effect { core.Effect { slot, choices: [] } }
+
+fn action(id: str, length: u32, move effects: Vec<core.Effect>) -> core.Node {
+    core.Node { id: id.clone(), length, effects, children: [] }
+}
+
+fn group(kind: core.NodeKind, move children: Vec<core.Node>) -> core.Node {
+    core.Node { kind, effects: [], children }
+}
+
+fn phase(id: str, length: u32, move effects: Vec<core.Effect>, move children: Vec<core.Node>) -> core.Node {
+    core.Node { kind: .Phase, id: id.clone(), length, effects, children }
+}
+
+fn seq_phase(id: str, length: u32, move children: Vec<core.Node>) -> core.Node {
+    core.Node { sequence: true, ..phase(id, length, [], [group(.Seq, move children)]) }
+}
+
+@derive(Copy)
+struct Roll { period: u32, cooldown: u32, min: u32, max: u32, den: u32 = 1 }
+
+fn burst(id: str, length: u32, r: Roll, move base: core.Node, move held: core.Node) -> core.Node {
+    core.Node {
+        kind: .Burst
+        id: id.clone()
+        length
+        burst_period: r.period
+        burst_chance_den: r.den
+        burst_cooldown: r.cooldown
+        burst_dur_min: r.min
+        burst_dur_max: r.max
+        effects: []
+        children: [base, held]
+    }
+}
+
+/// The parser's wrapper: set-up effects on the first frame, then the pattern.
+fn pattern(move body: core.Node) -> core.Node {
+    let setup: Vec<core.Effect> = [core.Effect { kind: .Themes, choices: [] }, core.Effect { kind: .Font, choices: [] }]
+    group(.One, [action("", 1, move setup), body])
+}
+
+@derive(Copy)
+struct Event { frame: u32, kind: core.EffectKind, slot: core.Slot }
+
+struct Run {
+    tree: sched.Tree
+    /// By node index, which is preorder.
+    effects: Vec<Vec<core.Effect>>
+    fired: Vec<u32>
+    events: Vec<Event>
+    rolls: u32 = 0
+    frame: u32 = 0
+}
+
+fn list_effects(n: core.Node, mut into: Vec<Vec<core.Effect>>) {
+    into.push(n.effects.clone())
+    for kid in n.children { list_effects(kid, mut into) }
+}
+
+fn Run.of(root: core.Node) -> Run {
+    let effects: Vec<Vec<core.Effect>> = []
+    list_effects(root, mut effects)
+    Run { tree: sched.compile(root), effects, fired: [], events: [] }
+}
+
+/// One frame in which every roll comes up 0, as `chance 1/1` always does.
+fn Run.step(mut r: Run) {
+    r.fired.clear()
+    // A closure captures the whole of `r`, so it counts in a local.
+    let rolls: u32 = 0
+    r.tree.advance(mut r.fired) { _ => { rolls += 1; 0 } }
+    r.rolls += rolls
+    for at in r.fired {
+        for e in r.effects[at] { r.events.push(Event { frame: r.frame, kind: e.kind, slot: e.slot }) }
+    }
+    r.frame += 1
+}
+
+fn Run.picks(r: Run, slot: core.Slot) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for e in r.events { if e.kind == .Image && e.slot == slot { out.push(e.frame) } }
+    out
+}
+
+fn Run.at(r: Run, id: str) -> u32 { r.tree.find(id) ?? std.u32.MAX }
+
+fn Run.progress(r: Run, id: str) -> f32 { r.tree.progress(r.at(id)) }
+
+fn Run.active(r: Run, id: str) -> bool { r.tree.active(r.at(id)) }
+
+fn ratio(n: u32, of: u32) -> f32 { n.to_f32() / of.to_f32() }
+
+// pattern scene for 240f { burst -> phase period 8f chance 1/1 cooldown 32f duration 24f {
+//   base { image primary } burst { every 16f { image secondary } } } }
+test "a nested cut restarts with its phase and never runs in the inactive branch" {
+    let held = phase("held", 24, [], [action("cut", 16, [image(.Secondary)])])
+    let r = Run.of(pattern(phase("scene", 240, [], [
+        burst("burst", 240, Roll { period: 8, cooldown: 4, min: 3, max: 3 }, phase("base", 240, [image(.Primary)], []), move held),
+    ])))
+    for frame in 0u32..144 {
+        r.step()
+        let local = frame % 56
+        assert r.active("cut") == (local < 24) && r.active("base") == (local >= 24)
+        if local < 24 { assert r.progress("cut") == ratio(local % 16, 16) }
+    }
+    assert r.picks(.Secondary) == [0, 16, 56, 72, 112, 128]
+    assert r.picks(.Primary) == [24, 80, 136]
+}
+
+// pattern scene for 512f { burst -> phase period 8f chance 1/1 cooldown 32f duration Nf {
+//   base { image primary } burst -> held { image secondary .. every 8f { .. } } } }
+test "a held phase keeps its own clock beside its ancestors'" {
+    for duration in [24u32, 64, 128] {
+        let ticks = duration / 8
+        let held = phase("held", duration, [image(.Secondary)], [action("cut", 8, [])])
+        let r = Run.of(pattern(phase("scene", 512, [], [
+            burst("phase", 512, Roll { period: 8, cooldown: 4, min: ticks, max: ticks }, phase("base", 512, [image(.Primary)], []), move held),
+        ])))
+        let period = duration + 32
+        for frame in 0..period + duration {
+            r.step()
+            let local = frame % period
+            let on = local < duration
+            assert r.active("held") == on && r.active("cut") == on && r.active("base") == !on
+            assert r.progress("scene") == ratio(frame, 512) && r.progress("phase") == ratio(frame, 512)
+            assert r.tree.index(r.at("phase")) == if on { 1 } else { 0 }
+            if on { assert r.progress("held") == ratio(local, duration) }
+        }
+        assert r.picks(.Secondary) == [0, period]
+    }
+}
+
+// pattern scene for 128f { burst period 8f chance 1/1 cooldown 32f duration 24f {
+//   base { image primary } enter { image primary } burst { image secondary } } }
+test "entry order, silent advance, reset and whole-pattern repetition" {
+    let held = phase("held", 24, [image(.Primary), image(.Secondary)], [])
+    let r = Run.of(pattern(phase("scene", 128, [], [
+        burst("burst", 128, Roll { period: 8, cooldown: 4, min: 3, max: 3 }, phase("base", 128, [image(.Primary)], []), move held),
+    ])))
+    for _ in 0..128 { r.tree.advance_silent() }
+    assert r.tree.complete(0) && r.tree.position(0) == 128
+    r.tree.reset()
+    assert r.tree.position(0) == 0
+    for _ in 0..128 { r.step() }
+    assert r.picks(.Secondary) == [0, 56, 112]
+    for at in [0u32, 56, 112] {
+        let order: Vec<core.Slot> = []
+        for e in r.events { if e.frame == at && e.kind == .Image { order.push(e.slot) } }
+        assert order.len() == 2 && order[0] == .Primary && order[1] == .Secondary
+    }
+    r.events.clear()
+    r.step()
+    assert r.picks(.Secondary) == [128]
+}
+
+// pattern scene for 192f seq { pattern before for 64f {} pattern active for 128f {
+//   burst period 8f chance 1/1 cooldown 32f duration 24f { base {} burst {
+//     pattern pair for 32f seq { pattern first for 16f { image primary } pattern second for 16f { image secondary } } } } } }
+test "an inactive parent runs nothing and rolls nothing" {
+    let pair = seq_phase("pair", 32, [phase("first", 16, [image(.Primary)], []), phase("second", 16, [image(.Secondary)], [])])
+    let active = phase("active", 128, [], [
+        burst("burst", 128, Roll { period: 8, cooldown: 4, min: 3, max: 3 }, phase("base", 128, [], []), phase("held", 24, [], [pair])),
+    ])
+    let r = Run.of(pattern(seq_phase("scene", 192, [phase("before", 64, [], []), active])))
+    for frame in 0u32..192 {
+        r.step()
+        for i in 0..r.tree.len() { assert r.tree.progress(i).is_finite() }
+        if frame < 64 { assert !r.active("first") && !r.active("second") && r.rolls == 0 }
+    }
+    assert r.rolls > 0
+    assert r.picks(.Primary) == [64, 120, 176]
+    assert r.picks(.Secondary) == [80, 136]
+}
+
+// pattern scene for 25f { every 8f -> cut { image primary } }
+// pattern outer for 25f { pattern inner for 8f { image primary } }
+// pattern scene for 5f { every 8f { image primary } }
+test "a pattern's declared span owns its partial final cut" {
+    let r = Run.of(pattern(phase("scene", 25, [], [action("cut", 8, [image(.Primary)])])))
+    assert r.tree.length(0) == 25
+    for frame in 0u32..50 {
+        r.step()
+        assert r.active("cut") && r.active("scene")
+        assert r.progress("cut") == ratio(frame % 25 % 8, 8) && r.progress("scene") == ratio(frame % 25, 25)
+    }
+    assert r.picks(.Primary) == [0, 8, 16, 24, 25, 33, 41, 49]
+
+    let sole = Run.of(pattern(phase("outer", 25, [], [phase("inner", 8, [image(.Primary)], [])])))
+    assert sole.tree.length(0) == 25
+    for frame in 0u32..25 {
+        sole.step()
+        assert sole.active("inner") && sole.progress("inner") == ratio(frame % 8, 8)
+    }
+
+    let long_cut = Run.of(pattern(phase("scene", 5, [], [action("cut", 8, [image(.Primary)])])))
+    assert long_cut.tree.length(0) == 5
+    for _ in 0..11 { long_cut.step() }
+    assert long_cut.picks(.Primary) == [0, 5, 10]
+}
+
+// pattern scene for 16f seq { pattern first for 8f { image primary } pattern second for 8f { image secondary } }
+// pattern scene for 16f { burst period 4f chance 1/1 duration 8f { base { .. } burst { .. } } }
+test "a seq pattern reads its child's index and an ordinary one stays at 0" {
+    let r = Run.of(pattern(seq_phase("scene", 16, [phase("first", 8, [image(.Primary)], []), phase("second", 8, [image(.Secondary)], [])])))
+    for frame in 0u32..32 {
+        r.step()
+        let on = frame % 16 / 8
+        assert r.tree.index(r.at("scene")) == on
+        assert r.active("first") == (on == 0) && r.active("second") == (on == 1)
+    }
+    let plain = Run.of(pattern(phase("scene", 16, [], [
+        burst("burst", 16, Roll { period: 4, cooldown: 0, min: 2, max: 2 }, phase("base", 16, [image(.Primary)], []), phase("held", 8, [image(.Secondary)], [])),
+    ])))
+    plain.step()
+    assert plain.tree.index(plain.at("burst")) == 1 && plain.tree.index(plain.at("scene")) == 0
+}
+
+// pattern scene for 64f { every 16f { every 6f { image primary } draw cur zoom [this.frame] } }
+// pattern scene for 24f { every ramp 8f -> 4f steps 2 { every 6f { image primary } } }
+// pattern scene for 32f { every 16f { burst period 4f chance 1/1 cooldown 4f duration 8f {
+//   base { image primary } burst { image secondary } } } }
+test "each cadence owns and truncates what runs inside it" {
+    let r = Run.of(pattern(phase("scene", 64, [], [phase("cut", 16, [], [action("inner", 6, [image(.Primary)])])])))
+    assert r.tree.length(0) == 64
+    for frame in 0u32..64 {
+        r.step()
+        assert r.active("inner") && r.active("cut")
+        assert r.progress("inner") == ratio(frame % 16 % 6, 6) && r.tree.frame(r.at("cut")) == frame % 16
+    }
+    assert r.picks(.Primary) == [0, 6, 12, 16, 22, 28, 32, 38, 44, 48, 54, 60]
+
+    let ramp = Run.of(pattern(phase("scene", 24, [], [group(.Seq, [
+        phase("a", 14, [], [action("", 6, [image(.Primary)])]),
+        phase("b", 10, [], [action("", 6, [image(.Primary)])]),
+    ])])))
+    assert ramp.tree.length(0) == 24
+    for _ in 0..48 { ramp.step() }
+    assert ramp.picks(.Primary) == [0, 6, 12, 14, 20, 24, 30, 36, 38, 44]
+
+    let cuts = Run.of(pattern(phase("scene", 32, [], [phase("cut", 16, [], [
+        burst("burst", 16, Roll { period: 4, cooldown: 1, min: 2, max: 2 }, phase("base", 16, [image(.Primary)], []), phase("held", 8, [image(.Secondary)], [])),
+    ])])))
+    for _ in 0..32 { cuts.step() }
+    assert cuts.picks(.Secondary) == [0, 12, 16, 28]
+    assert cuts.picks(.Primary) == [8, 24]
+}
+
+// pattern scene for 8192f { burst period 8f chance 1/1 cooldown 32f duration 64f..128f { base {} burst { image secondary } } }
+test "a burst samples one duration per occurrence, within its range" {
+    let tree = sched.compile(pattern(phase("scene", 8192, [], [
+        burst("burst", 8192, Roll { period: 8, cooldown: 4, min: 8, max: 16 }, phase("base", 8192, [], []), phase("held", 128, [image(.Secondary)], [])),
+    ])))
+    let held = tree.find("held") ?? std.u32.MAX
+    let rng = Rng { x: 2026 }
+    let fired: Vec<u32> = []
+    let seen: Set<u32> = Set.new()
+    let local: u32 = 0
+    let sampled: u32 = 0
+    let before = false
+    for _ in 0..8192 {
+        tree.advance(mut fired) { n => rng.pick(n) }
+        let on = tree.active(held)
+        if on {
+            if !before {
+                local = 0
+                sampled = tree.length(held)
+                let _ = seen.insert(sampled)
+                assert sampled >= 64 && sampled <= 128 && sampled % 8 == 0
+            }
+            assert tree.length(held) == sampled && tree.frame(held) == local
+            local += 1
+        } else if before { assert local == sampled }
+        before = on
+    }
+    assert seen.len() > 1
+}
+
+/// Built-in 8 as the parser lowers it.
+fn super_fast(den: u32, min: u32, max: u32) -> core.Node {
+    let anim = core.Effect { kind: .Anim, slot: .Runtime, choices: [] }
+    let base = phase("base", 2048, [], [action("rapid", 8, [image(.Runtime)])])
+    let held = phase("held", 128, [image(.Runtime), anim], [])
+    let text: Vec<core.Effect> = [core.Effect { kind: .Roll, choices: [] }, core.Effect { kind: .Text, slot: .Primary, choices: [] }]
+    pattern(phase("super_fast", 2048, [], [
+        burst("burst", 2048, Roll { period: 8, cooldown: 8, min, max, den }, move base, move held),
+        action("text", 8, move text),
+    ]))
+}
+
+test "super_fast holds one selection across the burst, then cuts every 8 frames" {
+    for ticks in [8u32, 16] {
+        let r = Run.of(super_fast(1, ticks, ticks))
+        let duration = ticks * 8
+        for frame in 0..duration + 16 {
+            r.step()
+            let on = frame < duration
+            assert r.active("held") == on && r.active("rapid") == !on
+            if on {
+                assert r.progress("held") == ratio(frame, duration)
+            } else {
+                assert r.progress("rapid") == ratio((frame - duration) % 8, 8)
+            }
+        }
+        let anims: u32 = 0
+        for e in r.events { if e.kind == .Anim { anims += 1 } }
+        assert anims == 1
+    }
+}
+
+test "divide runs every Nth firing and its count survives a reset" {
+    let r = Run.of(core.Node { divide: 3, ..action("beat", 2, [image(.Primary)]) })
+    for _ in 0..8 { r.step() }
+    assert r.picks(.Primary) == [0, 6]
+    r.tree.reset()
+    for _ in 0..6 { r.step() }
+    assert r.picks(.Primary) == [0, 6, 12]
+}
+
+test "an offset starts its child part way through, without effects" {
+    let r = Run.of(core.Node { count: 3, ..group(.Off, [action("beat", 8, [image(.Primary)])]) })
+    for _ in 0..20 { r.step() }
+    assert r.picks(.Primary) == [3, 11, 19]
+    assert r.tree.length(0) == 8 && r.tree.position(0) == 4 && r.tree.position(1) == 1
+}
+
+test "a parallel lasts the least common multiple, a repeat counts its loops" {
+    let beats = group(.Par, [action("a", 4, []), action("b", 6, [])])
+    let tree = sched.compile(core.Node { count: 3, ..group(.Rep, [beats]) })
+    assert tree.length(1) == 12 && tree.length(0) == 36
+    let fired: Vec<u32> = []
+    for frame in 0u32..72 {
+        tree.advance(mut fired) { _ => 0 }
+        assert tree.index(0) == frame % 36 / 12 && tree.frame(0) == frame % 36
+    }
+    assert fired.is_empty()
+}
+
+test "lookup, labels and preorder" {
+    let inner = core.Node { phase: "SLOW", image_slot: .Secondary, image_label: "cur", ..action("same", 2, []) }
+    let tree = sched.compile(core.Node { id: "same", ..group(.Seq, [inner, action("last", 3, [])]) })
+    assert tree.find("same") == .Some(0) && tree.find("last") == .Some(2) && tree.find("none") == .None
+    assert tree.len() == 3 && tree.end(1) == 2 && tree.end(0) == 3
+    assert tree.phase(1) == "SLOW" && tree.image_slot(1) == .Secondary && tree.image_label(1) == "cur"
+    assert sched.type_name(tree.kind(0)) == "Sequence"
+}
+
+@derive(Copy)
+struct Rng { x: u32 }
+
+fn Rng.next(mut r: Rng) -> u32 {
+    r.x ^= r.x << 13
+    r.x ^= r.x >> 17
+    r.x ^= r.x << 5
+    r.x
+}
+
+fn Rng.pick(mut r: Rng, n: u32) -> u32 { r.next() % n }
+
+fn random_length(mut r: Rng, top: u32, zero: bool) -> u32 {
+    if zero && r.pick(8) == 0 { 0 } else { 1 + r.pick(top) }
+}
+
+fn random_kids(mut r: Rng, count: u32, depth: u32, zero: bool) -> Vec<core.Node> {
+    let out: Vec<core.Node> = []
+    for _ in 0..count { out.push(random_node(mut r, depth - 1, zero)) }
+    out
+}
+
+fn random_effects(mut r: Rng) -> Vec<core.Effect> {
+    if r.pick(4) != 0 { [image(.None)] } else { [] }
+}
+
+/// Every kind and nesting, legal or odd. `zero` allows empty clocks, which Rep and Off cannot hold.
+fn random_node(mut r: Rng, depth: u32, zero: bool) -> core.Node {
+    let kind = if depth == 0 { 0 } else { r.pick(9) }
+    let n = core.Node { effects: random_effects(mut r), children: [] }
+    let least: u32 = if zero { 0 } else { 1 }
+    match kind {
+        1 | 2 | 3 => {
+            n.kind = if kind == 1 { .Seq } else if kind == 2 { .Par } else { .One }
+            let count = least + r.pick(3)
+            n.children = random_kids(mut r, count, depth, zero)
+        }
+        4 | 5 => {
+            n.kind = if kind == 4 { .Rep } else { .Off }
+            n.count = if kind == 4 { 1 + r.pick(3) } else { r.pick(20) }
+            n.children = random_kids(mut r, 1, depth, false)
+        }
+        6 => {
+            n.kind = .Phase
+            n.length = random_length(mut r, 30, zero)
+            n.sequence = r.pick(2) == 0
+            let count = least + r.pick(3)
+            n.children = random_kids(mut r, count, depth, zero)
+        }
+        7 => {
+            n.kind = .Burst
+            n.length = random_length(mut r, 120, zero)
+            n.burst_period = r.pick(6)
+            n.burst_chance_den = r.pick(4)
+            n.burst_cooldown = r.pick(4)
+            n.burst_dur_min = r.pick(4)
+            n.burst_dur_max = r.pick(8)
+            for _ in 0..2 {
+                let p = core.Node { kind: .Phase, length: random_length(mut r, 30, zero), sequence: r.pick(2) == 0, effects: [], children: [] }
+                p.effects = random_effects(mut r)
+                let count = r.pick(3)
+                p.children = random_kids(mut r, count, depth, zero)
+                n.children.push(move p)
+            }
+        }
+        _ => {
+            n.length = random_length(mut r, 8, zero)
+            n.divide = r.pick(4)
+        }
+    }
+    n
+}
+
+@overflow(wrap)
+fn mix(h: u32, v: u32) -> u32 { (h ^ v) * 16777619 }
+
+@overflow(wrap)
+fn trace(seed: u32, start: u32) -> u32 {
+    let h = start
+    let r = Rng { x: seed * 2654435761 }
+    let tree = sched.compile(random_node(mut r, 4, true))
+    let rolls = Rng { x: r.next() }
+    let fired: Vec<u32> = []
+    for _ in 0..300 {
+        fired.clear()
+        let op = r.pick(128)
+        if op == 0 {
+            tree.reset()
+        } else if op <= 2 {
+            tree.advance_silent()
+        } else {
+            tree.advance(mut fired) { n => rolls.pick(n) }
+        }
+        for at in fired { h = mix(h, at) }
+        h = mix(h, rolls.x)
+        for i in 0..tree.len() {
+            h = mix(h, tree.length(i))
+            h = mix(h, tree.position(i))
+            h = mix(h, if tree.active(i) { 1 } else { 0 })
+            h = mix(h, tree.frame(i))
+            h = mix(h, tree.index(i))
+            if tree.length(i) != 0 { h = mix(h, tree.progress(i).to_bits()) }
+        }
+    }
+    h
+}
+
+/// Hashes of the same 256 random trees run through `cyclers.cpp` with the same generator: 300 ticks each, mixing
+/// in every firing, the random stream, and every clock of every node after every tick.
+const CPP_TRACES: [u32; 8] = [0x4d432190, 0x4eac2688, 0x14384cf1, 0xeb3d6c53, 0x30e90285, 0x40edaa07, 0x07506c57, 0x931f3a71]
+
+test "random trees behave as they do in the C++, clock for clock" {
+    for group in 0u32..8 {
+        let h: u32 = 2166136261
+        for i in 1u32..=32 { h = trace(group * 32 + i, h) }
+        assert h == CPP_TRACES[group]
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn advance_for(mut tree: sched.Tree, mut fired: Vec<u32>, mut rng: Rng, ticks: u32) {
+    for _ in 0..ticks {
+        fired.clear()
+        tree.advance(mut fired) { n => rng.pick(n) }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn reset_and_silent(mut tree: sched.Tree) {
+    tree.reset()
+    tree.advance_silent()
+}
+
+test "advance and reset never allocate once the fired list has grown" {
+    let rng = Rng { x: 7 }
+    let fired: Vec<u32> = []
+    let tree = sched.compile(super_fast(2, 8, 16))
+    for _ in 0..2048 {
+        fired.clear()
+        tree.advance(mut fired) { n => rng.pick(n) }
+    }
+    advance_for(mut tree, mut fired, mut rng, 5000)
+    reset_and_silent(mut tree)
+    assert tree.position(0) == 1
+}
+
+/// Much the shape of built-in 1: one long run of shortening cuts.
+fn accelerate() -> core.Node {
+    let cuts: Vec<core.Node> = []
+    let total: u32 = 0
+    for i in 0u32..140 {
+        let length = 35 - i / 5
+        total += length
+        cuts.push(action("", length, [image(.Runtime)]))
+    }
+    pattern(phase("accelerate", total, [], [group(.Seq, move cuts)]))
+}
+
+fn bench_ticks(mut b: std.perf.Bencher, root: core.Node) -> u64 {
+    let rng = Rng { x: 7 }
+    let tree = sched.compile(root)
+    let fired: Vec<u32> = []
+    let total: u64 = 0
+    while b.step() {
+        fired.clear()
+        tree.advance(mut fired) { n => rng.pick(n) }
+        total += fired.len()
+    }
+    total
+}
+
+/// One content tick of built-in 8, which nests deepest.
+pub fn bench_advance_super_fast(mut b: std.perf.Bencher) -> u64 { bench_ticks(mut b, super_fast(12, 8, 16)) }
+
+/// One content tick of the widest built-in shape.
+pub fn bench_advance_accelerate(mut b: std.perf.Bencher) -> u64 { bench_ticks(mut b, accelerate()) }
