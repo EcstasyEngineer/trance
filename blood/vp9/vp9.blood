@@ -147,7 +147,6 @@ priv fn decode_frame(mut d: Decoder, data: [u8]) fails { Error } {
     if h.existing is .Some(slot) {
         if d.slots[slot] > 8 { fail .NeedsKeyFrame }
         d.shown = .Some(d.slots[slot].to_u64())
-        d.last_shown = true
         return
     }
     if d.wants_key && !h.intra { fail .NeedsKeyFrame }

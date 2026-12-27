@@ -140,7 +140,11 @@ fn read_header(data: [u8], sizes: [(u32, u32); 8], mut l: Lasting) -> Header fai
         h.parallel = b.flag()
     }
     h.context = b.uint(2)
-    if h.intra || h.resilient { l = Lasting {} }
+    if h.intra || h.resilient {
+        l = Lasting {}
+        // The signs just read are dropped too, so such a frame never predicts from pairs.
+        h.sign = [false; 4]
+    }
     h.level = b.uint(6).to_i32()
     h.sharpness = b.uint(3).to_i32()
     l.deltas = b.flag()
