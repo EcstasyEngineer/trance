@@ -32,6 +32,15 @@ test "a slider saves once it stops, and only then reaches the player" {
     assert p.dirty && p.program.global_fps == 240
 }
 
+test "a colour shows while it is dragged, and is saved once it is let go" {
+    let p = sample()?
+    let red = core.Colour { r: 1.0, a: 1.0 }
+    p.panel_msg(.SetColour { slot: .SpiralA, value: red, done: false })
+    assert p.program.spiral_colour_a == red && !p.dirty
+    p.panel_msg(.SetColour { slot: .SpiralA, value: red, done: true })
+    assert p.dirty && saved(p).spiral_colour_a == red
+}
+
 test "visual rows: weights, solos and a built-in the program leaves out" {
     let p = sample()?
     p.panel_msg(.VisualWeight { id: .Custom { index: 0 }, weight: 0, done: true })
