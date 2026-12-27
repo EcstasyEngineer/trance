@@ -1,0 +1,150 @@
+/// A show is a folder. `Show` is everything about it that can be changed, and every field has a default, so the
+/// file `show.json` is optional and may name only what differs.
+namespace live
+
+/// One folder of media, named by its path from the show's root, such as `coast/night`.
+@derive(std.Json, std.JsonSchema, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Theme {
+    pub on: bool = true
+    /// How often it comes up, relative to the others.
+    pub weight: u32 = 1
+    /// While any theme or pattern has `only`, just those play.
+    pub only: bool = false
+    /// Also use what its parent folder holds.
+    pub inherit: bool = false
+    /// File names, or patterns such as `*.gif`, to leave out.
+    pub skip: Vec<str> = []
+}
+
+@derive(std.Json, std.JsonSchema, Copy, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Pattern { pub on: bool = true, pub weight: u32 = 1, pub only: bool = false }
+
+@derive(std.Json, std.JsonSchema, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Spiral { pub a: str = "#C81E78", pub b: str = "#000000", pub reverse: bool = false }
+
+@derive(std.Json, std.JsonSchema, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Words {
+    pub colour: str = "#FF96C8"
+    pub shadow: str = "#000000C0"
+    /// Shown instead of the themes' own words while it is not empty.
+    pub say: Vec<str> = []
+}
+
+@derive(std.Json, std.JsonSchema, Copy, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Tone { pub hz: f32 = 200.0, pub binaural: f32 = 0.0, pub pulse: f32 = 0.0, pub db: f32 = 0.0 }
+
+@derive(std.Json, std.JsonSchema, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Sound { pub mute: bool = false, pub volume: f32 = 1.0, pub bed_db: f32 = -28.0, pub bed: Vec<Tone> = [] }
+
+@derive(std.Json, std.JsonSchema, Eq)
+@std.Json(rename_all: "lowercase")
+pub enum Screen { Full, Window, Overlay, Hidden }
+
+@derive(std.Json, std.JsonSchema, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Show {
+    pub screen: Screen = .Full
+    pub paused: bool = false
+    /// Overlay opacity.
+    pub opacity: f32 = 0.35
+    /// Content ticks per second: the speed of everything.
+    pub fps: u32 = 120
+    pub zoom: f32 = 0.5
+    pub spiral: Spiral = Spiral {}
+    pub words: Words = Words {}
+    pub sound: Sound = Sound {}
+    pub themes: Map<str, Theme> = Map.new()
+    pub patterns: Map<str, Pattern> = Map.new()
+    /// Values the playing pattern can read by name while it runs.
+    pub inputs: Map<str, f32> = Map.new()
+}
+
+/// What a console, an agent or the menus can ask. One JSON object per line.
+@derive(std.Json, std.JsonSchema, Eq)
+@std.Json(rename_all: "lowercase")
+pub enum Request {
+    /// The show as it is now, and `Now`.
+    Look
+    /// A partial `Show` laid over the file. `null` takes a value back to what the file says.
+    Change { show: std.json.Value }
+    /// Write the changes into the file.
+    Save
+    /// Drop every change since the file.
+    Reset
+    /// Play this grammar until something else is asked for. Empty goes back to the show's own choice.
+    Play { source: str }
+    /// Write the picture on screen to a PNG file.
+    See { path: str }
+    /// Switch to another folder.
+    Open { folder: str }
+    Quit
+}
+
+@derive(std.Json, Eq)
+pub struct Now {
+    pub folder: str
+    pub pattern: str
+    pub themes: Vec<str>
+    /// Every theme folder and pattern found, on or not.
+    pub found_themes: Vec<str>
+    pub found_patterns: Vec<str>
+    /// The names the playing pattern reads from `inputs`.
+    pub inputs: Vec<str>
+    pub changed: bool
+    /// Problems worth fixing, such as a pattern that does not parse, in plain words.
+    pub notes: Vec<str>
+}
+
+@derive(std.Json, Eq)
+@std.Json(rename_all: "lowercase")
+pub enum Reply { Ok, Look { show: Show, now: Now }, Error { why: str } }
+
+/// JSON merge patch (RFC 7396), except that `null` survives in `layer` so it can later uncover the file's value.
+pub fn overlay(move base: std.json.Value, layer: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = layer else { return layer.clone() }
+    if !(base is .Object { .. }) { base = empty() }
+    for i in 0..keys.len() {
+        let old = base.get(keys[i]) ?? .Null
+        base = with(move base, keys[i], if values[i] is .Null { .Null } else { overlay(move old, values[i]) })
+    }
+    move base
+}
+
+/// The show that results from the file's text and the live layer.
+pub fn resolve(file: str, layer: std.json.Value) -> Show fails { std.json.Bad } {
+    let base = if file.trim().is_empty() { empty() } else { std.json.decode<std.json.Value>(file)? }
+    std.json.decode<Show>(lay(move base, layer).encode())?
+}
+
+/// `base` with `layer` on top; a `null` leaves the base's value showing.
+pub fn lay(move base: std.json.Value, layer: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = layer else { return if layer is .Null { move base } else { layer.clone() } }
+    if !(base is .Object { .. }) { base = empty() }
+    for i in 0..keys.len() {
+        if values[i] is .Null { continue }
+        let old = base.get(keys[i]) ?? .Null
+        base = with(move base, keys[i], lay(move old, values[i]))
+    }
+    move base
+}
+
+fn with(move object: std.json.Value, key: str, move value: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = move object else { return .Null }
+    for i in 0..keys.len() {
+        if keys[i] == key {
+            values[i] = move value
+            return .Object { keys: move keys, values: move values }
+        }
+    }
+    keys.push(key.clone())
+    values.push(move value)
+    .Object { keys: move keys, values: move values }
+}
+
+fn empty() -> std.json.Value { .Object { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() } }

@@ -1,0 +1,27 @@
+namespace live.tests
+
+fn json(s: str) -> std.json.Value fails { std.json.Bad } { std.json.decode<std.json.Value>(s)? }
+
+test "no file at all is a complete show" {
+    assert live.resolve("", json("{}")?)? == live.Show {}
+}
+
+test "a change covers the file and null uncovers it" {
+    let file = "{\"fps\":90,\"themes\":{\"coast\":{\"weight\":3}}}"
+    let layer = live.overlay(json("{}")?, json("{\"fps\":60,\"themes\":{\"coast\":{\"on\":false}}}")?)
+    let s = live.resolve(file, layer)?
+    assert s.fps == 60 && !s.themes.get("coast")?.on && s.themes.get("coast")?.weight == 3
+    let back = live.overlay(move layer, json("{\"fps\":null}")?)
+    assert live.resolve(file, back)?.fps == 90 && !live.resolve(file, back)?.themes.get("coast")?.on
+}
+
+test "a misspelt name is refused by name" {
+    let r = try { live.resolve("", json("{\"fsp\":60}")?)? }
+    let .Err(e) = r else { assert false; return }
+    assert e.format().contains("fsp")
+}
+
+test "requests read as plain JSON" {
+    assert std.json.decode<live.Request>("\"look\"")? == .Look
+    assert std.json.decode<live.Request>("{\"play\":{\"source\":\"x\"}}")? == .Play { source: "x" }
+}

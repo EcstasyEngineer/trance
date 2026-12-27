@@ -1,0 +1,2 @@
+/// `live`: the one description of a show. It is the file on disk, the messages on the wire and what an agent is told.
+Package { name: "live", caps: [] }
