@@ -1,0 +1,201 @@
+namespace media
+
+// The fixtures of tests/theme_bank_test.cpp.
+priv const PNG_2X1: [u8; 71] = b"\x89PNG\x0d\x0a\x1a\x0a\x00\x00\x00\x0dIHDR\x00\x00\x00\x02\x00\x00\x00\x01\x08\x06\x00\x00\x00\xf4\x22\x7f\x8a\x00\x00\x00\x0eIDAT\x78\xda\x63\xf8\xcf\xc0\xf0\x1f\x84\x01\x11\xf7\x03\xfd\xfe\xad\xbb\x99\x00\x00\x00\x00IEND\xae\x42\x60\x82"
+priv const GIF_HEAD: [u8; 19] = b"GIF89a\x01\x00\x01\x00\xf0\x00\x00\x00\x00\x00\xff\xff\xff"
+priv const GIF_BLACK: [u8; 15] = b",\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00"
+priv const GIF_WHITE: [u8; 15] = b",\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x4c\x01\x00"
+
+priv fn cat(parts: Vec<Vec<u8>>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for p in parts { out.push_bytes(p) }
+    out
+}
+
+priv fn control(flags: u8, hundredths: u8) -> Vec<u8> { [0x21, 0xf9, 4, flags, hundredths, 0, 0, 0] }
+
+priv fn two_frames(first: u8, second: u8) -> Vec<u8> {
+    cat([GIF_HEAD.to_vec(), control(0, first), GIF_BLACK.to_vec(), control(0, second), GIF_WHITE.to_vec(), b";"])
+}
+
+priv fn still_error(bytes: [u8]) -> Option<Error> { (try load_still(bytes)).err() }
+priv fn gif_error(move bytes: Vec<u8>) -> Option<Error> { (try Gif.open(move bytes)).err() }
+
+priv fn picture(w: u32, h: u32) -> image.Image {
+    let pixels: Vec<u8> = []
+    for y in 0..h {
+        for x in 0..w { pixels.push_bytes([(x * 9 & 255).to_u8(), (y * 7 & 255).to_u8(), ((x + y) * 3 & 255).to_u8(), 255]) }
+    }
+    image.Image { w, h, pixels }
+}
+
+test "the C++ fixture PNG decodes" {
+    let s = load_still(PNG_2X1)?
+    assert s.width == 2 && s.height == 1 && s.rgba.len() == 8
+    assert s.rgba.view_of().eq(b"\xff\x00\x00\xff\xff\x00\x00\xff")
+}
+
+test "PNG and BMP survive a round trip, top row first" {
+    let src = picture(33, 5)
+    let png = image.png_encode(src)?
+    let bmp = image.bmp_encode(src)?
+    assert load_still(png)?.rgba == src.pixels && load_still(bmp)?.rgba == src.pixels
+}
+
+test "messages match the C++ player" {
+    assert still_error(b"this is not a png") == .Some(.Still)
+    assert still_error([]) == .Some(.Still)
+    assert Error.Still.message("a/b.png") == "\ncouldn't load a/b.png"
+    let wide = Error.StillSide { width: 16385, height: 2 }
+    assert wide.message("w.png") == "\nrefusing w.png: bad dimensions 16385x2"
+    assert Error.GifRead(.Truncated).message("x.gif") == "couldn't slurp x.gif: Failed to read from given file"
+}
+
+test "a side over the limit is refused" {
+    assert still_error(image.png_encode(picture(16385, 1))?) == .Some(.StillSide { width: 16385, height: 1 })
+    assert still_error(b"8BPS\x00\x01\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x01\x00\x01\x00\x00\x00\x08\x00\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00")
+        == .Some(.StillSide { width: 65536, height: 1 })
+}
+
+test "a truncated JPEG keeps its intact rows" {
+    let jpeg = image.jpeg_encode(picture(64, 256), 90)?
+    let whole = load_still(jpeg)?
+    let cut = load_still(jpeg.view_of()[..jpeg.len() * 3 / 4])?
+    assert cut.height == 256
+    let half = 64 * 4 * 100u64
+    assert cut.rgba.view_of()[..half].eq(whole.rgba.view_of()[..half])
+}
+
+test "uncompressed 32-bit BMP uses its fourth byte unless all are zero" {
+    let head = b"BM\x3e\x00\x00\x00\x00\x00\x00\x00\x36\x00\x00\x00\x28\x00\x00\x00\x01\x00\x00\x00\x02\x00\x00\x00\x01\x00\x20\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    assert load_still(cat([head.to_vec(), [1, 2, 3, 4, 5, 6, 7, 0]]))?.rgba == [7, 6, 5, 0, 3, 2, 1, 4]
+    assert load_still(cat([head.to_vec(), [1, 2, 3, 0, 5, 6, 7, 0]]))?.rgba == [7, 6, 5, 255, 3, 2, 1, 255]
+}
+
+priv fn tga(kind: u8, bits: u8, flags: u8, data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [0, 0, kind, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 2, 0, bits, flags]
+    out.push_bytes(data)
+    out
+}
+
+test "TGA reads every layout" {
+    let bgr: [u8] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    assert load_still(tga(2, 24, 0x20, bgr))?.rgba == [3, 2, 1, 255, 6, 5, 4, 255, 9, 8, 7, 255, 12, 11, 10, 255]
+    assert load_still(tga(2, 24, 0, bgr))?.rgba == [9, 8, 7, 255, 12, 11, 10, 255, 3, 2, 1, 255, 6, 5, 4, 255]
+    assert load_still(tga(3, 8, 0x20, [1, 2, 3, 4]))?.rgba == [1, 1, 1, 255, 2, 2, 2, 255, 3, 3, 3, 255, 4, 4, 4, 255]
+    // A run may cross rows: three copies, then one literal.
+    assert load_still(tga(10, 32, 0x20, [130, 1, 2, 3, 4, 0, 5, 6, 7, 8]))?.rgba
+        == [3, 2, 1, 4, 3, 2, 1, 4, 3, 2, 1, 4, 7, 6, 5, 8]
+    // 15-bit colour ignores its spare bit.
+    assert load_still(tga(2, 16, 0x20, [0, 0x7c, 0xe0, 3, 31, 0, 0, 0x80]))?.rgba
+        == [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 0, 0, 0, 255]
+    let mapped: Vec<u8> = [0, 1, 1, 0, 0, 2, 0, 24, 0, 0, 0, 0, 2, 0, 1, 0, 8, 0x20, 1, 2, 3, 4, 5, 6, 1, 9]
+    assert load_still(mapped)?.rgba == [6, 5, 4, 255, 3, 2, 1, 255]
+    assert still_error(tga(2, 24, 0, bgr[..11])) == .Some(.Still)
+}
+
+test "PGM scales to its maximum and skips comments" {
+    assert load_still(b"P5 # c\n2 1\n255\n\x20\xff")?.rgba == [32, 32, 32, 255, 255, 255, 255, 255]
+    assert load_still(b"P5 2 1 4\n\x02\x04")?.rgba == [128, 128, 128, 255, 255, 255, 255, 255]
+    assert load_still(b"P5 1 1 65535\n\x80\x00")?.rgba == [128, 128, 128, 255]
+}
+
+priv fn psd(channels: u8, packed: u8, data: [u8]) -> Vec<u8> {
+    cat([b"8BPS\x00\x01\x00\x00\x00\x00\x00\x00", [0, channels, 0, 0, 0, 1, 0, 0, 0, 2, 0, 8, 0, 3],
+        [0, 0, 0, 0, 0, 0, 0, 1, 77, 0, 0, 0, 0, 0, packed], data.to_vec()])
+}
+
+test "PSD reads planes, unpacks runs and removes the white matte" {
+    assert load_still(psd(3, 0, [1, 2, 3, 4, 5, 6]))?.rgba == [1, 3, 5, 255, 2, 4, 6, 255]
+    let rows: [u8] = [0, 2, 0, 3, 0, 2]
+    let runs: [u8] = [255, 9, 128, 1, 3, 4, 255, 7]
+    assert load_still(psd(3, 1, cat([rows.to_vec(), runs.to_vec()])))?.rgba == [9, 3, 7, 255, 9, 4, 7, 255]
+    assert load_still(psd(4, 0, [127, 5, 255, 6, 191, 7, 128, 0]))?.rgba == [0, 255, 127, 128, 5, 6, 7, 0]
+}
+
+test "HDR tone-maps with gamma 2.2, flat and run-length" {
+    let head = "#?RADIANCE\n# made by hand\nFORMAT=32-bit_rle_rgbe\n\n"
+    let flat = std.bytes.of_str("$head-Y 1 +X 2\n")
+    flat.push_bytes([128, 64, 0, 128, 255, 255, 255, 0])
+    // 0.5 and 0.25 to the power 1/2.2.
+    assert load_still(flat)?.rgba == [186, 136, 0, 255, 0, 0, 0, 255]
+    let rle = std.bytes.of_str("$head-Y 1 +X 8\n")
+    rle.push_bytes([2, 2, 0, 8, 136, 128, 3, 64, 64, 64, 133, 0, 136, 0, 136, 128])
+    let out = load_still(rle)?.rgba
+    assert out.view_of()[8..16].eq([186, 136, 0, 255, 186, 0, 0, 255])
+}
+
+test "a GIF plays its frames once, at its own delays, until reset" {
+    let g = Gif.open(two_frames(10, 3))?
+    assert g.width() == 1 && g.height() == 1
+    assert g.next()? && g.delay() == 0.1 && g.rgba().eq([0, 0, 0, 255])
+    assert g.next()? && g.delay() == 0.03 && g.rgba().eq([255, 255, 255, 255])
+    assert !g.next()? && !g.next()?
+    g.reset()?
+    assert g.next()? && g.rgba().eq([0, 0, 0, 255])
+}
+
+test "delays of 0 and 1 hundredths, or none at all, show for a tenth of a second" {
+    let g = Gif.open(two_frames(0, 1))?
+    while g.next()? { assert g.delay() == 0.1 }
+    let bare = Gif.open(cat([GIF_HEAD.to_vec(), control(0, 50), GIF_BLACK.to_vec(), GIF_WHITE.to_vec(), b";"]))?
+    assert bare.next()? && bare.delay() == 0.5 && bare.next()? && bare.delay() == 0.1
+    assert frame_delay(2) == 0.02 && frame_delay(65535) == 655.35
+}
+
+test "frame counting reports what giflib would" {
+    let good = two_frames(10, 10)
+    assert gif_frames(good)? == 2
+    for cut in 0..good.len() { assert (try gif_frames(good.view_of()[..cut])).is_err() }
+    assert gif_error([]) == .Some(.GifOpen(.Truncated))
+    assert gif_error(b"this is not a gif") == .Some(.GifOpen(.NotGif))
+    assert gif_error(b"GIF89a\x01") == .Some(.GifOpen(.NoScreen))
+    assert gif_error(cat([GIF_HEAD.to_vec(), b";"])) == .Some(.GifRead(.NoImage))
+    assert gif_error(cat([GIF_HEAD.to_vec(), b"Z;"])) == .Some(.GifRead(.WrongRecord))
+    assert gif_error(cat([b"GIF89a\x01\x00\x01\x00\x00\x00\x00", GIF_BLACK.to_vec(), b";"])) == .Some(.GifRead(.NoColorMap))
+    assert gif_error(cat([b"GIF89a\x00\x00\x01\x00\xf0\x00\x00\x00\x00\x00\xff\xff\xff", GIF_BLACK.to_vec(), b";"]))
+        == .Some(.GifSize { width: 0, height: 1 })
+}
+
+test "damaged pixel data fails once and then ends" {
+    let bad = two_frames(10, 10)
+    let last = bad.len() - 4
+    bad[last] = 0xff
+    let g = Gif.open(move bad)?
+    assert g.next()?
+    assert (try g.next()).err() == .Some(.GifRead(.Defective))
+    assert !g.next()?
+}
+
+@budget(max_heap_allocs: 0)
+priv fn play_without_allocating(mut g: Gif) -> u64 fails { Error } {
+    let n: u64 = 0
+    while g.next()? { n += 1 }
+    n
+}
+
+test "frames after the first allocate nothing" {
+    let g = Gif.open(two_frames(10, 10))?
+    assert g.next()?
+    assert play_without_allocating(mut g)? == 1
+}
+
+test "damaged files of the hand-written formats fail without trapping" (seed: u64, mut t: std.Tape) {
+    let seeds: Vec<Vec<u8>> = [
+        tga(10, 32, 0x20, [130, 1, 2, 3, 4, 0, 5, 6, 7, 8]), tga(2, 16, 0, [1, 2, 3, 4, 5, 6, 7, 8]),
+        psd(3, 1, [0, 2, 0, 3, 0, 2, 255, 9, 128, 1, 3, 4, 255, 7]), psd(4, 0, [127, 5, 255, 6, 191, 7, 128, 0]),
+        b"P5 2 1 4\n\x02\x04",
+        b"#?RGBE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 8\n\x02\x02\x00\x08\x88\x80\x88\x40\x88\x00\x88\x80",
+        two_frames(10, 10),
+    ]
+    let bytes = seeds[t.pick(seeds.len())].clone()
+    for _ in 0..3 { bytes[t.pick(bytes.len())] = t.pick(256).to_u8() }
+    bytes.truncate(bytes.len() - t.pick(4))
+    let sound = match try load_still(bytes) {
+        .Ok(s) => s.rgba.len() == s.width.to_u64() * s.height.to_u64() * 4,
+        .Err(e) => !(e is .GifOpen(_) | .GifRead(_) | .GifSize { .. }),
+    }
+    assert sound
+    let .Some(g) = (try Gif.open(move bytes)).ok() else { return }
+    while (try g.next()).ok() ?? false {}
+}

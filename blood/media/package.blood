@@ -1,5 +1,6 @@
-/// `media`: still images and GIF.
+/// `media`: still images and GIF, bytes in and RGBA8 out.
 Package {
     name: "media"
-    deps: [Dep { name: "core" }]
+    caps: []
+    deps: [Dep { name: "image", source: .Blood }]
 }
