@@ -1,0 +1,166 @@
+/// The fixtures were encoded by libvpx, muxed by libwebm, and hashed after the C++ `WebmStreamer` decoded them.
+namespace webm.tests
+
+/// 18x10, three frames, 24 fps default duration.
+const VP8_FILE: str = """
+    1a45dfa39f4286810142f7810142f2810442f381084282847765626d428781044285810218538067010000000000029c114d9b74b94dbb8b
+    53ab841549a96653ac816e4dbb8b53ab841654ae6b53ac81a54dbb8b53ab841f43b67553ac81d34dbb8c53ab841c53bb6b53ac82028aecae
+    000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001549a966b22ad7b1830f
+    4240448984428400004d808f6c69627765626d2d302e332e342e3057418f6c69627765626d2d302e332e342e301654ae6ba9aea7d7810173
+    c587bb1dad6c42695083810123e38384027bc86a8685565f565038e086b08112ba810a1f43b67501000000000001abe78100a340c1810000
+    803005009d012a12000a000047088585889984880202ee45017e01ec0510041625708f01fc55fd01a503f60215fc67ccaee55c98fefeef23
+    fffbcaffff899fffb418affbd2417ffee346f5fff953a8537b22652a268962c528b8913edfa96f129baadce6bd16384c5ed992cfeb65e15b
+    5714e782aadfa07d8efdff18c3fffc9352e36be646914ffeaca93ffff88927ff163a80dee7ff163a7d8a1ffa3119d1c1d0cb71128206e70c
+    e4fd4943ed3e9b3afbed76bb7e1352833e322f2dc000a3407f81002100d10400091038001e797ef26b03089292fafffe032e03f8038a03fc
+    06c807f808c99bc9cd82755bb600e424c6d6620541b5de052d8c5c20cbea64004a8a3ffb9d65f36d8f0a64041070a741e436ae0077649779
+    ca14e139f6ea8eb9c2e4270331875bc0679153e0cef803b8ccd95471f136927d35fda0500f09fd00a3e081004200510200071044001b7ffe
+    cfd003028182fe88d14000feea33222bd2453c173b6ce62e8abd9f87ffec267a8e3d9e687c4971c24aa144b7f33c6de487bc2759023ff25f
+    9f49536293ba40262eeea59d1aa79ac61b3e6b66160618356f001c53bb6b8dbb8bb38100b786f78101f181d3
+    """
+
+/// 17x11, three frames, no declared rate, 33 ms apart.
+const VP9_FILE: str = """
+    1a45dfa39f4286810142f7810142f2810442f381084282847765626d4287810442858102185380670100000000000204114d9b74b94dbb8b
+    53ab841549a96653ac816e4dbb8b53ab841654ae6b53ac81a54dbb8b53ab841f43b67553ac81cb4dbb8c53ab841c53bb6b53ac8201f2ecae
+    000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001549a966b22ad7b1830f
+    4240448984428400004d808f6c69627765626d2d302e332e342e3057418f6c69627765626d2d302e332e342e301654ae6ba1ae9fd7810173
+    c587bb1dad6c4269508381018685565f565039e086b08111ba810b1f43b675010000000000011be78100a340888100008082498342000100
+    00a60638241c184200002040007d0495fffffbd1d1efaf767e16e0a3d27ffffffbdd3037ffffffdcb735771172032790b80d34d49570299f
+    42ff7d4f4dffe0ea8b03980dcc87007dbe33ffe0d2e2ae4c85811f9764f4aa1dff6ae8ee4d1c4be20e76eea2012afe17d9ec75f00513ff07
+    4f1a27217bb686f27a4824b800a3c781002100860040928c28494000037000007672a744fd9dffffff8c6bcf537e8014d1601ff99ddc15d9
+    f9f975479952f45efddf9aa187b1c458a292965629c9f7dd40afaf1b0000a3c28100420086004092f0b12c80000c7000002b3eb110cdb00e
+    ba56ec9380b22e4ae0aeef80d3b026dafb6b43d1c705bd18bedffff80bb710bf72325cf4589fd8e750001c53bb6b8dbb8bb38100b786f781
+    01f181cb
+    """
+
+fn unhex(text: str) -> Vec<u8> { std.text.from_hex(text.replace("\n", "")) ?? [] }
+
+/// FNV-1a.
+fn hash(d: [u8]) -> u64 {
+    let h: u64 = 1469598103934665603
+    for b in d { h = (h ^ b.to_u64()).wrapping_mul(1099511628211) }
+    h
+}
+
+@derive(Copy, Eq, Show)
+struct Shown { width: u32, height: u32, micros: i32, hash: u64 }
+
+fn play(mut s: webm.Streamer) -> Vec<Shown> needs { webm.Vpx } fails { webm.Error } {
+    let out: Vec<Shown> = []
+    let rgba: Vec<u8> = []
+    while s.next_frame(mut rgba)? is .Some(f) {
+        out.push(Shown { width: f.width, height: f.height, micros: (f.delay * 1e6).to_i32(), hash: hash(rgba) })
+    }
+    out
+}
+
+fn plays_twice(file: str, name: str, want: Vec<Shown>) needs { webm.Vpx, std.test.Asserts } fails { webm.Error } {
+    let s = webm.Streamer.new(std.ReadMap.from_vec(unhex(file)), name)?
+    defer webm.Streamer.close(move s)
+    assert play(mut s)? == want
+    assert s.success()
+    s.reset()
+    // The rate learned from timestamps survives a reset, as in the C++.
+    let again = play(mut s)?
+    assert again.map { x => x.hash } == want.map { x => x.hash }
+}
+
+test "VP8 with a declared rate decodes to the pixels the C++ produced" {
+    provide { webm.Vpx } {
+        plays_twice(VP8_FILE, "a.webm", [
+            Shown { width: 18, height: 10, micros: 41666, hash: 2397145508059939107 }
+            Shown { width: 18, height: 10, micros: 41666, hash: 8107803319613763828 }
+            Shown { width: 18, height: 10, micros: 41666, hash: 3669865827532680132 }
+        ])?
+    }
+}
+
+test "VP9 without a declared rate is timed by its blocks, one frame late" {
+    provide { webm.Vpx } {
+        plays_twice(VP9_FILE, "b.webm", [
+            Shown { width: 17, height: 11, micros: 50000, hash: 9775315010931712142 }
+            Shown { width: 17, height: 11, micros: 33000, hash: 7039075490396328171 }
+            Shown { width: 17, height: 11, micros: 33000, hash: 7039626893998159646 }
+        ])?
+    }
+}
+
+@budget(max_heap_allocs: 0)
+fn next_without_heap(mut s: webm.Streamer, mut rgba: Vec<u8>) -> bool needs { webm.Vpx } fails { webm.Error } {
+    s.next_frame(mut rgba)?.is_some()
+}
+
+test "frames after the first allocate nothing" {
+    provide { webm.Vpx } {
+        let s = webm.Streamer.new(std.ReadMap.from_vec(unhex(VP8_FILE)), "a.webm")?
+        defer webm.Streamer.close(move s)
+        let rgba: Vec<u8> = []
+        let _ = s.next_frame(mut rgba)?
+        assert next_without_heap(mut s, mut rgba)?
+        assert next_without_heap(mut s, mut rgba)?
+        assert !next_without_heap(mut s, mut rgba)?
+    }
+}
+
+fn refusal(move bytes: Vec<u8>) -> str needs { webm.Vpx } {
+    match try { webm.Streamer.new(std.ReadMap.from_vec(bytes), "a.webm")? } {
+        .Ok(s) => {
+            webm.Streamer.close(move s)
+            "opened"
+        }
+        .Err(e) => e.message.clone()
+    }
+}
+
+test "a file that cannot be opened says why in the C++ wording" {
+    provide { std.sys.MemFs, webm.Vpx } {
+        let message = try { webm.Streamer.close(webm.Streamer.open("gone.webm")?); "opened" } catch { e => e.message.clone() }
+        assert message == "couldn't open gone.webm"
+        std.sys.Fs.write("a.webm", unhex(VP8_FILE))?
+        let s = webm.Streamer.open("a.webm")?
+        defer webm.Streamer.close(move s)
+        assert play(mut s)?.len() == 3
+    }
+}
+
+test "malformed files are refused in the C++ wording" {
+    provide { webm.Vpx } {
+        assert refusal([]) == "couldn't load a.webm: segment create failed"
+        assert refusal(unhex(VP8_FILE)[..100].to_vec()) == "couldn't load a.webm: segment load failed"
+        assert refusal(webm.demux.tests.movie("V_AV1", [])) == "couldn't load a.webm: no video track found"
+    }
+}
+
+test "a frame the decoder refuses ends the animation for good" {
+    provide { webm.Vpx } {
+        let bytes = webm.demux.tests.movie("V_VP8", webm.demux.tests.cluster(0, webm.demux.tests.simple(1, 0, 0, [1, 2, 3])))
+        let s = webm.Streamer.new(std.ReadMap.from_vec(bytes), "a.webm")?
+        defer webm.Streamer.close(move s)
+        let message = try { let _ = play(mut s)?; "played" } catch { e => e.message.clone() }
+        assert message.starts_with("couldn't load a.webm: decoding frame: ")
+        assert !s.success()
+        s.reset()
+        assert play(mut s)?.is_empty()
+    }
+}
+
+test "a declared rate outside 1/240 to 2 seconds is ignored" {
+    assert webm.Pace.of(0, 25.0) == webm.Pace { delay: 0.04, fixed: true }
+    assert webm.Pace.of(40_000_000, 10.0) == webm.Pace { delay: 0.04, fixed: true }
+    assert webm.Pace.of(0, 0.0) == webm.Pace {}
+    assert webm.Pace.of(1000, 25.0) == webm.Pace {}
+    assert webm.Pace.of(3_000_000_000, 25.0) == webm.Pace {}
+}
+
+test "timestamp gaps outside the same window keep the previous delay" {
+    let p = webm.Pace {}
+    p.show(-1)
+    p.show(0)
+    assert p.delay == webm.DEFAULT_DELAY
+    p.show(100_000_000)
+    assert p.delay == 0.1
+    p.show(60_000_000_000)
+    p.show(60_000_000_001)
+    p.show(5)
+    assert p.delay == 0.1
+}
