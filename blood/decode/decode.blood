@@ -1,2 +1,120 @@
-/// Audio file decoding.
+/// Audio file decoding: WAV, Ogg Vorbis, FLAC and MP3 to interleaved `f32`, one block at a time.
+///
+/// ```
+/// let r = decode.open_path(path)?
+/// let n = r.read(mut block)     // 0 at the end
+/// r.rewind()                    // loop
+/// decode.close(move r)
+/// ```
 namespace decode
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Wav, Vorbis, Flac, Mp3 }
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// Not a file type this package reads.
+    Unknown
+    /// A known type with a codec or layout this package does not read.
+    Unsupported
+    Malformed
+    /// Media Foundation refused the MP3 stream; `hresult` says why.
+    Media { hresult: u32 }
+}
+
+/// An open file. Linear, because an MP3 reader holds Media Foundation objects: the compiler refuses a program that
+/// drops one without `close`. Channels stay in the file's own order.
+pub linear struct Reader {
+    pub kind: Kind
+    pub sample_rate: u32
+    pub channels: u32
+    priv data: Vec<u8>
+    // Exactly one of these holds an item, the one `kind` names. Blood cannot change an enum's payload in place, and
+    // moving a decoder out and back for every read would cost more than the indirection.
+    priv wav: Vec<Wav> = []
+    priv vorbis: Vec<Vorbis> = []
+    priv flac: Vec<FlacStream> = []
+    priv mp3: Vec<Mp3> = []
+}
+
+/// Names the format from the first bytes. Extensions are never consulted, as in SFML.
+priv fn sniff(d: [u8]) -> Option<Kind> {
+    if d.len() < 4 { return .None }
+    if d.starts_with(b"RIFF") { return .Some(.Wav) }
+    if d.starts_with(b"OggS") { return .Some(.Vorbis) }
+    let body = d[skip_id3(d)..]
+    if body.starts_with(b"fLaC") { return .Some(.Flac) }
+    if d.starts_with(b"ID3") || mpeg_header(d, 0) is .Some(_) { return .Some(.Mp3) }
+    .None
+}
+
+/// Length of a leading ID3v2 tag, or 0.
+priv fn skip_id3(d: [u8]) -> u64 {
+    if d.len() < 10 || !d.starts_with(b"ID3") { return 0 }
+    let n = (d[6].to_u64() & 127) << 21 | (d[7].to_u64() & 127) << 14 | (d[8].to_u64() & 127) << 7 | d[9].to_u64() & 127
+    let footer: u64 = if d[5] & 16 != 0 { 10 } else { 0 }
+    std.num.min(n + 10 + footer, d.len())
+}
+
+/// Opens a whole file held in memory; the reader keeps `data` and decodes from it as it is read.
+pub fn open(move data: Vec<u8>) -> Reader needs { Win } fails { Error } {
+    let .Some(kind) = sniff(data) else { fail .Unknown }
+    match kind {
+        .Wav => {
+            let s = open_wav(data)?
+            let sample_rate = s.rate
+            let channels = s.channels
+            Reader { kind, sample_rate, channels, data: move data, wav: [move s] }
+        }
+        .Vorbis => {
+            let s = open_vorbis(data, 0)?
+            let sample_rate = s.setup.rate
+            let channels = s.setup.channels
+            Reader { kind, sample_rate, channels, data: move data, vorbis: [move s] }
+        }
+        .Flac => {
+            let s = open_flac(data)?
+            let sample_rate = s.rate
+            let channels = s.channels
+            Reader { kind, sample_rate, channels, data: move data, flac: [move s] }
+        }
+        .Mp3 => {
+            let s = open_mp3(data)?
+            let sample_rate = s.rate
+            let channels = s.channels
+            // Media Foundation keeps its own copy.
+            Reader { kind, sample_rate, channels, data: [], mp3: [move s] }
+        }
+    }
+}
+
+pub fn open_path(path: str) -> Reader needs { std.sys.Fs, Win } fails { Error, std.sys.IoError } {
+    open(move std.sys.Fs.read(path)?)?
+}
+
+/// Fills `out` with interleaved samples and returns how many it wrote, always whole frames. Fewer than fit means the
+/// file ended; 0 from then on. Damaged blocks are skipped, not reported.
+pub fn Reader.read(mut r: Reader, mut out: [f32]) -> u64 needs { Win } {
+    let want = out.len() - out.len() % r.channels.to_u64()
+    match r.kind {
+        .Wav => read_wav(mut r.wav[0], r.data, mut out, want)
+        .Vorbis => read_vorbis(mut r.vorbis[0], r.data, mut out, want)
+        .Flac => read_flac(mut r.flac[0], r.data, mut out, want)
+        .Mp3 => read_mp3(mut r.mp3[0], mut out, want)
+    }
+}
+
+/// Back to the first sample.
+pub fn Reader.rewind(mut r: Reader) needs { Win } {
+    match r.kind {
+        .Wav => { r.wav[0].at = r.wav[0].start }
+        .Vorbis => rewind_vorbis(mut r.vorbis[0], r.data)
+        .Flac => rewind_flac(mut r.flac[0])
+        .Mp3 => rewind_mp3(mut r.mp3[0])
+    }
+}
+
+pub fn close(move r: Reader) needs { Win } {
+    let Reader { mp3, .. } = move r
+    for s in mp3 { close_mp3(s) }
+}
