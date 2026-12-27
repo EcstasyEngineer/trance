@@ -1,0 +1,57 @@
+/// Files kept open for the next time they are played.
+///
+/// Windows' MP3 source leaves two event handles behind every time it is opened, whoever opens it, and a pattern may
+/// start a clip every second for hours. The other formats cost nothing to open again, so they are not kept.
+namespace decode
+
+/// Each holds its whole file in memory.
+priv const ROOM: u64 = 8
+
+priv linear struct Kept { path: str, reader: Reader, since: u64 }
+
+pub linear struct Shelf {
+    priv kept: Vec<Kept>
+    /// Counts what was put back, to tell which has waited longest.
+    priv clock: u64 = 0
+}
+
+pub fn Shelf.new() -> Shelf { Shelf { kept: Vec.new_linear() } }
+
+/// `open_path`, or the reader `put` back for the same path, at its start.
+pub fn Shelf.open(mut s: Shelf, path: str) -> Reader needs { std.sys.Fs, Win } fails { Error, std.sys.IoError } {
+    for i in 0..s.kept.len_linear() {
+        if s.kept[i].path != path { continue }
+        if (try s.kept.swap_remove(i)).ok() is .Some(found) {
+            let Kept { reader, .. } = move found
+            return move reader
+        }
+    }
+    open_path(path)?
+}
+
+/// Takes back a reader that `open` gave for `path`, wherever it had got to.
+pub fn Shelf.put(mut s: Shelf, path: str, move r: Reader) needs { Win } {
+    r.rewind()
+    // A reader that cannot go back will not play again.
+    if r.kind != .Mp3 || r.mp3[0].ended {
+        close(move r)
+        return
+    }
+    if s.kept.len_linear() == ROOM {
+        let oldest: u64 = 0
+        for i in 1..ROOM { if s.kept[i].since < s.kept[oldest].since { oldest = i } }
+        if (try s.kept.swap_remove(oldest)).ok() is .Some(old) { close_kept(move old) }
+    }
+    s.clock += 1
+    s.kept.push_linear(Kept { path: path.clone(), reader: move r, since: s.clock })
+}
+
+pub fn Shelf.close(move s: Shelf) needs { Win } {
+    let Shelf { kept, .. } = move s
+    kept.drain_with { move k => close_kept(move k) }
+}
+
+priv fn close_kept(move k: Kept) needs { Win } {
+    let Kept { reader, .. } = move k
+    close(move reader)
+}
