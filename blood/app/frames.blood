@@ -414,9 +414,9 @@ fn play_frames(mut p: Player, move variables: std.OrderedMap<str, str>, setup: S
             draw_desktop(mut p, mut painter, target, lines) catch { e => broken = .Some(e.id) }
             let busy = std.sys.Clock.now() - began
             screen.present()
-            // Otherwise the driver queues frames and waits for the display inside some later call, which would add
-            // latency and look like the cost of drawing. A headset paces itself and must not wait here.
-            if !done.headset_paced { stage.Gl11.finish() }
+            // The driver may queue frames and wait for the display inside some later call, which would look like the
+            // cost of drawing. Only for measuring: the wait keeps a core busier than the swap's own.
+            if f.stats && !done.headset_paced { stage.Gl11.finish() }
             if !mapped {
                 mapped = true
                 screen.show()
@@ -437,7 +437,7 @@ fn play_frames(mut p: Player, move variables: std.OrderedMap<str, str>, setup: S
     save_files(mut p, mut done, setup.system_path, std.sys.Clock.now(), true)
     if p.dirty { p.log.push("couldn't save the session: ${p.save_problem}") }
     flush_log(mut p)
-    if f.stats { std.sys.Stdio.eprintln(stats.line()) }
+    if f.stats { std.sys.Stdio.eprintln(stats.line(s.stats())) }
     if painter.gl.missing > 0 { std.sys.Stdio.eprintln("render: ${painter.gl.missing} draws skipped for want of a texture") }
 }
 

@@ -35,7 +35,7 @@ pub fn Stats.frame(mut s: Stats, busy_ns: u64, now: u64, on: bool, pictured: boo
 
 /// One line of JSON. Times are CPU milliseconds of update plus render on the frame thread, present excluded; the two
 /// `first_` times count from the start of `main`. `allocs_per_frame` is `null` for runs shorter than the warm-up.
-pub fn Stats.line(s: Stats) -> str {
+pub fn Stats.line(s: Stats, audio: sound.Stats) -> str {
     let made = std.perf.heap_allocs()
     let v = s.samples.clone()
     v.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
@@ -45,7 +45,7 @@ pub fn Stats.line(s: Stats) -> str {
     let allocs = if s.warm_frames == 0 || s.frames == s.warm_frames { "null" } else {
         panel.fixed(((made - s.warm_allocs).to_f64() / (s.frames - s.warm_frames).to_f64()).to_f32(), 3)
     }
-    "{\"frames\":${s.frames},\"mean_ms\":${ms(mean)},\"p50_ms\":${rank(v, 50)},\"p95_ms\":${rank(v, 95)},\"p99_ms\":${rank(v, 99)},\"max_ms\":${rank(v, 100)},\"first_frame_ms\":${ms(s.first_frame_ns.to_f64() / 1.0e6)},\"first_picture_ms\":${ms(s.first_picture_ns.to_f64() / 1.0e6)},\"allocs_per_frame\":$allocs}"
+    "{\"frames\":${s.frames},\"mean_ms\":${ms(mean)},\"p50_ms\":${rank(v, 50)},\"p95_ms\":${rank(v, 95)},\"p99_ms\":${rank(v, 99)},\"max_ms\":${rank(v, 100)},\"first_frame_ms\":${ms(s.first_frame_ns.to_f64() / 1.0e6)},\"first_picture_ms\":${ms(s.first_picture_ns.to_f64() / 1.0e6)},\"allocs_per_frame\":$allocs,\"audio_rate\":${audio.rate},\"audio_underruns\":${audio.underruns}}"
 }
 
 priv fn ms(x: f64) -> str { panel.fixed(x.to_f32(), 4) }

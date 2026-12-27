@@ -10,7 +10,7 @@ Package {
             "MsgWaitForMultipleObjects", "GetProcessHeap", "HeapAlloc", "HeapFree", "AcquireSRWLockExclusive",
             "ReleaseSRWLockExclusive", "RtlMoveMemory",
         ]
-        windows: Link { libs: ["user32", "kernel32"] }
+        windows: Link { libs: ["user32", "kernel32"], c_sources: ["gpu.c"] }
     }
     deps: [
         Dep { name: "core" },
