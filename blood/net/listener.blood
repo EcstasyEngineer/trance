@@ -130,6 +130,10 @@ priv fn receive(mut c: Client, mut lines: std.VecDeque<Line>) needs { std.sys.Ne
     while at < bytes.len() {
         // `nc` and telnet send CRLF.
         let end = if at > start && bytes[at - 1] == '\r' { at - 1 } else { at }
+        if is_http(bytes[start..end]) {
+            c.dead = true
+            return
+        }
         lines.push_back(Line { from: c.id, text: std.text.from_utf8_lossy(bytes[start..end]) })
         c.pending += 1
         start = at + 1
@@ -138,6 +142,10 @@ priv fn receive(mut c: Client, mut lines: std.VecDeque<Line>) needs { std.sys.Ne
     c.received.consume(start)
     c.scanned = c.received.len()
 }
+
+/// The request line of a web browser. Any page can make one post to a local port, and the lines of its body would
+/// otherwise run as commands. No command ends this way.
+priv fn is_http(line: [u8]) -> bool { line.ends_with(b" HTTP/1.1") || line.ends_with(b" HTTP/1.0") }
 
 priv fn send_line(mut l: Listener, id: u64, reply: Reply) needs { std.sys.Net } {
     for i in 0..l.clients.len() {
