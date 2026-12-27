@@ -3,6 +3,9 @@ Package {
     name: "menu"
     entry: "menu.main"
     caps: [.Fs]
+    // No C of its own. This keeps a console window from opening beside the menus, and Blood wants it said before `main`
+    // may provide a `Player` that calls Windows.
+    ffi: Ffi { symbols: [], windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] } }
     deps: [
         Dep { name: "live" },
         Dep { name: "image", source: .Blood },
