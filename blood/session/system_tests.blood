@@ -1,0 +1,56 @@
+namespace session
+
+test "system.json round trips and keeps absent apart from zero" {
+    provide { std.sys.MemFs } {
+        let f = SystemFile { system: core.System { enable_vsync: true, windowed: true, draw_depth: 0.75, image_cache_size: 128, last_session_map: std.OrderedMap.new() }, has_draw_depth: true }
+        let vars: std.OrderedMap<str, str> = std.OrderedMap.new()
+        vars.insert("Mode", "Deep")
+        f.system.last_session_map.insert("deep.session.json", move vars)
+        save_system(f, "system.json")?
+        let r = load_system_json("system.json")?
+        assert r.system.enable_vsync && r.system.windowed && r.system.image_cache_size == 128
+        assert r.has_draw_depth && r.system.draw_depth == 0.75 && !r.has_eye_spacing
+        assert r.system.last_session_map.get("deep.session.json")?.get("Mode")? == "Deep"
+        let v = load_system("system.json")?
+        assert v.system.eye_spacing == 0.0625 && v.system.animation_buffer_size == 8 && v.system.font_cache_size == 2
+    }
+}
+
+test "the default system file matches the C++ writer" {
+    assert system_json(default_system()).to_str()?.replace("\r\n", "\n") == """
+        {
+          "animation_buffer_size": 32,
+          "draw_depth": 0.5,
+          "enable_vsync": true,
+          "eye_spacing": 0.0625,
+          "font_cache_size": 8,
+          "format": "trance-system",
+          "format_version": 1,
+          "image_cache_size": 64,
+          "last_export_settings": {
+            "fps": 30,
+            "height": 720,
+            "length": 60,
+            "quality": 2,
+            "threads": 4,
+            "width": 1280
+          }
+        }
+        """.trim()
+}
+
+test "the retired renderer key is dropped and the rest survives" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("s.json", r#"{"format":"trance-system","format_version":1,"renderer":"openvr","windowed":true,"image_cache_size":128,"draw_depth":0,"last_session_map":{"_c":1,"a":{"_c":1,"Mode":"Deep"}},"last_export_settings":{"path":"out\\a.webm"}}"#)?
+        let f = load_system("s.json")?
+        assert f.system.windowed && f.system.draw_depth == 0.0 && f.system.last_session_map.len() == 1
+        save_system(f, "s.json")?
+        let saved = std.sys.Fs.read_text("s.json")?
+        assert !saved.contains("renderer") && saved.contains("\"draw_depth\": 0.0") && saved.contains("\"out/a.webm\"")
+        std.sys.write_text("s.json", r#"{"format":"trance-system","format_version":1,"renderer_typo":"openvr"}"#)?
+        let result = try load_system("s.json")
+        assert result is .Err(e) && e.message() == "/renderer_typo: unknown key"
+        let cfg = try load_system("system.cfg")
+        assert cfg is .Err(e) && e.message().starts_with("system.cfg: unrecognized extension")
+    }
+}
