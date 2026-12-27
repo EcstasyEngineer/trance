@@ -50,9 +50,12 @@ fn timecode(t: u8) -> Vec<u8> { element(0xE7, [t]) }
 
 pub fn cluster(t: u8, blocks: [u8]) -> Vec<u8> { element(0x1F43B675, join([timecode(t), blocks.to_vec()])) }
 
-fn headers(codec: str) -> Vec<u8> {
+fn headers(codec: str) -> Vec<u8> { headers_with(codec, []) }
+
+/// `more` goes among the settings of the picture.
+fn headers_with(codec: str, more: [u8]) -> Vec<u8> {
     let audio = element(0xAE, join([element(0xD7, [2]), element(0x83, [2]), element(0xE1, [])]))
-    let size = join([element(0xB0, [64]), element(0xBA, [48])])
+    let size = join([element(0xB0, [64]), element(0xBA, [48]), more.to_vec()])
     let video = element(0xAE, join([
         element(0xD7, [1]), element(0x83, [1]), element(0x86, std.bytes.of_str(codec)), element(0xE0, size)
         element(0x23E383, [0x02, 0x7B, 0xC8, 0x6A])
@@ -65,6 +68,10 @@ pub fn movie(codec: str, clusters: [u8]) -> Vec<u8> {
     join([element(0x1A45DFA3, []), element(0x18538067, join([headers(codec), clusters.to_vec()]))])
 }
 
+fn movie_with(codec: str, more: [u8], clusters: [u8]) -> Vec<u8> {
+    join([element(0x1A45DFA3, []), element(0x18538067, join([headers_with(codec, more), clusters.to_vec()]))])
+}
+
 /// Every packet as `time_us:bytes`, then how it ended.
 fn listing(d: [u8]) -> str {
     let out = ""
@@ -75,6 +82,8 @@ fn listing(d: [u8]) -> str {
         let .Some(p) = next else { return "${out}end" }
         out.push("${p.time_ns / 1000}:")
         for b in d[p.at..p.at + p.len] { out.push("$b,") }
+        if p.alpha_len > 0 { out.push("+") }
+        for b in d[p.alpha_at..p.alpha_at + p.alpha_len] { out.push("$b,") }
         out.push(" ")
     }
     out
@@ -86,6 +95,40 @@ test "headers give the codec and rate of the first video track" {
     assert m.default_duration_ns == 41666666
     assert m.frame_rate == 0.0
     assert webm.demux.open(movie("V_VP8", []))?.codec == .Vp8
+}
+
+test "colours and transparency are read from the track" {
+    let colour = element(0x55B0, join([element(0x55B1, [1]), element(0x55B9, [2])]))
+    let m = webm.demux.open(movie_with("V_VP9", join([element(0x53C0, [1]), colour]), []))?
+    assert m.alpha && m.colour == webm.demux.Colour { matrix: 1, full: true }
+    let plain = webm.demux.open(movie("V_VP9", []))?
+    assert !plain.alpha && plain.colour == webm.demux.Colour {}
+    // Nonsense there does not keep the film from playing.
+    assert webm.demux.open(movie_with("V_VP9", element(0x55B0, [0x55, 0xB1, 0x90]), []))?.colour == webm.demux.Colour {}
+}
+
+/// Block addition `which` holding `data`.
+fn addition(which: u8, data: [u8]) -> Vec<u8> { element(0xA6, join([element(0xEE, [which]), element(0xA5, data)])) }
+
+test "a block's first addition is its transparency" {
+    let both = element(0x75A1, join([addition(4, [9]), addition(1, [7, 8])]))
+    let group = element(0xA0, join([both, element(0xA1, block(1, 3, 0, [5]))]))
+    let unnamed = element(0xA0, join([element(0xA1, block(1, 4, 0, [6])), element(0x75A1, element(0xA6, element(0xA5, [3])))]))
+    let broken = element(0xA0, join([element(0xA1, block(1, 5, 0, [6])), element(0x75A1, [0xA6, 0x90, 1])]))
+    assert listing(movie("V_VP8", cluster(0, join([group, unnamed, broken, simple(1, 6, 0, [1])])))) == "1500:5,+7,8, 2000:6,+3, 2500:6, 3000:1, end"
+}
+
+test "video trance cannot play is named" {
+    assert listing(movie("V_AV1", [])) == "is AV1 video, and trance plays VP8 and VP9"
+    assert listing(movie("V_MPEG4/ISO/AVC", [])).starts_with("is H.264 video")
+    assert listing(movie("V_MPEGH/ISO/HEVC", [])).starts_with("is H.265 video")
+    assert listing(movie("V_THEORA", [])).starts_with("is video of a kind trance does not know")
+    assert listing([]) == "is not a WebM file"
+}
+
+test "a file with nonsense times plays without trapping" {
+    let late = element(0x1F43B675, join([element(0xE7, [0x7F, 255, 255, 255, 255, 255, 255, 255]), simple(1, 9, 0, [1])]))
+    assert listing(movie("V_VP8", late)).ends_with(":1, end")
 }
 
 test "packets come from the video track only, timed by cluster plus block" {
@@ -105,12 +148,12 @@ test "all three lacings split a block into frames" {
 }
 
 test "bad lacing is refused before any of its frames play" {
-    assert laced(1, [1, 200, 7]) == "couldn't parse first block of cluster"
-    assert laced(1, [1, 0, 7]) == "couldn't parse first block of cluster"
-    assert laced(2, [1, 5, 6, 7]) == "couldn't parse first block of cluster"
-    assert laced(3, [1, 0x85, 7]) == "couldn't parse first block of cluster"
+    assert laced(1, [1, 200, 7]) == "is damaged"
+    assert laced(1, [1, 0, 7]) == "is damaged"
+    assert laced(2, [1, 5, 6, 7]) == "is damaged"
+    assert laced(3, [1, 0x85, 7]) == "is damaged"
     let after = cluster(0, join([simple(1, 0, 0, [1]), simple(1, 0, 2, [1, 5, 6, 7])]))
-    assert listing(movie("V_VP8", after)) == "0:1, couldn't parse next block of cluster"
+    assert listing(movie("V_VP8", after)) == "0:1, is damaged"
 }
 
 test "live files with unsized segments and clusters play" {

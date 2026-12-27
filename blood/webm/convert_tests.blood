@@ -1,21 +1,17 @@
 namespace webm.convert.tests
 
-/// The C++ formula, one pixel at a time.
-fn reference(y: u8, u: u8, v: u8) -> [u8; 4] {
-    let l: f32 = 1.164 * (y.to_f32() - 16.0)
-    let cu: f32 = u.to_f32() - 128.0
-    let cv: f32 = v.to_f32() - 128.0
-    let r: f32 = l + 1.596 * cv
-    let g: f32 = l - 0.391 * cu - 0.813 * cv
-    let b: f32 = l + 2.017 * cu
-    [clip(r), clip(g), clip(b), 255]
+/// The standard's formula, one pixel at a time, exactly rounded.
+fn exact(y: u8, u: u8, v: u8, kr: f64, kb: f64, full: bool) -> [f64; 3] {
+    let l: f64 = if full { y.to_f64() } else { (y.to_f64() - 16.0) * 255.0 / 219.0 }
+    let c: f64 = if full { 1.0 } else { 255.0 / 224.0 }
+    let pb: f64 = (u.to_f64() - 128.0) * c * 2.0 * (1.0 - kb)
+    let pr: f64 = (v.to_f64() - 128.0) * c * 2.0 * (1.0 - kr)
+    [l + pr, l - (kb * pb + kr * pr) / (1.0 - kr - kb), l + pb]
 }
-
-fn clip(v: f32) -> u8 { std.num.clamp(v.to_i32(), 0, 255).to_u8() }
 
 fn plane(n: u64, noise: u64, k: u64) -> Vec<u8> { [((i + noise) * k % 257).to_u8() for i in 0..n] }
 
-test "every width and stride gives the C++ pixels" (seed: u64) {
+test "every width and stride gives the standard's colours" (seed: u64) {
     for w in 1..70u64 {
         let h = 1 + (w + seed) % 5
         let y_stride = w + seed
@@ -24,14 +20,70 @@ test "every width and stride gives the C++ pixels" (seed: u64) {
         let y = plane(y_stride * h, noise, 131)
         let u = plane(uv_stride * h, noise, 57)
         let v = plane(uv_stride * h, noise, 199)
-        let out: Vec<u8> = Vec.filled(w * h * 4, 0)
-        webm.convert.frame(y, u, v, mut out, w, h, y_stride, uv_stride, uv_stride)
+        let full = w % 2 == 0
+        let (kr, kb): (f64, f64) = if w % 3 == 0 { (0.2126, 0.0722) } else if w % 3 == 1 { (0.299, 0.114) } else { (0.2627, 0.0593) }
+        let k = webm.convert.Painter.new(1000)
+        let out: Vec<u8> = []
+        let p = webm.convert.Planes { width: w, height: h, y, u, v, y_stride, uv_stride }
+        assert k.paint(p, webm.convert.matrix(kr.to_f32(), kb.to_f32(), full), mut out) == (w, h)
         for r in 0..h {
             for x in 0..w {
-                let want = reference(y[r * y_stride + x], u[r / 2 * uv_stride + x / 2], v[r / 2 * uv_stride + x / 2])
+                let want = exact(y[r * y_stride + x], u[r / 2 * uv_stride + x / 2], v[r / 2 * uv_stride + x / 2], kr, kb, full)
                 let at = (r * w + x) * 4
-                assert out[at..at + 4] == want[..]
+                for c in 0..3u64 {
+                    let off = out[at + c].to_f64() - std.num.clamp(want[c], 0.0, 255.0)
+                    assert off < 0.56 && off > -0.56
+                }
+                assert out[at + 3] == 255
             }
         }
     }
+}
+
+test "black, white and grey are exact in both ranges" {
+    for full in [false, true] {
+        let y: [u8; 3] = if full { [0, 255, 128] } else { [16, 235, 126] }
+        let p = webm.convert.Planes { width: 3, height: 1, y, u: [128, 128], v: [128, 128], y_stride: 3, uv_stride: 2 }
+        let k = webm.convert.Painter.new(9)
+        let out: Vec<u8> = []
+        let _ = k.paint(p, webm.convert.matrix(0.2126, 0.0722, full), mut out)
+        assert out == [0, 0, 0, 255, 255, 255, 255, 255, 128, 128, 128, 255]
+    }
+}
+
+test "a picture too large for the screen comes at a power of two of its size, averaged" (seed: u64) {
+    let (w, h) = (200 + seed % 60, 90 + seed % 7)
+    let half = (w + 1) / 2
+    let y = plane(w * h, seed, 131)
+    let grey: Vec<u8> = Vec.filled(half * ((h + 1) / 2), 128)
+    let p = webm.convert.Planes { width: w, height: h, y, u: grey, v: grey, y_stride: w, uv_stride: half }
+    let same = webm.convert.matrix(0.299, 0.114, true)
+    let out: Vec<u8> = []
+    for (side, shift) in [(w, 0u64), (w / 2, 1), (w / 4, 2), (w / 8, 3), (1, 3)] {
+        let k = webm.convert.Painter.new(side.to_u32())
+        let (nw, nh) = k.paint(p, same, mut out)
+        assert nw == w >> shift && nh == h >> shift && out.len() == nw * nh * 4
+        let n: u64 = 1 << shift
+        for r in 0..nh {
+            for x in 0..nw {
+                let sum: u64 = 0
+                for i in 0..n { for j in 0..n { sum += y[(r * n + i) * w + x * n + j].to_u64() } }
+                let off = out[(r * nw + x) * 4].to_f64() - sum.to_f64() / (n * n).to_f64()
+                // Half a level lost at each halving, and half in the conversion.
+                assert off <= 2.0 && off >= -2.0
+            }
+        }
+        k.fade(p, mut out)
+        assert out[3] == out[0] && out[out.len() - 1] == out[out.len() - 2]
+    }
+}
+
+test "a second picture of another size does not touch the first" {
+    let k = webm.convert.Painter.new(9)
+    let big = webm.convert.Planes { width: 4, height: 1, y: [1, 2, 3, 4], u: [128, 128], v: [128, 128], y_stride: 4, uv_stride: 2 }
+    let small = webm.convert.Planes { width: 2, height: 1, y: [1, 2], u: [128], v: [128], y_stride: 2, uv_stride: 1 }
+    let out: Vec<u8> = []
+    let _ = k.paint(big, webm.convert.matrix(0.299, 0.114, true), mut out)
+    k.fade(small, mut out)
+    assert out[3] == 255 && out[15] == 255
 }
