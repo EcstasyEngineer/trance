@@ -612,3 +612,18 @@ test "loads, saves and replaces on the real disk" {
         assert kind_of("$root/ocean") is .Some(.Dir)
     }
 }
+
+test "a read-only session stays as it is" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("trance-session")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/s.json"
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0x124)?
+        std.sys.Fs.write_all(fd, b"kept")?
+        std.sys.Fs.close(move fd)?
+        let l = Loaded { session: default_session(), sidecar: new_sidecar(), path: "" }
+        assert (try save_session(l.session, path, mut l.sidecar)) is .Err(e) && e.message() == "couldn't replace $path: it is read-only"
+        assert std.sys.Fs.read_text(path)? == "kept"
+        assert !std.sys.Fs.exists("$path.tmp")?
+    }
+}
