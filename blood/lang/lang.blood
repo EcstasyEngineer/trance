@@ -1,5 +1,5 @@
-/// The v3 pattern language front end: source text in, `core.Parsed` out. A port of
-/// `src/trance/visual/pattern_parser_v3.cpp`; the language itself is described in `docs/spec-grammar-v3.md`.
+/// The v3 pattern language front end: source text in, a [[Pattern]] out. The language is
+/// described in `docs/spec-grammar-v3.md`.
 namespace lang
 
 /// Why a source was refused. `line` and `col` count from 1, `col` in bytes; both are 0 when the C++ reports the
@@ -16,16 +16,35 @@ impl std.Show for Error {
     fn show(e: Self, mut out: str) { out.push(e.text()) }
 }
 
-/// Parses one pattern. `beat` is the program's entrainment beat period in frames, 0 when it has no pulsed bed;
-/// `beats N` and `locked` lengths need it.
+/// A number that the outside may change while the pattern plays, within `low..high`. It takes `glide` seconds to arrive.
+@derive(Eq)
+pub struct Input { pub name: str, pub low: f64, pub high: f64, pub start: f64, pub glide: f64 }
+
+/// A count the schedule reads from inputs whenever it comes due: the frames of a cadence, or the N of a burst's `chance
+/// 1/N`. `id` is the node it belongs to.
+pub struct Pace { pub id: str, pub value: str }
+
+/// A pattern as written. Its expressions read an input as a register of that name.
+pub struct Pattern { pub parsed: core.Parsed, pub inputs: Vec<Input>, pub paces: Vec<Pace> }
+
+/// Reads one pattern, appending non-fatal `line:col: message` diagnostics to `warnings`. `beat` is the entrainment beat
+/// period in frames, 0 when there is no pulsed bed; `beats N` and `locked` lengths need it.
+pub fn read(source: str, beat: u32, mut warnings: Vec<str>) -> Pattern fails { Error } { front(source, beat, false, mut warnings)? }
+
+/// As `read`, for a player that cannot steer: every input is its default. A pattern whose schedule is an expression over
+/// inputs is refused, unless it is just one input.
 pub fn parse(source: str, beat: u32) -> core.Parsed fails { Error } {
     let warnings: Vec<str> = []
     parse_with_warnings(source, beat, mut warnings)?
 }
 
-/// As `parse`, also appending non-fatal `line:col: message` diagnostics to `warnings`.
 pub fn parse_with_warnings(source: str, beat: u32, mut warnings: Vec<str>) -> core.Parsed fails { Error } {
-    parse_root(source, beat, mut warnings) catch {
+    let Pattern { parsed, .. } = front(source, beat, true, mut warnings)?
+    parsed
+}
+
+priv fn front(source: str, beat: u32, fixed: bool, mut warnings: Vec<str>) -> Pattern fails { Error } {
+    parse_root(source, beat, fixed, mut warnings) catch {
         Fault { message, at: .Some(pos) } => {
             let (line, col) = line_col(source, pos)
             fail Error { message: message.clone(), line, col }

@@ -76,7 +76,7 @@ priv fn two(op: Binary, a: f64, b: f64) -> f64 {
 }
 
 /// Runs `code`. `stack` must hold the depth [[compile_expr]] reported; the top of the stack stays in a local.
-priv fn run<K: Clocks>(ops: [Op], code: Code, clocks: K, scalars: [i32], mut stack: [f64]) -> f64 {
+priv fn run<K: Clocks>(ops: [Op], code: Code, clocks: K, scalars: [f64], mut stack: [f64]) -> f64 {
     let top: f64 = 0.0
     let sp: u64 = 0
     let pc = code.start.to_u64()
@@ -86,7 +86,7 @@ priv fn run<K: Clocks>(ops: [Op], code: Code, clocks: K, scalars: [i32], mut sta
         pc += 1
         let next: f64 = match op {
             .Const(k) => k
-            .Scalar(reg) => scalars[reg.to_u64()].to_f64()
+            .Scalar(reg) => scalars[reg.to_u64()]
             .Progress(node) => clocks.progress(node).to_f64()
             .Frame(node) => clocks.frame(node).to_f64()
             .Length(node) => clocks.length(node).to_f64()

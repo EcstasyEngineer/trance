@@ -1,0 +1,342 @@
+namespace visual
+
+/// What the outside can turn on a playing pattern. `now` is on its way to `goal`.
+@derive(Eq)
+pub struct Dial { pub name: str, pub low: f32, pub high: f32, pub start: f32, pub now: f32, pub goal: f32 }
+
+@derive(Copy)
+priv struct Knob {
+    reg: u32
+    goal: f64
+    /// Seconds until the register gets there.
+    left: f64 = 0.0
+    /// Somebody chose the goal; otherwise it is the pattern's default.
+    held: bool = false
+}
+
+@derive(Copy)
+priv struct Beat { node: u32, count: Code }
+
+/// A pattern on screen: its schedule, its registers and its inputs.
+pub struct Playing {
+    priv pattern: lang.Pattern
+    priv tree: sched.Tree
+    priv visual: Visual
+    /// One for each of `pattern.inputs`.
+    priv knobs: Vec<Knob>
+    priv beats: Vec<Beat>
+    priv fired: Vec<u32>
+    /// Before the first tick nothing is on screen, so inputs jump instead of gliding.
+    priv started: bool = false
+}
+
+impl Clocks for sched.Tree {
+    fn lookup(h: Self, id: str) -> Option<u32> { h.find(id) }
+    fn root(h: Self) -> u32 { 0 }
+    fn progress(h: Self, node: u32) -> f32 { sched.Tree.progress(h, node) }
+    fn frame(h: Self, node: u32) -> u32 { sched.Tree.frame(h, node) }
+    fn length(h: Self, node: u32) -> u32 { sched.Tree.length(h, node) }
+    fn position(h: Self, node: u32) -> u32 { sched.Tree.position(h, node) }
+    fn index(h: Self, node: u32) -> u32 { sched.Tree.index(h, node) }
+    fn active(h: Self, node: u32) -> bool { sched.Tree.active(h, node) }
+}
+
+/// Reads a pattern and makes it ready to play, with its inputs at their defaults. `beat` and `warnings` are those of
+/// [[lang.read]].
+pub fn Playing.open(source: str, beat: u32, mut warnings: Vec<str>) -> Playing fails { lang.Error } {
+    let pattern = lang.read(source, beat, mut warnings)?
+    prepare(move pattern) catch { BadNumber { text } => fail lang.Error { message: "'$text' is not a number", line: 0, col: 0 } }
+}
+
+priv fn prepare(move pattern: lang.Pattern) -> Playing fails { BadNumber } {
+    let tree = sched.compile(pattern.parsed.root)
+    let v = Visual.new(pattern.parsed.root, pattern.parsed.render_block, tree)?
+    let names = std.mem.take(mut v.scalar_names)
+    let knobs: Vec<Knob> = Vec.with_capacity(pattern.inputs.len())
+    for i in pattern.inputs { knobs.push(Knob { reg: intern(mut names, i.name), goal: i.start }) }
+    let beats: Vec<Beat> = Vec.with_capacity(pattern.paces.len())
+    let depth = v.stack.len()
+    for p in pattern.paces {
+        let built = compile_expr(mut v.ops, p.value, 0.0, mut names, tree)?
+        depth = std.num.max(depth, built.depth.to_u64())
+        if tree.find(p.id) is .Some(node) { beats.push(Beat { node, count: built.code }) }
+    }
+    v.stack = Vec.filled<f64>(depth, 0.0)
+    v.scalars = Vec.filled<f64>(names.len(), 0.0)
+    v.scalar_names = move names
+    for k in knobs { v.scalars[k.reg] = k.goal }
+    let fired: Vec<u32> = Vec.with_capacity(tree.len().to_u64())
+    let p = Playing { pattern: move pattern, tree: move tree, visual: move v, knobs, beats, fired }
+    p.pace()
+    p
+}
+
+/// Hands the schedule its steered counts, for whatever starts next.
+priv fn Playing.pace(mut p: Playing) {
+    for b in p.beats {
+        let count = run(p.visual.ops, b.count, p.tree, p.visual.scalars, mut p.visual.stack)
+        p.tree.pace(b.node, count.round().to_u32())
+    }
+}
+
+/// One content tick: moves every clock a frame, then runs what came due.
+pub fn Playing.tick<H: core.Control>(mut p: Playing, mut host: H) {
+    p.started = true
+    p.pace()
+    p.fired.clear()
+    step(mut p.tree, mut p.visual, mut p.fired, mut host)
+}
+
+priv fn step<H: core.Control>(mut tree: sched.Tree, mut v: Visual, mut fired: Vec<u32>, mut host: H) {
+    tree.advance(mut fired) { n => host.random(n) }
+    for node in fired { v.enter(node, tree, mut host) }
+}
+
+/// Draws one pass of the frame. On the first pass the inputs glide by the playback time the frame covers, so how fast one
+/// moves depends neither on the frame rate nor on the content rate, and a paused show holds it still.
+pub fn Playing.render<H: core.Control + core.Draw>(mut p: Playing, mut host: H) {
+    if host.mutations_enabled() { p.glide(host.mutation_frames() / 60.0) }
+    draw(p.tree, mut p.visual, mut host)
+}
+
+priv fn draw<H: core.Control + core.Draw>(tree: sched.Tree, mut v: Visual, mut host: H) { v.render(tree, mut host) }
+
+/// In a straight line, and arriving exactly: cutting `seconds` into pieces changes nothing.
+priv fn Playing.glide(mut p: Playing, seconds: f64) {
+    for k in mut p.knobs {
+        if k.left <= 0.0 { continue }
+        let now = p.visual.scalars[k.reg]
+        if seconds >= k.left {
+            k.left = 0.0
+            p.visual.scalars[k.reg] = k.goal
+        } else {
+            p.visual.scalars[k.reg] = now + (k.goal - now) * (seconds / k.left)
+            k.left -= seconds
+        }
+    }
+}
+
+/// The cycle has shown its last frame; another tick starts it again.
+pub fn Playing.done(p: Playing) -> bool { p.tree.complete(0) }
+
+/// Starts the cycle again. Pictures and inputs stay.
+pub fn Playing.restart(mut p: Playing) { p.tree.reset() }
+
+pub fn Playing.name(p: Playing) -> view str { p.pattern.parsed.name }
+
+/// Frames in the cycle.
+pub fn Playing.length(p: Playing) -> u32 { p.tree.length(0) }
+
+/// Frames shown of it.
+pub fn Playing.position(p: Playing) -> u32 { p.tree.position(0) }
+
+/// Appends the pictures it still shows, for the theme bank to keep; may repeat one.
+pub fn Playing.held(p: Playing, mut out: Vec<u64>) { p.visual.held(mut out) }
+
+pub fn Playing.inputs(p: Playing) -> Vec<Dial> {
+    let out: Vec<Dial> = Vec.with_capacity(p.knobs.len())
+    for i in 0..p.knobs.len() {
+        let input = p.pattern.inputs[i]
+        let k = p.knobs[i]
+        out.push(Dial {
+            name: input.name.clone()
+            low: input.low.to_f32()
+            high: input.high.to_f32()
+            start: input.start.to_f32()
+            now: p.visual.scalars[k.reg].to_f32()
+            goal: k.goal.to_f32()
+        })
+    }
+    out
+}
+
+/// Sends an input to `value`, or to the end of its range nearest to that. False when the pattern has no such input or
+/// `value` is not a number.
+pub fn Playing.set(mut p: Playing, name: str, value: f32) -> bool {
+    if value.is_nan() { return false }
+    for i in 0..p.knobs.len() {
+        if p.pattern.inputs[i].name != name { continue }
+        p.aim(i, .Some(value.to_f64()))
+        return true
+    }
+    false
+}
+
+/// Sends every input to its value in `values`, or to its default when it has none there. Names that the pattern does not
+/// have are left alone. Repeating it with the same values changes nothing.
+pub fn Playing.follow(mut p: Playing, values: Map<str, f32>) {
+    for i in 0..p.knobs.len() {
+        let to: Option<f64> = if values.get_cloned(p.pattern.inputs[i].name) is .Some(v) && !v.is_nan() { .Some(v.to_f64()) } else { .None }
+        p.aim(i, to)
+    }
+}
+
+/// `.None` is the default.
+priv fn Playing.aim(mut p: Playing, i: u64, to: Option<f64>) {
+    let input = p.pattern.inputs[i]
+    let k = p.knobs[i]
+    let goal = std.num.clamp(to ?? input.start, input.low, input.high)
+    k.held = to is .Some(_)
+    if goal != k.goal {
+        k.goal = goal
+        k.left = if p.started { input.glide } else { 0.0 }
+        if k.left == 0.0 { p.visual.scalars[k.reg] = goal }
+    }
+    p.knobs[i] = k
+}
+
+/// Puts an edited version of the pattern in this one's place without a jump:
+///
+/// - It goes on from the same frame of the cycle, or ends there if the new cycle is shorter. Clocks whose timing was not
+///   edited read what they read before.
+/// - A burst or a steered cut in progress finishes as it began, if the clocks around it still agree.
+/// - Pictures stay with their register's name, and alternation and chance with their statement, in the pattern at the same
+///   place. A register that is new fills at its next cut.
+/// - Inputs keep their value. One that nobody has set glides to its new default.
+pub fn Playing.swap(mut p: Playing, move next: Playing) {
+    if !p.started {
+        for i in 0..next.knobs.len() {
+            for j in 0..p.knobs.len() {
+                if p.pattern.inputs[j].name == next.pattern.inputs[i].name && p.knobs[j].held { next.aim(i, .Some(p.knobs[j].goal)) }
+            }
+        }
+        p = move next
+        return
+    }
+    for i in 0..next.knobs.len() {
+        for j in 0..p.knobs.len() {
+            let input = next.pattern.inputs[i]
+            if p.pattern.inputs[j].name != input.name { continue }
+            let k = next.knobs[i]
+            let old = p.knobs[j]
+            // Even if that is now out of range: it glides in.
+            let now = p.visual.scalars[old.reg]
+            k.held = old.held
+            if old.held { k.goal = std.num.clamp(old.goal, input.low, input.high) }
+            k.left = if now == k.goal { 0.0 } else if k.goal == old.goal { old.left } else { input.glide }
+            next.visual.scalars[k.reg] = if k.left == 0.0 { k.goal } else { now }
+            next.knobs[i] = k
+        }
+    }
+    next.started = true
+    next.pace()
+    let t = Twins { nodes: Vec.filled<u32>(next.tree.len().to_u64(), std.u32.MAX), ids: Map.new(), scalars: [] }
+    pair(mut t, next.pattern.parsed.root, 0, next.tree, p.pattern.parsed.root, 0, p.tree)
+    next.tree.resume(p.tree, t.nodes)
+    for pair in t.scalars {
+        if next.visual.scalar_names.get_cloned(pair.0) is .Some(to) && p.visual.scalar_names.get_cloned(pair.1) is .Some(from) {
+            next.visual.scalars[to] = p.visual.scalars[from]
+        }
+    }
+    let names = next.visual.shot_names.keys_view()
+    for i in 0..names.len() {
+        // `SCOPE$NAME`, with the scope's clock id.
+        let cut = names[i].find("$$") ?? 0
+        let .Some(scope) = t.ids.get_cloned(names[i][..cut]) else { continue }
+        if p.visual.shot_names.get_cloned("$scope${names[i][cut..]}") is .Some(from) { next.visual.shots[i] = p.visual.shots[from] }
+    }
+    next.visual.anim_slot = p.visual.anim_slot
+    p = move next
+}
+
+/// Which parts of an edited pattern stand for which of the old one.
+priv struct Twins {
+    /// By node of the new tree.
+    nodes: Vec<u32>
+    /// Clock ids, new to old.
+    ids: Map<str, str>
+    /// Hidden registers, new and old.
+    scalars: Vec<(str, str)>
+}
+
+/// How far ahead an edit is looked past for a sibling that is still the same.
+priv const REACH: u64 = 64
+
+/// Takes `new`, node `at`, for `old`, node `was`, and pairs up what is inside: first the children that look the same, in
+/// order, then those left between them by kind.
+priv fn pair(mut t: Twins, new: core.Node, at: u32, tree: sched.Tree, old: core.Node, was: u32, old_tree: sched.Tree) {
+    if new.kind is .Rep | .Off && new.kind != old.kind {
+        pair(mut t, new.children[0], at + 1, tree, old, was, old_tree)
+        return
+    }
+    if old.kind is .Rep | .Off && new.kind != old.kind {
+        pair(mut t, new, at, tree, old.children[0], was + 1, old_tree)
+        return
+    }
+    t.nodes[at] = was
+    if !new.id.is_empty() { t.ids.insert(new.id.clone(), old.id.clone()) }
+    pair_effects(mut t, new.effects, old.effects)
+    let from: Vec<u32> = kids_at(tree, at)
+    let to: Vec<u32> = kids_at(old_tree, was)
+    let mates = Vec.filled<u64>(from.len(), std.u64.MAX)
+    let next: u64 = 0
+    for i in 0..from.len() {
+        for j in next..std.num.min(to.len(), next + REACH) {
+            if same(new.children[i], old.children[j]) {
+                mates[i] = j
+                next = j + 1
+                break
+            }
+        }
+    }
+    let taken: Vec<bool> = Vec.filled<bool>(to.len(), false)
+    for m in mates { if m != std.u64.MAX { taken[m] = true } }
+    next = 0
+    for i in 0..from.len() {
+        if mates[i] == std.u64.MAX {
+            let j = next
+            while j < to.len() && !taken[j] && !alike(new.children[i], old.children[j]) { j += 1 }
+            if j < to.len() && !taken[j] { mates[i] = j }
+        }
+        if mates[i] != std.u64.MAX { next = mates[i] + 1 }
+    }
+    for i in 0..from.len() {
+        if mates[i] != std.u64.MAX { pair(mut t, new.children[i], from[i], tree, old.children[mates[i]], to[mates[i]], old_tree) }
+    }
+}
+
+priv fn kids_at(tree: sched.Tree, at: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let kid = at + 1
+    while kid < tree.end(at) {
+        out.push(kid)
+        kid = tree.end(kid)
+    }
+    out
+}
+
+priv fn same(a: core.Node, b: core.Node) -> bool {
+    if a.kind != b.kind || a.phase != b.phase || a.length != b.length || a.count != b.count { return false }
+    if a.children.len() != b.children.len() || a.effects.len() != b.effects.len() { return false }
+    for i in 0..a.effects.len() {
+        if a.effects[i].kind != b.effects[i].kind { return false }
+    }
+    true
+}
+
+/// Both are a pattern, a cadence, a burst or a ramp, whatever is inside.
+priv fn alike(a: core.Node, b: core.Node) -> bool { shape(a) == shape(b) }
+
+priv fn shape(n: core.Node) -> u8 {
+    match n.kind {
+        .Rep | .Off => shape(n.children[0])
+        .Action | .Phase => if n.phase.is_empty() { 0 } else { 1 }
+        .Burst => 2
+        .Seq | .One | .Par => 3
+    }
+}
+
+/// Each toggle, roll and pulse with the one of the same kind that comes as far down the old statements.
+priv fn pair_effects(mut t: Twins, new: Vec<core.Effect>, old: Vec<core.Effect>) {
+    for kind in [core.EffectKind.Toggle, core.EffectKind.Roll, core.EffectKind.Pulse] {
+        let j: u64 = 0
+        for e in new {
+            if e.kind != kind { continue }
+            while j < old.len() && old[j].kind != kind { j += 1 }
+            if j == old.len() { break }
+            t.scalars.push((e.target.clone(), old[j].target.clone()))
+            if !e.flag.is_empty() { t.scalars.push((e.flag.clone(), old[j].flag.clone())) }
+            j += 1
+        }
+    }
+}

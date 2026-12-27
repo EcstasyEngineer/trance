@@ -1,5 +1,7 @@
-/// `sched`: cyclers and pattern compiler.
+/// `sched`: the clocks of a playing pattern.
 Package {
     name: "sched"
+    caps: []
     deps: [Dep { name: "core" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
 }

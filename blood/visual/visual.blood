@@ -50,6 +50,8 @@ priv enum Act {
     Set { reg: u32, value: i32 }
     Toggle(u32)
     Roll { reg: u32, choices: Span }
+    /// 1 as often as `odds` says, from 0 to 1, else 0.
+    Chance { reg: u32, odds: Code }
     Pulse { counter: u32, modulus: Modulus, flag: u32 }
     Copy { from_reg: u32, to_reg: u32 }
     SpiralSet { kind: u32, width: u32 }
@@ -87,7 +89,11 @@ pub struct Visual {
     priv lines: Vec<Line>
     priv ops: Vec<Op>
     priv shots: Vec<Shot>
-    priv scalars: Vec<i32>
+    /// Inputs live here too: an input is a register that the outside writes.
+    priv scalars: Vec<f64>
+    /// What the registers are called, for [[Playing.swap]].
+    priv shot_names: Map<str, u32>
+    priv scalar_names: Map<str, u32>
     /// Follows the last `anim` load, so the draw pulls from the stream that load filled.
     priv anim_slot: core.Slot
     /// Scratch for expression evaluation, sized once to the deepest one.
@@ -98,7 +104,7 @@ pub struct Visual {
 /// [[default_render_block]], so playback never shows a blank frame.
 pub fn Visual.new<K: Clocks>(root: core.Node, block: Vec<core.RenderStmt>, clocks: K) -> Visual fails { BadNumber } {
     let b = Builder.new()
-    b.add_node(root)
+    b.add_node(root, clocks)?
     if block.is_empty() {
         let fallback = default_render_block()
         for stmt in fallback { b.add_line(stmt, clocks)? }
@@ -114,20 +120,40 @@ pub fn Visual.new<K: Clocks>(root: core.Node, block: Vec<core.RenderStmt>, clock
         lines,
         ops,
         shots: Vec.filled<Shot>(images.len(), empty),
-        scalars: Vec.filled<i32>(scalars.len(), 0),
+        scalars: Vec.filled<f64>(scalars.len(), 0.0),
+        shot_names: images,
+        scalar_names: scalars,
         anim_slot: .Primary,
         stack: Vec.filled<f64>(depth.to_u64(), 0.0),
     }
 }
 
 /// Runs the effects of schedule node `node`, in order. `node` counts [[core.Node]]s in pre-order from the root at 0.
-/// Call it when that node fires: its `divide` belongs to the schedule and has been applied by then.
-pub fn Visual.fire<H: core.Control>(mut v: Visual, node: u32, mut host: H) {
+/// Call it when that node fires, with the clocks as they are on that frame: its `divide` belongs to the schedule and has
+/// been applied by then.
+pub fn Visual.enter<K: Clocks, H: core.Control>(mut v: Visual, node: u32, clocks: K, mut host: H) {
     let span = v.nodes[node.to_u64()]
     for i in span.start..span.start + span.len {
         let step = v.steps[i.to_u64()]
-        if holds(step.when, v.scalars) { run_effect(mut v, step.act, mut host) }
+        if holds(step.when, v.scalars) { run_effect(mut v, step.act, clocks, mut host) }
     }
+}
+
+/// As `enter`, for a caller without clocks: a chance that reads one sees 0.
+pub fn Visual.fire<H: core.Control>(mut v: Visual, node: u32, mut host: H) { v.enter(node, Stopped {}, mut host) }
+
+@derive(Copy)
+priv struct Stopped {}
+
+impl Clocks for Stopped {
+    fn lookup(h: Self, id: str) -> Option<u32> { .None }
+    fn root(h: Self) -> u32 { 0 }
+    fn progress(h: Self, node: u32) -> f32 { 0.0 }
+    fn frame(h: Self, node: u32) -> u32 { 0 }
+    fn length(h: Self, node: u32) -> u32 { 0 }
+    fn position(h: Self, node: u32) -> u32 { 0 }
+    fn index(h: Self, node: u32) -> u32 { 0 }
+    fn active(h: Self, node: u32) -> bool { false }
 }
 
 /// Draws one pass of the current frame. Only the frame's first pass refreshes registers and advances the spiral and
@@ -250,28 +276,28 @@ priv fn params(paint: Paint) -> Vec<Code> {
     }
 }
 
-priv fn holds(when: Test, scalars: [i32]) -> bool {
+priv fn holds(when: Test, scalars: [f64]) -> bool {
     match when {
         .Always => true
-        .Truthy(reg) => scalars[reg.to_u64()] != 0
-        .Eq { reg, value } => scalars[reg.to_u64()] == value
-        .Ge { reg, value } => scalars[reg.to_u64()] >= value
+        .Truthy(reg) => scalars[reg.to_u64()] != 0.0
+        .Eq { reg, value } => scalars[reg.to_u64()] == value.to_f64()
+        .Ge { reg, value } => scalars[reg.to_u64()] >= value.to_f64()
     }
 }
 
 /// True when the effect draws from the secondary theme this time.
-priv fn alternate<H: core.Control>(side: Side, scalars: [i32], mut host: H) -> bool {
+priv fn alternate<H: core.Control>(side: Side, scalars: [f64], mut host: H) -> bool {
     match side {
         .Primary => false
         .Secondary => true
         .Random => host.random(2) == 0
-        .Register(reg) => scalars[reg.to_u64()] != 0
+        .Register(reg) => scalars[reg.to_u64()] != 0.0
     }
 }
 
 priv fn slot_of(alternate: bool) -> core.Slot { if alternate { .Secondary } else { .Primary } }
 
-priv fn run_effect<H: core.Control>(mut v: Visual, act: Act, mut host: H) {
+priv fn run_effect<K: Clocks, H: core.Control>(mut v: Visual, act: Act, clocks: K, mut host: H) {
     match act {
         .Image { reg, side } => {
             let other = alternate(side, v.scalars, mut host)
@@ -298,23 +324,28 @@ priv fn run_effect<H: core.Control>(mut v: Visual, act: Act, mut host: H) {
         .SpiralNew => host.change_spiral()
         .Subtext(side) => host.change_subtext(alternate(side, v.scalars, mut host))
         .SmallSub { force, side } => host.change_small_subtext(force, alternate(side, v.scalars, mut host))
-        .Set { reg, value } => { v.scalars[reg.to_u64()] = value }
-        .Toggle(reg) => { v.scalars[reg.to_u64()] ^= 1 }
+        .Set { reg, value } => { v.scalars[reg.to_u64()] = value.to_f64() }
+        .Toggle(reg) => { v.scalars[reg.to_u64()] = truth(v.scalars[reg.to_u64()] == 0.0) }
         .Roll { reg, choices } => {
-            if choices.len > 0 { v.scalars[reg.to_u64()] = v.choices[(choices.start + host.random(choices.len)).to_u64()] }
+            if choices.len > 0 { v.scalars[reg.to_u64()] = v.choices[(choices.start + host.random(choices.len)).to_u64()].to_f64() }
+        }
+        .Chance { reg, odds } => {
+            let p = run(v.ops, odds, clocks, v.scalars, mut v.stack)
+            // Never and always are exact, and ask for no randomness.
+            v.scalars[reg.to_u64()] = truth(p >= 1.0 || (p > 0.0 && host.random(1_000_000).to_f64() < p * 1.0e6))
         }
         .Pulse { counter, modulus, flag } => {
             let every = match modulus {
-                .Literal(n) => n
+                .Literal(n) => n.to_f64()
                 .Register(reg) => v.scalars[reg.to_u64()]
             }
             let fired = false
-            if every > 0 {
-                let count = v.scalars[counter.to_u64()].wrapping_add(1)
+            if every > 0.0 {
+                let count = v.scalars[counter.to_u64()] + 1.0
                 fired = count >= every
-                v.scalars[counter.to_u64()] = if fired { 0 } else { count }
+                v.scalars[counter.to_u64()] = if fired { 0.0 } else { count }
             }
-            v.scalars[flag.to_u64()] = if fired { 1 } else { 0 }
+            v.scalars[flag.to_u64()] = truth(fired)
         }
         .Copy { from_reg, to_reg } => {
             let shot = v.shots[from_reg.to_u64()]
@@ -370,17 +401,17 @@ priv fn intern(mut names: Map<str, u32>, name: str) -> u32 {
     at
 }
 
-priv fn Builder.add_node(mut b: Builder, node: core.Node) {
+priv fn Builder.add_node<K: Clocks>(mut b: Builder, node: core.Node, clocks: K) fails { BadNumber } {
     let start = b.steps.len().to_u32()
     b.nodes.push(Span { start, len: node.effects.len().to_u32() })
     for e in node.effects {
-        let step = b.step(e)
+        let step = b.step(e, clocks)?
         b.steps.push(step)
     }
-    for child in node.children { b.add_node(child) }
+    for child in node.children { b.add_node(child, clocks)? }
 }
 
-priv fn Builder.step(mut b: Builder, e: core.Effect) -> Step {
+priv fn Builder.step<K: Clocks>(mut b: Builder, e: core.Effect, clocks: K) -> Step fails { BadNumber } {
     let when: Test = match e.guard {
         .None => .Always
         .Truthy => .Truthy(intern(mut b.scalars, e.guard_reg))
@@ -407,6 +438,7 @@ priv fn Builder.step(mut b: Builder, e: core.Effect) -> Step {
         .SmallSub => .SmallSub { force: e.force, side }
         .Set => .Set { reg: intern(mut b.scalars, e.target), value: e.ivalue }
         .Toggle => .Toggle(intern(mut b.scalars, e.target))
+        .Roll if !e.src.is_empty() => .Chance { reg: intern(mut b.scalars, e.target), odds: b.compile(e.src, 0.0, clocks)? }
         .Roll => {
             let start = b.choices.len().to_u32()
             for c in e.choices { b.choices.push(c) }

@@ -1,0 +1,321 @@
+/// Whole patterns, from source to what is drawn, with a hand on the inputs.
+namespace visual
+
+priv fn open(source: str) -> Playing fails { lang.Error } {
+    let warnings: Vec<str> = []
+    Playing.open(source, 0, mut warnings)?
+}
+
+/// The three packages as one: what each tick selects and each frame draws, one frame per tick.
+priv fn play(mut p: Playing, mut h: Host, ticks: u32) -> str {
+    h.log.clear()
+    for _ in 0..ticks {
+        p.tick(mut h)
+        p.render(mut h)
+        h.log.push("|")
+    }
+    std.text.join(h.log, " ")
+}
+
+priv fn ready() -> Host { Host { current: picture(7), ..host() } }
+
+priv fn dial(p: Playing, name: str) -> f32 {
+    for d in p.inputs() { if d.name == name { return d.now } }
+    -1.0
+}
+
+priv const KNOBS: str = r"
+pattern p for 8f {
+  input depth 0..2 = 0.5 glide 2s
+  input often 0..1 = 1 glide 0s
+  input cut   1..8 = 4 glide 0s
+  every [cut]f { image primary zoom [depth * this.progress] }
+  every 2f { word primary show [depth > 0.4] chance often }
+  spiral speed depth
+}"
+
+test "a pattern lists its inputs and holds them at their defaults" {
+    let p = open(KNOBS)?
+    let dials = p.inputs()
+    assert dials.len() == 3
+    assert dials[0] == Dial { name: "depth", low: 0.0, high: 2.0, start: 0.5, now: 0.5, goal: 0.5 }
+    assert dials[2].name == "cut" && dials[2].now == 4.0
+    assert p.name() == "p" && p.length() == 8 && p.position() == 0
+}
+
+test "a glide takes its time whatever the frame rate, and arrives exactly" {
+    for parts in [1u32, 7, 48, 500] {
+        let p = open(KNOBS)?
+        let h = ready()
+        p.tick(mut h)
+        assert p.set("depth", 1.5)
+        assert dial(p, "depth") == 0.5
+        // 120 reference frames are 2 seconds; stop half way, then finish.
+        h.frames = 60.0 / parts.to_f64()
+        for _ in 0..parts { p.render(mut h) }
+        assert (dial(p, "depth") - 1.0).abs() < 0.0001
+        for _ in 0..parts + 1 { p.render(mut h) }
+        assert dial(p, "depth") == 1.5
+    }
+}
+
+test "a paused frame and a second pass do not glide" {
+    let p = open(KNOBS)?
+    let h = ready()
+    p.tick(mut h)
+    let _ = p.set("depth", 2.0)
+    h.frames = 0.0
+    p.render(mut h)
+    h.frames = 60.0
+    h.first_pass = false
+    p.render(mut h)
+    assert dial(p, "depth") == 0.5
+}
+
+test "before the first tick an input is simply set" {
+    let p = open(KNOBS)?
+    assert p.set("depth", 1.0) && dial(p, "depth") == 1.0
+}
+
+test "values out of range are clamped, strangers and NaN refused" {
+    let p = open(KNOBS)?
+    assert p.set("depth", 99.0) && dial(p, "depth") == 2.0
+    assert p.set("depth", -std.f32.INFINITY) && dial(p, "depth") == 0.0
+    assert !p.set("depth", std.f32.NAN) && dial(p, "depth") == 0.0
+    assert !p.set("width", 1.0) && !p.set("", 1.0) && !p.set("_chance0", 1.0)
+}
+
+test "following a map sets what it names and lets go of the rest" {
+    let p = open(KNOBS)?
+    let values: Map<str, f32> = Map.new()
+    values.insert("depth", 1.0)
+    values.insert("elsewhere", 3.0)
+    p.follow(values)
+    assert dial(p, "depth") == 1.0 && dial(p, "often") == 1.0
+    values.clear()
+    p.follow(values)
+    assert dial(p, "depth") == 0.5
+}
+
+test "repeating a value does not start the glide over" {
+    let p = open(KNOBS)?
+    let h = ready()
+    p.tick(mut h)
+    h.frames = 60.0
+    for _ in 0..2 {
+        let _ = p.set("depth", 1.5)
+        p.render(mut h)
+    }
+    assert dial(p, "depth") == 1.5
+}
+
+test "inputs reach zoom, chance, visibility, spiral speed and the length of a cut" {
+    let p = open(KNOBS)?
+    let h = ready()
+    let rest = play(mut p, mut h, 8)
+    assert rest.contains("draw a 1000 0 375") && rest.contains("text word a") && rest.contains("words") && rest.contains("rotate 500")
+    p.restart()
+    // Never and always leave the random stream alone.
+    h.rolls = [5]
+    let _ = p.set("often", 0.0)
+    let _ = p.set("cut", 2.0)
+    let quiet = play(mut p, mut h, 8)
+    assert !quiet.contains("text word") && !quiet.contains("words") && h.rolls == [5]
+    assert quiet.contains("draw a 1000 0 250") && !quiet.contains("draw a 1000 0 375")
+}
+
+test "a steered cut finishes before the next takes the new length" {
+    let p = open("pattern p for 20f { input cut 1..100 = 5 glide 0s every [cut * 2 - 2]f -> c { image primary zoom [c.frame] alpha [c.length] } }")?
+    let h = ready()
+    let _ = play(mut p, mut h, 3)
+    let _ = p.set("cut", 3.0)
+    assert play(mut p, mut h, 11) == std.text.join([
+        "draw a 8000 0 3000 |", "draw a 8000 0 4000 |", "draw a 8000 0 5000 |", "draw a 8000 0 6000 |", "draw a 8000 0 7000 |", "image a draw a 4000 0 0 |"
+        "draw a 4000 0 1000 |", "draw a 4000 0 2000 |", "draw a 4000 0 3000 |", "image a draw a 4000 0 0 |", "draw a 4000 0 1000 |"
+    ], " ")
+}
+
+test "a burst's odds follow an input, and 0 is never" {
+    let p = open("pattern p for 64f { input calm 0..9 = 0 glide 0s burst period 2f chance 1/[calm] duration 2f { base { every 2f {} } burst { every 2f { word primary } } } }")?
+    let h = ready()
+    assert !play(mut p, mut h, 10).contains("text")
+    let _ = p.set("calm", 1.0)
+    assert play(mut p, mut h, 4).contains("text")
+}
+
+test "a chance reads the clocks of the frame it is rolled on" {
+    let p = open("pattern p for 8f { every 2f { word primary chance [p.frame >= 4] } }")?
+    let h = ready()
+    assert !play(mut p, mut h, 4).contains("text") && play(mut p, mut h, 4).contains("text")
+}
+
+// ---- swapping ----
+
+/// Has everything a swap must carry: nested clocks, a ramp, a burst, a steered cut, alternation, chance, a crossfade.
+priv const BUSY: str = r"
+pattern busy for 96f {
+  input cut 1..9 = 3 glide 0.5s
+  input mood 0..1 = 0.5
+  every [cut]f { image alternate -> quick zoom [mood * this.progress] anim every 3rd }
+  every 7f offset 3f { word primary chance [mood] }
+  pattern inner for 24f loop 2 {
+    every 8f { copy cur -> prev draw prev fade out image secondary fade in chance 0.5 }
+  }
+  every ramp 9f -> 3f steps 7 { image runtime zoom (curve 0 -> mood) }
+  burst period 4f chance 1/3 cooldown 8f duration 8f..16f {
+    base { every 5f { subtext primary } }
+    burst { every 3f { caption secondary alpha (curve 0 -> 1 over busy) } }
+  }
+  spiral speed mood
+}"
+
+priv fn rolls(seed: u32, count: u32) -> Vec<u32> {
+    let x = seed * 2_654_435 + 1
+    let out: Vec<u32> = []
+    for _ in 0..count {
+        x ^= x << 13
+        x ^= x >> 17
+        x ^= x << 5
+        out.push(x)
+    }
+    out
+}
+
+priv fn steer(mut p: Playing, x: u32) {
+    if x % 5 == 0 { let _ = p.set("mood", (x % 11).to_f32() / 10.0) }
+    if x % 7 == 0 { let _ = p.set("cut", (x % 9).to_f32()) }
+}
+
+test "swapping in the same source changes nothing, at any moment" {
+    for seed in 1u32..=24 {
+        let a = open(BUSY)?
+        let b = open(BUSY)?
+        let ha = Host { rolls: rolls(seed, 4000), ..ready() }
+        let hb = Host { rolls: rolls(seed, 4000), ..ready() }
+        let hands = rolls(seed + 100, 150)
+        for i in 0..150 {
+            ha.current = picture(i.to_u32() + 1)
+            hb.current = ha.current
+            steer(mut a, hands[i])
+            steer(mut b, hands[i])
+            if i.to_u32() % (seed + 1) == seed { b.swap(open(BUSY)?) }
+            assert play(mut a, mut ha, 1) == play(mut b, mut hb, 1)
+            assert ha.rolls.len() == hb.rolls.len() && a.done() == b.done()
+        }
+    }
+}
+
+test "editing how something looks moves nothing else" {
+    let p = open("pattern p for 64f { every 16f { image primary -> a zoom (curve 0 -> 0.4) } every 8f { word primary chance 0.5 } }")?
+    let h = Host { rolls: Vec.filled<u32>(9, 0), ..ready() }
+    let _ = play(mut p, mut h, 20)
+    h.current = picture(9)
+    p.swap(open("pattern p for 64f { every 32f { caption primary } every 16f { image primary -> a zoom (curve 0 -> 0.8) } every 8f { word primary chance 0.5 } spiral }")?)
+    assert p.position() == 20
+    // The same picture, at the same point of its cut, and the word still showing. The new caption waits for its cut.
+    let frame = play(mut p, mut h, 1)
+    assert frame.contains("draw a 1000 0 200") && frame.contains("words") && h.drawn[h.drawn.len() - 1] == 7
+    assert !frame.contains("small")
+    assert !play(mut p, mut h, 11).contains("small") && play(mut p, mut h, 1).contains("small true a")
+}
+
+test "pictures survive a rename, a loop and a wrapper around their cadence" {
+    for after in [
+        "pattern q for 64f { every 16f { image primary -> a } }"
+        "pattern p for 64f loop 3 { every 16f { image primary -> a } }"
+        "pattern p for 64f { every 16f offset 4f { image primary -> a } every 9f { image secondary -> b } }"
+        "pattern p for 64f { every 16f { image primary -> a every 4f { word primary } } }"
+    ] {
+        let p = open("pattern p for 64f { every 16f { image primary -> a } }")?
+        let h = ready()
+        let _ = play(mut p, mut h, 5)
+        h.current = picture(9)
+        p.swap(open(after)?)
+        let held: Vec<u64> = []
+        p.held(mut held)
+        assert held.contains(7)
+    }
+}
+
+test "a shorter version that is already over ends the cycle" {
+    let p = open("pattern p for 64f { every 16f { image primary } }")?
+    let h = ready()
+    let _ = play(mut p, mut h, 40)
+    p.swap(open("pattern p for 32f { every 16f { image primary } }")?)
+    assert p.done() && p.position() == 32
+    assert play(mut p, mut h, 1).contains("image a") && p.position() == 1
+}
+
+test "inputs keep their value across a swap, and new defaults are glided to" {
+    let p = open("pattern p for 8f { input a 0..1 = 0.2 input b 0..1 = 0.2 input c 0..1 = 0.9 spiral speed a }")?
+    let h = ready()
+    p.tick(mut h)
+    let _ = p.set("a", 0.8)
+    h.frames = 30.0
+    p.render(mut h)
+    let half = dial(p, "a")
+    p.swap(open("pattern p for 8f { input b 0..1 = 0.6 input a 0..1 = 0.1 input c 0..0.5 = 0.5 input d 0..9 = 4 spiral speed a }")?)
+    assert dial(p, "a") == half && dial(p, "b") == 0.2 && dial(p, "c") == 0.9 && dial(p, "d") == 4.0
+    h.frames = 60.0
+    p.render(mut h)
+    assert dial(p, "a") == 0.8 && dial(p, "b") == 0.6 && dial(p, "c") == 0.5
+}
+
+/// Edits made of whole statements, so that most of them still parse.
+priv const LINES: [str; 14] = [
+    "every [n]f { image primary -> a zoom [m] }", "every 6f { image alternate chance m -> a anim every 2nd }", "every 5f offset 2f { word primary chance [m] }"
+    "pattern q for 9f { every 4f { image runtime } }", "pattern q for 7f seq { every 2f { image primary } every 3f { word secondary } }", "every ramp 5f -> 2f steps 4 -> c { image secondary fade in }"
+    "burst period 2f chance 1/2 cooldown 2f duration 2f..6f { base { every 3f { caption primary } } burst -> h { image primary fade in every [n]f { word primary } } }"
+    "burst period 3f chance 1/[n] duration 3f { burst { subtext primary } }", "every [n]f { burst period 2f chance 1/2 duration 4f { base { every 2f {} } burst { image primary } } }"
+    "pattern q for 5f loop 2 { copy cur -> old draw old image primary chance m }", "spiral speed m", "drunk m", "every 4f { every [n + 1]f { pattern z for 3f { word primary show [m > 0.5] } } }", "look { spiral type=2 }"
+]
+
+priv fn random_source(mut t: std.Tape) -> str {
+    let s = "pattern p for ${1 + t.pick(40)}f ${if t.bool() { "loop 2 " } else { "" }}{ input n 0..7 = ${t.pick(8)} glide 0.05s input m 0..1 = 0.5 "
+    for _ in 0..t.pick(5) {
+        s.push(LINES[t.pick(LINES.len())])
+        s.push(" ")
+    }
+    s.push("}")
+    s
+}
+
+test "no edit, value or moment traps, and every cycle keeps its declared length" (seed: u64, mut t: std.Tape) {
+    let p = open(random_source(mut t))?
+    let h = ready()
+    let shown: u32 = 0
+    for _ in 0..150 {
+        match t.pick(12) {
+            0 => {
+                p.swap(open(random_source(mut t))?)
+                shown = std.num.min(shown, p.length())
+            }
+            1 => { let _ = p.set("n", t.pick(12).to_f32() - 2.0) }
+            2 => { let _ = p.set("m", t.pick(3).to_f32() / 2.0) }
+            3 => p.restart()
+            _ => {}
+        }
+        if p.position() == 0 { shown = 0 }
+        h.rolls = [t.pick(97).to_u32(), t.pick(97).to_u32(), t.pick(97).to_u32()]
+        p.tick(mut h)
+        p.render(mut h)
+        shown = if shown == p.length() { 1 } else { shown + 1 }
+        assert p.position() == shown && p.done() == (shown == p.length())
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn play_without_allocating(mut p: Playing, mut h: Mute) {
+    for i in 0..300 {
+        let _ = p.set("mood", if i % 50 < 25 { 1.0 } else { 0.0 })
+        p.tick(mut h)
+        p.render(mut h)
+    }
+}
+
+test "steering, ticking and drawing allocate nothing" {
+    let p = open(BUSY)?
+    let h = Mute {}
+    play_without_allocating(mut p, mut h)
+    assert h.sum > 0.0
+}

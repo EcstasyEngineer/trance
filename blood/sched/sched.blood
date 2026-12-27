@@ -21,6 +21,8 @@ priv struct Cell {
     /// Action: firings so far, which `reset` keeps. Rep: current repetition. Seq: a child that
     /// every unfinished one is at or after.
     turn: u32 = 0
+    /// Action and Phase: the length to take when the next occurrence starts, 0 to keep the one it has.
+    next: u32 = 0
 }
 
 @derive(Copy)
@@ -152,6 +154,122 @@ pub fn Tree.reset(mut t: Tree) {
     reset_at(mut t, 0)
 }
 
+/// Sets a count that the outside steers: the length of an Action or a Phase from its next occurrence on, at least 1, or the
+/// N of a Burst's chance of 1 in N, where 0 is never. The occurrence that is running keeps the length it started with, so
+/// its owner's frames are still shared out one by one. Only for a node whose owner is a Phase: the other kinds add up
+/// their children's lengths once, in `compile`.
+pub fn Tree.pace(mut t: Tree, at: u32, count: u32) {
+    match t.cells[at].kind {
+        .Burst => { t.bursts[t.cells[at].arg].chance_den = count }
+        .Action | .Phase => {
+            t.cells[at].next = std.num.max(count, 1)
+            if t.cells[at].pos == 0 { t.cells[at].length = t.cells[at].next }
+        }
+        .Seq | .Par | .One | .Rep | .Off => {}
+    }
+}
+
+/// Takes over from `old` in the middle of its cycle. `t` is a fresh tree, already paced; `twins[i]` is the node of `old`
+/// that node `i` stands for, or `std.u32.MAX`, and a node has a twin only if its owner has one.
+///
+/// The new tree goes on from the same frame, or ends its cycle there if it is not that long. Every clock then reads what it
+/// would after running that far from the start. Chance and steering have no such answer, so a burst or a steered cadence
+/// goes on from where its twin is, as long as the clocks around both agree.
+pub fn Tree.resume(mut t: Tree, old: Tree, twins: [u32]) {
+    let frame = std.num.min(old.cells[0].pos, t.cells[0].length)
+    if frame == 0 { return }
+    t.unsettled = true
+    seek(mut t, 0, frame.to_u64())
+    carry(mut t, old, twins, 0)
+    t.unsettled = false
+    activate(mut t, 0)
+}
+
+/// Puts a node that has not run yet where `n` ticks of its owner leave it. Bursts stay unstarted.
+priv fn seek(mut t: Tree, at: u32, n: u64) {
+    let c = t.cells[at]
+    if n == 0 || c.length == 0 { return }
+    let pos = ((n - 1) % c.length.to_u64() + 1).to_u32()
+    match c.kind {
+        .Seq => {
+            let left = pos
+            let kid = at + 1
+            while kid < c.end && left > 0 {
+                let run = std.num.min(left, t.cells[kid].length)
+                seek(mut t, kid, run.to_u64())
+                left -= run
+                t.cells[at].turn = kid
+                kid = t.cells[kid].end
+            }
+            t.cells[at].pos = pos
+            t.cells[at].arg = seq_on(t, at)
+        }
+        .One => {
+            let kid = at + 1
+            while kid < c.end {
+                seek(mut t, kid, std.num.min(pos, t.cells[kid].length).to_u64())
+                kid = t.cells[kid].end
+            }
+            t.cells[at].pos = pos
+        }
+        .Rep => {
+            let length = t.cells[at + 1].length
+            t.cells[at].turn = (pos - 1) / length
+            t.cells[at].pos = pos
+            seek(mut t, at + 1, (pos - (pos - 1) / length * length).to_u64())
+        }
+        .Off => {
+            t.cells[at].pos = pos
+            reset_at(mut t, at + 1)
+            seek(mut t, at + 1, n + (c.length - c.arg % c.length).to_u64())
+        }
+        .Action | .Burst => { t.cells[at].pos = pos }
+        .Par | .Phase => place(mut t, at, pos, c.length)
+    }
+}
+
+/// Sets an occurrence's own clock, and its children as far along.
+priv fn place(mut t: Tree, at: u32, pos: u32, length: u32) {
+    t.cells[at].pos = pos
+    t.cells[at].length = length
+    let kid = at + 1
+    while kid < t.cells[at].end {
+        seek(mut t, kid, pos.to_u64())
+        kid = t.cells[kid].end
+    }
+}
+
+/// Copies from `at`'s twin what [[seek]] could not know. The clocks above both agree.
+@overflow(wrap)
+priv fn carry(mut t: Tree, old: Tree, twins: [u32], at: u32) {
+    let was = twins[at.to_u64()]
+    if was == std.u32.MAX || t.cells[at].kind != old.cells[was].kind { return }
+    let o = old.cells[was]
+    if t.cells[at].next != 0 && o.next != 0 {
+        place(mut t, at, o.pos, o.length)
+    } else if t.cells[at].pos != o.pos {
+        return
+    }
+    if o.kind == .Action { t.cells[at].turn = o.turn }
+    if o.kind == .Burst {
+        let from = old.bursts[o.arg]
+        let to = t.bursts[t.cells[at].arg]
+        t.bursts[t.cells[at].arg] = Burst { in_burst: from.in_burst, started: from.started, wait: std.num.min(from.wait, to.cooldown), ..to }
+        // A base lasts to the end of its controller, a burst for as long as it was given.
+        let base = at + 1
+        let held = t.cells[base].end
+        let old_base = old.cells[was + 1]
+        let old_held = old.cells[old_base.end]
+        place(mut t, base, old_base.pos, old_base.length + t.cells[at].length - o.length)
+        place(mut t, held, old_held.pos, old_held.length)
+    }
+    let kid = at + 1
+    while kid < t.cells[at].end {
+        carry(mut t, old, twins, kid)
+        kid = t.cells[kid].end
+    }
+}
+
 priv fn step_silent(mut t: Tree, at: u32) {
     let none: Vec<u32> = []
     step(mut t, at, false, mut none, { _ => 0 })
@@ -163,6 +281,7 @@ priv fn step(mut t: Tree, at: u32, fire: bool, mut fired: Vec<u32>, random: u32 
     match c.kind {
         .Action => {
             let pos = if c.pos == c.length { 0 } else { c.pos }
+            if pos == 0 && c.next != 0 { t.cells[at].length = c.next }
             if fire && c.acts && pos == 0 {
                 if c.turn % c.arg == 0 { fired.push(at) }
                 t.cells[at].turn = c.turn + 1
@@ -219,7 +338,10 @@ priv fn step(mut t: Tree, at: u32, fire: bool, mut fired: Vec<u32>, random: u32 
         }
         .Phase => {
             if c.pos == c.length { restart(mut t, at, c.length) }
-            if fire && c.acts && t.cells[at].pos == 0 { fired.push(at) }
+            if t.cells[at].pos == 0 {
+                if c.next != 0 { t.cells[at].length = c.next }
+                if fire && c.acts { fired.push(at) }
+            }
             step_children(mut t, at, fire, mut fired, random)
             t.cells[at].pos += 1
         }

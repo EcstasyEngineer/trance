@@ -1,6 +1,6 @@
-/// `visual`: compiled visuals and render expressions.
+/// `visual`: a pattern that plays: its schedule, its registers, and the inputs that steer it from outside.
 Package {
     name: "visual"
     caps: []
-    deps: [Dep { name: "core" }]
+    deps: [Dep { name: "core" }, Dep { name: "lang" }, Dep { name: "sched" }]
 }

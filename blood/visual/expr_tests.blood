@@ -24,9 +24,9 @@ priv fn value(text: str) -> f64 fails { BadNumber } {
     let x = intern(mut r.scalars, "x")
     let y = intern(mut r.scalars, "y")
     let built = compile_expr(mut r.ops, text, 9.0, mut r.scalars, r.clocks)?
-    let regs = Vec.filled<i32>(r.scalars.len(), 0)
-    regs[x.to_u64()] = 3
-    regs[y.to_u64()] = -2
+    let regs = Vec.filled<f64>(r.scalars.len(), 0.0)
+    regs[x.to_u64()] = 3.0
+    regs[y.to_u64()] = -2.0
     let stack = Vec.filled<f64>(built.depth.to_u64(), 0.0)
     run(r.ops, built.code, r.clocks, regs, mut stack)
 }

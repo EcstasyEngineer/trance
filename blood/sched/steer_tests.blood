@@ -1,0 +1,213 @@
+/// Steering and swapping never break the timing rules: a pattern owns exactly its span, and every frame of it belongs to
+/// exactly one occurrence of each cadence.
+namespace sched
+
+priv fn strangers(tree: Tree) -> Vec<u32> { Vec.filled<u32>(tree.len().to_u64(), std.u32.MAX) }
+
+priv fn itself(tree: Tree) -> Vec<u32> { [i.to_u32() for i in 0..tree.len().to_u64()] }
+
+test "resuming without a twin is the same as having run that far" {
+    for seed in 1u32..=160 {
+        let r = sched.tests.Rng { x: seed * 7_919 }
+        let root = sched.tests.pattern(sched.tests.random_node(mut r, 4, false))
+        let ran = compile(root)
+        for _ in 0..1 + r.pick(ran.length(0)) { ran.advance_silent() }
+        let fresh = compile(root)
+        fresh.resume(ran, strangers(ran))
+        assert clocks(fresh) == clocks(ran)
+    }
+}
+
+/// The nodes `pace` is for: those that a Phase owns.
+priv fn steerable(tree: Tree) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for at in 0..tree.len() {
+        if tree.kind(at) != .Phase { continue }
+        let kid = at + 1
+        while kid < tree.end(at) {
+            if tree.kind(kid) is .Action | .Phase { out.push(kid) }
+            kid = tree.end(kid)
+        }
+    }
+    out
+}
+
+test "swapping in the same pattern changes nothing, whatever chance and steering did" {
+    for seed in 1u32..=160 {
+        let r = sched.tests.Rng { x: seed * 104_729 }
+        let root = sched.tests.pattern(sched.tests.random_node(mut r, 4, false))
+        let tree = compile(root)
+        let steered: Vec<u32> = []
+        for at in steerable(tree) { if r.pick(2) == 0 { steered.push(at) } }
+        let last = Vec.filled<u32>(steered.len(), 1)
+        let fired: Vec<u32> = []
+        for _ in 0..r.pick(200) {
+            for i in 0..steered.len() {
+                if r.pick(8) == 0 { last[i] = 1 + r.pick(9) }
+                tree.pace(steered[i], last[i])
+            }
+            tree.advance(mut fired) { n => r.pick(n) }
+        }
+        if tree.position(0) == 0 { continue }
+        let fresh = compile(root)
+        for i in 0..steered.len() { fresh.pace(steered[i], last[i]) }
+        for i in 0..steered.len() { tree.pace(steered[i], last[i]) }
+        fresh.resume(tree, itself(tree))
+        assert clocks(fresh) == clocks(tree)
+    }
+}
+
+// Exhaustively, for one small pattern in two versions:
+//   pattern p for 12f { every [n]f { cut } burst period 2f chance 1/N cooldown 2f duration 2f..4f { base { every 3f {} } burst { every 2f {} } } }
+// and the same for 9f, with another cadence above the first and a shorter burst.
+
+priv fn version(edited: bool) -> core.Node {
+    let span: u32 = if edited { 9 } else { 12 }
+    let kids: Vec<core.Node> = if edited { [sched.tests.action("new", 4, [sched.tests.image(.None)])] } else { [] }
+    kids.push(sched.tests.action("cut", 1, [sched.tests.image(.Primary)]))
+    let r = sched.tests.Roll { period: 2, cooldown: 1, min: 1, max: if edited { 1 } else { 2 } }
+    kids.push(sched.tests.burst("ctl", span, r, sched.tests.phase("base", span, [], [sched.tests.action("", 3, [])]), sched.tests.phase("held", 4, [], [sched.tests.action("", 2, [])])))
+    core.Node { kind: .One, effects: [], children: [sched.tests.phase("p", span, [sched.tests.image(.Secondary)], move kids)] }
+}
+
+@derive(Copy, Eq, Show, Hash)
+priv enum Hand { Tick { roll: u32 }, Cut(u32), Odds(u32), Swap }
+
+/// The schedule, and what an onlooker counting frames expects of it.
+@derive(Eq, Hash)
+priv struct Seen {
+    clocks: Vec<u32>
+    edited: bool
+    /// Frames shown of the pattern and of the present cut, and what the cut began with.
+    pattern: u32
+    cut: u32
+    cut_length: u32
+    /// Frames shown of the present burst, 0 in the base.
+    held: u32
+    broken: bool
+}
+
+/// `hasty` steers wrongly on purpose: it cuts the running occurrence short instead of waiting for the next.
+priv struct Desk { plain: Tree, edited: Tree, hasty: bool }
+
+/// Everything in a tree that ticking or steering can change, but for the firings an Action has counted, which only `divide`
+/// reads and which never stop growing.
+priv fn clocks(t: Tree) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..t.cells.len() {
+        let c = t.cells[i]
+        for x in [c.length, c.pos, c.arg, if c.kind == .Action { 0 } else { c.turn }, c.next, if t.live[i] { 1 } else { 0 }] { out.push(x) }
+    }
+    for b in t.bursts {
+        for x in [b.chance_den, if b.in_burst { 1 } else { 0 }, if b.started { 1 } else { 0 }, b.wait] { out.push(x) }
+    }
+    out
+}
+
+priv fn Desk.tree(d: Desk, s: Seen) -> Tree {
+    let t = if s.edited { d.edited.clone() } else { d.plain.clone() }
+    let k: u64 = 0
+    for i in 0..t.cells.len() {
+        let c = t.cells[i]
+        t.cells[i] = Cell { length: s.clocks[k], pos: s.clocks[k + 1], arg: s.clocks[k + 2], turn: s.clocks[k + 3], next: s.clocks[k + 4], ..c }
+        t.live[i] = s.clocks[k + 5] == 1
+        k += 6
+    }
+    let b = t.bursts[0]
+    t.bursts[0] = Burst { chance_den: s.clocks[k], in_burst: s.clocks[k + 1] == 1, started: s.clocks[k + 2] == 1, wait: s.clocks[k + 3], ..b }
+    t
+}
+
+priv fn node(t: Tree, id: str) -> u32 { t.find(id) ?? std.u32.MAX }
+
+priv fn tick(mut t: Tree, mut s: Seen, roll: u32) {
+    let fired: Vec<u32> = []
+    let span = t.length(0)
+    t.advance(mut fired) { n => roll % n }
+    let cut = node(t, "cut")
+    let restarts = s.pattern == span || s.pattern == 0
+    if fired.contains(1) != restarts { s.broken = true }
+    s.pattern = if restarts { 1 } else { s.pattern + 1 }
+    let cuts = restarts || s.cut == s.cut_length
+    if fired.contains(cut) != cuts { s.broken = true }
+    if cuts {
+        s.cut = 1
+        s.cut_length = t.length(cut)
+    } else {
+        s.cut += 1
+    }
+    if t.position(0) != s.pattern || t.position(cut) != s.cut || t.length(cut) != s.cut_length { s.broken = true }
+    // One branch at a time, and a burst never outstays what it was given.
+    let held = node(t, "held")
+    if t.active(held) == t.active(node(t, "base")) { s.broken = true }
+    s.held = if !t.active(held) { 0 } else if t.position(held) == 1 { 1 } else { s.held + 1 }
+    if t.active(held) && (t.position(held) != s.held || s.held > t.length(held) || t.length(held) > 4) { s.broken = true }
+}
+
+impl verify.Model<Seen, Hand> for Desk {
+    fn init(m: Self, mut out: Vec<Seen>) {
+        let t = m.plain.clone()
+        t.pace(node(t, "cut"), 3)
+        out.push(Seen { clocks: clocks(t), edited: false, pattern: 0, cut: 0, cut_length: 3, held: 0, broken: false })
+    }
+    fn actions(m: Self, s: Seen, mut out: Vec<Hand>) {
+        for a in [Hand.Tick { roll: 0 }, Hand.Tick { roll: 1 }, Hand.Cut(2), Hand.Cut(5), Hand.Cut(20), Hand.Odds(0), Hand.Odds(2), Hand.Swap] { out.push(a) }
+    }
+    fn step(m: Self, s: Seen, a: Hand) -> Option<Seen> {
+        let n = s.clone()
+        let t = m.tree(s)
+        let next = t.cells[node(t, "cut")].next
+        let odds = t.bursts[0].chance_den
+        match a {
+            .Tick { roll } => tick(mut t, mut n, roll)
+            .Cut(frames) => {
+                t.pace(node(t, "cut"), frames)
+                if m.hasty { t.cells[node(t, "cut")].length = frames }
+            }
+            .Odds(of) => t.pace(node(t, "ctl"), of)
+            .Swap => {
+                n.edited = !s.edited
+                let to = if n.edited { m.edited.clone() } else { m.plain.clone() }
+                to.pace(node(to, "cut"), next)
+                to.pace(node(to, "ctl"), odds)
+                let twins = strangers(to)
+                twins[0] = 0
+                for id in ["p", "cut", "ctl", "base", "held"] { twins[node(to, id)] = node(t, id) }
+                for id in ["base", "held"] { twins[node(to, id) + 1] = node(t, id) + 1 }
+                to.resume(t, twins)
+                t = move to
+                // Past the end of a shorter version, the cycle is over.
+                if s.pattern > t.length(0) {
+                    n.pattern = t.length(0)
+                    n.cut = t.position(node(t, "cut"))
+                    n.cut_length = t.length(node(t, "cut"))
+                    n.held = 0
+                }
+                if t.position(0) != n.pattern { n.broken = true }
+            }
+        }
+        n.clocks = clocks(t)
+        .Some(n)
+    }
+    fn check(_m: Self, s: Seen, mut broken: Vec<verify.FailureId>) {
+        if s.broken { broken.push(verify.FailureId.invariant("schedule", .Custom("frame"))) }
+    }
+}
+
+impl verify.Named<Hand> for Desk {
+    fn action_name(m: Self, a: Hand) -> str { match a { .Tick { .. } => "tick", .Cut(_) => "cut", .Odds(_) => "odds", .Swap => "swap" } }
+}
+
+priv fn explored(hasty: bool) -> verify.Proof<Hand> {
+    let desk = Desk { plain: compile(version(false)), edited: compile(version(true)), hasty }
+    let sp = verify.spec<Desk, Seen, Hand>(desk)
+    let seen = sp.try_explore(.{ name: "steer", max_states: .Some(300_000) })
+    seen.verdict.clone()
+}
+
+test "no order of ticks, steering and swaps skips or doubles a frame" {
+    let proof = explored(false)
+    assert proof is .Proved { stats: .Graph { states, .. } } && states > 20_000
+    // The same search must notice when a rule is broken.
+    explored(true).assert_violated()
+}
