@@ -1,0 +1,66 @@
+/// Reading text files: whatever a Windows editor wrote, and the phrases in it.
+namespace show
+
+/// The text of a file: UTF-8, UTF-16 if it says so, and otherwise the Western Windows code page, which is what older
+/// editors wrote accents in.
+pub fn text_of(bytes: [u8]) -> str {
+    if bytes.starts_with(b"\xFF\xFE") || bytes.starts_with(b"\xFE\xFF") {
+        let low: u64 = if bytes[0] == 0xFF { 0 } else { 1 }
+        let units: Vec<u16> = Vec.with_capacity(bytes.len() / 2)
+        for i in 1..bytes.len() / 2 {
+            let unit = bytes[i * 2 + low].to_u16() | (bytes[i * 2 + 1 - low].to_u16() << 8)
+            if unit != 0 { units.push(unit) }
+        }
+        return std.sys.utf16_to_utf8(units) ?? ""
+    }
+    let body = if bytes.starts_with(b"\xEF\xBB\xBF") { bytes[3..] } else { bytes }
+    std.text.from_utf8_slice(body) ?? from_western(body)
+}
+
+/// Windows code page 1252, 0x80 to 0x9F. The rest of it is Latin-1, where the byte is the character.
+priv const WESTERN: [u32; 32] = [
+    0x20AC, 0x81, 0x201A, 0x192, 0x201E, 0x2026, 0x2020, 0x2021, 0x2C6, 0x2030, 0x160, 0x2039, 0x152, 0x8D, 0x17D, 0x8F,
+    0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x2DC, 0x2122, 0x161, 0x203A, 0x153, 0x9D, 0x17E, 0x178,
+]
+
+priv fn from_western(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(bytes.len() + 16)
+    for b in bytes {
+        let _ = out.push_scalar(if b >= 0x80 && b < 0xA0 { WESTERN[(b - 0x80).to_u64()] } else { b.to_u32() })
+    }
+    out.to_str() ?? ""
+}
+
+/// The phrases of a `.txt` file: one a line, in capitals, a longer one broken in two at the space nearest its middle.
+/// As in the C++, with four of its habits dropped: it capitalised only A to Z (`CAFé`), showed a byte order mark as
+/// part of the first phrase, showed lines of nothing but spaces, and found the middle in bytes rather than letters.
+priv fn phrases(text: str) -> Vec<str> {
+    let all: Vec<str> = []
+    for line in text.lines() {
+        let phrase = line.trim()
+        if !phrase.is_empty() { all.push(in_two(phrase)) }
+    }
+    all
+}
+
+priv fn in_two(phrase: str) -> str {
+    let letters: u64 = 0
+    for _c in phrase.chars() { letters += 1 }
+    let out = std.bytes.Bytes.with_capacity(phrase.len() + 4)
+    let best: Option<u64> = .None
+    let nearest = letters
+    let i: u64 = 0
+    for c in phrase.chars() {
+        if c == ' ' {
+            let off = if i * 2 > letters { i * 2 - letters } else { letters - i * 2 }
+            if off <= nearest {
+                nearest = off
+                best = .Some(out.len())
+            }
+        }
+        let _ = out.push_scalar(std.text.upper_char(c))
+        i += 1
+    }
+    if best is .Some(at) { out.set(at, '\n') }
+    out.to_str() ?? phrase.clone()
+}

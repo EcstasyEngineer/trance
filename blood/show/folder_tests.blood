@@ -1,0 +1,219 @@
+/// The folder's behaviour in memory, with a clock the tests move. Changes are found by looking, as on a disk that does
+/// not report them; `disk_tests` does the same with real files and real events.
+namespace show
+
+priv fn picky(source: str) -> Option<Fault> {
+    if source.contains("bad") { .Some(Fault { line: 2, col: 5, why: "no such word" }) } else { .None }
+}
+
+priv fn plain() -> Options { Options { check: picky, builtin: [Builtin { name: "simple", source: "built in" }] } }
+
+priv fn file(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent_in(.Posix, path) ?? "/")?
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
+/// Everything there is to hear, as one list of updates applied to `copy`.
+priv fn all_news(mut f: Folder, mut copy: Catalog) -> Vec<Update> needs { std.sys.Fs, std.sys.Clock, std.sys.Clock.TestControl, Disk } {
+    let all: Vec<Update> = []
+    for _i in 0..40 {
+        std.sys.Clock.TestControl.advance(std.time.Duration { ns: 100_000_000 })
+        for _j in 0..1000 {
+            let .Some(u) = f.poll() else { break }
+            copy.apply(u)
+            let more = u.more
+            all.push(move u)
+            if !more { break }
+        }
+    }
+    all
+}
+
+priv fn named(c: Catalog, name: str) -> Theme {
+    for t in c.themes { if t.name == name { return t.clone() } }
+    Theme { id: 9999, name: "", weight: 0, pictures: [], clips: [], sounds: [], fonts: [], words: [] }
+}
+
+priv fn paths(files: Vec<File>) -> str { std.text.join(files.map({ x => x.path.clone() }), " ") }
+
+test "a folder becomes themes by name, and only its own changes are reported" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Disk.Plain } {
+        file("/s/loose.png", "1")?
+        file("/s/coast/b.jpg", "1")?
+        file("/s/coast/a.JPG", "1")?
+        file("/s/coast/night/n.gif", "1")?
+        file("/s/coast/night/hum.ogg", "1")?
+        file("/s/coast/words.txt", "let go\ncafé")?
+        file("/s/deep/er/x.webm", "1")?
+        file("/s/coast/film.mp4", "1")?
+        file("/s/coast/.hidden/x.png", "1")?
+        file("/s/coast/slow.pattern", "good")?
+        let f = open("/s", plain())?
+        defer f.close()
+        let copy = Catalog {}
+        let first = all_news(mut f, mut copy)
+        assert first[first.len() - 1].more == false
+        let names = copy.themes.map({ t => t.name.clone() })
+        names.sort()
+        assert names == ["/", "coast", "coast/night", "deep/er"]
+        assert paths(named(copy, "coast").pictures) == "coast/a.JPG coast/b.jpg"
+        assert named(copy, "coast").words == ["LET\nGO", "CAFÉ"]
+        assert paths(named(copy, "coast/night").clips) == "coast/night/n.gif" && paths(named(copy, "coast/night").sounds) == "coast/night/hum.ogg"
+        assert copy.patterns.map({ p => p.name.clone() }) == ["simple", "coast/slow"]
+        assert f.notes() == ["1 .mp4 file is left out: trance cannot read that kind."]
+        assert all_news(mut f, mut copy).is_empty()
+
+        let before = named(copy, "coast")
+        file("/s/coast/b.jpg", "22")?
+        file("/s/coast/c.png", "1")?
+        std.sys.Fs.remove("/s/coast/a.JPG")?
+        let news = all_news(mut f, mut copy)
+        assert news.len() == 1 && news[0].themes.len() == 1 && news[0].gone.is_empty() && news[0].show is .None
+        let after = named(copy, "coast")
+        assert after.id == before.id && paths(after.pictures) == "coast/b.jpg coast/c.png"
+        assert after.pictures[0].id == before.pictures[1].id && after.pictures[0].rev == before.pictures[1].rev + 1
+        assert news[0].changed == [before.pictures[1].id] && news[0].removed == [before.pictures[0].id] && news[0].added == [after.pictures[1].id]
+        assert copy.themes == f.catalog().themes && copy.patterns == f.catalog().patterns
+
+        // A whole folder goes, with what is under it, and comes back as the same theme.
+        std.sys.Fs.rename("/s/coast", "/s/.away")?
+        let _ = all_news(mut f, mut copy)
+        assert copy.themes.len() == 2 && copy.patterns.len() == 1
+        std.sys.Fs.rename("/s/.away", "/s/coast")?
+        let _ = all_news(mut f, mut copy)
+        assert named(copy, "coast").id == before.id && copy.themes.len() == 4 && copy.themes == f.catalog().themes
+    }
+}
+
+test "on, only, weight, skip and inherit" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Disk.Plain } {
+        file("/s/r.png", "1")?
+        file("/s/a/a.png", "1")?
+        file("/s/a/a.gif", "1")?
+        file("/s/a/b/c/c.png", "1")?
+        file("/s/show.json", "{\"themes\":{\"A\":{\"weight\":5},\"a\\\\b\\\\c\":{\"inherit\":true,\"skip\":[\"*.gif\"]}}}")?
+        let f = open("/s", plain())?
+        defer f.close()
+        let c = Catalog {}
+        let _ = all_news(mut f, mut c)
+        assert named(c, "a").weight == 5 && named(c, "/").weight == 1
+        assert paths(named(c, "a/b/c").pictures) == "a/b/c/c.png a/a.png" && named(c, "a/b/c").clips.is_empty()
+        assert named(c, "a/b/c").pictures[1].home == named(c, "a").id && named(c, "a/b/c").pictures[1].id == named(c, "a").pictures[0].id
+        assert f.notes().is_empty()
+
+        f.change(std.json.decode<std.json.Value>("{\"themes\":{\"a\":{\"inherit\":true,\"only\":true},\"a/b/c\":{\"inherit\":true}}}")?)?
+        let news = all_news(mut f, mut c)
+        // Nothing on disk changed, so no file is new, though the themes differ.
+        assert news.len() == 1 && news[0].added.is_empty() && news[0].show is .Some(_)
+        assert named(c, "a").weight == 1 && named(c, "/").weight == 0 && named(c, "a/b/c").weight == 0
+        assert paths(named(c, "a").pictures) == "a/a.png r.png" && paths(named(c, "a/b/c").pictures) == "a/b/c/c.png a/a.png r.png"
+
+        // A theme that is told to play alone and is not there does not let the others in.
+        f.reset()
+        f.change(std.json.decode<std.json.Value>("{\"themes\":{\"elsewhere\":{\"only\":true}}}")?)?
+        let _ = all_news(mut f, mut c)
+        assert !c.themes.any({ t => t.weight > 0 })
+        assert f.notes().len() == 2 && f.notes()[0] == "show.json: there is no theme \"elsewhere\"." && f.notes()[1].starts_with("There is nothing to show")
+
+        f.change(std.json.decode<std.json.Value>("{\"inputs\":{\"depth\":0.5}}")?)?
+        let steered = all_news(mut f, mut c)
+        assert steered.len() == 1 && steered[0].themes.is_empty() && steered[0].patterns.is_empty()
+    }
+}
+
+test "a broken file keeps the last good one and says where it is broken" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Disk.Plain } {
+        file("/s/a.png", "1")?
+        file("/s/show.json", "{ \"fps\": 90 }")?
+        file("/s/p.pattern", "good")?
+        file("/s/simple.pattern", "bad from the start")?
+        let f = open("/s", plain())?
+        defer f.close()
+        let c = Catalog {}
+        let _ = all_news(mut f, mut c)
+        assert f.show().fps == 90 && c.patterns.len() == 2 && f.notes() == ["simple.pattern:2:5: no such word"]
+        file("/s/show.json", "{\n  \"fps\": 60,\n  \"zoom\": \n}")?
+        file("/s/p.pattern", "bad\nnow")?
+        let _ = all_news(mut f, mut c)
+        assert f.show().fps == 90 && c.patterns[1].source == "good" && c.patterns[1].rev == 1
+        assert f.notes().contains("p.pattern:2:5: no such word (the last good version still plays)")
+        assert f.notes()[0].starts_with("show.json:4:1: ")
+        file("/s/show.json", "{\n  \"fsp\": 60\n}")?
+        let _ = all_news(mut f, mut c)
+        assert f.notes()[0].starts_with("show.json:2:") && f.notes()[0].contains("fsp")
+        file("/s/show.json", "{\n  \"spiral\": {\n    \"a\": \"pink\"\n  }\n}")?
+        let _ = all_news(mut f, mut c)
+        assert f.notes()[0] == "show.json:3:10: \"pink\" is not a colour such as #C81E78 or #C81E7880"
+        file("/s/show.json", "{ \"fps\": 60 }")?
+        file("/s/p.pattern", "good again")?
+        file("/s/simple.pattern", "mine")?
+        let _ = all_news(mut f, mut c)
+        assert f.show().fps == 60 && f.notes().is_empty() && c.patterns.map({ p => p.source.clone() }) == ["good again", "mine"]
+        std.sys.Fs.remove("/s/show.json")?
+        std.sys.Fs.remove("/s/simple.pattern")?
+        let _ = all_news(mut f, mut c)
+        assert f.show() == live.Show {} && c.patterns[0].source == "built in"
+    }
+}
+
+test "changing, saving and resetting" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Disk.Plain } {
+        file("/s/a.png", "1")?
+        file("/s/night.json", "{ \"fps\": 90 }")?
+        let f = open("/s/night.json", plain())?
+        defer f.close()
+        let c = Catalog {}
+        let _ = all_news(mut f, mut c)
+        assert f.show().fps == 90 && !f.changed()
+        f.save()?
+        for bad in ["{\"fsp\":1}", "{\"fps\":0}", "{\"fps\":\"x\"}", "{\"zoom\":1e99}", "7", "{\"spiral\":{\"a\":\"#12\"}}"] {
+            let r = try f.change(std.json.decode<std.json.Value>(bad)?)
+            assert r is .Err(_) && f.show().fps == 90 && !f.changed()
+        }
+        f.change(std.json.decode<std.json.Value>("{\"fps\":30,\"paused\":true}")?)?
+        assert f.show().fps == 30 && f.changed() && std.sys.Fs.read_text("/s/night.json")? == "{ \"fps\": 90 }"
+        // The file changes underneath: what it says shows through where nothing covers it.
+        file("/s/night.json", "{ \"fps\": 80, \"zoom\": 0.25 }")?
+        assert (try f.save()) is .Err(_) && std.sys.Fs.read_text("/s/night.json")? == "{ \"fps\": 80, \"zoom\": 0.25 }"
+        let _ = all_news(mut f, mut c)
+        assert f.show().fps == 30 && f.show().zoom == 0.25
+        f.save()?
+        assert !f.changed() && std.sys.Fs.read_text("/s/night.json")? == "{ \"fps\": 30, \"zoom\": 0.25, \"paused\": true }"
+        // Hearing about our own writing changes nothing.
+        let own = all_news(mut f, mut c)
+        assert own.len() <= 1 && f.show().fps == 30 && f.show().paused
+        f.change(std.json.decode<std.json.Value>("{\"fps\":31}")?)?
+        file("/s/night.json", "{ nonsense")?
+        let _ = all_news(mut f, mut c)
+        assert (try f.save()) is .Err(_) && std.sys.Fs.read_text("/s/night.json")? == "{ nonsense" && f.show().fps == 31
+        f.reset()
+        assert f.show().fps == 30 && f.show().paused && !f.changed()
+        assert std.sys.Fs.list("/s")?.len() == 2
+    }
+}
+
+test "the folder itself goes and comes back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Disk.Plain } {
+        match try open("/nowhere", plain()) {
+            .Ok(f) => {
+                f.close()
+                assert false
+            },
+            .Err(e) => assert e.why == "/nowhere cannot be opened: No such file or directory",
+        }
+        file("/s/a/x.png", "1")?
+        file("/s/a/y.png", "1")?
+        let f = open("/s", plain())?
+        defer f.close()
+        let c = Catalog {}
+        let _ = all_news(mut f, mut c)
+        let was = c.themes.clone()
+        std.sys.Fs.rename("/s", "/t")?
+        let news = all_news(mut f, mut c)
+        assert news.len() == 1 && c.themes == was && f.notes()[0].contains("/s is not there now")
+        std.sys.Fs.rename("/t", "/s")?
+        std.sys.Fs.remove("/s/a/y.png")?
+        let _ = all_news(mut f, mut c)
+        assert f.notes().is_empty() && named(c, "a").pictures.len() == 1 && named(c, "a").pictures[0] == was[0].pictures[0]
+    }
+}

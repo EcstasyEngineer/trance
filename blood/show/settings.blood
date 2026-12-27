@@ -1,0 +1,160 @@
+/// The settings file and the changes laid over it.
+namespace show
+
+priv fn nothing() -> std.json.Value { .Object { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() } }
+
+/// Takes in the settings file as the listing shows it, or its absence. False when it should be tried again.
+priv fn read_settings(mut f: Folder, found: Option<Stamp>) -> bool needs { std.sys.Fs, Disk } {
+    let .Some(stamp) = found else {
+        f.stamp = Stamp {}
+        take_text(mut f, "")
+        return true
+    }
+    if stamp == f.stamp { return true }
+    let path = "${f.root}/${f.file}"
+    if !f.opening && !Disk.finished(path) { return false }
+    match read_text(path) {
+        .Ok(text) => {
+            f.stamp = stamp
+            take_text(mut f, text)
+            true
+        },
+        .Err(why) => {
+            blame(mut f, " $why")
+            false
+        },
+    }
+}
+
+priv fn blame(mut f: Folder, move why: str) {
+    if f.fault == why { return }
+    f.fault = move why
+    f.news = true
+}
+
+/// Uses `text` if it is a good settings file, and otherwise says where it is not and keeps the last one.
+priv fn take_text(mut f: Folder, text: str) {
+    let file = read_show(text) catch {
+        Misread { at, why } => {
+            let (line, col) = line_of_byte(text, at)
+            blame(mut f, ":$line:$col: $why")
+            return
+        }
+    }
+    blame(mut f, "")
+    if text == f.text { return }
+    let show = live.resolve(text, f.layer) ?? move file
+    f.text = text.clone()
+    adopt(mut f, move show)
+}
+
+priv fn adopt(mut f: Folder, move show: live.Show) {
+    if show == f.show { return }
+    if show.themes != f.show.themes || show.patterns != f.show.patterns { f.restyled = true }
+    f.show = move show
+    f.reset_show = true
+    f.news = true
+}
+
+priv struct Misread { at: u64, why: str }
+
+/// Reads a settings file by itself, so that what is wrong is found where the owner wrote it.
+priv fn read_show(text: str) -> live.Show fails { Misread } {
+    if text.trim().is_empty() { return live.Show {} }
+    let show = std.json.decode<live.Show>(text) catch { e => fail Misread { at: e.at, why: plainly(e) } }
+    if wrong_with(show) is .Some(w) { fail Misread { at: place_of(text, w.path), why: w.why } }
+    show
+}
+
+priv fn plainly(e: std.json.Bad) -> str {
+    let name = match e.field {
+        .Some(n) => "\"$n\": ",
+        .None => "",
+    }
+    let found = match e.found {
+        .End => "the end of the file",
+        .Str => "text",
+        .Number => "a number",
+        .True | .False => "true or false",
+        .Null => "null",
+        .Open => "\"{\"",
+        .Close => "\"}\"",
+        .OpenList => "\"[\"",
+        .CloseList => "\"]\"",
+        .Comma => "a comma",
+        .Colon => "a colon",
+        .Missing => "nothing",
+        .Other => "something else",
+    }
+    "${name}expected ${e.expected}, found $found"
+}
+
+priv fn line_of_byte(text: str, at: u64) -> (u64, u64) {
+    let place = (std.json.Bad { at, expected: "", found: .Other }).location(text)
+    (place.line, place.column)
+}
+
+priv struct Wrong { path: Vec<str>, why: str }
+
+/// Values that read as JSON but mean nothing. The contract gives names and types, not ranges.
+priv fn wrong_with(s: live.Show) -> Option<Wrong> {
+    if s.fps < 1 || s.fps > 240 { return .Some(Wrong { path: ["fps"], why: "fps goes from 1 to 240" }) }
+    if !share(s.opacity) { return .Some(Wrong { path: ["opacity"], why: "opacity goes from 0 to 1" }) }
+    if !share(s.zoom) { return .Some(Wrong { path: ["zoom"], why: "zoom goes from 0 to 1" }) }
+    if !share(s.sound.volume) { return .Some(Wrong { path: ["sound", "volume"], why: "volume goes from 0 to 1" }) }
+    if bad_colour(s.spiral.a, "spiral", "a") is .Some(w) { return .Some(w) }
+    if bad_colour(s.spiral.b, "spiral", "b") is .Some(w) { return .Some(w) }
+    if bad_colour(s.words.colour, "words", "colour") is .Some(w) { return .Some(w) }
+    bad_colour(s.words.shadow, "words", "shadow")
+}
+
+priv fn share(x: f32) -> bool { x >= 0.0 && x <= 1.0 }
+
+priv fn bad_colour(c: str, part: str, name: str) -> Option<Wrong> {
+    let good = (c.len() == 7 || c.len() == 9) && c.byte(0) == '#'
+    for i in 1..c.len() {
+        let b = std.text.ascii_lower(c.byte(i))
+        if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f') { good = false }
+    }
+    if good { return .None }
+    .Some(Wrong { path: [part.clone(), name.clone()], why: "\"$c\" is not a colour such as #C81E78 or #C81E7880" })
+}
+
+/// Lays a partial `live.Show` over the settings, as `live.overlay` describes. The next `poll` reports what it changed.
+pub fn Folder.change(mut f: Folder, patch: std.json.Value) fails { Refused } {
+    let layer = live.overlay(f.layer.clone(), patch)
+    // Taking back the last change leaves nothing.
+    if layer.is_null() { layer = nothing() }
+    let show = live.resolve(f.text, layer) catch { e => fail Refused { why: plainly(e) } }
+    if wrong_with(show) is .Some(w) { fail Refused { why: w.why } }
+    f.layer = move layer
+    adopt(mut f, move show)
+}
+
+/// Drops every change since the file.
+pub fn Folder.reset(mut f: Folder) {
+    f.layer = nothing()
+    if (try live.resolve(f.text, f.layer)) is .Ok(show) { adopt(mut f, move show) }
+}
+
+/// Writes the changes into the settings file, leaving the rest of it as it was. It is replaced in one step, so a crash
+/// leaves the old file or the new one. Refuses when the file is not what the changes were made to.
+pub fn Folder.save(mut f: Folder) needs { std.sys.Fs } fails { Refused } {
+    if !f.changed() { return }
+    let path = "${f.root}/${f.file}"
+    if f.fault != "" { fail Refused { why: "${f.file}${f.fault}. Put that right first, then save." } }
+    let there = std.sys.Fs.exists(path) ?? true
+    let on_disk = if there { read_text(path) } else { Result<str, str>.Ok("") }
+    let same = on_disk is .Ok(text) && text == f.text
+    if !same { fail Refused { why: "${f.file} has just changed on disk. Look at the result, then save again." } }
+    let text = merged(f.text, f.layer)
+    // Never write a file that would not read back as exactly what is playing.
+    if !((try read_show(text)) is .Ok(back) && back == f.show) {
+        fail Refused { why: "${f.file} could not be put together correctly, so it was left alone." }
+    }
+    try { std.sys.Fs.write_atomic(path, text)? } catch {
+        std.sys.IoError { kind, .. } => fail Refused { why: "${f.file} could not be written: ${kind.message()}" }
+    }
+    f.text = move text
+    f.layer = nothing()
+}

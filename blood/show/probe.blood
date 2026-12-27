@@ -1,0 +1,26 @@
+namespace show.probe
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, show.Native } {
+        for way in 0..4 {
+            let start = std.sys.Clock.now()
+            let queue: Vec<str> = [std.os.args()[0].clone()]
+            let n: u64 = 0
+            let at: u64 = 0
+            while at < queue.len() {
+                let dir = queue[at].clone()
+                at += 1
+                if way % 2 == 0 {
+                    let .Ok(all) = try show.Disk.list(dir) else { return 1 }
+                    for f in all { if f.what is .Folder { queue.push("$dir/${f.name}") } else { n += 1 } }
+                } else {
+                    let .Ok(all) = try std.sys.Fs.list(dir) else { return 1 }
+                    for f in all { if f.kind is .Dir { queue.push("$dir/${f.name}") } else { n += 1 } }
+                }
+            }
+            let us = (std.sys.Clock.now() - start) / 1000
+            std.sys.Stdio.eprintln("way $way: $n files $at folders $us us")
+        }
+        0
+    }
+}

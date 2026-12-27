@@ -1,0 +1,120 @@
+/// Hearing about changes under a folder, straight from Windows. It only says where to look: `Folder` lists the place
+/// again and believes the listing, so an event that is late, doubled, out of order or missing its other half is harmless.
+///
+/// Built on std's own primitives instead of the `watch` package, which adds an ignore engine, merging and a second
+/// record format that a listing makes unnecessary.
+namespace show
+
+priv struct Watch {
+    port: std.sys.WinWatchPort
+    folder: std.sys.WinWatchDir
+    cell: std.sys.WinWatchCell
+    /// Where the folder was when the watch began. The handle follows the folder if it is moved.
+    place: Vec<u16>
+    waiting: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum Heard {
+    Quiet
+    /// Every change is in the list.
+    Named
+    /// More happened than Windows would remember.
+    TooMuch
+    /// The folder or its drive is gone, or this file system does not report changes.
+    Lost
+}
+
+@derive(Eq)
+priv struct Touched { path: str, edited: bool }
+
+priv fn start_watch(root: str) -> Option<Watch> needs { std.sys.Fs } {
+    let .Ok(port) = try std.sys.pal_watch_win_iocp_create() else { return .None }
+    let .Some(folder) = std.sys.pal_watch_win_open_dir(root) else {
+        std.sys.pal_watch_win_close_port(move port)
+        return .None
+    }
+    let .Some(cell) = std.sys.pal_watch_win_cell_alloc() else {
+        std.sys.pal_watch_win_close_dir(move folder)
+        std.sys.pal_watch_win_close_port(move port)
+        return .None
+    }
+    let place = std.sys.pal_watch_win_final_path(folder) ?? []
+    let w = Watch { port: move port, folder: move folder, cell: move cell, place: move place }
+    if std.sys.pal_watch_win_iocp_associate(w.folder, w.port, 1) && ask(mut w) { return .Some(move w) }
+    end_watch(move w)
+    .None
+}
+
+priv fn ask(mut w: Watch) -> bool needs { std.sys.Fs } {
+    w.waiting = std.sys.pal_watch_win_arm(w.folder, w.cell, std.sys.PAL_WATCH_WIN_BUF_CAP, .Basic).armed
+    w.waiting
+}
+
+/// Collects what has happened since the last call, without waiting.
+priv fn hear(mut w: Watch, mut into: Vec<Touched>) -> Heard needs { std.sys.Fs } {
+    let heard: Heard = .Quiet
+    let done: Vec<std.sys.WinWatchCompletion> = []
+    let bytes = std.bytes.Bytes.new()
+    // Asking again can be answered at once. The limit keeps a storm of changes from holding the caller here.
+    for _round in 0..64 {
+        let polled = std.sys.pal_watch_win_poll(w.port, 0, mut done)
+        if !polled.ok { return .Lost }
+        if done.is_empty() { return heard }
+        w.waiting = false
+        let result = std.sys.pal_watch_win_overlapped_result(w.folder, w.cell)
+        if !result.ok && result.gle != NOTIFY_ENUM_DIR { return .Lost }
+        std.sys.pal_watch_win_cell_copy(w.cell, if result.ok { result.transferred.to_u64() } else { 0 }, mut bytes)
+        if !ask(mut w) { return .Lost }
+        if bytes.is_empty() {
+            heard = .TooMuch
+        } else {
+            read_records(bytes, mut into)
+            if heard is .Quiet { heard = .Named }
+        }
+    }
+    heard
+}
+
+priv const NOTIFY_ENUM_DIR: u32 = 1022
+priv const MODIFIED: u32 = 3
+
+/// Reads `FILE_NOTIFY_INFORMATION` records: next offset, action, name length, name. Stops at anything out of bounds.
+priv fn read_records(b: [u8], mut into: Vec<Touched>) {
+    let at: u64 = 0
+    while at + 12 <= b.len() {
+        let next = std.bytes.load_u32_le(b, at).to_u64()
+        let length = std.bytes.load_u32_le(b, at + 8).to_u64()
+        if length > b.len() - at - 12 { return }
+        let units: Vec<u16> = Vec.with_capacity(length / 2)
+        for i in 0..length / 2 {
+            let unit = std.bytes.load_u16_le(b, at + 12 + i * 2)
+            units.push(if unit == '\\' { '/' } else { unit })
+        }
+        if (try std.sys.utf16_to_utf8(units)).ok() is .Some(path) {
+            into.push(Touched { path, edited: std.bytes.load_u32_le(b, at + 4) == MODIFIED })
+        }
+        if next < 12 || next > b.len() - at { return }
+        at += next
+    }
+}
+
+/// Whether the folder being watched is no longer the one at its old path.
+priv fn moved_away(w: Watch) -> bool needs { std.sys.Fs } {
+    let .Some(now) = std.sys.pal_watch_win_final_path(w.folder) else { return true }
+    now != w.place
+}
+
+/// Windows writes into the cell until the request ends, so the request is cancelled and seen to end before it is freed.
+priv fn end_watch(move w: Watch) needs { std.sys.Fs } {
+    let Watch { port, folder, cell, waiting, .. } = move w
+    if waiting {
+        let _ = std.sys.pal_watch_win_cancel(folder, cell)
+        let done: Vec<std.sys.WinWatchCompletion> = []
+        let _ = std.sys.pal_watch_win_poll(port, 2000, mut done)
+    }
+    std.sys.pal_watch_win_close_dir(move folder)
+    // Does nothing if the request has still not ended: 64 KB lost, rather than memory written after it was reused.
+    std.sys.pal_watch_win_cell_free(move cell)
+    std.sys.pal_watch_win_close_port(move port)
+}

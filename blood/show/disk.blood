@@ -1,0 +1,126 @@
+/// Folder listings. Windows gives size and time with each name, so one pass finds everything and what changed.
+namespace show
+
+@derive(Copy, Eq)
+pub enum What {
+    File
+    Folder
+    /// A link to a folder. Following it could loop, and changes behind it are not reported.
+    Link
+}
+
+pub struct Found { pub name: str, pub what: What, pub size: u64 = 0, pub time: u64 = 0 }
+
+pub shareable service Disk {
+    /// What is directly inside folder `path`, in no particular order, without hidden files.
+    fn list(path: str) -> Vec<Found> fails { std.sys.IoError }
+    /// False while another program still has `path` open for writing.
+    fn finished(path: str) -> bool
+}
+
+/// `WIN32_FIND_DATAW`.
+@repr(C) @derive(Copy)
+priv struct FindData {
+    attributes: u32
+    times: [u32; 4]
+    time_low: u32, time_high: u32
+    size_high: u32, size_low: u32
+    tag: u32, reserved: u32
+    name: [u16; 260]
+    short: [u16; 14]
+}
+
+pub shareable extern service Win {
+    fn first(@ptr path: [u16], level: i32, mut into: FindData, search: i32, filter: u64, flags: u32) -> u64 = "FindFirstFileExW"
+    fn next(find: u64, mut into: FindData) -> i32 = "FindNextFileW"
+    fn close_find(find: u64) -> i32 = "FindClose"
+    fn open(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    fn close(file: u64) -> i32 = "CloseHandle"
+    fn error() -> u32 = "GetLastError"
+}
+
+/// What a program provides besides `std.sys.Fs` and `std.sys.Clock`.
+pub bundle Native = { Win, Disk.Windows }
+
+priv const HIDDEN: u32 = 0x2
+priv const FOLDER: u32 = 0x10
+priv const REPARSE: u32 = 0x400
+/// Set in the reparse tags of links and junctions, and not in those of cloud files, which are ordinary files here.
+priv const IS_LINK: u32 = 0x2000_0000
+priv const NONE: u64 = 0xffff_ffff_ffff_ffff
+priv const NO_MORE_FILES: u32 = 18
+priv const SHARING_VIOLATION: u32 = 32
+
+pub layer Disk.Windows: Disk needs { Win } {
+    fn list(path: str) -> Vec<Found> fails { std.sys.IoError } {
+        list_windows(path)?
+    }
+    fn finished(path: str) -> bool {
+        let wide = std.sys.to_win32_wide_path(path)
+        // Read access, sharing everything except writing: refused exactly while a writer has the file.
+        let file = Win.open(wide, 0x8000_0000, 1 | 4, 0, 3, 0, 0)
+        if file == NONE { return Win.error() != SHARING_VIOLATION }
+        let _ = Win.close(file)
+        true
+    }
+}
+
+priv fn list_windows(path: str) -> Vec<Found> needs { Win } fails { std.sys.IoError } {
+    let data = FindData {
+        attributes: 0, times: [0; 4], time_low: 0, time_high: 0, size_high: 0, size_low: 0, tag: 0, reserved: 0,
+        name: [0; 260], short: [0; 14],
+    }
+    let all: Vec<Found> = []
+    let wide = std.sys.to_win32_wide_path("$path/*")
+    // Basic information, large fetch: no short names, and fewer trips to the disk.
+    let find = Win.first(wide, 1, mut data, 0, 0, 2)
+    if find == NONE { fail std.sys.io_of(std.sys.win32_error_to_errno(Win.error()), path) }
+    defer close_find(find)
+    loop {
+        // A leading dot is `.`, `..`, or how tools hide files on any system.
+        if data.attributes & HIDDEN == 0 && data.name[0] != 0 && data.name[0] != '.' {
+            // A name that is not valid Unicode cannot be opened by the name we would keep.
+            if (try std.sys.utf16_slice_to_utf8(data.name)).ok() is .Some(name) {
+                let link = data.attributes & REPARSE != 0 && data.tag & IS_LINK != 0
+                all.push(Found {
+                    name
+                    what: if data.attributes & FOLDER == 0 { .File } else if link { .Link } else { .Folder }
+                    size: (data.size_high.to_u64() << 32) | data.size_low.to_u64()
+                    time: (data.time_high.to_u64() << 32) | data.time_low.to_u64()
+                })
+            }
+        }
+        if Win.next(find, mut data) != 0 { continue }
+        let why = Win.error()
+        if why != NO_MORE_FILES { fail std.sys.io_of(std.sys.win32_error_to_errno(why), path) }
+        break
+    }
+    all
+}
+
+priv fn close_find(find: u64) needs { Win } { let _ = Win.close_find(find) }
+
+/// Any other file system, such as the in-memory one in tests.
+pub layer Disk.Plain: Disk needs { std.sys.Fs } {
+    fn list(path: str) -> Vec<Found> fails { std.sys.IoError } {
+        let all: Vec<Found> = []
+        for e in std.sys.Fs.list(path)? {
+            if e.hidden || e.name.starts_with(".") { continue }
+            let what: What = match e.kind {
+                .Dir => .Folder,
+                .File => .File,
+                .Symlink => .Link,
+                .Other => continue,
+            }
+            let found = Found { name: e.name.clone(), what }
+            if what is .File {
+                let .Ok(s) = try std.sys.Fs.stat("$path/${e.name}") else { continue }
+                found.size = s.len
+                found.time = s.modified.ns.to_u64()
+            }
+            all.push(move found)
+        }
+        all
+    }
+    fn finished(_path: str) -> bool { true }
+}

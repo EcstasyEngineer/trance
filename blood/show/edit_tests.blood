@@ -1,0 +1,62 @@
+namespace show
+
+priv fn put(file: str, layer: str) -> str fails { std.json.Bad } { merged(file, std.json.decode<std.json.Value>(layer)?) }
+
+test "the owner's spacing, order and numbers survive" {
+    let file = "{\n    \"zoom\" : 0.50,\n    \"fps\":  90 ,\n    \"themes\": { \"coast\": {\"weight\": 3} }\n}\n"
+    assert put(file, "{\"fps\":60}")? == "{\n    \"zoom\" : 0.50,\n    \"fps\":  60 ,\n    \"themes\": { \"coast\": {\"weight\": 3} }\n}\n"
+    assert put(file, "{\"themes\":{\"coast\":{\"on\":false}}}")?.contains("{ \"coast\": {\"weight\": 3,\"on\": false} }")
+    assert put(file, "{\"paused\":true}")?.ends_with("{\"weight\": 3} },\n    \"paused\": true\n}\n")
+    assert put(file, "{}")? == file && put(file, "{\"fps\":null,\"themes\":{\"coast\":{\"weight\":null}}}")? == file
+}
+
+test "a new file is laid out to be read" {
+    assert put("", "{\"fps\":60,\"spiral\":{\"a\":\"#FFFFFF\",\"b\":null},\"themes\":{\"a b\":{\"on\":false,\"skip\":[\"x.gif\",\"y\"]}}}")?
+        == "{\n  \"fps\": 60,\n  \"spiral\": { \"a\": \"#FFFFFF\" },\n  \"themes\": {\n    \"a b\": { \"on\": false, \"skip\": [\"x.gif\", \"y\"] }\n  }\n}\n"
+    assert put(" {} ", "{\"fps\":60}")? == " {\n  \"fps\": 60\n} "
+    assert put("{\"fps\":1}", "{\"zoom\":0.1}")? == "{\"fps\":1,\"zoom\":0.1}"
+}
+
+test "names with escapes, and strings that look like JSON" {
+    let file = "{\"themes\":{\"a\\\"}{\\u00e9\":{\"skip\":[\"}],{\\\\\"]}},\"fps\":1}"
+    let out = put(file, "{\"themes\":{\"a\\\"}{é\":{\"on\":false}},\"fps\":2}")?
+    assert out == "{\"themes\":{\"a\\\"}{\\u00e9\":{\"skip\":[\"}],{\\\\\"],\"on\":false}},\"fps\":2}"
+}
+
+/// A small random object, so that merges of many shapes are tried.
+priv fn any_value(mut t: std.Tape, depth: u64) -> std.json.Value {
+    match t.pick(if depth == 0 { 4 } else { 6 }) {
+        0 => .Null,
+        1 => .Bool { value: t.pick(2) == 0 },
+        2 => std.json.Value.from_u64(t.pick(1000)),
+        3 => .Str { value: ["", "a", "}\"{", "é\n", "[,]"][t.pick(5)].clone() },
+        4 => .List { items: std.buf.new<std.json.Value>() },
+        _ => any_object(mut t, depth - 1),
+    }
+}
+
+priv fn any_object(mut t: std.Tape, depth: u64) -> std.json.Value {
+    let o = std.json.object()
+    for name in ["a", "b", "\"", "é"] { if t.pick(2) == 0 { o.push(name, any_value(mut t, depth)) } }
+    .Object { keys: move o.keys, values: move o.values }
+}
+
+test "writing a layer into any file means the same as laying it over" (seed: u64, mut t: std.Tape) {
+    let base = any_object(mut t, 3)
+    let layer = any_object(mut t, 3)
+    let text = if t.pick(2) == 0 { base.encode() } else { std.json.format_pretty(base.encode())? }
+    let back = std.json.decode<std.json.Value>(merged(text, layer))?
+    assert without_nulls(back) == without_nulls(live.lay(move base, layer))
+}
+
+/// A null and an absent member mean the same here.
+priv fn without_nulls(v: std.json.Value) -> str {
+    let .Object { keys, values } = v else { return v.encode() }
+    let parts: Vec<str> = []
+    for i in 0..keys.len() {
+        let inner = without_nulls(values[i])
+        if inner != "null" && inner != "{}" { parts.push("${keys[i]}=$inner") }
+    }
+    parts.sort()
+    "{${std.text.join(parts, ",")}}"
+}
