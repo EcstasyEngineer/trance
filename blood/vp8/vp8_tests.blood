@@ -149,6 +149,28 @@ test "a stream played again allocates nothing" {
     assert decode_without_heap(mut d, all)? == 12
 }
 
+/// Which lengths of the last of `all` still decode after the frames before it.
+priv fn lengths_taken(all: Vec<Vec<u8>>) -> Vec<u64> fails { Error } {
+    let out: Vec<u64> = []
+    let last = all.len() - 1
+    for n in 0..all[last].len() {
+        let d = Decoder.new()
+        defer Decoder.close(move d)
+        for i in 0..last { let _ = d.decode(all[i])? }
+        if (try { d.decode(all[last].view_of()[..n])? }) is .Ok(_) { out.push(n) }
+    }
+    out
+}
+
+test "a frame may be cut where a section starts, or within the last, as libvpx allows" {
+    // The second frame has two sections of coefficients, at 55 and 82, and ends at 109.
+    let all = frames(unpack(MIXED_A)?)
+    all.truncate(2)
+    let want: Vec<u64> = [55]
+    for n in 82..109 { want.push(n) }
+    assert lengths_taken(all)? == want
+}
+
 /// Interpolation as the format defines it, a pixel at a time over an endless plane.
 priv fn plain(from: [u8], p: Plane, stride: u64, x: i64, y: i64, fx: u64, fy: u64, taps: [i16]) -> u8 {
     let rows = [0i32; 6]
