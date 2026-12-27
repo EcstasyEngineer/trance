@@ -1,0 +1,151 @@
+/// `trancectl`: one rule, `PATH VALUE`, and the handful of things that are not settings.
+///
+///     blood build ctl.main -o trancectl.exe
+namespace ctl
+
+/// Exit status: 0 when everything worked, 1 when something was refused, 2 when no player is running.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
+    let words = std.os.args()
+    let pick = ""
+    let json = false
+    let i: u64 = 0
+    while i < words.len() {
+        if words[i] == "--json" {
+            json = true
+        } else if words[i] == "--player" && i + 1 < words.len() {
+            i += 1
+            pick = words[i].clone()
+        } else {
+            break
+        }
+        i += 1
+    }
+    let line = std.text.join(words[i..].to_vec(), " ")
+    if line == "--help" || line == "-h" || line == "/?" { line = "help" }
+    provide { wire.Win, Os } {
+        provide { Player.Piped(move pick) } {
+            if line == "mcp" { return serve() }
+            // Names and paths can hold any letter, and a console otherwise shows bytes in an old code page.
+            let page = if std.sys.Stdio.is_tty(1) { Os.code_page() } else { 0 }
+            if page != 0 { let _ = Os.set_code_page(65001) }
+            let status = if !line.is_empty() { run(line, json) } else { converse(json) }
+            if page != 0 { let _ = Os.set_code_page(page) }
+            status
+        }
+    }
+}
+
+/// Asks what to do until the input ends. Without a console it runs the lines it is given, for scripts.
+priv fn converse(json: bool) -> u8 needs { Player, Os, wire.Win, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
+    let worst: u8 = 0
+    if std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) {
+        say("Tab completes, help explains, Ctrl+C ends.\n")
+        loop {
+            let line = read_line("> ", { so_far => match try sight() { .Ok(s) => complete(s, so_far), .Err(_) => [] } }) ?? .None
+            let .Some(line) = line else { return 0 }
+            if line == "exit" { return 0 }
+            if !line.is_empty() { let _ = run(line, json) }
+        }
+    }
+    let input = std.sys.Stdio.read_all_bytes(16777216) catch { e => {
+        std.sys.Stdio.eprintln("$e")
+        return 1
+    } }
+    for line in std.text.from_utf8_lossy(input.view_of()).lines() {
+        let line = line.trim()
+        if !line.is_empty() && !line.starts_with("#") { worst = std.num.max(worst, run(line, json)) }
+    }
+    worst
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(text) }
+
+/// Does one line and says how it went.
+pub fn run(line: str, json: bool) -> u8 needs { Player, Os, wire.Win, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
+    match try obey(line, json) {
+        .Ok(text) => {
+            say(text)
+            0
+        }
+        .Err(t) => {
+            if json { say("${std.json.encode(live.Reply.Error { why: t.why })}\n") } else { std.sys.Stdio.eprintln(t.why) }
+            if t.nobody { 2 } else { 1 }
+        }
+    }
+}
+
+priv fn obey(line: str, json: bool) -> str needs { Player, Os, wire.Win, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Trouble } {
+    let end = line.find(" ") ?? line.len()
+    let word = line[..end].clone()
+    let rest = line[end..].trim().clone()
+    if word == "help" { return help_text(if rest.is_empty() { .None } else { .Some(blank().place(rest)?) }) }
+    if word == "import" {
+        fail trouble("import is not in this build yet: it waits for the package that converts old sessions")
+    }
+    if word == "mcp" { fail trouble("mcp is for agents, and has to be the only thing on the command line") }
+    if request_of(word, rest)? is .Some(request) { return ask_for(request, json)? }
+    let s = sight()?
+    let p = s.place(line)?
+    if !p.rest.is_empty() {
+        let numeric = kind(p.schema) == "number" || kind(p.schema) == "integer"
+        let (text, ms) = if numeric { glide(p.rest)? } else { (p.rest.clone(), 0u64) }
+        change(s, patch(p.path, p.value(text)?), ms)?
+        s = sight()?
+    }
+    if json { return "${s.at(p).encode()}\n" }
+    let out = setting_text(s, p)
+    if !p.note.is_empty() { out.push("note: ${p.note}\n") }
+    out
+}
+
+/// Enough to talk about settings with no player.
+pub fn blank() -> Sight {
+    Sight.of(live.Show {}, live.Now {
+        folder: "", pattern: "", themes: [], found_themes: ["NAME"], found_patterns: ["NAME"], inputs: ["NAME"], changed: false, notes: [],
+    })
+}
+
+/// The request a first word stands for. Requests that carry nothing need no line here: their names come from the schema.
+priv fn request_of(word: str, rest: str) -> Option<live.Request> needs { Os, std.sys.Fs } fails { Trouble } {
+    match word {
+        "play" => {
+            if rest.is_empty() { return .Some(.Play { source: "" }) }
+            let source = std.sys.Fs.read_text(rest) catch {
+                std.sys.IoError { kind, .. } => fail trouble("cannot read $rest: ${kind.message()}")
+                std.Malformed { .. } => fail trouble("$rest is not a text file")
+            }
+            .Some(.Play { source })
+        }
+        "see" => .Some(.See { path: whole_path(if rest.is_empty() { "trance.png" } else { rest.clone() }) })
+        "open" => {
+            if rest.is_empty() { fail trouble("open needs a folder: open C:\\shows\\sea") }
+            .Some(.Open { folder: whole_path(rest) })
+        }
+        _ => {
+            let request = std.json.decode<live.Request>("\"$word\"") catch { std.json.Bad { .. } => return .None }
+            if !rest.is_empty() { fail trouble("$word takes nothing after it") }
+            .Some(request)
+        }
+    }
+}
+
+priv fn ask_for(request: live.Request, json: bool) -> str needs { Player, Os, wire.Win, std.sys.Fs, std.sys.Process } fails { Trouble } {
+    let reply = Player.ask(request) catch { t => {
+        if !(t.nobody && request is .Open { .. }) { fail t }
+        let .Open { folder } = request else { fail t }
+        start_player(folder)?
+        .Ok
+    } }
+    if reply is .Error { why } { fail trouble(why) }
+    if json { return "${std.json.encode(reply)}\n" }
+    if reply is .Look { show, now } { return look_text(Sight.of(show, now)) }
+    match request {
+        .Play { source } => if source.is_empty() { "back to the show's own patterns\n" } else { "playing it\n" }
+        .See { path } => "$path\n"
+        .Open { folder } => "playing $folder\n"
+        .Save => "saved\n"
+        .Reset => "back to the file\n"
+        .Quit => "the player quit\n"
+        .Look | .Change { .. } => ""
+    }
+}

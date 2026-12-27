@@ -1,0 +1,87 @@
+/// A stand-in for the player, with the real pipe and no window, sound or files of its own: for testing the console, and
+/// for working on the menus without the player. It keeps the show the way the player has to, with `live`'s own rules.
+///
+///     blood build ctl.fake.main -o trance.exe
+namespace ctl.fake
+
+priv const THEMES: [str; 3] = ["coast", "coast/night 2.5", "sea"]
+
+/// A stand-in left behind by a test ends by itself.
+priv const LONGEST_LIFE_NS: u64 = 60000000000
+
+struct Stage { folder: str, file: str, layer: std.json.Value, source: str }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let args = std.os.args()
+    provide { wire.Win } {
+        match try wire.open() {
+            .Ok(door) => {
+                serve(move door, Stage { folder: if args.is_empty() { "." } else { args[0].clone() }, file: "", layer: .Null, source: "" })
+                0
+            }
+            .Err(_) => 1
+        }
+    }
+}
+
+/// Plays until it is asked to quit.
+priv fn serve(move door: wire.Server, move stage: Stage) needs { wire.Win, std.sys.Fs, std.sys.Clock } {
+    let born = std.sys.Clock.now()
+    let playing = true
+    while playing && std.sys.Clock.now() - born < LONGEST_LIFE_NS {
+        while door.poll() is .Some(asked) {
+            if asked.request is .Quit { playing = false }
+            let reply = answer(mut stage, asked.request)
+            if asked.request is .Change { .. } | .Reset { door.changed() }
+            door.answer(move asked, reply)
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 4000000 })
+    }
+    door.close()
+}
+
+priv fn answer(mut s: Stage, request: live.Request) -> live.Reply needs { std.sys.Fs } {
+    match request {
+        .Look => match try live.resolve(s.file, s.layer) {
+            .Ok(show) => .Look { show, now: live.Now {
+                folder: s.folder.clone(), pattern: if s.source.is_empty() { "drift" } else { "(played)" }, themes: ["coast"],
+                found_themes: THEMES.to_vec(), found_patterns: ["drift"], inputs: ["depth", "speed"], changed: !(s.layer is .Null), notes: [],
+            } }
+            .Err(bad) => .Error { why: bad.format() }
+        }
+        .Change { show } => {
+            let next = live.overlay(s.layer.clone(), show)
+            // A change that does not make a show changes nothing.
+            if (try live.resolve(s.file, next)) is .Err(bad) { return .Error { why: bad.format() } }
+            s.layer = next
+            .Ok
+        }
+        .Save => match try live.resolve(s.file, s.layer) {
+            .Ok(show) => {
+                s.file = std.json.encode(show)
+                s.layer = .Null
+                .Ok
+            }
+            .Err(bad) => .Error { why: bad.format() }
+        }
+        .Reset => {
+            s.layer = .Null
+            .Ok
+        }
+        .Play { source } => {
+            s.source = source.clone()
+            .Ok
+        }
+        .See { path } => {
+            let pixels = Vec.filled<u8>(1920 * 1080 * 4, 255)
+            for i in 0..1920 * 1080u64 { pixels[i * 4] = (i % 1920 / 8).to_u8() }
+            let png = image.png_encode(image.Image { w: 1920, h: 1080, pixels }) catch { e => return .Error { why: "$e" } }
+            match try std.sys.Fs.write(path, png) { .Ok(_) => .Ok, .Err(e) => .Error { why: "$e" } }
+        }
+        .Open { folder } => {
+            s.folder = folder.clone()
+            .Ok
+        }
+        .Quit => .Ok
+    }
+}

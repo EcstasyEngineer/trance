@@ -1,0 +1,240 @@
+/// What a person reads: the show at a glance, one setting, help and the ends of half-typed words.
+namespace ctl
+
+/// Names listed before `look` says how many more there are.
+priv const MANY: u64 = 30
+
+pub fn look_text(s: Sight) -> str {
+    let out = "${s.now.folder}\n"
+    let playing = if s.now.pattern.is_empty() { "nothing" } else { s.now.pattern.clone() }
+    if s.now.themes.len() > 0 { playing.push(", with ${std.text.join(s.now.themes, " and ")}") }
+    out.push("playing   $playing\n")
+    if s.now.changed { out.push("unsaved   there are changes: save keeps them, reset drops them\n") }
+    for note in s.now.notes { out.push("problem   $note\n") }
+    out.push("\n")
+    let plain: Vec<(str, str)> = []
+    for key in keys_of(s.show) {
+        if !is_names(inside(s.schema, key)) { flatten(key, part(s.show, key) ?? .Null, mut plain) }
+    }
+    push_table(mut out, plain)
+    for key in keys_of(s.show) {
+        if !is_names(inside(s.schema, key)) { continue }
+        let names = s.names(key)
+        let shown: Vec<str> = []
+        for name in names {
+            if shown.len() == MANY { break }
+            shown.push("$name${mark(s, key, name)}")
+        }
+        if names.len() > MANY { shown.push("and ${names.len() - MANY} more, which $key alone lists") }
+        out.push("\n$key: ${if shown.is_empty() { "none" } else { std.text.join(shown, ", ") }}")
+    }
+    out.push("\n")
+    out
+}
+
+/// What is unusual about a theme, a pattern or an input, in a few letters.
+priv fn mark(s: Sight, group: str, name: str) -> str {
+    let schema = inside(inside(s.schema, group), "")
+    let .Some(it) = part(part(s.show, group) ?? .Null, name) else { return if kind(schema) == "object" { "" } else { " (not set)" } }
+    if !(it is .Object { .. }) { return " ${plain_text(it)}" }
+    let odd: Vec<str> = []
+    let usual = defaults(schema)
+    for key in keys_of(it) {
+        let value = part(it, key) ?? .Null
+        if part(usual, key) is .Some(same) && same == value { continue }
+        odd.push(match value {
+            .Bool { value } => if value { key.clone() } else if key == "on" { "off" } else { "not $key" }
+            _ => "$key ${plain_text(value)}"
+        })
+    }
+    if odd.is_empty() { "" } else { " (${std.text.join(odd, ", ")})" }
+}
+
+/// One setting, or everything under it, as lines that can be typed back.
+pub fn setting_text(s: Sight, p: Place) -> str {
+    let rows: Vec<(str, str)> = []
+    if p.path.len() == 1 && is_names(p.schema) {
+        for name in s.names(p.path[0]) { rows.push(("${p.path[0]}.$name", mark(s, p.path[0], name).trim().clone())) }
+        if rows.is_empty() { return "${p.path[0]}: none\n" }
+    } else {
+        flatten(dotted(p.path), s.at(p), mut rows)
+    }
+    let out = ""
+    push_table(mut out, rows)
+    out
+}
+
+/// A group whose members are named by the show, not by the schema.
+priv fn is_names(schema: std.json.Value) -> bool { part(schema, "additionalProperties") is .Some(.Object { .. }) }
+
+priv fn flatten(path: str, value: std.json.Value, mut rows: Vec<(str, str)>) {
+    if value is .Object { keys, values } && keys.len() > 0 {
+        for i in 0..keys.len() { flatten("$path.${keys[i]}", values[i], mut rows) }
+    } else {
+        rows.push((path.clone(), plain_text(value)))
+    }
+}
+
+priv fn plain_text(value: std.json.Value) -> str { if value is .Str { value: said } { said.clone() } else { value.encode() } }
+
+priv fn push_table(mut out: str, rows: Vec<(str, str)>) {
+    let wide: u64 = 0
+    for row in rows { if row.0.len() <= 36 { wide = std.num.max(wide, row.0.len()) } }
+    for row in rows {
+        out.push(row.0)
+        if !row.1.is_empty() {
+            for _ in row.0.len()..std.num.max(wide, row.0.len()) { out.push(" ") }
+            out.push("  ${row.1}")
+        }
+        out.push("\n")
+    }
+}
+
+/// Commands that are not `live.Request`s. Those come from the schema.
+priv const OWN: [(str, str); 3] = [
+    ("help [SETTING]", "This, or only the part about one setting."),
+    ("import OLD.json FOLDER", "Turn a session of the old version into a show."),
+    ("mcp", "Serve an agent over standard input and output, as an MCP server with three tools."),
+]
+
+/// How each request is typed, and what the contract says about it. `change` is typed as `PATH VALUE`.
+pub fn commands() -> Vec<(str, str)> {
+    let rows: Vec<(str, str)> = []
+    let schema = std.JsonSchema.json_schema<live.Request>()
+    if part(schema, "oneOf") is .Some(.List { items }) {
+        for i in 0..items.len() {
+            let about = if part(items[i], "description") is .Some(.Str { value }) { value } else { "" }
+            if part(items[i], "const") is .Some(.Str { value }) {
+                rows.push((value, about))
+                continue
+            }
+            let shape = part(items[i], "properties") ?? .Null
+            let names = keys_of(shape)
+            if names.is_empty() || names[0] == "change" { continue }
+            let fields = keys_of(part(part(shape, names[0]) ?? .Null, "properties") ?? .Null)
+            // The console reads the file and sends what is in it.
+            let args = ["[${if f == "source" || f == "path" { "FILE" } else { std.text.ascii_upper_str(f) }}]" for f in fields]
+            rows.push(("${names[0]} ${std.text.join(args, " ")}", about))
+        }
+    }
+    for own in OWN { rows.push((own.0.clone(), own.1.clone())) }
+    rows
+}
+
+pub const EXAMPLES: [(str, str); 6] = [
+    ("fps 90", "change a setting"),
+    ("fps", "show it"),
+    ("fps null", "go back to what the file says"),
+    ("sound.volume 0.2 over 3s", "glide there; numbers only"),
+    ("themes.coast.on false", "names from the show may hold spaces, dots and slashes"),
+    ("words.say [\"sink\", \"drift\"]", "a list, as JSON"),
+]
+
+pub fn help_text(place: Option<Place>) -> str {
+    let out = ""
+    let rows: Vec<(str, str)> = []
+    match place {
+        .Some(p) => describe(dotted(p.path), p.schema, usual(p.path, p.schema), mut rows)
+        .None => {
+            out.push("trancectl looks at a running trance player and changes it.\n\n")
+            push_table(mut out, [(e.0.clone(), e.1.clone()) for e in EXAMPLES])
+            out.push("\n")
+            push_table(mut out, commands())
+            out.push("\nWith more than one player running, begin with --player and its number or part of its folder.\n")
+            out.push("--json answers in JSON. Without anything to do, trancectl asks what to do until end of input.\n")
+            out.push("\nSettings, with what they are when nothing else is said:\n\n")
+            let schema = std.JsonSchema.json_schema<live.Show>()
+            for key in keys_of(part(schema, "properties") ?? .Null) { describe(key, inside(schema, key), usual([key.clone()], .Null), mut rows) }
+        }
+    }
+    push_table(mut out, rows)
+    out
+}
+
+/// What a setting is in a show with no file.
+priv fn usual(path: Vec<str>, schema: std.json.Value) -> std.json.Value {
+    let here = std.json.decode<std.json.Value>(std.json.encode(live.Show {})) ?? .Null
+    for step in path {
+        let .Some(inner) = part(here, step) else { return defaults(schema) }
+        here = move inner
+    }
+    here
+}
+
+priv fn describe(path: str, schema: std.json.Value, usual: std.json.Value, mut rows: Vec<(str, str)>) {
+    let about = if part(schema, "description") is .Some(.Str { value }) { value } else { "" }
+    if kind(schema) == "object" {
+        if !about.is_empty() { rows.push((path.clone(), about)) }
+        if is_names(schema) {
+            let inner = inside(schema, "")
+            describe("$path.NAME", inner, defaults(inner), mut rows)
+        } else {
+            for key in keys_of(part(schema, "properties") ?? .Null) {
+                describe("$path.$key", inside(schema, key), part(usual, key) ?? .Null, mut rows)
+            }
+        }
+        return
+    }
+    rows.push((path.clone(), "${takes(schema)}; ${plain_text(usual)}${if about.is_empty() { "" } else { ". $about" }}"))
+}
+
+priv fn takes(schema: std.json.Value) -> str {
+    match kind(schema) {
+        "boolean" => "true or false"
+        "integer" => "a whole number"
+        "number" => "a number"
+        "array" => {
+            let items = part(schema, "items") ?? .Null
+            if kind(items) == "string" { "a list of text" } else { "a list like [${defaults(items).encode()}]" }
+        }
+        _ => if part(schema, "enum") is .Some(.List { items }) {
+            std.text.join([items[i].as_str() ?? "" for i in 0..items.len()], ", ")
+        } else { "text" }
+    }
+}
+
+/// Every way to go on from a half-typed line, as whole lines.
+pub fn complete(s: Sight, line: str) -> Vec<str> {
+    let ways: Vec<str> = []
+    // A value.
+    if line.contains(" ") && (try s.place(line)) is .Ok(p) && (!p.rest.is_empty() || line.ends_with(" ")) {
+        let head = line[..line.len() - p.rest.len()].clone()
+        let values = if kind(p.schema) == "boolean" { ["true", "false"].to_vec() }
+            else if part(p.schema, "enum") is .Some(.List { items }) { [items[i].as_str() ?? "" for i in 0..items.len()] }
+            else { Vec.new<str>() }
+        for v in values { if v.starts_with(p.rest) { ways.push("$head$v") } }
+        return ways
+    }
+    // Something inside the longest place before a dot.
+    let i = line.len()
+    while i > 0 {
+        i -= 1
+        if line.byte(i) != '.' { continue }
+        let head = line[..i].clone()
+        if (try s.place(head)) is .Ok(p) {
+            if !p.rest.is_empty() { continue }
+            let start = line[i + 1..].clone()
+            let inner = if is_names(p.schema) { s.names(p.path[0]) } else { keys_of(part(p.schema, "properties") ?? .Null) }
+            for name in inner { if name.starts_with(start) { ways.push("$head.$name") } }
+            if !ways.is_empty() { return ways }
+        }
+    }
+    for key in keys_of(s.show) { if key.starts_with(line) { ways.push(key.clone()) } }
+    for c in commands() {
+        let word = c.0[..stop(c.0)].clone()
+        if word.starts_with(line) { ways.push(word) }
+    }
+    ways
+}
+
+/// What all of them begin with.
+pub fn common(ways: Vec<str>) -> str {
+    if ways.is_empty() { return "" }
+    let n = ways[0].len()
+    for w in ways {
+        let k: u64 = 0
+        while k < n && k < w.len() && w.byte(k) == ways[0].byte(k) { k += 1 }
+        n = k
+    }
+    ways[0][..ways[0].floor_char_boundary(n)].clone()
+}

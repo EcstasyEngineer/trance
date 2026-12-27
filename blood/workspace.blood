@@ -1,6 +1,6 @@
 Workspace {
     members: [
-        "core", "live", "stage", "wire",
+        "core", "live", "stage", "wire", "ctl",
         "lang", "sched", "visual", "session", "legacy", "archive", "themes", "playlist", "media", "webm",
         "sound", "decode", "entrain", "render", "glyphs", "net", "panel", "xr", "app",
     ]

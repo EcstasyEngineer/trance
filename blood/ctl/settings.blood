@@ -1,0 +1,352 @@
+/// Settings by path, such as `sound.volume` or `themes.coast/night.on`. Everything here is worked out from the schema of
+/// `live.Show`, so a setting added there needs nothing here.
+namespace ctl
+
+/// What a line can name and what is there now.
+pub struct Sight {
+    pub schema: std.json.Value
+    pub show: std.json.Value
+    pub now: live.Now
+}
+
+/// Something the person or agent got wrong, or that went wrong, in words for them.
+@derive(Eq)
+pub struct Trouble {
+    pub why: str
+    /// There is no player to talk to.
+    pub nobody: bool = false
+}
+
+impl std.Show for Trouble { fn show(t: Self, mut s: str) { s.push(t.why) } }
+
+priv fn trouble(why: str) -> Trouble { Trouble { why: why.clone() } }
+
+/// A setting, and what followed it on the line.
+pub struct Place {
+    pub path: Vec<str>
+    pub schema: std.json.Value
+    pub rest: str
+    /// Worth saying, though it stops nothing.
+    pub note: str = ""
+}
+
+pub fn Sight.of(show: live.Show, move now: live.Now) -> Sight {
+    let value = std.json.decode<std.json.Value>(std.json.encode(show)) ?? .Null
+    Sight { schema: std.JsonSchema.json_schema<live.Show>(), show: move value, now }
+}
+
+/// Reads the setting that `line` starts with. Names from the show may hold spaces, dots and slashes: the longest name
+/// that exists wins, and quotes settle what is left.
+pub fn Sight.place(s: Sight, line: str) -> Place fails { Trouble } {
+    let schema = s.schema.clone()
+    let path: Vec<str> = []
+    let note = ""
+    let at: u64 = 0
+    loop {
+        let rest = line[at..]
+        let step = if part(schema, "properties") is .Some(properties) {
+            let word = rest[..stop(rest)].clone()
+            let .Some(inner) = part(properties, word) else { fail unknown(path, word, keys_of(properties)) }
+            schema = move inner
+            word
+        } else if part(schema, "additionalProperties") is .Some(inner) && inner is .Object { .. } {
+            let known = s.names(path[0])
+            let step = name_at(rest, known, part(inner, "properties"))?
+            note = check_name(path, step.name, known, inner)?
+            schema = move inner
+            path.push(step.name)
+            at += step.len
+            ""
+        } else {
+            fail trouble("${dotted(path)} has nothing inside it")
+        }
+        if !step.is_empty() {
+            at += step.len()
+            path.push(step)
+        }
+        if at >= line.len() { return Place { path, schema, rest: "", note } }
+        if line.byte(at) != '.' { return Place { path, schema, rest: line[at..].trim().clone(), note } }
+        at += 1
+    }
+}
+
+/// A theme or pattern has to exist. An input only has to be read by some pattern, perhaps not the one playing.
+priv fn check_name(path: Vec<str>, name: str, known: Vec<str>, schema: std.json.Value) -> str fails { Trouble } {
+    if known.contains(name) { return "" }
+    if kind(schema) == "object" { fail unknown(path, name, known) }
+    if known.is_empty() { return "the playing pattern reads no inputs" }
+    "the playing pattern does not read $name; it reads ${std.text.join(known, ", ")}"
+}
+
+/// Holds the names in a partial show to the same rule as `place`, and answers what is worth saying.
+pub fn Sight.check(s: Sight, patch: std.json.Value) -> Vec<str> fails { Trouble } {
+    let notes: Vec<str> = []
+    for group in keys_of(patch) {
+        let schema = part(inside(s.schema, group), "additionalProperties") ?? .Null
+        if !(schema is .Object { .. }) { continue }
+        let there = part(patch, group) ?? .Null
+        for name in keys_of(there) {
+            let note = check_name([group.clone()], name, s.names(group), schema)?
+            if !note.is_empty() { notes.push(note) }
+        }
+    }
+    notes
+}
+
+/// The names that exist under `themes`, `patterns` or `inputs`.
+pub fn Sight.names(s: Sight, group: str) -> Vec<str> {
+    let names = match group {
+        "themes" => s.now.found_themes.clone()
+        "patterns" => s.now.found_patterns.clone()
+        "inputs" => s.now.inputs.clone()
+        _ => []
+    }
+    if part(s.show, group) is .Some(there) {
+        for key in keys_of(there) { if !names.contains(key) { names.push(key.clone()) } }
+    }
+    names
+}
+
+priv struct Name { name: str, len: u64 }
+
+priv fn name_at(rest: str, known: Vec<str>, inside: Option<std.json.Value>) -> Name fails { Trouble } {
+    if rest.starts_with("\"") {
+        let at: u64 = 0
+        let name = std.json.get_str(std.bytes.of_str(rest), mut at) catch { std.json.Bad { .. } => fail trouble("the quotes in $rest do not close") }
+        return Name { name, len: at }
+    }
+    let best = ""
+    for k in known {
+        if k.len() > best.len() && rest.starts_with(k) && ends_at(rest, k.len()) { best = k.clone() }
+    }
+    if !best.is_empty() { return Name { len: best.len(), name: best } }
+    // Nothing known fits. Take what stands before a setting it could have, for the message or for a new name.
+    let end = rest.len()
+    match inside {
+        .Some(properties) => {
+            for key in keys_of(properties) {
+                let at = rest.find(".$key") catch { std.NotFound { .. } => continue }
+                if at < end && ends_at(rest, at + 1 + key.len()) { end = at }
+            }
+        }
+        .None => { end = rest.find(" ") ?? rest.len() }
+    }
+    if end == 0 { fail trouble("a name is missing") }
+    Name { name: rest[..end].clone(), len: end }
+}
+
+/// Where the word at the start of `s` ends.
+priv fn stop(s: str) -> u64 {
+    for i in 0..s.len() { if ends_at(s, i) { return i } }
+    s.len()
+}
+
+priv fn ends_at(s: str, i: u64) -> bool { i >= s.len() || s.byte(i) == '.' || s.byte(i) == ' ' }
+
+priv fn unknown(path: Vec<str>, word: str, known: Vec<str>) -> Trouble {
+    let place = if path.is_empty() { "no setting or command is called" } else { "nothing in ${dotted(path)} is called" }
+    let near = known.clone()
+    if path.is_empty() { for c in commands() { near.push(c.0[..stop(c.0)].clone()) } }
+    let hint = match nearest(word, near) {
+        .Some(name) => "; did you mean $name?"
+        .None => if path.is_empty() { "; help lists them all" } else if known.is_empty() { "; it is empty" } else if known.len() <= 12 { "; there is ${std.text.join(known, ", ")}" } else { "" }
+    }
+    trouble(if word.is_empty() { "a name is missing after the dot" } else { "$place $word$hint" })
+}
+
+/// The path as it can be typed, with quotes only where a name would be misread.
+pub fn dotted(path: Vec<str>) -> str {
+    let text = ""
+    for i in 0..path.len() {
+        if i > 0 { text.push(".") }
+        text.push(path[i])
+    }
+    text
+}
+
+/// The name closest to a misspelt one, unless nothing is close.
+pub fn nearest(word: str, names: Vec<str>) -> Option<str> {
+    let best: Option<str> = .None
+    let least = word.len() / 3 + 2
+    let low = std.text.ascii_lower_str(word)
+    for name in names {
+        let other = std.text.ascii_lower_str(name)
+        let d = if !low.is_empty() && (other.starts_with(low) || other.ends_with(low)) { 0 } else { distance(low, other) }
+        if d < least {
+            least = d
+            best = .Some(name.clone())
+        }
+    }
+    best
+}
+
+/// Edits between two names, counting a swap of neighbours as one.
+priv fn distance(a: str, b: str) -> u64 {
+    if a.len() > 200 || b.len() > 200 { return 200 }
+    let before = Vec.filled<u64>(b.len() + 1, 0)
+    let last = [j for j in 0..b.len() + 1]
+    for i in 0..a.len() {
+        let row: Vec<u64> = [i + 1]
+        for j in 0..b.len() {
+            let same: u64 = if a.byte(i) == b.byte(j) { 0 } else { 1 }
+            let d = std.num.min(std.num.min(last[j + 1] + 1, row[j] + 1), last[j] + same)
+            if i > 0 && j > 0 && a.byte(i) == b.byte(j - 1) && a.byte(i - 1) == b.byte(j) { d = std.num.min(d, before[j - 1] + 1) }
+            row.push(d)
+        }
+        before = std.mem.replace(mut last, row)
+    }
+    last[b.len()]
+}
+
+/// A member of an object, cloned.
+priv fn part(v: std.json.Value, key: str) -> Option<std.json.Value> { (try v.get(key)).ok() }
+
+priv fn keys_of(v: std.json.Value) -> Vec<str> {
+    let all: Vec<str> = []
+    if v is .Object { keys, .. } { for i in 0..keys.len() { all.push(keys[i].clone()) } }
+    all
+}
+
+/// What the person typed, as a value the setting can take. `null` takes any setting back to what the file says.
+pub fn Place.value(p: Place, text: str) -> std.json.Value fails { Trouble } {
+    let name = dotted(p.path)
+    if text == "null" { return .Null }
+    match kind(p.schema) {
+        "boolean" => match text {
+            "true" | "on" | "yes" => .Bool { value: true }
+            "false" | "off" | "no" => .Bool { value: false }
+            _ => fail trouble("$name is true or false, not $text")
+        }
+        "integer" => match std.num.parse_u64(text) ?? std.u64.MAX {
+            n if n <= std.u32.MAX => std.json.Value.from_u64(n)
+            _ => fail trouble("$name takes a whole number from 0 to 4294967295, not $text")
+        }
+        "number" => match std.num.parse_f64(text) ?? std.f64.INFINITY {
+            n if n - n == 0.0 => std.json.Value.from_f64(n)
+            _ => fail trouble("$name takes a number, not $text")
+        }
+        "string" => {
+            let said = if json_of(text) is .Some(.Str { value }) { value } else { text.clone() }
+            if part(p.schema, "enum") is .Some(.List { items }) {
+                let choices = [items[i].as_str() ?? "" for i in 0..items.len()]
+                if !choices.contains(said) {
+                    let hint = if nearest(said, choices) is .Some(near) { "; did you mean $near?" } else { "" }
+                    fail trouble("$name is one of ${std.text.join(choices, ", ")}, not $said$hint")
+                }
+            }
+            .Str { value: said }
+        }
+        "array" => match json_of(text) {
+            .Some(.List { items }) => .List { items }
+            _ => {
+                let items = part(p.schema, "items") ?? .Null
+                if kind(items) != "string" { fail trouble("$name takes a JSON list, such as [${example(items)}]") }
+                let one = std.buf.new<std.json.Value>()
+                one.push(.Str { value: text.clone() })
+                .List { items: move one }
+            }
+        }
+        _ => match json_of(text) {
+            .Some(.Object { keys, values }) => .Object { keys, values }
+            _ => fail trouble("$name holds several settings; name one, as in $name.${first_inside(p.schema)}")
+        }
+    }
+}
+
+priv fn json_of(text: str) -> Option<std.json.Value> { (try std.json.decode<std.json.Value>(text)).ok() }
+
+priv fn kind(schema: std.json.Value) -> str {
+    if part(schema, "type") is .Some(.Str { value }) { value } else { "" }
+}
+
+priv fn first_inside(schema: std.json.Value) -> str {
+    match part(schema, "properties") {
+        .Some(p) => keys_of(p)[0].clone()
+        .None => "NAME"
+    }
+}
+
+/// An object with every member at its default.
+priv fn example(schema: std.json.Value) -> str { defaults(schema).encode() }
+
+/// What a setting is when nothing says otherwise.
+pub fn defaults(schema: std.json.Value) -> std.json.Value {
+    if part(schema, "default") is .Some(value) { return value }
+    match kind(schema) {
+        "array" => .List { items: std.buf.new<std.json.Value>() }
+        "object" => {
+            let all = std.json.object()
+            if part(schema, "properties") is .Some(p) {
+                for key in keys_of(p) { all.push(key, defaults(part(p, key) ?? .Null)) }
+            }
+            all.finish()
+        }
+        "number" => std.json.Value.from_u64(0)
+        _ => .Null
+    }
+}
+
+/// What the show has at this place now.
+pub fn Sight.at(s: Sight, p: Place) -> std.json.Value {
+    let here = s.show.clone()
+    for step in p.path {
+        // A theme or an input nothing has been said about is at its defaults.
+        let .Some(inner) = part(here, step) else { return defaults(p.schema) }
+        here = move inner
+    }
+    here
+}
+
+/// A partial show that sets one place.
+pub fn patch(path: Vec<str>, move value: std.json.Value) -> std.json.Value {
+    let whole = move value
+    for i in 0..path.len() {
+        let o = std.json.object()
+        o.push(path[path.len() - 1 - i], whole)
+        whole = o.finish()
+    }
+    whole
+}
+
+/// Splits `0.7 over 3s` into the value and the milliseconds. Only numbers glide.
+pub fn glide(text: str) -> (str, u64) fails { Trouble } {
+    let at = text.find(" over ") catch { std.NotFound { .. } => return (text.clone(), 0) }
+    let time = text[at + 6..].trim().clone()
+    let (digits, scale) = if time.ends_with("ms") { (time[..time.len() - 2].clone(), 1.0f64) }
+        else if time.ends_with("s") { (time[..time.len() - 1].clone(), 1000.0f64) }
+        else { (time.clone(), 1000.0f64) }
+    let n = std.num.parse_f64(digits.trim()) ?? -1.0
+    if !(n >= 0.0 && n * scale <= LONGEST_GLIDE) { fail trouble("$time is not a time up to ten minutes, such as 3s or 500ms") }
+    (text[..at].trim().clone(), (n * scale).to_u64())
+}
+
+pub const LONGEST_GLIDE: f64 = 600000.0
+
+/// How a patch looks part of the way there: numbers move from where they are, anything else is there at once.
+pub fn blend(from: std.json.Value, to: std.json.Value, schema: std.json.Value, part_of: f64) -> std.json.Value {
+    match to {
+        .Object { keys, values } => {
+            let all = std.json.object()
+            for i in 0..keys.len() {
+                let inner = inside(schema, keys[i])
+                let start = part(from, keys[i]) ?? defaults(inner)
+                all.push(keys[i], blend(start, values[i], inner, part_of))
+            }
+            all.finish()
+        }
+        .Number { .. } => {
+            let .Some(a) = from.as_f64() else { return to.clone() }
+            let .Some(b) = to.as_f64() else { return to.clone() }
+            if part_of >= 1.0 { return to.clone() }
+            let mid = a + (b - a) * part_of
+            if kind(schema) == "integer" { std.json.Value.from_u64((mid + 0.5).to_u64()) } else { std.json.Value.from_f64(mid) }
+        }
+        _ => to.clone()
+    }
+}
+
+/// The schema of one member.
+priv fn inside(schema: std.json.Value, key: str) -> std.json.Value {
+    if part(schema, "properties") is .Some(p) && part(p, key) is .Some(inner) { return inner }
+    part(schema, "additionalProperties") ?? .Null
+}
