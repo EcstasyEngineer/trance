@@ -118,13 +118,31 @@ priv fn pattern_file(sidecar: core.Sidecar, program: str, pattern: str) -> str {
     sidecar.pattern_file.get_cloned((program.clone(), pattern.clone())) ?? ""
 }
 
-priv fn write_patterns(session: core.Session, root: str, sidecar: core.Sidecar) needs { std.sys.Fs } fails { Error } {
+/// Two patterns of one name share a file, so one source would be lost as well.
+priv fn check_pattern_names(session: core.Session) fails { Error } {
+    for name in sorted_keys(session.program_map) {
+        let .Some(program) = session.program_map.get_view(name) else { continue }
+        let seen: Set<str> = Set.new()
+        for pattern in program.custom_visual_pattern {
+            if !seen.insert(pattern.name.clone()) { fail bad("program '$name' has two patterns named '${pattern.name}'; rename one") }
+        }
+    }
+}
+
+priv fn disk_key(path: str, program: str, pattern: str) -> str { "$path\n$program\n$pattern" }
+
+/// Only sources that changed here are written: the rest may have been edited in another program since they were read,
+/// or hold bytes that did not survive reading.
+priv fn write_patterns(session: core.Session, root: str, mut sidecar: core.Sidecar) needs { std.sys.Fs } fails { Error } {
     for name in sorted_keys(session.program_map) {
         let .Some(program) = session.program_map.get_view(name) else { continue }
         for pattern in program.custom_visual_pattern {
             let path = at_root(root, pattern_file(sidecar, name, pattern.name))
+            let key = disk_key(path, name, pattern.name)
+            if sidecar.pattern_on_disk.get_view(key) is .Some(old) && old == pattern.source_text && exists(path) { continue }
             std.sys.Fs.make_dir_all(parent(path)) catch { std.sys.IoError { kind, .. } => fail bad("couldn't create ${parent(path)}: $kind") }
-            replace_file(path, pattern.source_text)?
+            write_atomically(path, pattern.source_text)?
+            sidecar.pattern_on_disk.insert(move key, pattern.source_text.clone())
         }
     }
 }

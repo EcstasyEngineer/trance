@@ -6,7 +6,7 @@ priv fn theme(images: Vec<str>, audio: Vec<str>) -> core.Theme {
 
 priv fn sidecar() -> core.Sidecar {
     core.Sidecar {
-        pattern_file: std.OrderedMap.new(), theme_scan: std.OrderedMap.new(), theme_inherit: Set.new(),
+        pattern_file: std.OrderedMap.new(), pattern_on_disk: std.OrderedMap.new(), theme_scan: std.OrderedMap.new(), theme_inherit: Set.new(),
         theme_exclude: std.OrderedMap.new(), theme_tiers: std.OrderedMap.new(), theme_own_count: std.OrderedMap.new(),
     }
 }

@@ -73,11 +73,12 @@ pub fn adopt_legacy(move session: core.Session, legacy_path: str, json_path: str
     }
 }
 
-/// Writes `session` to `path` and its pattern sources beside it. `sidecar` learns the file of each new pattern, so
-/// later saves reuse it.
+/// Writes `session` to `path` and the pattern sources that changed beside it. `sidecar` learns the file of each new
+/// pattern, so later saves reuse it. Refuses, before touching anything, what `load_session` would refuse to read back.
 pub fn save_session(session: core.Session, path: str, mut sidecar: core.Sidecar) needs { std.sys.Fs } fails { Error } {
+    check_pattern_names(session)?
     assign_pattern_files(session, mut sidecar)
-    write_patterns(session, parent(path), sidecar)?
+    write_patterns(session, parent(path), mut sidecar)?
     write_atomically(path, session_json(session, sidecar))?
 }
 
@@ -107,7 +108,7 @@ pub fn from_folder(root: str) -> Loaded needs { std.sys.Fs } fails { Error } {
 }
 
 pub fn new_sidecar() -> core.Sidecar {
-    core.Sidecar { pattern_file: std.OrderedMap.new(), theme_scan: std.OrderedMap.new(), theme_inherit: Set.new(), theme_exclude: std.OrderedMap.new(), theme_tiers: std.OrderedMap.new(), theme_own_count: std.OrderedMap.new() }
+    core.Sidecar { pattern_file: std.OrderedMap.new(), theme_scan: std.OrderedMap.new(), theme_inherit: Set.new(), theme_exclude: std.OrderedMap.new(), theme_tiers: std.OrderedMap.new(), theme_own_count: std.OrderedMap.new(), pattern_on_disk: std.OrderedMap.new() }
 }
 
 priv fn new_theme() -> core.Theme {

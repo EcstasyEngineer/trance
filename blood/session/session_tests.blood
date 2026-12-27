@@ -247,6 +247,49 @@ test "pattern without a file saves under a slug" {
     }
 }
 
+test "a save leaves alone pattern files that did not change here" {
+    provide { std.sys.MemFs } {
+        put("r/patterns/a.pattern", "# a\n")?
+        // Latin-1, which reading turns into U+FFFD.
+        std.sys.Fs.write("r/patterns/b.pattern", b"# caf\xe9\n")?
+        put_session(r#""program_map": { "p": { "custom_visual_pattern": [
+            { "name": "a", "file": "patterns/a.pattern", "random_weight": 2, "enabled": true },
+            { "name": "b", "file": "patterns/b.pattern", "random_weight": 5, "enabled": true } ] } }"#)?
+        let l = raw()?
+        // Another program edits one while the player runs, and then a slider moves.
+        put("r/patterns/a.pattern", "# edited elsewhere\n")?
+        l.session.program_map.for_each_mut { _, mut p => p.global_fps = 90 }
+        save_session(l.session, "r/s.session.json", mut l.sidecar)?
+        assert text("r/patterns/a.pattern")? == "# edited elsewhere\n"
+        assert std.sys.Fs.read("r/patterns/b.pattern")? == b"# caf\xe9\n".to_vec()
+        assert program(raw()?)?.global_fps == 90
+
+        l.session.program_map.for_each_mut { _, mut p => p.custom_visual_pattern[1].source_text = "# b, edited here\n" }
+        save_session(l.session, "r/s.session.json", mut l.sidecar)?
+        assert text("r/patterns/a.pattern")? == "# edited elsewhere\n" && text("r/patterns/b.pattern")? == "# b, edited here\n"
+
+        // An export writes every source to its own folder, and a lost file comes back.
+        save_session(l.session, "out/copy.json", mut l.sidecar)?
+        assert text("out/patterns/a.pattern")? == "# a\n"
+        std.sys.Fs.remove("r/patterns/b.pattern")?
+        save_session(l.session, "r/s.session.json", mut l.sidecar)?
+        assert text("r/patterns/b.pattern")? == "# b, edited here\n"
+    }
+}
+
+test "a session that could not be read back is not written" {
+    provide { std.sys.MemFs } {
+        put("r/patterns/a.pattern", "# a\n")?
+        put_session(r#""program_map": { "p": { "custom_visual_pattern": [ { "name": "a", "file": "patterns/a.pattern", "enabled": true } ] } }"#)?
+        let l = raw()?
+        let before = text("r/s.session.json")?
+        l.session.program_map.for_each_mut { _, mut p => p.custom_visual_pattern.push(core.PatternSource { name: "a", source_text: "# other\n" }) }
+        let saved = try save_session(l.session, "r/s.session.json", mut l.sidecar)
+        assert saved is .Err(e) && e.message() == "program 'p' has two patterns named 'a'; rename one"
+        assert text("r/s.session.json")? == before && text("r/patterns/a.pattern")? == "# a\n"
+    }
+}
+
 test "pins round trip and are written only when true" {
     provide { std.sys.MemFs } {
         put("r/patterns/a.pattern", "# a\n")?
