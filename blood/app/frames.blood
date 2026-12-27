@@ -391,7 +391,9 @@ fn play_frames(mut p: Player, move variables: std.OrderedMap<str, str>, setup: S
         }
         p.record(pending)
         p.drain(mut held, mut ops)
-        for op in move std.mem.take(mut ops) { painter.gl.apply(move op) catch { e => fail .Picture { id: e.id } } }
+        // Emptied from the back so that it keeps its storage, which the bank fills next.
+        ops.reverse()
+        while (try ops.pop()).ok() is .Some(op) { painter.gl.apply(move op) catch { e => fail .Picture { id: e.id } } }
         painter.gl.style = render.Style.of(p.system.system, p.program)
         painter.gl.begin_frame(pending)
         pending = 0.0
