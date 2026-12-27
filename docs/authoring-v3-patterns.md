@@ -1,7 +1,8 @@
 # Authoring visual patterns
 
 Write one v3 pattern in a UTF-8 `.pattern` file. Comments start with `#`.
-Built-ins use this same language; see their
+Built-ins use this same language: the Blood version keeps each in a
+[file](../blood/lang/patterns) to copy and edit, and the C++ player has them in its
 [source](../src/trance/visual/builtin_patterns_v3.cpp).
 
 ```text
@@ -59,6 +60,42 @@ adding a wrapper then leaves the intended reference readable.
 
 A 64-frame cut displays progress 0 through 63/64. The final frame approaches a
 curve's endpoint without adding a frame to show exactly 1.
+
+## Let it be steered
+
+In the Blood version a pattern can name what may be changed while it plays:
+
+```text
+pattern drift for 512f {
+  input depth 0..1 = 0.3 glide 2s   # how far pictures come closer
+  input words 0..1 = 1              # how often a word shows
+  input cut 16..256 = 64            # frames each picture stays
+  every [cut]f { image primary zoom (curve 0 -> depth) }
+  every 32f { word secondary chance words }
+  spiral speed [1 + 4 * depth]
+}
+```
+
+Each input has a range, a default, and the time it takes to follow a change. Left
+alone, the pattern plays at its defaults. The show's `inputs`, a console, an agent
+or a script changes them by name, and one input can drive several things, as
+`depth` does here.
+
+- Use the bare name for a value, `[...]` for arithmetic: `[0.1 + depth / 2]`,
+  `[depth * this.progress]`.
+- Fade a picture with `alpha [NAME]`; make words come and go with `chance NAME`
+  or `show [NAME > 0.5]`.
+- `every [cut]f` changes from the next cut on; the one on screen finishes.
+- Give `glide 0s` only to switches. Anything seen moving looks better gliding.
+- Set the range to what still looks right, since nobody can leave it.
+
+The built-ins share names, so a script works with all of them: `depth`, `words`
+and `swirl` in every one; `cut` in `simple`, `sub_text`, `slow_flash` and
+`super_fast`; and `calm`, how rarely it stops for a hold, in `super_fast`.
+
+Save an edited pattern and it takes over in the middle of the cycle. See
+[inputs](spec-grammar-v3.md#inputs) for what carries over, and for what cannot be
+steered.
 
 ## Nest and sequence sections
 

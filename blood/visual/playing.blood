@@ -220,7 +220,7 @@ pub fn Playing.swap(mut p: Playing, move next: Playing) {
     }
     next.started = true
     next.pace()
-    let t = Twins { nodes: Vec.filled<u32>(next.tree.len().to_u64(), std.u32.MAX), ids: Map.new(), scalars: [] }
+    let t = Twins { nodes: Vec.filled<u32>(next.tree.len().to_u64(), std.u32.MAX), ids: Map.new(), old_ids: [], scalars: [] }
     pair(mut t, next.pattern.parsed.root, 0, next.tree, p.pattern.parsed.root, 0, p.tree)
     next.tree.resume(p.tree, t.nodes)
     for pair in t.scalars {
@@ -232,8 +232,8 @@ pub fn Playing.swap(mut p: Playing, move next: Playing) {
     for i in 0..names.len() {
         // `SCOPE$NAME`, with the scope's clock id.
         let cut = names[i].find("$$") ?? 0
-        let .Some(scope) = t.ids.get_view(names[i][..cut]) else { continue }
-        if p.visual.shot_names.get_cloned("$scope${names[i][cut..]}") is .Some(from) { next.visual.shots[i] = p.visual.shots[from] }
+        let .Some(scope) = t.ids.get_cloned(names[i][..cut]) else { continue }
+        if p.visual.shot_names.get_cloned("${t.old_ids[scope]}${names[i][cut..]}") is .Some(from) { next.visual.shots[i] = p.visual.shots[from] }
     }
     next.visual.anim_slot = p.visual.anim_slot
     p = move next
@@ -243,8 +243,9 @@ pub fn Playing.swap(mut p: Playing, move next: Playing) {
 priv struct Twins {
     /// By node of the new tree.
     nodes: Vec<u32>
-    /// Clock ids, new to old.
-    ids: Map<str, str>
+    /// The clock ids of the new tree, by place in `old_ids`.
+    ids: Map<str, u32>
+    old_ids: Vec<str>
     /// Hidden registers, new and old.
     scalars: Vec<(str, str)>
 }
@@ -264,7 +265,10 @@ priv fn pair(mut t: Twins, new: core.Node, at: u32, tree: sched.Tree, old: core.
         return
     }
     t.nodes[at] = was
-    if !new.id.is_empty() { t.ids.insert(new.id.clone(), old.id.clone()) }
+    if !new.id.is_empty() { 
+        t.ids.insert(new.id.clone(), t.old_ids.len().to_u32())
+        t.old_ids.push(old.id.clone())
+    }
     pair_effects(mut t, new.effects, old.effects)
     let from: Vec<u32> = kids_at(tree, at)
     let to: Vec<u32> = kids_at(old_tree, was)

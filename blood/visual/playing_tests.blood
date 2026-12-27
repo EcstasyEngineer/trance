@@ -270,37 +270,56 @@ priv const LINES: [str; 14] = [
     "pattern q for 5f loop 2 { copy cur -> old draw old image primary chance m }", "spiral speed m", "drunk m", "every 4f { every [n + 1]f { pattern z for 3f { word primary show [m > 0.5] } } }", "look { spiral type=2 }"
 ]
 
-priv fn random_source(mut t: std.Tape) -> str {
-    let s = "pattern p for ${1 + t.pick(40)}f ${if t.bool() { "loop 2 " } else { "" }}{ input n 0..7 = ${t.pick(8)} glide 0.05s input m 0..1 = 0.5 "
+@derive(Copy)
+priv struct Dice { x: u32 }
+
+priv fn Dice.pick(mut d: Dice, n: u32) -> u32 {
+    d.x ^= d.x << 13
+    d.x ^= d.x >> 17
+    d.x ^= d.x << 5
+    d.x % n
+}
+
+priv fn random_source(mut t: Dice) -> str {
+    let s = "pattern p for ${4 + t.pick(40)}f ${if t.pick(2) == 0 { "loop 2 " } else { "" }}{ input n 0..7 = ${t.pick(8)} glide 0.05s input m 0..1 = 0.5 "
     for _ in 0..t.pick(5) {
-        s.push(LINES[t.pick(LINES.len())])
+        s.push(LINES[t.pick(14)])
         s.push(" ")
     }
     s.push("}")
     s
 }
 
-test "no edit, value or moment traps, and every cycle keeps its declared length" (seed: u64, mut t: std.Tape) {
-    let p = open(random_source(mut t))?
-    let h = ready()
-    let shown: u32 = 0
-    for _ in 0..150 {
-        match t.pick(12) {
-            0 => {
-                p.swap(open(random_source(mut t))?)
-                shown = std.num.min(shown, p.length())
+// Plain dice instead of a tape: only the slow interpreter runs tapes, and rare orders of events need many tries.
+test "no edit, value or moment traps, and every cycle keeps its declared length" {
+    for seed in 1u32..=1500 {
+        let t = Dice { x: seed * 7_919 }
+        let source = random_source(mut t)
+        let p = open(source)?
+        let h = ready()
+        let shown: u32 = 0
+        for _ in 0..150 {
+            match t.pick(12) {
+                0 => {
+                    let next = random_source(mut t)
+                    p.swap(open(next)?)
+                    shown = std.num.min(shown, p.length())
+                    source.push(" at $shown ")
+                    source.push(next)
+                }
+                1 => { let _ = p.set("n", t.pick(12).to_f32() - 2.0) }
+                2 => { let _ = p.set("m", t.pick(3).to_f32() / 2.0) }
+                3 => p.restart()
+                _ => {}
             }
-            1 => { let _ = p.set("n", t.pick(12).to_f32() - 2.0) }
-            2 => { let _ = p.set("m", t.pick(3).to_f32() / 2.0) }
-            3 => p.restart()
-            _ => {}
+            if p.position() == 0 { shown = 0 }
+            h.rolls = [t.pick(97), t.pick(97), t.pick(97)]
+            p.tick(mut h)
+            p.render(mut h)
+            shown = if shown == p.length() { 1 } else { shown + 1 }
+            let odd = if p.position() == shown && p.done() == (shown == p.length()) { "" } else { "$seed: ${p.position()}, not $shown, of ${p.length()} in $source" }
+            assert odd == ""
         }
-        if p.position() == 0 { shown = 0 }
-        h.rolls = [t.pick(97).to_u32(), t.pick(97).to_u32(), t.pick(97).to_u32()]
-        p.tick(mut h)
-        p.render(mut h)
-        shown = if shown == p.length() { 1 } else { shown + 1 }
-        assert p.position() == shown && p.done() == (shown == p.length())
     }
 }
 
@@ -405,4 +424,35 @@ test "the built-ins, left alone, look as they did before they could be steered" 
     let same: Vec<bool> = []
     for i in 0..8 { same.push(digest(open(lang.builtin(lang.BUILTINS[i].kind))?).hash == LOOKS[i]) }
     assert same == [true, true, true, true, true, true, true, true]
+}
+
+test "every built-in can be steered to the ends of its ranges, by names they share" {
+    for b in lang.BUILTINS {
+        let p = open(lang.builtin(b.kind))?
+        for name in ["depth", "words", "swirl"] { assert dial(p, name) >= 0.0 }
+        for high in [false, true] {
+            for d in p.inputs() { assert p.set(d.name, if high { d.high } else { d.low }) }
+            let h = Mute {}
+            for _ in 0..p.length() {
+                p.tick(mut h)
+                p.render(mut h)
+                assert p.visual.unsound_params(p.tree) == 0
+            }
+            assert p.done() && h.sum.is_finite()
+        }
+    }
+}
+
+test "the example in the guide plays" {
+    let p = open(r"pattern drift for 512f {
+  input depth 0..1 = 0.3 glide 2s   # how far pictures come closer
+  input words 0..1 = 1              # how often a word shows
+  input cut 16..256 = 64            # frames each picture stays
+  every [cut]f { image primary zoom (curve 0 -> depth) }
+  every 32f { word secondary show [depth > 0.1] chance words }
+  spiral speed [1 + 4 * depth]
+}")?
+    let h = ready()
+    let first = play(mut p, mut h, 1)
+    assert first.contains("text word b") && first.contains("rotate 2200")
 }

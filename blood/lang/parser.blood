@@ -3,6 +3,7 @@ namespace lang
 /// A refusal at a byte offset, or without one where the C++ has none.
 priv struct Fault { message: str, at: Option<u64> }
 
+@inline(never)
 priv fn fault(message: str, at: u64) -> Fault { Fault { message: message.clone(), at: .Some(at) } }
 
 /// Scanner over the source. Every read first skips whitespace and `#` comments, and that skip sticks, so the offset an
@@ -213,7 +214,8 @@ priv struct Parser {
     clocks: Vec<Scope>
     /// What bare and qualified register names search, innermost last.
     regs: Vec<Scope>
-    written: Set<str>
+    /// A map only so that the program has one kind of table fewer.
+    written: Map<str, u32>
     reads: Vec<RegisterRead>
     inputs: Vec<Input>
     paces: Vec<Pace>
@@ -236,7 +238,7 @@ priv enum Place {
 priv enum Ease { Linear, Late, Early }
 
 priv fn parse_root(source: str, beat: u32, fixed: bool, mut warnings: Vec<str>) -> Pattern fails { Fault } {
-    let p = Parser { c: Cursor { src: source }, beat, render: [], clocks: [], regs: [], written: [], reads: [], inputs: [], paces: [], fixed }
+    let p = Parser { c: Cursor { src: source }, beat, render: [], clocks: [], regs: [], written: Map.new(), reads: [], inputs: [], paces: [], fixed }
     let name = ""
     let body = parse_pattern(mut p, mut name, mut warnings)?
     // Themes, font and spiral are set up once, ahead of the body.
@@ -255,6 +257,7 @@ priv fn locate(source: str, at: u64) -> str {
     "$line:$col"
 }
 
+@inline(never)
 priv fn effect(kind: core.EffectKind) -> core.Effect { core.Effect { kind, choices: [] } }
 
 priv fn group(kind: core.NodeKind, move children: Vec<core.Node>) -> core.Node {
@@ -779,7 +782,7 @@ priv fn parse_statement(mut p: Parser, span: u32, mut effects: Vec<core.Effect>,
             e.src = p.qualify(from, from_at)?
             e.target = p.qualify(to, to_at)?
             p.reads.push(RegisterRead { reg: e.src.clone(), at: from_at })
-            let _ = p.written.insert(e.target.clone())
+            p.written.insert(e.target.clone(), 0)
             effects.push(e)
         }
         "audio" => parse_audio(mut p, mut effects)?
@@ -950,7 +953,7 @@ priv fn parse_image(mut p: Parser, mut effects: Vec<core.Effect>) fails { Fault 
         name = p.register()?
     }
     e.target = p.qualify(name, at)?
-    let _ = p.written.insert(e.target.clone())
+    p.written.insert(e.target.clone(), 0)
     let draw = core.RenderStmt { image_reg: e.target.clone() }
     p.params(mut draw)?
     let after: Vec<core.Effect> = []
@@ -1291,13 +1294,14 @@ priv fn parse_burst(mut p: Parser, span: u32, mut warnings: Vec<str>) -> core.No
     let held = core.Node { kind: .Phase, id: p.new_id(), phase: "burst", length: max_frames, effects: [], children: [] }
     let entered: Vec<core.Effect> = []
     p.clocks.push(Scope { name, id: id.clone(), len: span, open: !bounded })
-    let seen: Set<str> = []
+    let seen: Vec<str> = []
     p.c.expect('{')?
     while p.c.peek() != '}' {
         let block_at = p.c.at
         let block = p.c.word()?
         if !(block is "base" | "burst" | "enter") { fail fault("expected 'base', 'burst' or 'enter' block", block_at) }
-        if !seen.insert(block.clone()) { fail fault("duplicate '$block' block", block_at) }
+        if seen.contains(block) { fail fault("duplicate '$block' block", block_at) }
+        seen.push(block.clone())
         let is_base = block == "base"
         let phase_id = if is_base { base.id.clone() } else { held.id.clone() }
         let phase_name = ""
