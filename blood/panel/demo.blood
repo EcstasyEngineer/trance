@@ -1,0 +1,116 @@
+/// The panel on its own, over made-up data: `blood run panel.demo.main`. It stands in for the app and answers the
+/// messages an app would, so every control can be tried without an engine. Close it with Escape or F2.
+namespace panel.demo
+
+priv fn image_path(i: u64) -> str { "coast/IMG_2024_${10000 + i * 37}.jpg" }
+
+pub fn sample() -> panel.State {
+    let s = panel.State {
+        session_path: "D:/media/evening.session.json"
+        eye_spacing: 0.15
+        live: panel.Live {
+            playing: "sub_text", playing_id: .Some(.Row { index: 2 }), opacity: 0.6
+            primary: panel.Lane { theme: "coast", loaded: 18, total: 240, animations: 3 }
+            secondary: panel.Lane { theme: "coast/night", animations: 17 }
+        }
+        program: panel.Program {
+            name: "main", fps: 120, refresh_hz: 60
+            main_text: core.Colour { r: 1.0, g: 0.86, b: 0.94, a: 1.0 }
+            shadow_text: core.Colour { a: 1.0 }
+            spiral_a: core.Colour { r: 0.62, g: 0.35, b: 0.95, a: 0.4 }
+            spiral_b: core.Colour { r: 0.08, g: 0.1, b: 0.25, a: 0.4 }
+            bed: .Some(core.Entrainment { master_db: -24.0, layers: [
+                core.EntrainmentLayer { center_hz: 200.0, binaural_hz: 3.0, amplitude_db: -6.0 },
+                core.EntrainmentLayer { center_hz: 136.0, pulse_hz: 4.5, amplitude_db: -9.0 },
+            ] })
+        }
+    }
+    let builtins: [(str, str, u32); 7] = [
+        ("accelerate", "accelerating image + spiral", 10), ("slow_flash", "slow then fast flash phases", 25),
+        ("sub_text", "image + scrolling subtext", 25), ("flash_text", "2-image crossfade + text", 0),
+        ("simple", "single image", 10), ("super_parallel", "3-image overlay / triple fade", 20),
+        ("animation", "animation + crossfade image", 1),
+    ]
+    for i in 0..builtins.len() {
+        let (name, blurb, weight) = builtins[i]
+        s.visuals.push(panel.Visual { id: .Row { index: i }, name: name.clone(), blurb: blurb.clone(), weight, source: panel.starter_source(name) })
+    }
+    s.visuals.push(panel.Visual { id: .Unlisted { kind: .SuperFast }, name: "super_fast", blurb: "rapid current/next cuts", source: panel.starter_source("super_fast") })
+    s.visuals.push(panel.Visual { id: .Custom { index: 0 }, name: "drift", weight: 15, source: drift() })
+    s.visuals.push(panel.Visual { id: .Custom { index: 1 }, name: "custom_1", weight: 5, source: "pattern custom_1 for 1024f {\n  every { }\n}\n", problem: "2:9: expected a duration" })
+    let names: [(str, u32, u32); 8] = [("/root/", 0, 12), ("coast", 40, 240), ("coast/night", 20, 0), ("coast/storm", 20, 61),
+        ("city", 0, 0), ("city/rain", 10, 88), ("city/rooftops at first light", 10, 34), ("forest", 5, 410)]
+    for i in 0..names.len() {
+        let (name, weight, own) = names[i]
+        let below = name.contains("/") && i > 0
+        let parent = if i == 0 { "" } else if below { name.split("/")[0].clone() } else { "/root/" }
+        s.themes.push(panel.Theme { name: name.clone(), folder: if i == 0 { "." } else { name.clone() }, weight, parent, own, pool: own + if i == 3 { 240 } else { 0 }, inherits: i == 3, solo: i == 1 })
+    }
+    s
+}
+
+priv fn drift() -> str {
+    """
+    pattern drift for 2048f {
+      phase scene for 512f {
+        every 128f { image primary zoom (curve 0 -> 0.25) }
+        every 256f { text alternate }
+      }
+      spiral speed 1.5
+    }
+
+    """
+}
+
+/// Answers for the file system, which the demo has none of.
+pub fn answer(mut s: panel.State, msg: panel.Msg) {
+    match msg {
+        .OpenTheme { theme } => {
+            let open = panel.ThemeFiles { theme: theme.clone() }
+            for i in 0..61u64 { open.files.push(panel.File { path: image_path(i), excluded: i == 2 }) }
+            if theme == "coast/storm" { for i in 0..3u64 { open.inherited.push(panel.Inherited { path: image_path(100 + i), owner: "coast" }) } }
+            s.open_theme = .Some(move open)
+        }
+        .ShowPreview { path } => {
+            let shot = panel.Preview { path: path.clone(), width: 320, height: 200, rgba: Vec.with_capacity<u8>(256000) }
+            for y in 0..200u64 { for x in 0..320u64 {
+                shot.rgba.push((x * 255 / 320).to_u8())
+                shot.rgba.push((y * 255 / 200).to_u8())
+                shot.rgba.push(170)
+                shot.rgba.push(255)
+            } }
+            s.preview = .Some(move shot)
+        }
+        .Export { path } => s.live.export_note = panel.Note { text: "exported $path" }
+        _ => {}
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        let p = panel.open(sample(), 120.0, 80.0, true)
+        // Like `ui.app.run`: 2 means there is no window, usually because Direct3D 12 is missing.
+        if !p.is_open() { return 2 }
+        let out: Vec<panel.Msg> = []
+        let quit = false
+        let turn: u64 = 0
+        while p.visible() && !quit {
+            p.step(mut out)
+            for msg in out {
+                if msg is .Quit { quit = true }
+                answer(mut p.m.state, msg)
+            }
+            if !out.is_empty() { p.touch(); out.clear() }
+            // Pretend images are still loading, as an app would report a few times a second.
+            turn += 1
+            if turn % 60 == 0 && p.m.state.live.primary.loaded < p.m.state.live.primary.total {
+                let live = p.m.state.live.clone()
+                live.primary.loaded += 1
+                p.set_live(move live)
+            }
+            ui.WindowHost.wait(8)
+        }
+        p.close(mut out)
+    }
+    0
+}

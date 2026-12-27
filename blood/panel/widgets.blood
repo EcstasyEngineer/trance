@@ -1,0 +1,249 @@
+/// The panel's controls. `ui.kit` has the same shapes with a fixed red accent and sliders that do not say when a
+/// drag ends; these use one quiet palette and always send a final message with `done` set.
+namespace panel
+
+/// Colours, resolved once: `from_rgb` converts to linear light, which is not worth repeating per node.
+priv struct Look {
+    bg: ui.Color, side: ui.Color, card: ui.Color, line: ui.Color, raised: ui.Color
+    text: ui.Color, muted: ui.Color, faint: ui.Color
+    accent: ui.Color, on_accent: ui.Color, good: ui.Color, warn: ui.Color, bad: ui.Color, clear: ui.Color
+}
+
+priv fn calm_look() -> Look {
+    Look {
+        bg: ui.Color.from_rgb(0x14151a, 1.0), side: ui.Color.from_rgb(0x0e0f13, 1.0)
+        card: ui.Color.from_rgb(0x1b1d24, 1.0), line: ui.Color.from_rgb(0x292c36, 1.0)
+        raised: ui.Color.from_rgb(0x272a34, 1.0)
+        text: ui.Color.from_rgb(0xeceef4, 1.0), muted: ui.Color.from_rgb(0xa4a9b8, 1.0)
+        faint: ui.Color.from_rgb(0x7c8193, 1.0)
+        accent: ui.Color.from_rgb(0xa99bff, 1.0), on_accent: ui.Color.from_rgb(0x14121f, 1.0)
+        good: ui.Color.from_rgb(0x86d3a2, 1.0), warn: ui.Color.from_rgb(0xe6bc6f, 1.0)
+        bad: ui.Color.from_rgb(0xf3938d, 1.0), clear: ui.Color.clear()
+    }
+}
+
+priv fn ink(mut v: ui.View<Act>, size: f32, face: u8, c: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(c) })
+}
+
+/// Text that wraps to the width it is given.
+priv fn para(mut v: ui.View<Act>, key: str, text: str, size: f32, c: ui.Color) {
+    let st = ink(mut v, size, ui.FACE_REGULAR, c)
+    v.text_box(key, text, .Fill, .Hug, st)
+}
+
+priv fn heading(mut v: ui.View<Act>, k: Look, title: str, detail: str) {
+    v.col("heading", ui.Box { gap: 4.0 }) { mut v =>
+        let st = ink(mut v, 22.0, ui.FACE_SEMIBOLD, k.text)
+        v.text("title", title, st)
+        v.describe_heading()
+        if !detail.is_empty() { para(mut v, "detail", detail, 13.0, k.muted) }
+    }
+}
+
+priv fn eyebrow(mut v: ui.View<Act>, k: Look, key: str, text: str) {
+    let st = ink(mut v, 12.0, ui.FACE_SEMIBOLD, k.muted)
+    v.text(key, text, st)
+}
+
+@inline
+priv fn card(mut v: ui.View<Act>, k: Look, key: str, body: |mut ui.View<Act>| -> ()) {
+    let st = v.style(ui.Style { bg: .Some(k.card), radius: 10.0, pad: ui.Insets.xy(16.0, 6.0) })
+    v.col(key, ui.Box { style: st }) { mut v => body(mut v) }
+}
+
+priv fn hairline(mut v: ui.View<Act>, k: Look, ix: u64) {
+    let st = v.style(ui.Style { bg: .Some(k.line), corners: .Sharp })
+    v.col_at("line", ix, ui.Box { h: .Fixed(1.0), style: st }) { mut v => v.decorative() }
+}
+
+@derive(Copy, Eq)
+priv enum Tone { Plain, Strong, Quiet, Danger }
+
+priv fn button(mut v: ui.View<Act>, k: Look, key: str, label: str, tone: Tone, enabled: bool, move act: Act) {
+    let (bg, fg) = match tone {
+        .Plain => (k.raised, k.text)
+        .Strong => (k.accent, k.on_accent)
+        .Quiet => (k.clear, k.muted)
+        .Danger => (ui.Color.over_srgb(k.card, k.bad, 0.16), k.bad)
+    }
+    let font = ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
+    if !enabled {
+        let _ = move act
+        let st = v.style(ui.Style { bg: .Some(bg), color: .Some(fg), font, radius: 7.0, pad: ui.Insets.xy(12.0, 6.0), opacity: 0.4 })
+        v.text_box(key, label, .Hug, .Fixed(30.0), st)
+        v.describe(ui.DISABLED, "")
+        return
+    }
+    let st = v.style(ui.Style {
+        bg: .Some(bg), color: .Some(fg), font, radius: 7.0, pad: ui.Insets.xy(12.0, 6.0)
+        hover_bg: .Some(ui.Color.over_srgb(if tone is .Quiet { k.card } else { bg }, k.text, 0.10))
+        pressed_bg: .Some(ui.Color.over_srgb(if tone is .Quiet { k.card } else { bg }, k.text, 0.18))
+    })
+    v.button_box(key, label, .Hug, .Fixed(30.0), st, move act)
+}
+
+/// A small on/off button for choices that sit inside a row.
+priv fn chip(mut v: ui.View<Act>, k: Look, key: str, label: str, spoken: str, width: f32, on: bool, enabled: bool, move act: Act) {
+    let fg = if on { k.on_accent } else { k.muted }
+    let bg = if on { k.accent } else { k.raised }
+    let st = v.style(ui.Style {
+        bg: .Some(bg), color: .Some(fg), font: ui.Font.aligned(11.5, ui.FACE_MEDIUM, .Center)
+        radius: 6.0, pad: ui.Insets.xy(4.0, 4.0), opacity: if enabled { 1.0 } else { 0.35 }
+        hover_bg: if enabled { .Some(ui.Color.over_srgb(bg, k.text, 0.12)) } else { .None }
+    })
+    if enabled {
+        v.button_box(key, label, .Fixed(width), .Fixed(24.0), st, move act)
+        v.describe_click_label(spoken)
+        v.describe_switch(on)
+    } else {
+        let _ = move act
+        v.text_box(key, label, .Fixed(width), .Fixed(24.0), st)
+        v.describe(ui.DISABLED, "")
+    }
+}
+
+priv fn switch(mut v: ui.View<Act>, k: Look, key: str, label: str, on: bool, move act: Act) {
+    v.stack(key, ui.Box.fixed(38.0, 24.0)) { mut v =>
+        let owner = v.scope_id().child("hit")
+        let hit = v.style(ui.Style { bg: .Some(k.clear) })
+        v.button_box("hit", "", .Fill, .Fill, hit, move act)
+        v.describe_click_label(label)
+        v.describe_switch(on)
+        v.row("art", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            let track = v.style(ui.Style {
+                corners: .Capsule, bg: .Some(if on { k.accent } else { ui.Color.over_srgb(k.line, k.text, 0.14) }), focus_for: owner
+                pad: ui.Insets { left: if on { 18.0 } else { 2.0 }, top: 2.0, right: 2.0, bottom: 2.0 }
+            })
+            v.row("track", ui.Box { w: .Fixed(36.0), h: .Fixed(20.0), style: track }) { mut v =>
+                let thumb = v.style(ui.Style { corners: .Circle, bg: .Some(if on { k.on_accent } else { k.text }) })
+                v.rect("thumb", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), style: thumb })
+            }
+        }
+    }
+}
+
+/// Name and explanation on the left, one control on the right.
+@inline
+priv fn setting(mut v: ui.View<Act>, k: Look, key: str, title: str, detail: str, control: |mut ui.View<Act>| -> ()) {
+    v.row(key, ui.Box { align: .Center, gap: 16.0, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+        v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+            let st = ink(mut v, 13.5, ui.FACE_MEDIUM, k.text)
+            v.text_box("title", title, .Fill, .Hug, st)
+            if !detail.is_empty() { para(mut v, "detail", detail, 12.0, k.muted) }
+        }
+        control(mut v)
+    }
+}
+
+/// A slider's range. `log` spreads low values out, as a frequency control needs.
+@derive(Copy)
+priv struct Range { lo: f32 = 0.0, hi: f32 = 1.0, step: f32 = 0.01, log: bool = false }
+
+@budget(max_heap_allocs: 0)
+priv fn range_snap(r: Range, x: f32) -> f32 {
+    if !std.f32.is_finite(x) { return r.lo }
+    let n = std.f64.round((x.to_f64() - r.lo.to_f64()) / r.step.to_f64())
+    let y = (r.lo.to_f64() + n * r.step.to_f64()).to_f32()
+    if y < r.lo { r.lo } else if y > r.hi { r.hi } else { y }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn range_ratio(r: Range, x: f32) -> f32 {
+    let c = if x < r.lo { r.lo } else if x > r.hi { r.hi } else { x }
+    if r.log { return ui.clamp01((std.f64.ln((c / r.lo).to_f64()) / std.f64.ln((r.hi / r.lo).to_f64())).to_f32()) }
+    ui.clamp01((c - r.lo) / (r.hi - r.lo))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn range_at(r: Range, ratio: f32) -> f32 {
+    let t = ui.clamp01(ratio)
+    if r.log { return range_snap(r, r.lo * std.f64.exp(t.to_f64() * std.f64.ln((r.hi / r.lo).to_f64())).to_f32()) }
+    range_snap(r, r.lo + (r.hi - r.lo) * t)
+}
+
+priv const THUMB: f32 = 14.0
+
+/// Drag, or focus it and use the arrow keys: Left and Right move one step, Page Up and Page Down ten.
+priv fn slider(mut v: ui.View<Act>, k: Look, key: str, label: str, value: f32, r: Range, width: f32, lit: bool, send: |f32, bool| -> Act) {
+    let ratio = range_ratio(r, value)
+    let x = (width - THUMB) * ratio
+    v.stack(key, ui.Box.fixed(width, 24.0)) { mut v =>
+        let owner = v.scope_id().child("hit")
+        let hit = v.style(ui.Style { bg: .Some(k.clear) })
+        v.button_box("hit", "", .Fill, .Fill, hit, send(range_snap(r, value + r.step), true))
+        v.describe_click_label(label)
+        v.describe_range(value, r.lo, r.hi, true, true)
+        v.on_drag { ev =>
+            let at = range_at(r, (ev.x - ev.rect.x - THUMB * 0.5) / (ev.rect.w - THUMB))
+            match ev.kind {
+                .Start | .Move => if at == value { .None } else { .Some(send(at, false)) }
+                .End => .Some(send(at, true))
+                .Cancel => .Some(send(value, true))
+            }
+        }
+        v.on_key(.Left, ui.Mods {}, send(range_snap(r, value - r.step), true))
+        v.on_key(.Right, ui.Mods {}, send(range_snap(r, value + r.step), true))
+        v.on_key(.PageDown, ui.Mods {}, send(range_snap(r, value - r.step * 10.0), true))
+        v.on_key(.PageUp, ui.Mods {}, send(range_snap(r, value + r.step * 10.0), true))
+        v.on_key(.Home, ui.Mods {}, send(r.lo, true))
+        v.on_key(.End, ui.Mods {}, send(r.hi, true))
+        v.row("bar", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            let rail = v.style(ui.Style { corners: .Capsule, bg: .Some(ui.Color.over_srgb(k.line, k.text, 0.10)), clip_children: true })
+            v.row("rail", ui.Box { w: .Fill, h: .Fixed(4.0), style: rail }) { mut v =>
+                let fill = v.style(ui.Style { corners: .Capsule, bg: .Some(if lit { k.accent } else { k.faint }) })
+                v.rect("fill", ui.Box { w: .Fixed(x + THUMB * 0.5), h: .Fill, style: fill })
+            }
+        }
+        let place = v.style(ui.Style { pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } })
+        v.row("place", ui.Box { w: .Fill, h: .Fill, align: .Center, style: place }) { mut v =>
+            v.decorative()
+            let thumb = v.style(ui.Style { corners: .Circle, bg: .Some(if lit { k.text } else { k.muted }), focus_for: owner })
+            v.rect("thumb", ui.Box { w: .Fixed(THUMB), h: .Fixed(THUMB), style: thumb })
+        }
+    }
+}
+
+/// A slider with its name and value, for one line of a settings card.
+priv fn dial(mut v: ui.View<Act>, k: Look, key: str, label: str, shown: str, value: f32, r: Range, send: |f32, bool| -> Act) {
+    v.row(key, ui.Box { align: .Center, gap: 14.0, pad: ui.Insets.xy(0.0, 7.0) }) { mut v =>
+        let name = ink(mut v, 13.0, ui.FACE_REGULAR, k.text)
+        v.text_box("name", label, .Fill, .Hug, name)
+        slider(mut v, k, "slider", label, value, r, 280.0, true, send)
+        let num = v.style(ui.Style { font: ui.Font.aligned(12.5, ui.FACE_REGULAR, .Right), color: .Some(k.muted) })
+        v.text_box("value", shown, .Fixed(84.0), .Hug, num)
+    }
+}
+
+priv fn entry(mut v: ui.View<Act>, k: Look, key: str, label: str, value: str, w: ui.Sizing, send: |move str| -> Act) {
+    let style = v.style(ui.Style {
+        // An empty field shows its label, which has to look like a hint and not like text.
+        color: .Some(if value.is_empty() { k.faint } else { k.text })
+        bg: .Some(k.side), border_w: 1.0, border: .Some(k.line), radius: 7.0, pad: ui.Insets.xy(10.0, 5.0)
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+    })
+    v.field(key, label, value, ui.FieldSpec { w, h: .Fixed(30.0), style }) { move s => send(move s) }
+}
+
+@derive(Copy, Eq)
+priv enum Mood { Good, Warn, Bad }
+
+/// A message that stays until its cause goes away.
+priv fn banner(mut v: ui.View<Act>, k: Look, key: str, mood: Mood, text: str) {
+    let c = match mood { .Good => k.good, .Warn => k.warn, .Bad => k.bad }
+    let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(k.bg, c, 0.13)), radius: 8.0, pad: ui.Insets.xy(12.0, 8.0) })
+    v.col(key, ui.Box { style: st }) { mut v =>
+        para(mut v, "text", text, 12.5, c)
+        v.describe_live_polite()
+    }
+}
+
+/// The end of a long path, which is the part that tells files apart.
+priv fn tail(path: str, max: u64) -> str {
+    if path.len() <= max { return path.clone() }
+    let at = path.len() - max
+    while !path.is_char_boundary(at) { at += 1 }
+    "…${path[at..]}"
+}

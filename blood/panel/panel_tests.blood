@@ -1,0 +1,438 @@
+/// Tests for the panel's logic, and tests that press its real controls without a window.
+namespace panel
+
+priv struct Rig { m: Model, w: ui.Scene<Act>, sh: ui.FakeShell }
+
+priv fn rig(s: Section) -> Rig {
+    let m = model(panel.demo.sample())
+    m.section = s
+    m.visible = true
+    let r = Rig { m: move m, w: ui.Scene.open<Act>(1024, WIDTH, HEIGHT), sh: ui.FakeShell {} }
+    r.w.prefer(.Instant)
+    settle(mut r)
+    r
+}
+
+priv fn settle(mut r: Rig) {
+    let _ = r.w.step_with(r.m, mut r.sh, ui.OutlineText {}) { m, mut v => draw(m, mut v) }
+}
+
+/// Draws again after a test changed the state itself, as `Panel.touch` does.
+priv fn redraw(mut r: Rig) {
+    r.w.invalidate()
+    settle(mut r)
+}
+
+priv fn feed(mut r: Rig, ev: ui.Input) {
+    r.w.input_with(mut r.m, ev, { m, mut v => draw(m, mut v) }, { mut m, move a, move c => on(mut m, move a, mut c); move c })
+    settle(mut r)
+}
+
+priv fn press(mut r: Rig, id: ui.Id) { feed(mut r, .Activate { id }) }
+
+priv fn key(mut r: Rig, k: ui.KeyIn) { feed(mut r, .Key { key: k }) }
+
+priv fn sent(mut r: Rig) -> Vec<Msg> { std.mem.take(mut r.m.out) }
+
+priv fn page(s: Section) -> ui.Id { ui.key("root").child("body").child(page_key(s)) }
+
+priv fn row(s: Section, i: u64) -> ui.Id { page(s).child("list").index(i) }
+
+/// The row that has the page to itself.
+priv fn open_row(r: Rig, i: u64) -> ui.Id { page_id(r.m).child("list").index(i) }
+
+priv fn sources(r: Rig) -> str { if r.m.editor is .Some(e) { editor_text(e) } else { "" } }
+
+test "shares: the lottery, one solo, several solos" {
+    let s = State { visuals: [
+        Visual { id: .Row { index: 0 }, name: "a", weight: 30 },
+        Visual { id: .Row { index: 1 }, name: "b", weight: 10 },
+        Visual { id: .Custom { index: 0 }, name: "c", weight: 60, enabled: false },
+    ] }
+    let p = s.visual_pool()
+    // A disabled pattern keeps its weight but must not dilute the others.
+    assert p.total == 40
+    assert p.share(30, false) == .Some(75.0)
+    s.visuals[1].solo = true
+    s.visuals[1].weight = 0
+    let one = s.visual_pool()
+    assert one.share(0, true) == .Some(100.0) && one.share(30, false) == .Some(0.0)
+    s.visuals[0].solo = true
+    let two = s.visual_pool()
+    assert two.solos == 2 && two.solo_total == 31
+    assert Pool {}.share(0, false) is .None
+}
+
+test "a solo theme does not claim the other live slot" {
+    let s = State { themes: [Theme { name: "a", weight: 10, solo: true }, Theme { name: "b", weight: 30 }] }
+    assert s.theme_pool().share(30, false) == .Some(75.0)
+}
+
+test "the reload warning needs every built-in off and nothing soloed" {
+    let s = State { visuals: [Visual { id: .Row { index: 0 }, name: "a" }, Visual { id: .Custom { index: 0 }, name: "c", weight: 5 }] }
+    assert s.visuals_reset_on_load()
+    s.visuals[1].solo = true
+    assert !s.visuals_reset_on_load()
+    s.visuals[1].enabled = false
+    assert s.visuals_reset_on_load()
+    s.visuals[0].weight = 1
+    assert !s.visuals_reset_on_load()
+}
+
+test "text helpers" {
+    assert fixed(9.0909, 1) == "9.1" && fixed(-24.0, 1) == "-24.0" && fixed(0.05, 3) == "0.050"
+    assert fixed(-0.01, 1) == "0.0" && fixed(12.5, 0) == "13"
+    assert colour_hex(core.Colour { r: 1.0, g: 0.5, b: 0.0, a: 1.0 }) == "#ff8000"
+    assert colour_from_hex("#12", 1.0) is .None && colour_from_hex("gg0000", 1.0) is .None
+    if colour_from_hex("ff0000", 0.25) is .Some(c) { assert c.r == 1.0 && c.a == 0.25 } else { assert false }
+    assert tail("abcdef", 6) == "abcdef" && tail("abcdef", 3) == "…def"
+    // A cut inside a character moves to the next one instead of trapping.
+    assert tail("aéb", 2) == "…b"
+    assert matches("City/Rain", "ty/r") && !matches("city", "rain") && matches("x", "")
+    assert parse_weight(" 250 ") == .Some(100) && parse_weight("x") is .None
+}
+
+priv fn unit(mut t: std.Tape) -> f32 { t.pick(256).to_f32() / 255.0 }
+
+test "hex colours survive a round trip" (seed: u64, mut t: std.Tape) {
+    let c = core.Colour { r: unit(mut t), g: unit(mut t), b: unit(mut t), a: unit(mut t) }
+    let text = colour_hex(c)
+    if colour_from_hex(text, 1.0) is .Some(back) { assert colour_hex(back) == text } else { assert false }
+}
+
+test "a slider lands on the value it shows, and never leaves its range" (seed: u64, mut t: std.Tape) {
+    let ranges = [Range { lo: 0.0, hi: 100.0, step: 1.0 }, Range { lo: 20.0, hi: 1000.0, step: 1.0, log: true }, Range { lo: -60.0, hi: -6.0, step: 0.5 }]
+    let r = ranges[t.pick(3)]
+    let x = range_at(r, t.pick(10001).to_f32() / 10000.0)
+    assert x >= r.lo && x <= r.hi
+    assert std.f32.abs(range_at(r, range_ratio(r, x)) - x) <= r.step
+    assert range_snap(r, std.f32.NAN) == r.lo
+}
+
+test "splitting then joining a line gives the text back, at every caret" {
+    for text in ["", "a", "  every 64f {", "aé…b"] {
+        for want in 0..text.len() + 1 {
+            let e = Editor { program: "", index: 0, name: "", lines: to_lines(text) }
+            // `select` moves a caret inside a character to its edge.
+            e.lines[0].select(want, want)
+            let at = e.lines[0].selection.caret
+            assert insert_text(mut e, 0, "\n") == 1 && e.lines.len() == 2
+            assert join_line(mut e, 1) == 0
+            assert e.lines[0].value == text && e.lines[0].selection.caret == at
+        }
+    }
+}
+
+test "pasting several lines keeps what was around the caret" {
+    let e = Editor { program: "", index: 0, name: "", lines: to_lines("ab\ncd\n") }
+    e.lines[0].select(1, 1)
+    assert insert_text(mut e, 0, "1\r\n\t2\n3") == 2
+    assert editor_text(e) == "a1\n  2\n3b\ncd\n"
+    assert e.lines[2].selection.caret == 1
+}
+
+test "every page draws without clipped, overlapping or cramped controls" {
+    for s in SECTIONS {
+        let r = rig(s)
+        // Sidebar items are 160 pt wide with their text on the left, which is not a lopsided pill.
+        let found = ui.lint_layout(r.w, ui.LayoutLintConfig { left_row_min_w_pt: 150.0 })
+        assert found.is_empty()
+        assert r.w.rect_of(page(s)) is .Some(_)
+    }
+}
+
+test "switching a visual off and on brings its weight back" {
+    let r = rig(.Visuals)
+    let on = row(.Visuals, 1).child("row").child("on").child("hit")
+    press(mut r, on)
+    let first = sent(mut r)
+    assert first.len() == 1
+    assert first[0] is .VisualWeight { id: .Row { index: 1 }, weight: 0, done: true }
+    press(mut r, on)
+    assert sent(mut r)[0] is .VisualWeight { weight: 25, done: true, .. }
+}
+
+test "weights are remembered per program" {
+    let r = rig(.Visuals)
+    let on = row(.Visuals, 1).child("row").child("on").child("hit")
+    press(mut r, on)
+    r.m.state.program.name = "other"
+    press(mut r, on)
+    assert r.m.state.visuals[1].weight == DEFAULT_WEIGHT
+    press(mut r, on)
+    r.m.state.program.name = "main"
+    press(mut r, on)
+    assert r.m.state.visuals[1].weight == 25
+}
+
+test "a pattern saved as disabled comes back at the weight it was saved with" {
+    let r = rig(.Visuals)
+    r.m.state.visuals[8].enabled = false
+    r.m.state.visuals[8].solo = false
+    redraw(mut r)
+    press(mut r, row(.Visuals, 8).child("row").child("on").child("hit"))
+    assert r.m.state.visuals[8].weight == 15 && r.m.state.visuals[8].enabled
+}
+
+test "switching a pattern off drops its solo" {
+    let r = rig(.Visuals)
+    press(mut r, row(.Visuals, 8).child("row").child("solo"))
+    assert r.m.state.visuals[8].solo
+    press(mut r, row(.Visuals, 8).child("row").child("on").child("hit"))
+    assert !r.m.state.visuals[8].solo && !r.m.state.visuals[8].enabled
+}
+
+test "a drag sends one moving message per turn and one final one" {
+    let r = rig(.Audio)
+    let id = page(.Audio).child("tones").child("master").child("slider").child("hit")
+    let .Some(at) = r.w.rect_of(id) else { assert false; return }
+    let y = at.y + at.h * 0.5
+    feed(mut r, .Down { x: at.x + 40.0, y })
+    feed(mut r, .Move { x: at.x + 60.0, y })
+    feed(mut r, .Move { x: at.x + 90.0, y })
+    let moving = sent(mut r)
+    assert moving.len() == 1
+    assert moving[0] is .MasterDb { done: false, .. }
+    feed(mut r, .Up { x: at.x + 90.0, y })
+    let end = sent(mut r)
+    assert end.len() == 1
+    assert end[0] is .MasterDb { done: true, .. }
+}
+
+test "arrow keys move a slider by one step each" {
+    let r = rig(.Visuals)
+    feed(mut r, .Focus { id: row(.Visuals, 0).child("row").child("weight").child("hit") })
+    key(mut r, .Right)
+    key(mut r, .Right)
+    key(mut r, .Left)
+    key(mut r, .PageUp)
+    assert r.m.state.visuals[0].weight == 21
+    key(mut r, .Home)
+    assert r.m.state.visuals[0].weight == 0
+}
+
+test "typing a weight sets it, and half-typed text stays put" {
+    let r = rig(.Visuals)
+    press(mut r, row(.Visuals, 0).child("row").child("open"))
+    feed(mut r, .Focus { id: open_row(r, 0).child("pane").child("acts").child("number") })
+    key(mut r, .Backspace)
+    key(mut r, .Backspace)
+    key(mut r, .Backspace)
+    assert r.m.typed == "" && r.m.state.visuals[0].weight == 1
+    feed(mut r, .Commit { text: "4" })
+    feed(mut r, .Commit { text: "2" })
+    assert r.m.state.visuals[0].weight == 42
+}
+
+test "keys: pages, mute, pause, close" {
+    let r = rig(.Now)
+    feed(mut r, .Key { key: .Char { ch: '3' }, mods: ui.Mods { cmd: true } })
+    assert r.m.section == .Themes
+    key(mut r, .Char { ch: 'm' })
+    key(mut r, .Char { ch: 'p' })
+    let out = sent(mut r)
+    assert out.len() == 2
+    assert out[0] is .Mute { on: true } && out[1] is .Pause { on: true }
+    key(mut r, .PageDown)
+    assert r.m.scroll > 0.0
+    key(mut r, .F { n: 2 })
+    assert !r.m.visible
+}
+
+test "letters typed in a field are not shortcuts" {
+    let r = rig(.Themes)
+    feed(mut r, .Focus { id: page(.Themes).child("tools").child("find") })
+    key(mut r, .Char { ch: 'm' })
+    feed(mut r, .Commit { text: "m" })
+    assert sent(mut r).is_empty() && !r.m.state.live.muted
+}
+
+test "typing in a pattern sends one edit, when it pauses" {
+    let r = rig(.Visuals)
+    press(mut r, row(.Visuals, 8).child("row").child("open"))
+    feed(mut r, .Focus { id: line_id(r.m, 0) })
+    key(mut r, .Home)
+    feed(mut r, .Commit { text: "x" })
+    feed(mut r, .Commit { text: "y" })
+    assert sources(r).starts_with("xypattern drift")
+    assert sent(mut r).is_empty()
+    feed(mut r, .Tick { now_ns: 400_000_000 })
+    assert sent(mut r).is_empty()
+    feed(mut r, .Tick { now_ns: 2_000_000_000 })
+    let out = sent(mut r)
+    assert out.len() == 1
+    if out[0] is .EditPattern { index, name, source, .. } { assert index == 0 && name == "drift" && source == sources(r) } else { assert false }
+}
+
+test "Enter, Backspace and arrows move between lines" {
+    let r = rig(.Visuals)
+    press(mut r, row(.Visuals, 8).child("row").child("open"))
+    let before = sources(r)
+    feed(mut r, .Focus { id: line_id(r.m, 1) })
+    key(mut r, .Home)
+    key(mut r, .Enter)
+    assert r.w.focused() == line_id(r.m, 2)
+    key(mut r, .Backspace)
+    assert sources(r) == before && r.w.focused() == line_id(r.m, 1)
+    key(mut r, .Up)
+    assert r.w.focused() == line_id(r.m, 0)
+}
+
+test "closing the panel or playing the pattern sends the edit first" {
+    let r = rig(.Visuals)
+    press(mut r, row(.Visuals, 8).child("row").child("open"))
+    feed(mut r, .Focus { id: line_id(r.m, 0) })
+    feed(mut r, .Commit { text: "z" })
+    press(mut r, open_row(r, 8).child("pane").child("acts").child("play"))
+    let out = sent(mut r)
+    assert out.len() == 2
+    assert out[0] is .EditPattern { .. } && out[1] is .PlayVisual { .. }
+    feed(mut r, .Focus { id: line_id(r.m, 0) })
+    feed(mut r, .Commit { text: "z" })
+    key(mut r, .Escape)
+    assert r.m.visible && r.m.open_visual is .None
+    assert sent(mut r)[0] is .EditPattern { .. }
+}
+
+test "an edit in flight stays with its program when the playlist moves on" {
+    let r = rig(.Visuals)
+    follow_program(mut r.m)
+    press(mut r, row(.Visuals, 8).child("row").child("open"))
+    feed(mut r, .Focus { id: line_id(r.m, 0) })
+    feed(mut r, .Commit { text: "z" })
+    r.m.state.program.name = "next"
+    r.m.state.visuals[8].name = "other"
+    follow_program(mut r.m)
+    let out = sent(mut r)
+    assert out.len() == 1
+    if out[0] is .EditPattern { program, .. } { assert program == "main" } else { assert false }
+    assert r.m.state.visuals[8].name == "other" && r.m.editor is .None
+}
+
+test "a new pattern gets a free name and opens for editing" {
+    let r = rig(.Visuals)
+    press(mut r, page(.Visuals).child("head").child("new"))
+    if sent(mut r)[0] is .NewPattern { name, source } { assert name == "custom_2" && source == starter_source("custom_2") } else { assert false }
+    if r.m.editor is .Some(e) { assert e.index == 2 } else { assert false }
+}
+
+test "deleting a pattern takes two presses and renumbers the rest" {
+    let r = rig(.Visuals)
+    press(mut r, row(.Visuals, 8).child("row").child("open"))
+    let acts = open_row(r, 8).child("pane").child("acts")
+    press(mut r, acts.child("ask"))
+    assert sent(mut r).is_empty()
+    press(mut r, acts.child("remove"))
+    assert sent(mut r)[0] is .RemovePattern { index: 0 }
+    assert r.m.state.visuals.len() == 9
+    assert r.m.state.visuals[8].name == "custom_1" && r.m.state.visuals[8].id == .Custom { index: 0 }
+    assert r.m.editor is .None
+}
+
+test "tones come back as they were after off and on" {
+    let r = rig(.Audio)
+    let id = page(.Audio).child("tones").child("bed").child("switch").child("hit")
+    press(mut r, id)
+    assert sent(mut r)[0] is .BedOff
+    press(mut r, id)
+    if sent(mut r)[0] is .BedOn { restore: .Some(bed) } { assert bed.layers.len() == 2 && bed.master_db == -24.0 } else { assert false }
+    r.m.beds = Map.new()
+    r.m.state.program.bed = .None
+    redraw(mut r)
+    press(mut r, id)
+    // Nothing remembered: the app supplies its default bed.
+    assert sent(mut r)[0] is .BedOn { restore: .None }
+}
+
+test "the built-in default program can be played but not edited" {
+    let r = rig(.Visuals)
+    r.m.state.program.editable = false
+    redraw(mut r)
+    assert r.w.rect_of(row(.Visuals, 0).child("row").child("on")) is .None
+    press(mut r, row(.Visuals, 0).child("row").child("open"))
+    press(mut r, open_row(r, 0).child("pane").child("acts").child("play"))
+    assert sent(mut r)[0] is .PlayVisual { id: .Row { index: 0 } }
+}
+
+test "opening a theme asks for its files, and only shows that theme's" {
+    let r = rig(.Themes)
+    press(mut r, row(.Themes, 3).child("row").child("open"))
+    if sent(mut r)[0] is .OpenTheme { theme } { assert theme == "coast/storm" } else { assert false }
+    panel.demo.answer(mut r.m.state, .OpenTheme { theme: "coast" })
+    redraw(mut r)
+    assert r.w.rect_of(open_row(r, 3).child("pane").child("files")) is .None
+    panel.demo.answer(mut r.m.state, .OpenTheme { theme: "coast/storm" })
+    redraw(mut r)
+    let files = open_row(r, 3).child("pane").child("files")
+    assert r.w.rect_of(files.index(39)) is .Some(_) && r.w.rect_of(files.index(40)) is .None
+    press(mut r, files.index(0).child("use"))
+    if sent(mut r)[0] is .Exclude { on, .. } { assert on } else { assert false }
+}
+
+test "dragging the header moves the window by the pointer's distance, once per turn" {
+    let r = rig(.Now)
+    let .Some(at) = r.w.rect_of(ui.key("root").child("body").child("top").child("grip")) else { assert false; return }
+    r.m.origin = ui.app.Point.new(100.0, 50.0)
+    r.m.base = r.m.origin
+    feed(mut r, .Down { x: at.x + 5.0, y: at.y + 5.0 })
+    feed(mut r, .Move { x: at.x + 15.0, y: at.y + 5.0 })
+    feed(mut r, .Move { x: at.x + 25.0, y: at.y + 8.0 })
+    // Both moves are measured from where the window was, so they do not add up.
+    assert r.m.origin == ui.app.Point.new(120.0, 53.0)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn idle_steps(mut p: Panel, mut out: Vec<Msg>) needs { ui.WindowHost } {
+    for _ in 0..200 { p.step(mut out) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn idle_turns(mut p: Panel) needs { ui.WindowHost } {
+    for _ in 0..200 { p.turn() }
+}
+
+/// Drives a real window that stays hidden. Without Direct3D 12 it checks that nothing breaks.
+test "the real window: idle turns do not allocate, live changes redraw, scroll keys scroll" {
+    provide { ui.WindowHost } {
+        let p = open(panel.demo.sample(), 60.0, 60.0, false)
+        let out: Vec<Msg> = []
+        defer p.close(mut out)
+        idle_steps(mut p, mut out)
+        if !p.is_open() { return }
+        assert out.is_empty() && !p.visible()
+        p.turn()
+        idle_turns(mut p)
+        let live = panel.demo.sample().live
+        live.paused = true
+        p.set_live(move live)
+        p.turn()
+        assert p.m.state.live.paused
+        p.m.section = .Visuals
+        p.touch()
+        p.turn()
+        p.m.scroll = 60.0
+        for _ in 0..3 { p.turn() }
+        let moved: f32 = 0.0
+        if p.runner.find_slot(.Panel) is .Some(ix) {
+            let leased = p.runner.take_slot(ix)
+            if move leased is .Some(slot) {
+                moved = slot.session.scene.scroll_of(page(.Visuals))
+                p.runner.restore_slot(ix, move slot)
+            }
+        }
+        assert moved > 0.0
+    }
+}
+
+test "an edit that is still settling is handed over when the panel closes" {
+    provide { ui.WindowHost } {
+        let p = open(panel.demo.sample(), 60.0, 60.0, false)
+        let cmds = ui.Cmds.new<Act>()
+        on(mut p.m, .OpenVisual { id: .Custom { index: 0 } }, mut cmds)
+        on(mut p.m, .Rename { text: "tide" }, mut cmds)
+        let out: Vec<Msg> = []
+        p.close(mut out)
+        assert out.len() == 1
+        if out[0] is .EditPattern { name, .. } { assert name == "tide" } else { assert false }
+    }
+}

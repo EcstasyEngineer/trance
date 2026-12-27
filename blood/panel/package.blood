@@ -1,5 +1,11 @@
-/// `panel`: control panel UI.
+/// `panel`: the control panel window. Plain state in, messages out; it knows nothing about the engine.
 Package {
     name: "panel"
-    deps: [Dep { name: "core" }]
+    entry: "panel.demo.main"
+    caps: []
+    deps: [
+        Dep { name: "core" },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+    ]
 }

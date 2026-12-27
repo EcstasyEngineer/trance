@@ -1,0 +1,514 @@
+/// The panel's own memory (which page, which row is open, what is half typed) and what each action does to it.
+namespace panel
+
+@derive(Copy, Eq, Show)
+pub enum Section { Now, Visuals, Themes, Program, Audio, Overlay, Session, System }
+
+pub const SECTIONS: [Section; 8] = [.Now, .Visuals, .Themes, .Program, .Audio, .Overlay, .Session, .System]
+
+@budget(max_heap_allocs: 0)
+pub fn Section.title(s: Section) -> str {
+    match s {
+        .Now => "Now playing"
+        .Visuals => "Visuals"
+        .Themes => "Themes"
+        .Program => "Program"
+        .Audio => "Audio"
+        .Overlay => "Overlay"
+        .Session => "Session"
+        .System => "System"
+    }
+}
+
+/// Rows per page. Libraries reach thousands of files, and only what is on screen should cost anything.
+priv const PAGE: u64 = 40
+/// Edits to a pattern go out once typing has paused this long.
+priv const SETTLE_MS: i64 = 500
+
+/// Something half typed. It wins over the stored value until it makes sense or the user moves on.
+@derive(Copy, Eq)
+priv enum Slot { None, Weight { id: VisualId }, Hex { slot: ColourSlot }, ThemeNumber }
+
+priv enum Act {
+    Send { msg: Msg }
+    Go { to: Section }
+    Hide
+    /// Escape: leave the open row if there is one, else the panel.
+    Back
+    Scroll { pt: f32 }
+    Drag { dx: f32, dy: f32 }
+    /// Turning a row back on restores the weight it had.
+    SwitchVisual { id: VisualId, on: bool }
+    SwitchTheme { theme: str, on: bool }
+    SwitchBed { on: bool }
+    OpenVisual { id: VisualId }
+    ShowTheme { theme: str }
+    ShowColour { slot: ColourSlot }
+    ShowLayer { index: u64 }
+    More
+    Filter { text: str }
+    Turn { page: u64 }
+    TurnFiles { page: u64 }
+    TypeWeight { id: VisualId, text: str }
+    TypeThemeWeight { text: str }
+    TypeHex { slot: ColourSlot, text: str }
+    ExportPath { text: str }
+    NewPattern
+    CopyVisual { id: VisualId }
+    AskRemove
+    Rename { text: str }
+    Line { at: u64, change: ui.FieldChange }
+    Split { at: u64 }
+    Join { at: u64 }
+    Step { at: u64, down: bool }
+    Settle { edit: u64 }
+    Apply
+    CopyText { text: str }
+    PasteAll
+    PasteHere { at: u64 }
+    Pasted { text: str, at: Option<u64> }
+}
+
+/// One custom pattern being edited, one field per line. The `ui` package draws multi-line editors but its desktop
+/// loop does not feed them typing, so lines are fields and Enter, Backspace, Up and Down move between them.
+priv struct Editor {
+    program: str
+    index: u64
+    name: str
+    lines: Vec<ui.TextField>
+    /// Counts edits, so only the timer of the last one fires.
+    edit: u64 = 0
+    dirty: bool = false
+}
+
+priv enum Clip { None, Put { text: str }, GetAll, GetAt { line: u64 } }
+
+pub struct Model {
+    pub state: State = State {}
+    priv section: Section = .Now
+    /// The program the open row belongs to.
+    priv program: str = ""
+    priv open_visual: Option<VisualId> = .None
+    priv open_theme: str = ""
+    priv open_colour: Option<ColourSlot> = .None
+    priv open_layer: Option<u64> = .None
+    priv more: bool = false
+    priv confirm_remove: bool = false
+    priv filter: str = ""
+    priv page: u64 = 0
+    priv files_page: u64 = 0
+    priv slot: Slot = .None
+    priv typed: str = ""
+    /// Empty until edited, which means "the session's own path".
+    priv export_path: Option<str> = .None
+    priv editor: Option<Editor> = .None
+    /// Last weight above 0 for each row, by program, so off and on again is lossless.
+    priv weights: Map<str, u32>
+    /// The bed each program had when it was switched off.
+    priv beds: Map<str, core.Entrainment>
+    priv out: Vec<Msg> = []
+    priv clip: Clip = .None
+    /// Points still to scroll, asked for with a key.
+    priv scroll: f32 = 0.0
+    priv visible: bool = false
+    priv origin: ui.app.Point = ui.app.Point.new(0.0, 0.0)
+    /// Where the window was when this turn began. Every pointer event of one turn is relative to it.
+    priv base: ui.app.Point = ui.app.Point.new(0.0, 0.0)
+    priv image: ui.ImageId = ui.ImageId.none()
+    priv image_path: str = ""
+    priv look: Look
+}
+
+priv fn model(move state: State) -> Model {
+    Model { state: move state, look: calm_look(), weights: Map.new(), beds: Map.new() }
+}
+
+priv fn visual_key(m: Model, id: VisualId) -> str {
+    let p = m.state.program.name
+    match id {
+        .Row { index } => "$p/b$index"
+        .Unlisted { kind } => "$p/u${type_number(kind)}"
+        .Custom { index } => {
+            for x in m.state.visuals { if x.id == id { return "$p/c${x.name}" } }
+            "$p/c#$index"
+        }
+    }
+}
+
+priv fn theme_key(m: Model, theme: str) -> str { "${m.state.program.name}/t$theme" }
+
+/// The type's number in the session schema.
+@budget(max_heap_allocs: 0)
+pub fn type_number(kind: core.VisualType) -> u64 {
+    match kind {
+        .None => 0
+        .Accelerate => 1
+        .SlowFlash => 2
+        .SubText => 3
+        .FlashText => 4
+        .Parallel => 5
+        .SuperParallel => 6
+        .Animation => 7
+        .SuperFast => 8
+    }
+}
+
+/// Both messages move the same control, so while it is still moving only the later one matters.
+priv fn replaces(old: Msg, new: Msg) -> bool {
+    match old {
+        .Opacity { done: false, .. } => new is .Opacity { .. }
+        .Fps { done: false, .. } => new is .Fps { .. }
+        .EyeSpacing { done: false, .. } => new is .EyeSpacing { .. }
+        .MasterDb { done: false, .. } => new is .MasterDb { .. }
+        .VisualWeight { id: a, done: false, .. } => if new is .VisualWeight { id: b, .. } { a == b } else { false }
+        .ThemeWeight { theme: a, done: false, .. } => if new is .ThemeWeight { theme: b, .. } { a == b } else { false }
+        .SetColour { slot: a, done: false, .. } => if new is .SetColour { slot: b, .. } { a == b } else { false }
+        .SetLayer { index: a, done: false, .. } => if new is .SetLayer { index: b, .. } { a == b } else { false }
+        _ => false
+    }
+}
+
+priv fn send(mut m: Model, move msg: Msg) {
+    remember(mut m, msg)
+    m.state.apply(msg)
+    if m.out.len() > 0 && replaces(m.out[m.out.len() - 1], msg) {
+        let last = m.out.len() - 1
+        m.out[last] = move msg
+        return
+    }
+    m.out.push(move msg)
+}
+
+priv fn remember(mut m: Model, msg: Msg) {
+    match msg {
+        .VisualWeight { id, weight, done: true } if weight > 0 => {
+            let key = visual_key(m, id)
+            m.weights.insert(move key, weight)
+        }
+        .ThemeWeight { theme, weight, done: true } if weight > 0 => {
+            let key = theme_key(m, theme)
+            m.weights.insert(move key, weight)
+        }
+        _ => {}
+    }
+}
+
+/// The weight a row returns to: the one it had in this run, else the one it was saved with, else the default.
+priv fn restored(m: Model, key: str, saved: u32) -> u32 {
+    let w = m.weights.lookup(key) ?? saved
+    if w == 0 { DEFAULT_WEIGHT } else { w }
+}
+
+/// Splits text into editor lines. A trailing newline does not make an empty last line.
+priv fn to_lines(text: str) -> Vec<ui.TextField> {
+    let lines: Vec<ui.TextField> = []
+    let end = if text.ends_with("\n") { text.len() - 1 } else { text.len() }
+    let body = text[..end].clone()
+    for part in body.split("\n") {
+        let f = ui.TextField {}
+        f.set(part)
+        f.select(0, 0)
+        lines.push(move f)
+    }
+    lines
+}
+
+priv fn editor_text(e: Editor) -> str {
+    let s = ""
+    for f in e.lines { s.push(f.value); s.push("\n") }
+    s
+}
+
+/// Sends a pending edit now. Called before anything that acts on the pattern or leaves it.
+priv fn flush(mut m: Model) {
+    let held = std.mem.replace(mut m.editor, .None)
+    let .Some(e) = move held else { return }
+    let msg: Option<Msg> = if e.dirty { .Some(Msg.EditPattern { program: e.program.clone(), index: e.index, name: e.name.clone(), source: editor_text(e) }) } else { .None }
+    e.dirty = false
+    m.editor = .Some(move e)
+    if move msg is .Some(x) { send(mut m, move x) }
+}
+
+priv fn close_rows(mut m: Model) {
+    flush(mut m)
+    m.editor = .None
+    m.open_visual = .None
+    m.open_theme = ""
+    m.open_colour = .None
+    m.open_layer = .None
+    m.confirm_remove = false
+    m.slot = .None
+    m.typed = ""
+    m.files_page = 0
+    m.state.preview = .None
+    m.image_path = ""
+}
+
+/// Row numbers mean something else once the playlist changes program, so an open row does not survive it.
+priv fn follow_program(mut m: Model) {
+    if m.program == m.state.program.name { return }
+    close_rows(mut m)
+    m.program = m.state.program.name.clone()
+}
+
+priv fn open_editor(mut m: Model, id: VisualId) {
+    m.editor = .None
+    let .Custom { index } = id else { return }
+    if find_visual(m.state, id) is .Some(i) {
+        m.editor = .Some(Editor { program: m.state.program.name.clone(), index, name: m.state.visuals[i].name.clone(), lines: to_lines(m.state.visuals[i].source) })
+    }
+}
+
+/// Runs `change` on the open editor and restarts its timer. `change` answers the line to focus, if any.
+@inline
+priv fn edit_with(mut m: Model, mut cmds: ui.Cmds<Act>, change: |mut Editor| -> Option<u64>) {
+    let held = std.mem.replace(mut m.editor, .None)
+    let .Some(e) = move held else { return }
+    let focus = change(mut e)
+    e.edit += 1
+    e.dirty = true
+    let edit = e.edit
+    m.editor = .Some(move e)
+    cmds.after(std.time.millis(SETTLE_MS), .Settle { edit })
+    if focus is .Some(at) { cmds.focus(line_id(m, at)) }
+}
+
+/// Puts `text` in place of the selection on line `at`, breaking lines where it does. Answers the last line touched.
+priv fn insert_text(mut e: Editor, at: u64, text: str) -> u64 {
+    if at >= e.lines.len() { return 0 }
+    let from = e.lines[at].selection.start()
+    let to = e.lines[at].selection.end()
+    let head = e.lines[at].value[..from]
+    let rest = e.lines[at].value[to..]
+    let clean = text.replace("\r\n", "\n").replace("\t", "  ")
+    let parts = clean.split("\n")
+    let fresh: Vec<ui.TextField> = []
+    for i in 0..parts.len() {
+        let s = if i == 0 { head.clone() } else { "" }
+        s.push(parts[i])
+        let caret = s.len()
+        if i + 1 == parts.len() { s.push(rest) }
+        let f = ui.TextField {}
+        f.set(s)
+        f.select(caret, caret)
+        fresh.push(move f)
+    }
+    let last = at + fresh.len() - 1
+    let lines: Vec<ui.TextField> = []
+    let i: u64 = 0
+    for old in move std.mem.take(mut e.lines) {
+        if i == at { for f in move std.mem.take(mut fresh) { lines.push(move f) } } else { lines.push(move old) }
+        i += 1
+    }
+    e.lines = move lines
+    last
+}
+
+/// Joins line `at` onto the one above, leaving the caret at the seam.
+priv fn join_line(mut e: Editor, at: u64) -> u64 {
+    if at == 0 || at >= e.lines.len() { return at }
+    let below = e.lines[at].value.clone()
+    let seam = e.lines[at - 1].value.len()
+    let joined = e.lines[at - 1].value.clone()
+    joined.push(below)
+    e.lines[at - 1].set(joined)
+    e.lines[at - 1].select(seam, seam)
+    let kept: Vec<ui.TextField> = []
+    let i: u64 = 0
+    for f in move std.mem.take(mut e.lines) {
+        if i != at { kept.push(move f) }
+        i += 1
+    }
+    e.lines = move kept
+    at - 1
+}
+
+/// Text from the clipboard, for the request `on` left in `clip`.
+priv fn pasted(mut m: Model, text: str, at: Option<u64>, mut cmds: ui.Cmds<Act>) {
+    if text.is_empty() { return }
+    edit_with(mut m, mut cmds) { mut e =>
+        match at {
+            .Some(line) => .Some(insert_text(mut e, line, text))
+            .None => { e.lines = to_lines(text.replace("\r\n", "\n").replace("\t", "  ")); .None }
+        }
+    }
+}
+
+priv fn parse_weight(text: str) -> Option<u32> {
+    let n = std.num.parse_u64(text.trim()) catch { Malformed {} | std.Overflow {} => return .None }
+    .Some(if n > MAX_WEIGHT.to_u64() { MAX_WEIGHT } else { n.to_u32() })
+}
+
+priv fn on(mut m: Model, move act: Act, mut cmds: ui.Cmds<Act>) {
+    match move act {
+        .Send { msg } => {
+            m.slot = .None
+            // A reload, a forced play and the end of the run all have to see the latest text.
+            if msg is .PlayVisual { .. } | .Quit | .RemovePattern { .. } | .NewPattern { .. } { flush(mut m) }
+            if msg is .RemovePattern { .. } { close_rows(mut m) }
+            send(mut m, move msg)
+        }
+        .Go { to } => {
+            if to == m.section { return }
+            close_rows(mut m)
+            m.section = to
+            m.more = false
+            m.filter = ""
+            m.page = 0
+        }
+        .Hide => { flush(mut m); m.visible = false }
+        .Back => { if m.open_visual is .Some(_) || !m.open_theme.is_empty() { close_rows(mut m) } else { flush(mut m); m.visible = false } }
+        .Scroll { pt } => m.scroll += pt
+        .Drag { dx, dy } => m.origin = ui.app.Point.new(m.base.x + dx, m.base.y + dy)
+        .SwitchVisual { id, on } => {
+            m.slot = .None
+            let .Some(i) = find_visual(m.state, id) else { return }
+            let now = m.state.visuals[i].active_weight()
+            let saved = m.state.visuals[i].weight
+            let key = visual_key(m, id)
+            if !on && now > 0 { m.weights.insert(key.clone(), now) }
+            let weight: u32 = if on { restored(m, key, saved) } else { 0 }
+            send(mut m, .VisualWeight { id, weight, done: true })
+        }
+        .SwitchTheme { theme, on } => {
+            m.slot = .None
+            let .Some(i) = find_theme(m.state, theme) else { return }
+            let now = m.state.themes[i].weight
+            let key = theme_key(m, theme)
+            if !on && now > 0 { m.weights.insert(key.clone(), now) }
+            let weight: u32 = if on { restored(m, key, now) } else { 0 }
+            send(mut m, .ThemeWeight { theme: move theme, weight, done: true })
+        }
+        .SwitchBed { on } => {
+            let name = m.state.program.name.clone()
+            if on {
+                send(mut m, .BedOn { restore: m.beds.get_cloned(name) })
+            } else {
+                if m.state.program.bed is .Some(bed) { m.beds.insert(move name, bed.clone()) }
+                send(mut m, .BedOff)
+            }
+            m.open_layer = .None
+        }
+        .OpenVisual { id } => {
+            let was = m.open_visual == .Some(id)
+            close_rows(mut m)
+            if !was {
+                m.open_visual = .Some(id)
+                open_editor(mut m, id)
+            }
+        }
+        .ShowTheme { theme } => {
+            let was = m.open_theme == theme
+            close_rows(mut m)
+            if !was {
+                m.open_theme = theme.clone()
+                send(mut m, .OpenTheme { theme: move theme })
+            }
+        }
+        .ShowColour { slot } => {
+            m.slot = .None
+            m.open_colour = if m.open_colour == .Some(slot) { .None } else { .Some(slot) }
+        }
+        .ShowLayer { index } => m.open_layer = if m.open_layer == .Some(index) { .None } else { .Some(index) }
+        .More => m.more = !m.more
+        .Filter { text } => { m.filter = move text; m.page = 0 }
+        .Turn { page } => { close_rows(mut m); m.page = page }
+        .TurnFiles { page } => m.files_page = page
+        .TypeWeight { id, text } => {
+            let n = parse_weight(text)
+            if n is .Some(weight) { send(mut m, .VisualWeight { id, weight, done: true }) }
+            m.slot = .Weight { id }
+            m.typed = move text
+        }
+        .TypeThemeWeight { text } => {
+            let n = parse_weight(text)
+            if n is .Some(weight) { send(mut m, .ThemeWeight { theme: m.open_theme.clone(), weight, done: true }) }
+            m.slot = .ThemeNumber
+            m.typed = move text
+        }
+        .TypeHex { slot, text } => {
+            if colour_from_hex(text, m.state.program.colour(slot).a) is .Some(value) {
+                send(mut m, .SetColour { slot, value, done: true })
+            }
+            m.slot = .Hex { slot }
+            m.typed = move text
+        }
+        .ExportPath { text } => m.export_path = .Some(move text)
+        .NewPattern => {
+            close_rows(mut m)
+            let name = m.state.free_name("custom")
+            let source = starter_source(name)
+            send(mut m, .NewPattern { name: move name, source: move source })
+            open_last(mut m)
+        }
+        .CopyVisual { id } => {
+            let .Some(i) = find_visual(m.state, id) else { return }
+            let name = m.state.free_name(m.state.visuals[i].name)
+            let source = m.state.visuals[i].source.clone()
+            close_rows(mut m)
+            send(mut m, .NewPattern { name: move name, source: move source })
+            open_last(mut m)
+        }
+        .AskRemove => m.confirm_remove = !m.confirm_remove
+        .Rename { text } => edit_with(mut m, mut cmds) { mut e => e.name = text.clone(); .None }
+        .Line { at, change } => {
+            // Moving the caret is not an edit and must not restart the timer.
+            let typed = false
+            let held = std.mem.replace(mut m.editor, .None)
+            let .Some(e) = move held else { return }
+            if at < e.lines.len() { typed = e.lines[at].apply_change(change) is .Changed }
+            m.editor = .Some(move e)
+            if typed { edit_with(mut m, mut cmds) { mut _e => .None } }
+        }
+        .Split { at } => edit_with(mut m, mut cmds) { mut e =>
+            // Keep the indentation of the line being split.
+            let pad = "\n"
+            if at < e.lines.len() {
+                let n: u64 = 0
+                while n < e.lines[at].selection.start() && e.lines[at].value.byte(n) == ' ' { pad.push(" "); n += 1 }
+            }
+            .Some(insert_text(mut e, at, pad))
+        }
+        .Join { at } => edit_with(mut m, mut cmds) { mut e => .Some(join_line(mut e, at)) }
+        .Step { at, down } => {
+            let held = std.mem.replace(mut m.editor, .None)
+            let .Some(e) = move held else { return }
+            let to = if down { at + 1 } else if at > 0 { at - 1 } else { at }
+            if to < e.lines.len() && to != at {
+                let column = e.lines[at].selection.caret
+                let end = e.lines[to].value.len()
+                let caret = if column < end { column } else { end }
+                e.lines[to].select(caret, caret)
+                cmds.focus(line_id(m, to))
+            }
+            m.editor = .Some(move e)
+        }
+        .Settle { edit } => {
+            if m.editor is .Some(e) {
+                if e.edit != edit { return }
+            }
+            flush(mut m)
+        }
+        .Apply => { flush(mut m); send(mut m, .ApplyPatterns) }
+        .CopyText { text } => m.clip = .Put { text: move text }
+        .PasteAll => m.clip = .GetAll
+        .PasteHere { at } => m.clip = .GetAt { line: at }
+        .Pasted { text, at } => pasted(mut m, text, at, mut cmds)
+    }
+}
+
+/// Opens the pattern that was just added, ready to type in.
+priv fn open_last(mut m: Model) {
+    let n = m.state.visuals.len()
+    if n == 0 { return }
+    let id = m.state.visuals[n - 1].id
+    m.open_visual = .Some(id)
+    open_editor(mut m, id)
+}
+
+/// Where line `at` of the open editor sits in the tree. Has to match `edit_pane`.
+priv fn line_id(m: Model, at: u64) -> ui.Id {
+    let row: u64 = 0
+    if m.open_visual is .Some(id) { row = find_visual(m.state, id) ?? 0 }
+    page_id(m).child("list").index(row).child("pane").child("lines").index(at).child("text")
+}
