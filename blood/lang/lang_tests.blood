@@ -1,0 +1,227 @@
+namespace lang
+
+/// Uses every statement and option once.
+priv const EVERYTHING: str = r"# every statement once
+pattern all for 512f loop 2 {
+  look { spiral type=3 width=40 }
+  warp amplitude (curve 0 -> 0.1 ease late) speed 1.5
+  drunk 0.02
+  spiral speed [all.frame / self.length]
+  audio primary loop volume 0.4
+  audio runtime volume (curve 0 -> 1 ease early)
+  anim alternate chance 0.3
+  image alternate chance (0.25) -> a brightness 0.5 fade out show 0..0.5 show [this.index or 1] anim every 2nd chance 0.1
+  draw all.a env in 64f hold 0.25 out 16f anim
+  copy a -> b
+  draw ghost
+  line secondary fade inout chance 0.5
+  subtext primary alpha 0.7
+  every 32f -> beat offset 8f { pattern inner for 16f seq { every 4f { image runtime } every 8f { audio stop } } }
+  burst -> ctl period 8f chance 1/12 cooldown 60f duration 20f {
+    enter { anim secondary }
+    base { every 8f { image primary zoom (curve 0 -> 1 over ctl) } }
+    burst -> held { image secondary every ramp 9f -> 3f steps 5 ease late -> cut { word primary origin (curve 0 -> 1 over held) } }
+  }
+}"
+
+// The dump below matches one written against the C++ `ParseResult`; the hashes are of that program's output, so any
+// difference in the whole tree, down to a register name or a rounded constant, fails.
+
+priv fn dump_float(v: f32) -> str { std.text.fmt_f32_fixed_ties_even(v, 6) }
+priv fn dump_slot(s: core.Slot) -> u8 { match s { .None => 0, .Primary => 1, .Secondary => 2, .Runtime => 3 } }
+priv fn bit(x: bool) -> u8 { if x { 1 } else { 0 } }
+priv fn dump_kind(k: core.EffectKind) -> u8 { match k { .Image => 0, .Text => 1, .Anim => 2, .Themes => 3, .Font => 4, .SpiralNew => 5, .Subtext => 6, .SmallSub => 7, .Set => 8, .Toggle => 9, .Roll => 10, .Pulse => 11, .Copy => 12, .SpiralSet => 13, .Audio => 14, .AudioStop => 15 } }
+priv fn dump_guard(g: core.Guard) -> u8 { match g { .None => 0, .Truthy => 1, .Eq => 2, .Ge => 3 } }
+priv fn dump_split(g: core.Split) -> u8 { match g { .Word => 0, .Line => 1, .OnceOnly => 2 } }
+priv fn dump_op(o: core.DrawOp) -> u8 { match o { .Image => 0, .Text => 1, .Subtext => 2, .SmallText => 3, .Spiral => 4, .Warp => 5, .AudioVolume => 6 } }
+priv fn dump_node_kind(o: core.NodeKind) -> u8 { match o { .Action => 0, .Seq => 1, .Par => 2, .One => 3, .Rep => 4, .Off => 5, .Phase => 6, .Burst => 7 } }
+priv fn dump_effect(e: core.Effect, mut o: std.bytes.Bytes) {
+    let s: i32 = 0
+    for c in e.choices { s += c }
+    o.push_str("e ${dump_kind(e.kind)} ${dump_slot(e.slot)} [${e.slot_reg}] [${e.target}] [${e.src}] ${dump_split(e.split)} ${dump_float(e.rate)} ${bit(e.force)} ${e.ivalue} ${e.choices.len()}/$s [${e.mod_reg}] ${e.mod_literal} [${e.flag}] ${dump_guard(e.guard)} [${e.guard_reg}] ${e.guard_value}\n")
+}
+priv fn dump_node(n: core.Node, mut o: std.bytes.Bytes) {
+    o.push_str("n ${dump_node_kind(n.kind)} [${n.id}] [${n.phase}] ${dump_slot(n.image_slot)} [${n.image_label}] ${n.length} ${n.divide} ${n.count} ${bit(n.sequence)} ${n.burst_period} ${n.burst_chance_den} ${n.burst_cooldown} ${n.burst_dur_min} ${n.burst_dur_max} ${n.children.len()}\n")
+    for e in n.effects { dump_effect(e, mut o) }
+    for c in n.children { dump_node(c, mut o) }
+    o.push_str("end\n")
+}
+
+priv fn dump_hash(source: str) -> u64 fails { Error } {
+    let o = std.bytes.Bytes.new()
+    let warnings: Vec<str> = []
+    let p = lang.parse_with_warnings(source, 0, mut warnings)?
+    o.push_str("ok ${p.name}\n")
+    for w in warnings { o.push_str("warn $w\n") }
+    for d in p.render_block {
+        o.push_str("r ${dump_op(d.op)} [${d.image_reg}] ${bit(d.has_anim)} [${d.anim_gate}] [${d.alpha}] [${d.origin}] [${d.zoom}] [${d.shadow_origin}] [${d.shadow_zoom}] [${d.speed}] [${d.cond}]\n")
+    }
+    dump_node(p.root, mut o)
+    let h: u64 = 0xcbf2_9ce4_8422_2325
+    for x in o.view_of() { h = (h ^ x.to_u64()).wrapping_mul(0x100_0000_01b3) }
+    h
+}
+
+test "built-ins lower exactly as in the C++" {
+    let want: [u64; 8] = [
+        0x6c9b75c6103d2048, 0x9608dc4a6a7475d9, 0xbef0383572204f64, 0x3fa77cba6a11be95
+        0xeebc7e1e8f7c51fb, 0xfbf0d216b91ef4ff, 0xe7eee1ff91885fc2, 0x766e3a089dbe987d
+    ]
+    for i in 0..8 { assert dump_hash(lang.builtin(lang.BUILTINS[i].kind))? == want[i] }
+}
+
+test "every statement lowers exactly as in the C++" { assert dump_hash(EVERYTHING)? == 0x4737aa6c1302d24d }
+
+test "the catalogue names each built-in pattern" {
+    for d in lang.BUILTINS {
+        let warnings: Vec<str> = []
+        assert lang.parse_with_warnings(lang.builtin(d.kind), 0, mut warnings)?.name == d.name
+        assert warnings.is_empty()
+    }
+    assert lang.builtin(.None) == ""
+}
+
+test "accelerate's cuts tighten and still fill the span" {
+    let p = lang.parse(lang.builtin(.Accelerate), 0)?
+    let cuts = p.root.children[1].children[0].children
+    assert cuts.len() == 140
+    assert cuts[0].length == 35 && cuts[139].length == 7
+    let total: u32 = 0
+    for c in cuts { total += c.length }
+    assert total == 2048
+}
+
+test "beat lengths use the program's period" {
+    let p = lang.parse("pattern p for beats 4 { every locked { image primary } }", 8)?
+    assert p.root.children[1].length == 32
+    assert p.root.children[1].children[0].length == 8
+}
+
+test "a register read but never written warns and still parses" {
+    let warnings: Vec<str> = []
+    let _ = lang.parse_with_warnings("pattern p for 8f {\n draw ghost\n copy cur -> prev\n image primary }", 0, mut warnings)?
+    assert warnings == ["2:6: register is read but never written (draws empty)"]
+}
+
+test "a burst without a base or burst block warns" {
+    let warnings: Vec<str> = []
+    let _ = lang.parse_with_warnings("pattern p for 8f { burst period 8f {} }", 0, mut warnings)?
+    assert warnings == ["1:38: burst has neither a base nor a burst block"]
+}
+
+/// The burst fixture of `tests/phase_execution_test.cpp`.
+priv fn burst_scene(base: str, burst: str, duration: str) -> str {
+    "pattern scene for 240f { burst period 8f chance 1/1 cooldown 32f duration $duration { base { $base } burst { $burst } } }"
+}
+
+priv const RAMP: str = "every ramp 8f -> 4f steps 4 { image primary }"
+priv const NESTED: str = "burst -> inner period 4f duration 8f { base {} burst { image primary zoom (curve 0 -> 1 over inner) } }"
+
+test "clocks with a known length are accepted" {
+    let ok = [
+        burst_scene("every 8f { image primary zoom (curve 0 -> 1) }", "image secondary env in 0.25 hold 0.25 out 0.25", "24f..32f")
+        burst_scene("image primary zoom (curve 0 -> 1 over scene)", "image secondary", "24f..32f")
+        burst_scene("", "image secondary env in 8f out 8f", "24f")
+        burst_scene("", RAMP, "24f")
+        burst_scene("", "pattern cuts for 24f { $RAMP }", "24f..32f")
+        burst_scene("", NESTED, "24f")
+        burst_scene("", "burst -> inner period 4f duration 8f { base {} burst { image primary zoom [inner.frame] draw cur zoom (curve 0 -> 1 over scene) } }", "24f..32f")
+    ]
+    for source in ok { assert lang.parse(source, 0)?.name == "scene" }
+}
+
+test "burst options count whole periods, rounded up" {
+    let p = lang.parse("pattern p for 64f { burst period 8f cooldown 9f duration 1f..17f { base {} } }", 0)?
+    let b = p.root.children[1].children[0]
+    assert b.burst_cooldown == 2 && b.burst_dur_min == 1 && b.burst_dur_max == 3
+}
+
+test "a ramp crossing zero overruns its span as in the C++" {
+    let p = lang.parse("pattern p for 7f { every ramp -1000f -> 1001f steps 7 {} }", 0)?
+    let lengths = [c.length for c in p.root.children[1].children[0].children]
+    assert lengths == [1, 1, 1, 1, 569, 1140, 1712]
+}
+
+test "ramps with odd endpoints still fill the span" {
+    for ends in ["1f -> 1000000f", "0f -> 0f", "99999999999f -> 0f", "-5f -> -5f"] {
+        for span in ["7", "64", "4294967295"] {
+            let p = lang.parse("pattern p for ${span}f { every ramp $ends steps 7 {} }", 0)?
+            let total: u64 = 0
+            for c in p.root.children[1].children[0].children {
+                assert c.length >= 1
+                total += c.length.to_u64()
+            }
+            assert total == std.num.parse_u64(span)?
+        }
+    }
+}
+
+priv fn refusal(source: str) -> str {
+    let result = try lang.parse(source, 0)
+    match result {
+        .Ok(_) => ""
+        .Err(e) => e.text()
+    }
+}
+
+test "nesting past the limit is refused, not a stack overflow" {
+    for word in ["pattern p for 8f {", "every 8f {", "burst period 8f { burst {"] {
+        let source = "pattern p for 8f {"
+        for _ in 0..5000 { source.push(word) }
+        assert refusal(source).ends_with("patterns, cadences and bursts nest more than 64 deep")
+    }
+}
+
+test "nesting up to the limit parses" {
+    let source = "pattern p for 8f {"
+    for _ in 0..64 { source.push("pattern p for 8f loop 2 {") }
+    for _ in 0..65 { source.push("}") }
+    assert refusal(source) == ""
+}
+
+test "runaway ramps are refused, nested ones included" {
+    let flat = "pattern p for 4000000000f { every ramp 1f -> 1f steps 60000 {} }"
+    assert refusal(flat) == "1:54: ramps expand to more than 16384 segments"
+    let nested = "pattern p for 4000000000f { every ramp 1f -> 1f steps 200 { every ramp 1f -> 1f steps 200 {} } }"
+    assert refusal(nested) == "1:86: ramps expand to more than 16384 segments"
+}
+
+/// Fragments that steer random input past the first few checks.
+priv const PIECES: [str; 48] = [
+    "pattern p for 8f {", "pattern q for 4294967295f loop 2 {", "every 8f {", "every ramp 9f -> -3f steps 5 -> c {", "burst period 8f duration 9f.. 20f {"
+    "base {", "burst -> b {", "enter {", "}", "} ", "{", "image primary", "image alternate chance 0.5", " -> a", "anim every 3rd", "draw p.a", "copy a -> b"
+    "word secondary", "caption runtime", "zoom (curve 0 -> 1 ease late over p)", "origin [p.frame * this.index]", "[", "]", "show 0.1..0.5", "show 0f..4f"
+    "env in 0.1 hold 2f out 0.2", "fade inout", "spiral speed", "look { spiral type=2 }", "audio primary loop volume", "chance (", ")", "0.5", "-", ">", "..", "."
+    "99999999999999999999999999999999999999999999", "4294967295", "0", "f", "# c\n", "\n", "\t", "warp amplitude 1", "drunk 0.1", "locked", "beats 9"
+]
+
+test "no input traps the parser" (seed: u64, mut t: std.Tape) {
+    let source = if t.bool() { "pattern p for 64f { " } else { "" }
+    for _ in 0..t.pick(60) {
+        if t.pick(5) == 0 {
+            // Any scalar, NUL and multi-byte included: a `str` cannot hold other bytes.
+            source.push_scalar(if t.bool() { t.pick(128).to_u32() } else { t.pick(0xd800).to_u32() })
+        } else {
+            source.push(PIECES[t.pick(PIECES.len())])
+            source.push(" ")
+        }
+    }
+    let warnings: Vec<str> = []
+    let beat = t.pick(3).to_u32() * 0x7fff_ffff
+    let result = try lang.parse_with_warnings(source, beat, mut warnings)
+    match result {
+        .Ok(p) => { assert p.root.kind == .One && p.root.children.len() == 2 }
+        .Err(e) => { assert !e.message.is_empty() && e.col <= source.len() + 1 }
+    }
+}
+
+test "damaged built-ins never trap the parser" (seed: u64, mut t: std.Tape) {
+    let bytes = std.bytes.of_str(lang.builtin(lang.BUILTINS[t.pick(8)].kind))
+    for _ in 0..1 + t.pick(4) { bytes[t.pick(bytes.len())] = t.pick(128).to_u8() }
+    let source = std.text.from_utf8(bytes)?
+    let result = try lang.parse(source, 0)
+    match result {
+        .Ok(p) => { assert p.root.kind == .One }
+        .Err(e) => { assert !e.message.is_empty() }
+    }
+}

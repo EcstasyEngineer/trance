@@ -1,5 +1,6 @@
-/// `lang`: v3 pattern parser.
+/// `lang`: the v3 pattern parser and the built-in patterns. Pure text in, data out.
 Package {
     name: "lang"
+    caps: []
     deps: [Dep { name: "core" }]
 }
