@@ -2,11 +2,10 @@
 Package {
     name: "ctl"
     entry: "ctl.main"
-    caps: [.Fs, .Stdio, .Env, .Clock, .Process]
-    test_caps: [.Scheduler]
+    caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler]
     ffi: Ffi {
         symbols: [
-            "CreateProcessW", "WaitForSingleObject", "CloseHandle", "GetFullPathNameW", "GetTempPathW", "GetStdHandle",
+            "GetFullPathNameW", "GetTempPathW", "GetStdHandle",
             "ReadConsoleW", "GetConsoleOutputCP", "SetConsoleOutputCP",
         ]
         windows: Link { libs: ["kernel32"] }
@@ -14,6 +13,10 @@ Package {
     deps: [
         Dep { name: "live" },
         Dep { name: "wire", allow_ffi: true },
+        Dep { name: "lang" },
+        Dep { name: "show", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Stdio] },
+        Dep { name: "media" },
+        Dep { name: "decode", allow_ffi: true },
         Dep { name: "image", source: .Blood },
     ]
 }

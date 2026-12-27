@@ -13,18 +13,20 @@ priv const LONGEST_SIDE: u64 = 1200
 /// Hosts give up on a tool after a minute or so.
 priv const LONGEST_TOOL_GLIDE: f64 = 45.0
 
-priv const INSTRUCTIONS: str = "trance is a player that shows patterned images, words, spirals and sound from a folder, to hold attention and absorption without the content wearing out. Call look first. Change settings with change, a little at a time, and use see to check the result. Changes show at once and are not written to disk unless you pass save."
+priv const INSTRUCTIONS: str = "trance is a player that shows patterned images, words, spirals and sound from a folder, to hold attention and absorption without the content wearing out. Call look first. If nothing is running, change with open starts it on a folder; ask the person which. Steer the playing pattern through its inputs, a little at a time and with over, and use see to check the result. Before writing a pattern, call look with guide. Changes show at once and are not written to disk unless you pass save."
 
-priv const LOOK: str = "Everything about the running show, as JSON. `show` holds every setting as it is now, in the shape `change` takes. `now` holds the folder, the pattern and themes on screen, every theme (`found_themes`) and pattern (`found_patterns`) there is, the names the playing pattern reads from `inputs`, whether there are unsaved changes, and `notes` with problems to fix. Look before changing anything that has a name."
+priv const LOOK: str = "Everything about the running show, as JSON. `show` holds every setting as it is now, in the shape `change` takes. `now` holds the folder, the pattern and themes on screen, every theme (`found_themes`) and pattern (`found_patterns`) there is, `inputs` with what the playing pattern lets you steer (its range `low` to `high`, `now`, the `goal` it is on its way to and the `start` it has when left alone), whether `play` holds a pattern (`held`), whether there are unsaved changes (`changed`), and `notes` with problems to fix. Look before changing anything that has a name. With `pattern` it answers the text of that pattern instead, and with `guide` how to write one."
 
-priv const CHANGE: str = "Change the running show. Put the settings to change in `show` and leave out the rest; everything else stays as it is. The change shows at once and lasts until the player quits, unless you also pass `save`. Examples: {\"show\":{\"fps\":90}}; {\"show\":{\"themes\":{\"coast/night\":{\"on\":false}}}}; {\"show\":{\"inputs\":{\"depth\":0.8}},\"over\":5}; {\"show\":{\"fps\":null}} to go back to what the file says. With several arguments the order is open, reset, play, show, save, quit."
+priv const CHANGE: str = "Change the running show. Put the settings to change in `show` and leave out the rest; everything else stays as it is. The change shows at once and lasts until the player quits, unless you also pass `save`. Examples: {\"show\":{\"fps\":90}}; {\"show\":{\"themes\":{\"coast/night\":{\"on\":false}}}}; {\"show\":{\"inputs\":{\"depth\":0.8}},\"over\":20}; {\"show\":{\"fps\":null}} to go back to what the file says. With several arguments the order is open, reset, play, show, save, quit."
 
-priv const PLAY: str = "A pattern in trance's own language, for example:\npattern drift for 512f {\n  every 64f { image primary zoom (curve 0 -> 0.5) }\n  every 128f { word secondary }\n  spiral speed 3\n}\nTimes are in ticks (`f`); `fps` ticks pass each second. `primary` and `secondary` are the two themes on screen."
+priv const PLAY: str = "Either the name of a pattern from `found_patterns`, or the text of one, for example:\npattern drift for 512f {\n  input depth 0..0.9 = 0.5 glide 4s\n  every 64f { image primary zoom (curve 0 -> depth) }\n  every 128f { word secondary }\n  spiral speed 3\n}\nTimes are in ticks (`f`); `fps` ticks pass each second. `primary` and `secondary` are the two themes on screen. The whole language is in look with guide. A mistake is answered with its line and what was playing goes on. Nothing is written to disk: to keep a pattern, save it as NAME.pattern in the show's folder."
+
+priv const WHICH: str = "Only when several players run: which one, by its number or part of its folder."
 
 priv const SEE: str = "A picture of what is on screen right now, at most 1200 pixels on a side. What is shown changes many times a second, so look at several to judge a pattern."
 
 /// Serves until the host closes standard input.
-pub fn serve() -> u8 needs { Player, Os, wire.Win, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
+pub fn serve(pick: str) -> u8 needs { Os, wire.Win, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
     let received = std.bytes.Bytes.new()
     let scanned: u64 = 0
     loop {
@@ -34,7 +36,7 @@ pub fn serve() -> u8 needs { Player, Os, wire.Win, std.sys.Fs, std.sys.Stdio, st
         loop {
             let end = std.bytes.find_byte(received.view_of(), scanned, received.len(), '\n')
             if end == received.len() { break }
-            let answer = message(received.view_of()[..end])
+            let answer = message(received.view_of()[..end], pick)
             received.consume(end + 1)
             scanned = 0
             if answer.is_empty() { continue }
@@ -51,8 +53,8 @@ pub fn serve() -> u8 needs { Player, Os, wire.Win, std.sys.Fs, std.sys.Stdio, st
     }
 }
 
-/// The answer to one message, or nothing for a notification.
-pub fn message(line: [u8]) -> str needs { Player, Os, wire.Win, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+/// The answer to one message, or nothing for a notification. `pick` is the player meant when a call names none.
+pub fn message(line: [u8], pick: str) -> str needs { Os, wire.Win, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     if std.json.skip_ws(line, 0) == line.len() { return "" }
     let root = std.json.decode_bytes<std.json.Value>(line) catch { bad => return problem(.Null, -32700, "not JSON: ${bad.format()}") }
     let method = if part(root, "method") is .Some(.Str { value }) { value } else {
@@ -79,11 +81,14 @@ pub fn message(line: [u8]) -> str needs { Player, Os, wire.Win, std.sys.Fs, std.
         "tools/call" => {
             let name = if part(params, "name") is .Some(.Str { value }) { value } else { "" }
             let args = part(params, "arguments") ?? object([])
-            let done = match name {
-                "look" => try look_tool()
-                "change" => try change_tool(args)
-                "see" => try see_tool()
-                _ => return problem(id, -32602, "there is no tool called $name; there are look, change and see")
+            if name != "look" && name != "change" && name != "see" { return problem(id, -32602, "there is no tool called $name; there are look, change and see") }
+            let which = if part(args, "player") is .Some(p) { if p is .Str { value } { value.clone() } else { p.encode() } } else { pick.clone() }
+            let done = provide { Player.Piped(move which) } {
+                match name {
+                    "look" => try look_tool(args)
+                    "change" => try change_tool(args)
+                    _ => try see_tool(args)
+                }
             }
             match move done {
                 .Ok(content) => result(id, object([("content", content)]))
@@ -122,9 +127,9 @@ priv fn problem(id: std.json.Value, code: i64, why: str) -> str {
 /// The three tools, with what they take.
 pub fn tools() -> std.json.Value {
     list([
-        tool("look", LOOK, object([]), true),
+        tool("look", LOOK, look_arguments(), true),
         tool("change", CHANGE, change_arguments(), false),
-        tool("see", SEE, object([]), true),
+        tool("see", SEE, object([("player", taking("string", WHICH))]), true),
     ])
 }
 
@@ -136,6 +141,19 @@ priv fn tool(name: str, about: str, arguments: std.json.Value, reads: bool) -> s
     ])
 }
 
+priv fn taking(kind: str, about: str) -> std.json.Value { object([("type", text(kind)), ("description", text(about))]) }
+
+priv fn look_arguments() -> std.json.Value {
+    object([
+        ("pattern", taking("string", about_request("read"))),
+        ("guide", taking("boolean", "Answer how to write a pattern, with examples. Needs no player.")),
+        ("player", taking("string", WHICH)),
+    ])
+}
+
+/// An argument that does not exist is refused by name, so that a misspelt one is not passed over.
+priv fn only(args: std.json.Value, known: Vec<str>) fails { Trouble } { for key in keys_of(args) { if !known.contains(key) { fail unknown([], key, known) } } }
+
 /// `show` is the schema of `live.Show`. Every other request the player takes is an argument too.
 priv fn change_arguments() -> std.json.Value {
     let all: Vec<(str, std.json.Value)> = [
@@ -144,11 +162,12 @@ priv fn change_arguments() -> std.json.Value {
             ("type", text("number")), ("minimum", std.json.Value.from_u64(0)), ("maximum", std.json.Value.from_f64(LONGEST_TOOL_GLIDE)),
             ("description", text("Seconds to take. Numbers in `show` move there gradually; everything else changes at the start.")),
         ])),
-        ("play", object([("type", text("string")), ("description", text("${about_request("play")} $PLAY"))])),
-        ("open", object([("type", text("string")), ("description", text("${about_request("open")} Starts the player if it is not running."))])),
+        ("play", taking("string", "${about_request("play")} $PLAY")),
+        ("open", taking("string", "${about_request("open")} Starts the player if it is not running. A whole path.")),
+        ("player", taking("string", WHICH)),
     ]
     for word in ["reset", "save", "quit"] {
-        all.push((word.clone(), object([("type", text("boolean")), ("description", text(about_request(word)))])))
+        all.push((word.clone(), taking("boolean", about_request(word))))
     }
     object(all)
 }
@@ -194,16 +213,21 @@ priv fn nullable(schema: std.json.Value) -> std.json.Value {
     o.finish()
 }
 
-priv fn look_tool() -> std.json.Value needs { Player } fails { Trouble } {
+priv fn look_tool(args: std.json.Value) -> std.json.Value needs { Player } fails { Trouble } {
+    only(args, keys_of(look_arguments()))?
+    if wants(args, "guide")? { return said(GUIDE) }
+    if part(args, "pattern") is .Some(v) {
+        let .Str { value } = v else { fail trouble("pattern is a name, as text") }
+        return said(source_of(sight()?, value)?)
+    }
     let reply = Player.ask(.Look)?
-    if reply is .Error { why } { fail trouble(why) }
+    if reply is .Error { why } { fail trouble(note_text(why)) }
     let all = std.json.decode<std.json.Value>(std.json.encode(reply)) ?? .Null
     said((part(all, "look") ?? .Null).encode())
 }
 
 priv fn change_tool(args: std.json.Value) -> std.json.Value needs { Player, Os, wire.Win, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Trouble } {
-    let known = keys_of(change_arguments())
-    for key in keys_of(args) { if !known.contains(key) { fail unknown([], key, known) } }
+    only(args, keys_of(change_arguments()))?
     let ms: u64 = 0
     if part(args, "over") is .Some(v) {
         let .Some(s) = v.as_f64() else { fail trouble("over is a number of seconds") }
@@ -214,7 +238,9 @@ priv fn change_tool(args: std.json.Value) -> std.json.Value needs { Player, Os, 
     let notes: Vec<str> = []
     if part(args, "open") is .Some(v) {
         let .Str { value } = v else { fail trouble("open is a folder, as text") }
-        did.push(ask_for(.Open { folder: whole_path(value) }, false)?.trim().clone())
+        let folder = whole_path(value)
+        let _ = ask_for(.Open { folder: folder.clone() }, true)?
+        did.push("playing $folder")
     }
     if wants(args, "reset")? {
         tell(.Reset)?
@@ -222,8 +248,9 @@ priv fn change_tool(args: std.json.Value) -> std.json.Value needs { Player, Os, 
     }
     if part(args, "play") is .Some(v) {
         let .Str { value } = v else { fail trouble("play is a pattern, as text") }
-        tell(.Play { source: value })?
-        did.push("playing the pattern")
+        // A pattern always has a brace, and a name on disk could have one but never does.
+        hold(if value.is_empty() || value.contains("{") { value.clone() } else { source_of(sight()?, value)? }, "")?
+        did.push(if value.is_empty() { "back to the show's own patterns" } else { "holding the pattern" })
     }
     if part(args, "show") is .Some(v) {
         let .Object { .. } = v else { fail trouble("show is an object with the settings to change") }
@@ -243,8 +270,11 @@ priv fn change_tool(args: std.json.Value) -> std.json.Value needs { Player, Os, 
     if did.is_empty() { fail trouble("nothing to change: pass show, play, open, reset, save or quit") }
     let out = std.text.join(did, ", ")
     for note in notes { out.push("\nnote: $note") }
-    // A change can be taken and still not do what was meant.
-    for note in sight()?.now.notes { out.push("\nproblem: $note") }
+    // A change can be taken and still not do what was meant, and what can be steered next depends on it.
+    let s = sight()?
+    for i in 0..std.num.min(s.now.notes.len(), MANY) { out.push("\nproblem: ${note_text(s.now.notes[i])}") }
+    if s.now.notes.len() > MANY { out.push("\nand ${s.now.notes.len() - MANY} more problems") }
+    for row in input_rows(s) { out.push("\n${row.0} ${row.1}") }
     said(out)
 }
 
@@ -256,7 +286,8 @@ priv fn wants(args: std.json.Value, name: str) -> bool fails { Trouble } {
     }
 }
 
-priv fn see_tool() -> std.json.Value needs { Player, Os, std.sys.Fs, std.sys.Process } fails { Trouble } {
+priv fn see_tool(args: std.json.Value) -> std.json.Value needs { Player, Os, std.sys.Fs, std.sys.Process } fails { Trouble } {
+    only(args, ["player"])?
     let path = "${temp_folder()}trance-see-${std.sys.Process.pid()}.png"
     defer forget(path)
     tell(.See { path: path.clone() })?

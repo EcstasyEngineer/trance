@@ -5,6 +5,10 @@ namespace ctl
 priv const SOON: u64 = 5000
 priv const LATER: u64 = 30000
 priv const GLIDE_STEP_MS: u64 = 33
+/// How long a player gets to start.
+priv const START_MS: u64 = 10000
+/// Said to a person and to an agent, who both have something called `open`.
+priv const NOBODY: str = "no player is running; open starts one on a folder"
 
 /// The player this console controls. It is a service so that everything above it can be tried without a pipe.
 pub service Player {
@@ -38,11 +42,11 @@ priv fn find(pick: str) -> u32 needs { wire.Win } fails { Trouble } {
     if found.len() == 1 { return found[0].0 }
     if found.is_empty() {
         if pick.is_empty() || ids.is_empty() {
-            fail Trouble { why: "no player is running; start one with: trancectl open FOLDER", nobody: true }
+            fail Trouble { why: NOBODY.clone(), nobody: true }
         }
-        fail trouble("no running player matches $pick")
+        fail trouble("none of the ${ids.len()} running players is number $pick or has $pick in its folder")
     }
-    let why = "${found.len()} players are running; say which with --player and its number or part of its folder:"
+    let why = "${found.len()} players are running; say which with player, and its number or part of its folder:"
     for f in found { why.push("\n  ${f.0}  ${f.1}") }
     fail trouble(why)
 }
@@ -59,25 +63,60 @@ priv fn folder_of(id: u32) -> Option<str> needs { wire.Win } {
 
 /// Asks, and turns a refusal into trouble.
 pub fn tell(request: live.Request) needs { Player } fails { Trouble } {
-    if Player.ask(request)? is .Error { why } { fail trouble(why) }
+    if Player.ask(request)? is .Error { why } { fail trouble(note_text(why)) }
 }
 
 pub fn sight() -> Sight needs { Player } fails { Trouble } {
     match Player.ask(.Look)? {
         .Look { show, now } => Sight.of(show, now)
-        .Error { why } => fail trouble(why)
-        .Ok => fail trouble("the player did not say what it is showing")
+        .Error { why } => fail trouble(note_text(why))
+        .Ok | .Source { .. } => fail trouble("the player did not say what it is showing")
     }
 }
 
 /// Lays `patch` over the show, taking `ms` to get there. Numbers move; everything else changes at the start.
 pub fn change(s: Sight, patch: std.json.Value, ms: u64) needs { Player, std.sys.Clock } fails { Trouble } {
     let start = std.sys.Clock.now()
+    let from = s.whole()
     loop {
         let gone = (std.sys.Clock.now() - start).to_f64() / 1000000.0
         let part_of = if ms == 0 { 1.0 } else { std.num.min(gone / ms.to_f64(), 1.0) }
-        tell(.Change { show: blend(s.show, patch, s.schema, part_of) })?
+        tell(.Change { show: blend(from, patch, s.schema, part_of) })?
         if part_of >= 1.0 { return }
         std.sys.Clock.sleep(std.time.Duration { ns: (GLIDE_STEP_MS * 1000000).to_i64() })
     }
+}
+
+/// Starts the player beside this program on `folder` and waits until it answers.
+pub fn start_player(folder: str) needs { wire.Win, std.sys.Clock } fails { Trouble } {
+    let p = wire.start(folder) catch { e => fail trouble("$e") }
+    defer p.close()
+    let start = std.sys.Clock.now()
+    while std.sys.Clock.now() - start < START_MS * 1000000 {
+        if (try wire.connect(p.id)) is .Ok(c) {
+            defer c.close()
+            if (try c.ask(.Look, SOON)) is .Ok(_) { return }
+        }
+        if !p.runs(30) { fail trouble("the player stopped as soon as it started; run trance.exe with that folder yourself to see why") }
+    }
+    fail trouble("the player started but does not answer")
+}
+
+/// `drift.pattern:3:9: expected f`, as far as it is known.
+pub fn note_text(n: live.Note) -> str {
+    if n.line == 0 { return if n.file.is_empty() { n.text.clone() } else { "${n.file}: ${n.text}" } }
+    if n.file.is_empty() { "${n.line}:${n.col}: ${n.text}" } else { "${n.file}:${n.line}:${n.col}: ${n.text}" }
+}
+
+/// The same with the line itself under it, and a mark at the place.
+pub fn note_in(n: live.Note, source: str) -> str {
+    let out = note_text(n)
+    let lines = source.lines()
+    if n.line == 0 || n.line > lines.len() { return out }
+    let line = lines[n.line - 1]
+    let at = line.floor_char_boundary(std.num.min(if n.col > 0 { n.col - 1 } else { 0 }, line.len()))
+    out.push("\n  ${line.replace("\t", " ")}\n  ")
+    for _ in line[..at].chars() { out.push(" ") }
+    out.push("^")
+    out
 }

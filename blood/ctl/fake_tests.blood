@@ -1,10 +1,8 @@
 namespace ctl.fake
 
 /// Runs one on a thread, under a number of its own.
-pub fn start(id: u32, folder: str, file: str) -> std.sys.Thread<()> needs { wire.Win, std.sys.Threads, std.sys.Fs, std.sys.Clock } fails { wire.Error, std.sys.IoError } {
-    let door = wire.open_as(id)?
-    let life = Life { door, stage: Stage { folder: folder.clone(), file: file.clone(), layer: .Null, source: "" } }
-    match std.sys.Thread.spawn(move life, { move life => live_it(move life) }) {
+pub fn start(id: u32, folder: str) -> std.sys.Thread<()> needs { wire.Win, show.Disk, std.sys.Threads, std.sys.Fs, std.sys.Clock } fails { wire.Error, std.sys.IoError } {
+    match std.sys.Thread.spawn(Life { door: wire.open_as(id)?, folder: folder.clone() }, { move life => live_it(move life) }) {
         .Ok(thread) => thread
         .Err(refused) => {
             let std.sys.Thread.SpawnError { arg, error } = move refused
@@ -15,9 +13,12 @@ pub fn start(id: u32, folder: str, file: str) -> std.sys.Thread<()> needs { wire
     }
 }
 
-priv linear struct Life { door: wire.Server, stage: Stage }
+priv linear struct Life { door: wire.Server, folder: str }
 
-priv fn live_it(move life: Life) needs { wire.Win, std.sys.Fs, std.sys.Clock } {
-    let Life { door, stage } = move life
-    serve(move door, move stage)
+priv fn live_it(move life: Life) needs { wire.Win, show.Disk, std.sys.Fs, std.sys.Clock } {
+    let Life { door, folder } = move life
+    match try set(folder) {
+        .Ok(stage) => serve(move door, move stage, LONGEST_LIFE_S)
+        .Err(_) => door.close()
+    }
 }

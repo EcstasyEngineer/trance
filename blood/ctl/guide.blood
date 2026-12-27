@@ -1,0 +1,130 @@
+/// What a person or an agent needs to write a pattern. A test reads every example in it with the player's own parser, so
+/// what stands here works.
+namespace ctl
+
+pub const GUIDE: str = r##"HOW TO WRITE A PATTERN
+
+A pattern says when pictures and words change and how they move. It never says which pictures: those come from the two
+themes on screen, called primary and secondary. A pattern is one block of text.
+
+```
+pattern drift for 512f {
+  every 64f { image primary zoom (curve 0 -> 0.5) }
+  every 128f { word secondary }
+  spiral speed 3
+}
+```
+
+`for 512f` is how long one round lasts. `f` is a tick; the setting `fps` says how many pass in a second, 120 unless
+changed. So this cuts to a new picture every 64 ticks (half a second), each coming closer until the next, over a turning
+spiral. The blocks run side by side. What is drawn later lies on top. `#` starts a comment.
+
+STEERING
+
+An input is a number that can be changed while the pattern plays. This is what makes a pattern worth playing for long.
+
+```
+pattern tide for 1024f {
+  input depth 0..0.9 = 0.4 glide 4s   # how far pictures come closer
+  input words 0..1 = 0.5              # how often a word shows
+  input cut 32..256 = 96              # ticks each picture stays
+  input swirl 0..8 = 2
+  every [cut]f {
+    copy cur -> prev
+    draw prev zoom depth
+    image primary -> cur fade in zoom (curve 0 -> depth)
+  }
+  every 64f { word primary chance words }
+  spiral speed [swirl * (0.5 + depth)]
+}
+```
+
+- `input NAME LOW..HIGH = START`, first thing in the outermost pattern. `glide 4s` is how long it takes to follow a
+  change; 1 second unless said.
+- The bare name works where a number does: `zoom depth`, `chance words`, `curve 0 -> depth`. Sums go in brackets:
+  `[swirl * 2]`. `every [cut]f` changes from the next cut on.
+- Change it from outside with the setting `inputs.depth`. A value past an end stops at that end.
+- The patterns that come with trance share the names depth, words and swirl; four also have cut, and super_fast has
+  calm. Use the same names, so that whatever steers one steers all.
+- `for`, `loop`, `offset`, and a burst's `period`, `cooldown` and `duration` are fixed numbers.
+
+WHEN
+
+- `every 64f { ... }` starts its block again every 64 ticks. `every 96f offset 32f { ... }` does so 32 ticks later.
+- `every ramp 60f -> 24f steps 12 { ... }` cuts faster and faster, scaled to fill the round.
+- `pattern NAME for 512f { ... }` inside another is a section. `seq` after the length plays sections in turn;
+  `loop 2` plays the round twice.
+- `burst period 24f chance 1/6 duration 96f..192f { base { ... } burst { ... } }` interrupts `base` now and then.
+
+```
+pattern breathe for 1536f seq {
+  input depth 0..0.9 = 0.5
+  pattern slow for 1024f {
+    every 256f { image primary zoom (curve 0 -> depth) }
+    every 512f { line primary show 0.25..0.75 }
+    spiral speed 1
+  }
+  pattern quick for 512f {
+    every ramp 60f -> 24f steps 12 { image alternate zoom (curve 0 -> depth over quick) }
+    spiral speed (curve 1 -> 4)
+  }
+}
+```
+
+```
+pattern holds for 1920f {
+  input calm 0..12 = 6
+  burst period 24f chance 1/[calm] cooldown 72f duration 96f..192f {
+    base { every 24f { image runtime zoom (curve 0.06 -> 0.19) } }
+    burst { image runtime zoom (curve 0.1 -> 0.7) anim }
+  }
+}
+```
+
+WHAT
+
+- `image CONTENT` picks a picture and shows it. CONTENT is primary, secondary, runtime (either, by lot) or alternate (in
+  turn). Add `anim` for a moving one, `anim every 3rd` for every third.
+- `image primary -> cur` gives it a name. `copy cur -> prev` keeps the old one and `draw prev` shows it again, which is
+  how one picture melts into the next.
+- `word CONTENT` is large, `line CONTENT` spells out a phrase, `caption` is small, `subtext` fills the background.
+- `spiral speed 3`, `warp amplitude 0.05 wavelength 0.3 speed 1`, and `audio primary loop volume 0.5` for a theme's sounds.
+
+HOW IT LOOKS
+
+- `zoom` 0 is the whole picture and 0.9 is very close. `alpha` is how solid it is. `origin` is where the zoom starts from.
+- `curve A -> B` moves from A to B over the nearest block with a time. `over NAME` follows an outer pattern, or a block named
+  with `every 64f -> NAME`. `ease late` and `ease early` bend it.
+- `fade in`, `fade out`, `fade inout`; `env in 8f hold 16f out 8f`; `show 0.25..0.75` for part of the time.
+- `chance 0.5` for half of the times.
+- In brackets: `+ - * / % ^`, comparisons, `and`, `or`, `a ? b : c`, `min`, `max`, `abs`, inputs, and the clocks
+  `this.progress` (0 to 1), `this.frame`, `NAME.progress`.
+
+```
+pattern layers for 768f {
+  input haze 0..1 = 0.3
+  every 192f -> beat {
+    image primary zoom [0.1 + 0.4 * beat.progress]
+    image secondary -> veil alpha [haze * min(1, 4 * this.progress)]
+    word primary show [this.progress > 0.3 and this.progress < 0.7]
+  }
+  warp amplitude [0.05 * haze] wavelength 0.3 speed 1
+  spiral speed 2
+}
+```
+
+WHAT HOLDS ATTENTION (at 120 ticks a second)
+
+- Never cut the whole picture faster than every 21 ticks: more than three flashes a second can cause seizures. The player
+  holds cuts back when they come too fast, so faster ones are lost anyway.
+- A picture needs 48 ticks to be taken in. A single word needs 60; words of a phrase in turn, 24 each.
+- Keep fast passages under 5 seconds and follow them with something held.
+- Phrases and pictures of the same theme belong together: use primary for both, then secondary for both.
+- What never changes wears out, and so does what always does. Change one input slowly rather than everything at once.
+
+TRYING IT
+
+Play it, look at the picture, change one thing. A mistake comes back with its line and column, and what was playing
+goes on. To keep a pattern, save it as NAME.pattern in the show's folder; it joins the show by itself, and every later
+save of the file takes over in mid-round. A file named like a pattern that came with trance replaces that one.
+"##
