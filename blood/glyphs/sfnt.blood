@@ -1,0 +1,464 @@
+/// The parts of a TrueType or OpenType file that trance draws from. Every offset in a font is untrusted, so every
+/// read is checked and a broken glyph fails instead of trapping.
+namespace glyphs
+
+/// Why a file is not a usable font.
+@derive(Copy, Eq, Show)
+priv enum BadFont { UnknownFormat, NoUnicodeMap, Truncated }
+
+priv const MAX_COMPONENTS: u32 = 256
+priv const MAX_POINTS: u64 = 65_536
+priv const TAG_CMAP: u32 = 0x636d6170
+priv const TAG_HEAD: u32 = 0x68656164
+priv const TAG_HHEA: u32 = 0x68686561
+priv const TAG_HMTX: u32 = 0x686d7478
+priv const TAG_MAXP: u32 = 0x6d617870
+priv const TAG_LOCA: u32 = 0x6c6f6361
+priv const TAG_GLYF: u32 = 0x676c7966
+priv const TAG_KERN: u32 = 0x6b65726e
+priv const TAG_CFF: u32 = 0x43464620
+priv const TAG_OS2: u32 = 0x4f532f32
+
+@derive(Copy)
+priv struct P { x: f32, y: f32 }
+
+@derive(Copy)
+priv enum Seg { Move(P), Line(P), Quad(P, P), Cubic(P, P, P) }
+
+@derive(Copy)
+priv struct RawPoint { x: f32, y: f32, on: bool }
+
+/// One `kern` pair in font units; `key` is the left glyph in the high half and the right one in the low half.
+@derive(Copy)
+priv struct KernPair { key: u32, value: i32 }
+
+@derive(Copy)
+priv struct TrueType { loca: u64, long: bool, glyf: u64, glyf_len: u64 }
+
+priv enum Shapes { Glyf(TrueType), Cff(CffTable) }
+
+priv struct Face {
+    data: Vec<u8>
+    upem: u32
+    line: i32
+    glyphs: u32
+    metrics: u32
+    hmtx: u64
+    shapes: Shapes
+    /// Glyph index for each ASCII code.
+    ascii: Vec<u32>
+    kern: Vec<KernPair>
+}
+
+priv fn u8_at(d: [u8], at: u64) -> u32 fails { BadFont } {
+    if at >= d.len() { fail .Truncated }
+    d[at].to_u32()
+}
+
+priv fn u16_at(d: [u8], at: u64) -> u32 fails { BadFont } {
+    if d.len() < 2 || at > d.len() - 2 { fail .Truncated }
+    (d[at].to_u32() << 8) | d[at + 1].to_u32()
+}
+
+priv fn i16_at(d: [u8], at: u64) -> i32 fails { BadFont } { u16_at(d, at)?.to_u16().to_i16().to_i32() }
+
+priv fn u32_at(d: [u8], at: u64) -> u32 fails { BadFont } { (u16_at(d, at)? << 16) | u16_at(d, at + 2)? }
+
+@derive(Copy)
+priv struct Table { at: u64 = 0, len: u64 = 0 }
+
+priv fn find_table(d: [u8], dir: u64, tag: u32) -> Table fails { BadFont } {
+    for i in 0..u16_at(d, dir + 4)?.to_u64() {
+        let rec = dir + 12 + i * 16
+        if u32_at(d, rec)? == tag {
+            return Table { at: u32_at(d, rec + 8)?.to_u64(), len: u32_at(d, rec + 12)?.to_u64() }
+        }
+    }
+    Table {}
+}
+
+priv fn need_table(d: [u8], dir: u64, tag: u32) -> Table fails { BadFont } {
+    let t = find_table(d, dir, tag)?
+    if t.at == 0 { fail .Truncated }
+    t
+}
+
+/// Opens the first face of a `.ttf`, `.otf` or `.ttc`.
+priv fn open_face(move data: Vec<u8>) -> Face fails { BadFont } {
+    let d: [u8] = data
+    if d.len() < 12 { fail .UnknownFormat }
+    let dir: u64 = if u32_at(d, 0)? == 0x74746366 { u32_at(d, 12)?.to_u64() } else { 0 }
+    let kind = u32_at(d, dir)?
+    if kind != 0x00010000 && kind != 0x74727565 && kind != 0x4f54544f { fail .UnknownFormat }
+
+    let head = need_table(d, dir, TAG_HEAD)?
+    let hhea = need_table(d, dir, TAG_HHEA)?
+    let upem = u16_at(d, head.at + 18)?
+    let glyphs = u16_at(d, need_table(d, dir, TAG_MAXP)?.at + 4)?
+    let metrics = u16_at(d, hhea.at + 34)?
+    if upem == 0 || metrics == 0 { fail .Truncated }
+    let cff = find_table(d, dir, TAG_CFF)?
+    let shapes: Shapes = if cff.at != 0 {
+        .Cff(open_cff(d, cff.at)?)
+    } else {
+        let glyf = need_table(d, dir, TAG_GLYF)?
+        .Glyf(TrueType {
+            loca: need_table(d, dir, TAG_LOCA)?.at,
+            long: u16_at(d, head.at + 50)? != 0,
+            glyf: glyf.at,
+            glyf_len: glyf.len,
+        })
+    }
+    let map = CharMap.choose(d, need_table(d, dir, TAG_CMAP)?.at)?
+    let ascii: Vec<u32> = Vec.with_capacity(128)
+    for code in 0..128 {
+        let glyph = map.lookup(d, code.to_u32()) ?? 0
+        ascii.push(if glyph < glyphs { glyph } else { 0 })
+    }
+    let kern = read_kern(d, find_table(d, dir, TAG_KERN)?, ascii) ?? []
+    let line = line_height(d, hhea.at, find_table(d, dir, TAG_OS2)?.at)?
+    let hmtx = need_table(d, dir, TAG_HMTX)?.at
+    Face { data: move data, upem, line, glyphs, metrics, hmtx, shapes: move shapes, ascii: move ascii, kern: move kern }
+}
+
+/// FreeType's choice of line metrics: typographic if the font asks for it, then `hhea`, then the OS/2 fallbacks.
+priv fn line_height(d: [u8], hhea: u64, os2: u64) -> i32 fails { BadFont } {
+    if os2 != 0 && u16_at(d, os2 + 62)? & 128 != 0 {
+        return i16_at(d, os2 + 68)? - i16_at(d, os2 + 70)? + i16_at(d, os2 + 72)?
+    }
+    let up = i16_at(d, hhea + 4)?
+    let down = i16_at(d, hhea + 6)?
+    if up != 0 || down != 0 || os2 == 0 { return up - down + i16_at(d, hhea + 8)? }
+    let typo_up = i16_at(d, os2 + 68)?
+    let typo_down = i16_at(d, os2 + 70)?
+    if typo_up != 0 || typo_down != 0 { return typo_up - typo_down + i16_at(d, os2 + 72)? }
+    (u16_at(d, os2 + 74)? + u16_at(d, os2 + 76)?).to_i32()
+}
+
+@derive(Copy)
+priv struct CharMap { at: u64, symbol: bool }
+
+/// The best Unicode subtable: full repertoire, then basic plane, then a symbol font's private range.
+priv fn CharMap.choose(d: [u8], cmap: u64) -> CharMap fails { BadFont } {
+    let best: u32 = 0
+    let found = CharMap { at: 0, symbol: false }
+    for i in 0..u16_at(d, cmap + 2)?.to_u64() {
+        let rec = cmap + 4 + i * 8
+        let platform = u16_at(d, rec)?
+        let encoding = u16_at(d, rec + 2)?
+        let at = cmap + u32_at(d, rec + 4)?.to_u64()
+        let format = u16_at(d, at) ?? 0xffff
+        let score: u32 = if format != 4 && format != 6 && format != 12 {
+            0
+        } else if (platform == 3 && encoding == 10) || (platform == 0 && encoding == 4) {
+            3
+        } else if (platform == 3 && encoding == 1) || (platform == 0 && encoding != 5) {
+            2
+        } else if platform == 3 && encoding == 0 {
+            1
+        } else {
+            0
+        }
+        if score > best {
+            best = score
+            found = CharMap { at, symbol: score == 1 }
+        }
+    }
+    if best == 0 { fail .NoUnicodeMap }
+    found
+}
+
+priv fn CharMap.lookup(m: CharMap, d: [u8], ascii: u32) -> u32 fails { BadFont } {
+    let code = if m.symbol { 0xf000 + ascii } else { ascii }
+    match u16_at(d, m.at)? {
+        4 => {
+            let segs2 = u16_at(d, m.at + 6)?.to_u64()
+            let ends = m.at + 14
+            let i: u64 = 0
+            while i < segs2 && u16_at(d, ends + i)? < code { i += 2 }
+            if i >= segs2 { return 0 }
+            let start = u16_at(d, ends + segs2 + 2 + i)?
+            if start > code { return 0 }
+            let delta = u16_at(d, ends + segs2 * 2 + 2 + i)?
+            let range_at = ends + segs2 * 3 + 2 + i
+            let range = u16_at(d, range_at)?
+            if range == 0 { return (code + delta) & 0xffff }
+            let glyph = u16_at(d, range_at + range.to_u64() + (code - start).to_u64() * 2)?
+            if glyph == 0 { 0 } else { (glyph + delta) & 0xffff }
+        },
+        6 => {
+            let first = u16_at(d, m.at + 6)?
+            if code < first || code - first >= u16_at(d, m.at + 8)? { return 0 }
+            u16_at(d, m.at + 10 + (code - first).to_u64() * 2)?
+        },
+        _ => {
+            for i in 0..u32_at(d, m.at + 12)?.to_u64() {
+                let group = m.at + 16 + i * 12
+                let first = u32_at(d, group)?
+                if first > code { return 0 }
+                if code <= u32_at(d, group + 4)? { return u32_at(d, group + 8)?.wrapping_add(code - first) }
+            }
+            0
+        },
+    }
+}
+
+/// Horizontal format 0 pairs between glyphs that ASCII can reach, sorted by key. A pair in two subtables adds up.
+priv fn read_kern(d: [u8], t: Table, ascii: Vec<u32>) -> Vec<KernPair> fails { BadFont } {
+    let out: Vec<KernPair> = []
+    if t.at == 0 || u16_at(d, t.at)? != 0 { return out }
+    let at = t.at + 4
+    for _ in 0..u16_at(d, t.at + 2)? {
+        let coverage = u16_at(d, at + 4)?
+        if coverage & ~0x8 == 1 {
+            for i in 0..u16_at(d, at + 6)?.to_u64() {
+                let pair = at + 14 + i * 6
+                let left = u16_at(d, pair)?
+                let right = u16_at(d, pair + 2)?
+                if ascii.contains(left) && ascii.contains(right) {
+                    out.push(KernPair { key: (left << 16) | right, value: i16_at(d, pair + 4)? })
+                }
+            }
+        }
+        at += u16_at(d, at + 2)?.to_u64()
+    }
+    out.sort_by { a, b => a.key.cmp(b.key) }
+    let last: u64 = 0
+    for i in 1..out.len() {
+        if out[i].key == out[last].key {
+            out[last].value += out[i].value
+        } else {
+            last += 1
+            out[last] = out[i]
+        }
+    }
+    out.truncate(last + 1)
+    out
+}
+
+priv fn pair_kerning(f: Face, left: u32, right: u32) -> i32 {
+    let key = (left << 16) | right
+    let lo: u64 = 0
+    let hi = f.kern.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if f.kern[mid].key < key { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < f.kern.len() && f.kern[lo].key == key { f.kern[lo].value } else { 0 }
+}
+
+priv fn glyph_advance(f: Face, glyph: u32) -> u32 fails { BadFont } {
+    let row = if glyph < f.metrics { glyph } else { f.metrics - 1 }
+    u16_at(f.data, f.hmtx + row.to_u64() * 4)?
+}
+
+priv fn Face.left_bearing(f: Face, glyph: u32) -> i32 fails { BadFont } {
+    let at = if glyph < f.metrics { glyph.to_u64() * 4 + 2 } else { (f.metrics + glyph).to_u64() * 2 }
+    i16_at(f.data, f.hmtx + at)?
+}
+
+/// Replaces `out` with the glyph's outline in font units, y up.
+priv fn load_outline(f: Face, glyph: u32, mut out: Vec<Seg>) fails { BadFont } {
+    out.clear()
+    match f.shapes {
+        .Glyf(t) => {
+            let points: Vec<RawPoint> = []
+            let ends: Vec<u64> = []
+            let fuel = MAX_COMPONENTS
+            let left = t.append(f.data, f.glyphs, glyph, mut points, mut ends, mut fuel)?
+            // The left bearing, not the outline's own x, places a TrueType glyph.
+            let shift = (f.left_bearing(glyph)? - left).to_f32()
+            let start: u64 = 0
+            for end in ends {
+                contour(points.view_of()[start..end], shift, mut out)
+                start = end
+            }
+        },
+        .Cff(c) => cff_outline(c, f.data, glyph, mut out)?,
+    }
+}
+
+priv fn moved(p: RawPoint, shift: f32) -> P { P { x: p.x + shift, y: p.y } }
+
+priv fn mid(a: P, b: P) -> P { P { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 } }
+
+/// Two off-curve points in a row imply an on-curve one between them, and that can even be the start.
+priv fn contour(points: [RawPoint], shift: f32, mut out: Vec<Seg>) {
+    let n = points.len()
+    if n == 0 { return }
+    if n == 1 {
+        // Nothing to fill, but FreeType still counts an anchor point towards the glyph box.
+        out.push(.Move(moved(points[0], shift)))
+        return
+    }
+    let first = moved(points[0], shift)
+    let from: u64 = if points[0].on { 1 } else { 0 }
+    let start = if points[0].on { first } else if points[n - 1].on { moved(points[n - 1], shift) } else { mid(moved(points[n - 1], shift), first) }
+    out.push(.Move(start))
+    let ctrl: Option<P> = .None
+    for i in from..n {
+        let p = moved(points[i], shift)
+        if points[i].on {
+            out.push(if ctrl is .Some(c) { .Quad(c, p) } else { .Line(p) })
+            ctrl = .None
+        } else {
+            if ctrl is .Some(c) { out.push(.Quad(c, mid(c, p))) }
+            ctrl = .Some(p)
+        }
+    }
+    out.push(if ctrl is .Some(c) { .Quad(c, start) } else { .Line(start) })
+}
+
+/// Appends a glyph's points and returns its declared left edge. `fuel` bounds the components of a hostile font.
+priv fn TrueType.append(
+    t: TrueType,
+    d: [u8],
+    glyphs: u32,
+    glyph: u32,
+    mut points: Vec<RawPoint>,
+    mut ends: Vec<u64>,
+    mut fuel: u32,
+) -> i32 fails { BadFont } {
+    if glyph >= glyphs { fail .Truncated }
+    let g = glyph.to_u64()
+    let (from, to): (u64, u64) = if t.long {
+        (u32_at(d, t.loca + g * 4)?.to_u64(), u32_at(d, t.loca + g * 4 + 4)?.to_u64())
+    } else {
+        (u16_at(d, t.loca + g * 2)?.to_u64() * 2, u16_at(d, t.loca + g * 2 + 2)?.to_u64() * 2)
+    }
+    if from >= to || from >= t.glyf_len { return 0 }
+    let at = t.glyf + from
+    let contours = i16_at(d, at)?
+    let left = i16_at(d, at + 2)?
+    if contours >= 0 {
+        simple(d, at + 10, contours.to_u64(), mut points, mut ends)?
+    } else {
+        t.compound(d, glyphs, at + 10, mut points, mut ends, mut fuel)?
+    }
+    left
+}
+
+priv fn simple(d: [u8], at: u64, contours: u64, mut points: Vec<RawPoint>, mut ends: Vec<u64>) fails { BadFont } {
+    if contours == 0 { return }
+    let base = points.len()
+    let count: u64 = 0
+    for i in 0..contours {
+        let end = u16_at(d, at + i * 2)?.to_u64() + 1
+        if end < count { fail .Truncated }
+        count = end
+        ends.push(base + end)
+    }
+    if base + count > MAX_POINTS { fail .Truncated }
+    let flags = at + contours * 2 + 2 + u16_at(d, at + contours * 2)?.to_u64()
+
+    // Coordinates follow the flags, so the flags are read once to find where they end and once to use them.
+    let p = flags
+    let n: u64 = 0
+    let x_bytes: u64 = 0
+    while n < count {
+        let flag = u8_at(d, p)?
+        let run: u64 = if flag & 8 != 0 { u8_at(d, p + 1)?.to_u64() + 1 } else { 1 }
+        p += if flag & 8 != 0 { 2 } else { 1 }
+        x_bytes += run * (if flag & 2 != 0 { 1 } else if flag & 16 != 0 { 0 } else { 2 })
+        n += run
+    }
+    if n > count { fail .Truncated }
+    let xs = p
+    let ys = p + x_bytes
+    p = flags
+    let x: i32 = 0
+    let y: i32 = 0
+    while points.len() < base + count {
+        let flag = u8_at(d, p)?
+        let run: u64 = if flag & 8 != 0 { u8_at(d, p + 1)?.to_u64() + 1 } else { 1 }
+        p += if flag & 8 != 0 { 2 } else { 1 }
+        for _ in 0..run {
+            x += delta(d, mut xs, flag & 2 != 0, flag & 16 != 0)?
+            y += delta(d, mut ys, flag & 4 != 0, flag & 32 != 0)?
+            points.push(RawPoint { x: x.to_f32(), y: y.to_f32(), on: flag & 1 != 0 })
+        }
+    }
+}
+
+priv fn delta(d: [u8], mut at: u64, short: bool, same: bool) -> i32 fails { BadFont } {
+    if short {
+        let v = u8_at(d, at)?.to_i32()
+        at += 1
+        if same { v } else { -v }
+    } else if same {
+        0
+    } else {
+        let v = i16_at(d, at)?
+        at += 2
+        v
+    }
+}
+
+priv fn TrueType.compound(
+    t: TrueType,
+    d: [u8],
+    glyphs: u32,
+    from: u64,
+    mut points: Vec<RawPoint>,
+    mut ends: Vec<u64>,
+    mut fuel: u32,
+) fails { BadFont } {
+    let base = points.len()
+    let at = from
+    let more = true
+    while more {
+        if fuel == 0 { fail .Truncated }
+        fuel -= 1
+        let flags = u16_at(d, at)?
+        let child = u16_at(d, at + 2)?
+        let wide = flags & 1 != 0
+        let args = at + 4
+        at = args + (if wide { 4 } else { 2 })
+        let xx: f32 = 1.0
+        let xy: f32 = 0.0
+        let yx: f32 = 0.0
+        let yy: f32 = 1.0
+        if flags & 0x8 != 0 {
+            xx = i16_at(d, at)?.to_f32() / 16384.0
+            yy = xx
+            at += 2
+        } else if flags & 0x40 != 0 {
+            xx = i16_at(d, at)?.to_f32() / 16384.0
+            yy = i16_at(d, at + 2)?.to_f32() / 16384.0
+            at += 4
+        } else if flags & 0x80 != 0 {
+            xx = i16_at(d, at)?.to_f32() / 16384.0
+            yx = i16_at(d, at + 2)?.to_f32() / 16384.0
+            xy = i16_at(d, at + 4)?.to_f32() / 16384.0
+            yy = i16_at(d, at + 6)?.to_f32() / 16384.0
+            at += 8
+        }
+        let first = points.len()
+        t.append(d, glyphs, child, mut points, mut ends, mut fuel)?
+        for i in first..points.len() {
+            let p = points[i]
+            points[i] = RawPoint { x: p.x * xx + p.y * xy, y: p.x * yx + p.y * yy, on: p.on }
+        }
+        let dx: f32 = 0.0
+        let dy: f32 = 0.0
+        if flags & 2 != 0 {
+            dx = (if wide { i16_at(d, args)? } else { u8_at(d, args)?.to_i8().to_i32() }).to_f32()
+            dy = (if wide { i16_at(d, args + 2)? } else { u8_at(d, args + 1)?.to_i8().to_i32() }).to_f32()
+            if flags & 0x800 != 0 {
+                dx *= std.f32.hypot(xx, xy)
+                dy *= std.f32.hypot(yy, yx)
+            }
+        } else {
+            let parent = base + (if wide { u16_at(d, args)? } else { u8_at(d, args)? }).to_u64()
+            let own = first + (if wide { u16_at(d, args + 2)? } else { u8_at(d, args + 1)? }).to_u64()
+            if parent >= first || own >= points.len() { fail .Truncated }
+            dx = points[parent].x - points[own].x
+            dy = points[parent].y - points[own].y
+        }
+        for i in first..points.len() {
+            let p = points[i]
+            points[i] = RawPoint { x: p.x + dx, y: p.y + dy, on: p.on }
+        }
+        more = flags & 0x20 != 0
+    }
+}

@@ -1,0 +1,363 @@
+/// PostScript outlines: just enough of CFF and Type 2 charstrings to draw a glyph. Hints are skipped.
+namespace glyphs
+
+priv const MAX_CALLS: u32 = 10
+priv const MAX_STACK: u64 = 513
+priv const MAX_OPS: u32 = 1_000_000
+
+/// An INDEX: `count` byte strings addressed by an offset array.
+@derive(Copy)
+priv struct Index { count: u64 = 0, size: u64 = 1, offsets: u64 = 0, data: u64 = 0, end: u64 = 0 }
+
+priv struct CffTable {
+    strings: Index
+    globals: Index
+    /// Local subroutines, one set per font dict; ordinary fonts have one.
+    locals: Vec<Index>
+    /// Which font dict a glyph uses, or 0 when there is only one.
+    select: u64
+}
+
+priv fn Index.open(d: [u8], at: u64) -> Index fails { BadFont } {
+    let count = u16_at(d, at)?.to_u64()
+    if count == 0 { return Index { end: at + 2 } }
+    let size = u8_at(d, at + 2)?.to_u64()
+    if size == 0 || size > 4 { fail .Truncated }
+    let x = Index { count, size, offsets: at + 3, data: at + 2 + (count + 1) * size }
+    Index { end: x.data + x.offset(d, count)?, ..x }
+}
+
+priv fn Index.offset(x: Index, d: [u8], i: u64) -> u64 fails { BadFont } {
+    let v: u64 = 0
+    for k in 0..x.size { v = (v << 8) | u8_at(d, x.offsets + i * x.size + k)?.to_u64() }
+    v
+}
+
+priv fn Index.item(x: Index, d: [u8], i: u64) -> (u64, u64) fails { BadFont } {
+    if i >= x.count { fail .Truncated }
+    let from = x.data + x.offset(d, i)?
+    let to = x.data + x.offset(d, i + 1)?
+    if to < from || to > d.len() { fail .Truncated }
+    (from, to)
+}
+
+priv const OP_CHAR_STRINGS: u32 = 17
+priv const OP_PRIVATE: u32 = 18
+priv const OP_SUBRS: u32 = 19
+priv const OP_FD_ARRAY: u32 = 0x0c24
+priv const OP_FD_SELECT: u32 = 0x0c25
+
+/// The last two operands of `op` in a DICT, or zeros. Every operator read here takes offsets or sizes.
+priv fn dict(d: [u8], span: (u64, u64), op: u32) -> (u64, u64) fails { BadFont } {
+    let at = span.0
+    let prev: i32 = 0
+    let last: i32 = 0
+    while at < span.1 {
+        let b = u8_at(d, at)?
+        at += 1
+        if b <= 21 {
+            let code = b
+            if b == 12 {
+                code = 0x0c00 | u8_at(d, at)?
+                at += 1
+            }
+            if code == op {
+                if prev < 0 || last < 0 { fail .Truncated }
+                return (prev.to_u64(), last.to_u64())
+            }
+            prev = 0
+            last = 0
+            continue
+        }
+        prev = last
+        if b == 28 {
+            last = i16_at(d, at)?
+            at += 2
+        } else if b == 29 {
+            last = u32_at(d, at)?.to_i32()
+            at += 4
+        } else if b == 30 {
+            last = 0
+            while u8_at(d, at)? & 15 != 15 { at += 1 }
+            at += 1
+        } else if b >= 32 && b <= 246 {
+            last = b.to_i32() - 139
+        } else if b >= 247 && b <= 254 {
+            let low = u8_at(d, at)?.to_i32()
+            last = if b <= 250 { (b.to_i32() - 247) * 256 + low + 108 } else { -(b.to_i32() - 251) * 256 - low - 108 }
+            at += 1
+        } else {
+            fail .Truncated
+        }
+    }
+    (0, 0)
+}
+
+/// The local subroutines named by a dict's Private entry. Their offset counts from the Private dict itself.
+priv fn local_subrs(d: [u8], cff: u64, span: (u64, u64)) -> Index fails { BadFont } {
+    let (size, offset) = dict(d, span, OP_PRIVATE)?
+    if size == 0 { return Index {} }
+    let from = cff + offset
+    let subrs = dict(d, (from, from + size), OP_SUBRS)?.1
+    if subrs == 0 { Index {} } else { Index.open(d, from + subrs)? }
+}
+
+priv fn open_cff(d: [u8], cff: u64) -> CffTable fails { BadFont } {
+    let names = Index.open(d, cff + u8_at(d, cff + 2)?.to_u64())?
+    let tops = Index.open(d, names.end)?
+    let globals = Index.open(d, Index.open(d, tops.end)?.end)?
+    let top = tops.item(d, 0)?
+    let strings_at = dict(d, top, OP_CHAR_STRINGS)?.1
+    if strings_at == 0 { fail .Truncated }
+    let strings = Index.open(d, cff + strings_at)?
+    let locals: Vec<Index> = []
+    let fonts_at = dict(d, top, OP_FD_ARRAY)?.1
+    if fonts_at == 0 {
+        locals.push(local_subrs(d, cff, top)?)
+        return CffTable { strings, globals, locals: move locals, select: 0 }
+    }
+    let fonts = Index.open(d, cff + fonts_at)?
+    for i in 0..fonts.count { locals.push(local_subrs(d, cff, fonts.item(d, i)?)?) }
+    let select = dict(d, top, OP_FD_SELECT)?.1
+    if select == 0 { fail .Truncated }
+    CffTable { strings, globals, locals: move locals, select: cff + select }
+}
+
+priv fn CffTable.font_of(c: CffTable, d: [u8], glyph: u32) -> u64 fails { BadFont } {
+    if c.select == 0 { return 0 }
+    if u8_at(d, c.select)? == 0 { return u8_at(d, c.select + 1 + glyph.to_u64())?.to_u64() }
+    for i in 0..u16_at(d, c.select + 1)?.to_u64() {
+        let range = c.select + 3 + i * 3
+        if glyph < u16_at(d, range + 3)? { return u8_at(d, range + 2)?.to_u64() }
+    }
+    fail .Truncated
+}
+
+priv struct Pencil { stack: Vec<f32>, at: P = P { x: 0.0, y: 0.0 }, hints: u64 = 0, ops: u32 = 0 }
+
+priv fn cff_outline(c: CffTable, d: [u8], glyph: u32, mut out: Vec<Seg>) fails { BadFont } {
+    let font = c.font_of(d, glyph)?
+    if font >= c.locals.len() { fail .Truncated }
+    let pen = Pencil { stack: Vec.with_capacity(48) }
+    let _ = c.run(d, c.strings.item(d, glyph.to_u64())?, c.locals[font], 0, mut pen, mut out)?
+}
+
+priv fn Pencil.move_by(mut p: Pencil, dx: f32, dy: f32, mut out: Vec<Seg>) {
+    p.at = P { x: p.at.x + dx, y: p.at.y + dy }
+    out.push(.Move(p.at))
+}
+
+priv fn Pencil.line(mut p: Pencil, dx: f32, dy: f32, mut out: Vec<Seg>) {
+    p.at = P { x: p.at.x + dx, y: p.at.y + dy }
+    out.push(.Line(p.at))
+}
+
+priv fn Pencil.curve(mut p: Pencil, a: P, b: P, c: P, mut out: Vec<Seg>) {
+    let one = P { x: p.at.x + a.x, y: p.at.y + a.y }
+    let two = P { x: one.x + b.x, y: one.y + b.y }
+    p.at = P { x: two.x + c.x, y: two.y + c.y }
+    out.push(.Cubic(one, two, p.at))
+}
+
+/// Six operands from `i` as one curve. Short stacks fail rather than read a neighbour.
+priv fn Pencil.curve_at(mut p: Pencil, i: u64, mut out: Vec<Seg>) fails { BadFont } {
+    if i + 6 > p.stack.len() { fail .Truncated }
+    let s: [f32] = p.stack
+    let a = P { x: s[i], y: s[i + 1] }
+    let b = P { x: s[i + 2], y: s[i + 3] }
+    let c = P { x: s[i + 4], y: s[i + 5] }
+    p.curve(a, b, c, mut out)
+}
+
+/// `hvcurveto` and `vhcurveto`: each curve starts along one axis and ends along the other.
+priv fn Pencil.alternate(mut p: Pencil, horizontal: bool, mut out: Vec<Seg>) {
+    let i: u64 = 0
+    let n = p.stack.len()
+    let across = horizontal
+    while i + 4 <= n {
+        let first = p.stack[i]
+        let b = P { x: p.stack[i + 1], y: p.stack[i + 2] }
+        let end = p.stack[i + 3]
+        let odd: f32 = if n - i == 5 { p.stack[i + 4] } else { 0.0 }
+        if across {
+            p.curve(P { x: first, y: 0.0 }, b, P { x: odd, y: end }, mut out)
+        } else {
+            p.curve(P { x: 0.0, y: first }, b, P { x: end, y: odd }, mut out)
+        }
+        across = !across
+        i += 4
+    }
+}
+
+/// `hhcurveto` and `vvcurveto`: curves that start and end along the same axis.
+priv fn Pencil.straight(mut p: Pencil, horizontal: bool, mut out: Vec<Seg>) {
+    let i = p.stack.len() % 4 % 2
+    let odd: f32 = if i == 1 { p.stack[0] } else { 0.0 }
+    while i + 4 <= p.stack.len() {
+        let first = p.stack[i]
+        let b = P { x: p.stack[i + 1], y: p.stack[i + 2] }
+        let end = p.stack[i + 3]
+        if horizontal {
+            p.curve(P { x: first, y: odd }, b, P { x: end, y: 0.0 }, mut out)
+        } else {
+            p.curve(P { x: odd, y: first }, b, P { x: 0.0, y: end }, mut out)
+        }
+        odd = 0.0
+        i += 4
+    }
+}
+
+/// Runs one charstring and reports whether it ended the glyph. A leading width operand is ignored: `hmtx` has it.
+priv fn CffTable.run(
+    c: CffTable,
+    d: [u8],
+    span: (u64, u64),
+    locals: Index,
+    depth: u32,
+    mut p: Pencil,
+    mut out: Vec<Seg>,
+) -> bool fails { BadFont } {
+    if depth > MAX_CALLS { fail .Truncated }
+    let at = span.0
+    while at < span.1 {
+        let b = u8_at(d, at)?
+        at += 1
+        p.ops += 1
+        if p.ops > MAX_OPS || p.stack.len() >= MAX_STACK { fail .Truncated }
+        if b >= 32 || b == 28 {
+            let value: f32 = if b == 28 {
+                at += 2
+                i16_at(d, at - 2)?.to_f32()
+            } else if b <= 246 {
+                (b.to_i32() - 139).to_f32()
+            } else if b == 255 {
+                at += 4
+                u32_at(d, at - 4)?.to_i32().to_f32() / 65536.0
+            } else {
+                at += 1
+                let low = u8_at(d, at - 1)?.to_i32()
+                (if b <= 250 { (b.to_i32() - 247) * 256 + low + 108 } else { -(b.to_i32() - 251) * 256 - low - 108 }).to_f32()
+            }
+            p.stack.push(value)
+            continue
+        }
+        let n = p.stack.len()
+        match b {
+            1 | 3 | 18 | 23 => p.hints += n / 2,
+            19 | 20 => {
+                p.hints += n / 2
+                at += (p.hints + 7) / 8
+            },
+            4 | 21 | 22 => {
+                let wanted: u64 = if b == 21 { 2 } else { 1 }
+                if n < wanted { fail .Truncated }
+                let last = p.stack[n - 1]
+                if b == 4 {
+                    p.move_by(0.0, last, mut out)
+                } else if b == 22 {
+                    p.move_by(last, 0.0, mut out)
+                } else {
+                    let dx = p.stack[n - 2]
+                    p.move_by(dx, last, mut out)
+                }
+            },
+            5 => {
+                let i: u64 = 0
+                while i + 2 <= n {
+                    let step = P { x: p.stack[i], y: p.stack[i + 1] }
+                    p.line(step.x, step.y, mut out)
+                    i += 2
+                }
+            },
+            6 | 7 => {
+                for i in 0..n {
+                    let v = p.stack[i]
+                    if (i % 2 == 0) == (b == 6) { p.line(v, 0.0, mut out) } else { p.line(0.0, v, mut out) }
+                }
+            },
+            8 | 24 => {
+                let i: u64 = 0
+                while i + 6 <= n {
+                    p.curve_at(i, mut out)?
+                    i += 6
+                }
+                if b == 24 {
+                    if i + 2 > n { fail .Truncated }
+                    let step = P { x: p.stack[i], y: p.stack[i + 1] }
+                    p.line(step.x, step.y, mut out)
+                }
+            },
+            25 => {
+                let i: u64 = 0
+                while i + 8 <= n {
+                    let step = P { x: p.stack[i], y: p.stack[i + 1] }
+                    p.line(step.x, step.y, mut out)
+                    i += 2
+                }
+                p.curve_at(i, mut out)?
+            },
+            26 => p.straight(false, mut out),
+            27 => p.straight(true, mut out),
+            30 => p.alternate(false, mut out),
+            31 => p.alternate(true, mut out),
+            10 | 29 => {
+                let subrs = if b == 10 { locals } else { c.globals }
+                let bias: i64 = if subrs.count < 1240 { 107 } else if subrs.count < 33900 { 1131 } else { 32768 }
+                let index = (p.stack.pop() catch { NotFound => fail BadFont.Truncated }).to_i64() + bias
+                if index < 0 { fail .Truncated }
+                if c.run(d, subrs.item(d, index.to_u64())?, locals, depth + 1, mut p, mut out)? { return true }
+                continue
+            },
+            11 => return false,
+            12 => {
+                let flex = u8_at(d, at)?
+                at += 1
+                p.flex(flex, mut out)?
+            },
+            14 => {
+                // Four operands ask for an accent built from two other glyphs, which no OpenType font should use.
+                if n >= 4 { fail .Truncated }
+                return true
+            },
+            _ => fail .Truncated,
+        }
+        p.stack.clear()
+    }
+    false
+}
+
+/// The four flex operators, each two curves with some operands left out.
+priv fn Pencil.flex(mut p: Pencil, op: u32, mut out: Vec<Seg>) fails { BadFont } {
+    let need: u64 = match op {
+        34 => 7,
+        35 => 12,
+        36 => 9,
+        37 => 11,
+        _ => fail .Truncated,
+    }
+    if p.stack.len() < need { fail .Truncated }
+    if op == 35 {
+        p.curve_at(0, mut out)?
+        p.curve_at(6, mut out)?
+        return
+    }
+    let s: [f32; 11] = [0.0; 11]
+    for i in 0..need { s[i] = p.stack[i] }
+    match op {
+        34 => {
+            p.curve(P { x: s[0], y: 0.0 }, P { x: s[1], y: s[2] }, P { x: s[3], y: 0.0 }, mut out)
+            p.curve(P { x: s[4], y: 0.0 }, P { x: s[5], y: -s[2] }, P { x: s[6], y: 0.0 }, mut out)
+        },
+        36 => {
+            p.curve(P { x: s[0], y: s[1] }, P { x: s[2], y: s[3] }, P { x: s[4], y: 0.0 }, mut out)
+            p.curve(P { x: s[5], y: 0.0 }, P { x: s[6], y: s[7] }, P { x: s[8], y: -(s[1] + s[3] + s[7]) }, mut out)
+        },
+        _ => {
+            let dx = s[0] + s[2] + s[4] + s[6] + s[8]
+            let dy = s[1] + s[3] + s[5] + s[7] + s[9]
+            let last = if std.f32.abs(dx) > std.f32.abs(dy) { P { x: s[10], y: -dy } } else { P { x: -dx, y: s[10] } }
+            p.curve(P { x: s[0], y: s[1] }, P { x: s[2], y: s[3] }, P { x: s[4], y: s[5] }, mut out)
+            p.curve(P { x: s[6], y: s[7] }, P { x: s[8], y: s[9] }, last, mut out)
+        },
+    }
+}

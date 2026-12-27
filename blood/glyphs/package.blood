@@ -1,5 +1,8 @@
-/// `glyphs`: font loading and glyph atlas.
+/// `glyphs`: font loading, glyph atlases and text layout, in pure Blood. `FontCache` reads through the caller's
+/// `std.sys.Fs`; everything else is pure.
 Package {
     name: "glyphs"
     deps: [Dep { name: "core" }]
+    caps: []
+    test_caps: [.Fs]
 }
