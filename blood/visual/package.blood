@@ -1,5 +1,6 @@
 /// `visual`: compiled visuals and render expressions.
 Package {
     name: "visual"
+    caps: []
     deps: [Dep { name: "core" }]
 }
