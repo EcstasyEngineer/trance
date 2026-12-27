@@ -111,7 +111,6 @@ pub fn Decoder.decode(mut d: Decoder, packet: [u8]) -> bool fails { Error } {
 }
 
 /// The picture the last `decode` left to show.
-@overflow(wrap)
 pub fn Decoder.picture(d: Decoder) -> Option<Picture> {
     let .Some(i) = d.shown else { return .None }
     let f: view Frame = d.frames[i]

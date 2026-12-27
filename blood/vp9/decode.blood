@@ -153,7 +153,8 @@ priv fn decode_block(
                     let at = ((row + y) * 4).to_u64() * stride + ((col + x) * 4).to_u64()
                     let sines: u32 = 0
                     if !inter {
-                        let mode = if plane > 0 { b.uv_mode } else { b.modes[if tx == 0 { (y & 1) * 2 + (x & 1) } else { 0 }.to_u64()] }
+                        let quarter = if tx == 0 { ((y & 1) * 2 + (x & 1)).to_u64() } else { 0 }
+                        let mode = if plane > 0 { b.uv_mode } else { b.modes[quarter] }
                         predict_square(
                             mut out.planes[plane], at, stride, tx, mode, p.row > 0 || y > 0, p.col > p.left || x > 0
                             tx == 0 && x + 1 < wide, ((cols - x) * 4).to_u64(), ((rows - y) * 4).to_u64()
@@ -163,11 +164,14 @@ priv fn decode_block(
                     if !b.skip {
                         let across = (col + x).to_u64()
                         let down = (line + y).to_u64()
-                        let context = any(s.above_full[plane], across, step.to_u64()) + any(s.left_full[plane], down, step.to_u64())
+                        let n = step.to_u64()
+                        let context = any(s.above_full[plane], across, n) + any(s.left_full[plane], down, n)
                         let base = if plane == 0 { 0u64 } else { 2 }
-                        let (count, seen) = read_coefs(mut s, data, mut r, tx, kind, sines, context, steps[base], steps[base + 1])
-                        note(mut s.above_full[plane], across, step.to_u64(), (cols - x).to_u64(), count > 0)
-                        note(mut s.left_full[plane], down, step.to_u64(), (rows - y).to_u64(), count > 0)
+                        let (count, seen) = read_coefs(
+                            mut s, data, mut r, tx, kind, sines, context, steps[base], steps[base + 1]
+                        )
+                        note(mut s.above_full[plane], across, n, (cols - x).to_u64(), count > 0)
+                        note(mut s.left_full[plane], down, n, (rows - y).to_u64(), count > 0)
                         if count > 0 {
                             any_coefs = true
                             add_residual(
@@ -227,7 +231,9 @@ priv fn decode_square(
         decode_block(mut s, mut out, frames, data, mut r, p)?
     } else if how == 3 {
         for i in 0..4i32 {
-            decode_square(mut s, mut out, frames, data, mut r, row + (i >> 1) * half, col + (i & 1) * half, log - 1, left, right)?
+            decode_square(
+                mut s, mut out, frames, data, mut r, row + (i >> 1) * half, col + (i & 1) * half, log - 1, left, right
+            )?
         }
         return
     } else {

@@ -174,7 +174,8 @@ priv fn read_mode(data: [u8], mut r: Arith, p: [u8], at: u64) -> u8 {
     if r.flag(data, p[at + 8]) { 7 } else { 6 }
 }
 
-/// Visits the quarters a block smaller than 8x8 codes, in order: calls `one` with each and copies its answer over.
+/// Modes of a frame that uses no other, each guessed from those above and to the left. Blocks smaller than 8x8 code one for
+/// each part.
 @overflow(wrap)
 priv fn read_key_modes(s: State, data: [u8], mut r: Arith, p: Place, mut b: Block, at: u64) {
     let above = [0u8; 2]
@@ -420,7 +421,6 @@ priv fn read_inter_mode(mut s: State, data: [u8], mut r: Arith, context: u32) ->
 }
 
 /// Small enough for the last bit to matter.
-@overflow(wrap)
 priv fn fine(v: Mv) -> bool {
     v.row > -64 && v.row < 64 && v.col > -64 && v.col < 64
 }
