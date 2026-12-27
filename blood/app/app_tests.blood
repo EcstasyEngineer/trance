@@ -14,3 +14,21 @@ test "a system file that does not read is left alone, and a missing one is made"
         assert std.sys.Fs.read_text(path)? == broken
     }
 }
+
+/// Here rather than in `session`, which may not call the C library that sets the attribute.
+test "a read-only session stays as it is" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("trance-app")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/s.json"
+        std.sys.write_text(path, "kept")?
+        let fd = std.sys.Fs.open(path, .ReadWrite)?
+        let locked = try std.os.fchmod(fd.borrow().raw_fd(), 0x124)
+        std.sys.Fs.close(move fd)?
+        assert locked.is_ok()
+        let side = session.new_sidecar()
+        let saved = try session.save_session(session.default_session(), path, mut side)
+        assert saved is .Err(e) && e.message() == "couldn't replace $path: it is read-only"
+        assert std.sys.Fs.read_text(path)? == "kept"
+    }
+}
