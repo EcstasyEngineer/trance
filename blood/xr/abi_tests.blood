@@ -1,0 +1,85 @@
+/// The layouts, checked against numbers printed by a C program over openxr.h 1.1.60 (`sizeof` and `offsetof`,
+/// compiled by the toolchain's clang for x86-64 Windows).
+namespace xr
+
+/// Stores a value where C will read it and looks for each field's sentinel at its C offset.
+@derive(Copy)
+struct Bytes { at: u64, size: u64 }
+
+fn lay<T: std.Copy>(move v: T) -> Bytes needs { Native, std.Unsafe } {
+    let size = std.mem.size_of<T>()
+    assert std.mem.align_of<T>() == 8
+    let at = native_alloc(size)
+    std.ffi.MutPtr.from_raw<T>(at).write(move v)
+    Bytes { at, size }
+}
+
+fn Bytes.has(b: Bytes, words: Vec<(u64, u32)>) -> bool needs { std.Unsafe } {
+    for (offset, want) in words {
+        if std.ffi.Ptr.from_raw<u32>(b.at + offset).read() != want { return false }
+    }
+    true
+}
+
+fn f(x: f32) -> u32 { x.to_bits() }
+
+test "every structure has the size and offsets of the Khronos headers" {
+    provide { std.Unsafe } { provide { Native } {
+        let e = lay(ExtensionProperties { kind: 1, pad: 0, next: 2, name: [3; 128], version: 4, pad2: 0 })
+        assert e.size == 152 && e.has([(0, 1), (8, 2), (16, 0x03030303), (140, 0x03030303), (144, 4)])
+        let i = lay(InstanceCreateInfo {
+            kind: 1, pad: 0, next: 2, flags: 3, app_name: [4; 128], app_version: 5, engine_name: [6; 128], engine_version: 7
+            api_version: 8, layer_count: 9, pad2: 0, layers: 10, extension_count: 11, pad3: 0, extensions: 12
+        })
+        assert i.size == 328
+        assert i.has([(0, 1), (8, 2), (16, 3), (24, 0x04040404), (24 + 128, 5), (24 + 132, 0x06060606), (24 + 260, 7), (24 + 264, 8), (296, 9), (304, 10), (312, 11), (320, 12)])
+        let p = lay(InstanceProperties { kind: 1, pad: 0, next: 2, version: 3, name: [4; 128] })
+        assert p.size == 152 && p.has([(0, 1), (8, 2), (16, 3), (24, 0x04040404)])
+        let g = lay(SystemGetInfo { kind: 1, pad: 0, next: 2, form_factor: 3, pad2: 0 })
+        assert g.size == 24 && g.has([(0, 1), (8, 2), (16, 3)])
+        let s = lay(SystemProperties {
+            kind: 1, pad: 0, next: 2, system: 3, vendor: 4, name: [5; 256]
+            max_height: 6, max_width: 7, max_layers: 8, orientation: 9, position: 10
+        })
+        assert s.size == 304 && s.has([(0, 1), (8, 2), (16, 3), (24, 4), (28, 0x05050505), (284, 6), (288, 7), (292, 8), (296, 9), (300, 10)])
+        let r = lay(GraphicsRequirements { kind: 1, pad: 0, next: 2, min: 3, max: 4 })
+        assert r.size == 32 && r.has([(0, 1), (8, 2), (16, 3), (24, 4)])
+        let b = lay(GraphicsBinding { kind: 1, pad: 0, next: 2, dc: 3, rc: 4 })
+        assert b.size == 32 && b.has([(0, 1), (8, 2), (16, 3), (24, 4)])
+        let c = lay(SessionCreateInfo { kind: 1, pad: 0, next: 2, flags: 3, system: 4 })
+        assert c.size == 32 && c.has([(0, 1), (8, 2), (16, 3), (24, 4)])
+        let pose = Pose { qx: 1.0, qy: 2.0, qz: 3.0, qw: 4.0, x: 5.0, y: 6.0, z: 7.0 }
+        let sp = lay(SpaceCreateInfo { kind: 1, pad: 0, next: 2, space: 3, pose })
+        assert sp.size == 48 && sp.has([(0, 1), (8, 2), (16, 3), (20, f(1.0)), (32, f(4.0)), (36, f(5.0)), (44, f(7.0))])
+        let v = lay(View { kind: 1, pad: 0, next: 2, width: 3, max_width: 4, height: 5, max_height: 6, samples: 7, max_samples: 8 })
+        assert v.size == 40 && v.has([(0, 1), (8, 2), (16, 3), (20, 4), (24, 5), (28, 6), (32, 7), (36, 8)])
+        let w = lay(SwapchainCreateInfo {
+            kind: 1, pad: 0, next: 2, flags: 3, usage: 4, format: 5, samples: 6, width: 7, height: 8, faces: 9, array_size: 10, mips: 11
+        })
+        assert w.size == 64 && w.has([(0, 1), (8, 2), (16, 3), (24, 4), (32, 5), (40, 6), (44, 7), (48, 8), (52, 9), (56, 10), (60, 11)])
+        let im = lay(SwapchainImage { kind: 1, pad: 0, next: 2, texture: 3, pad2: 0 })
+        assert im.size == 24 && im.has([(0, 1), (8, 2), (16, 3)])
+        let n = lay(Info { kind: 1, next: 2 })
+        assert n.size == 16 && n.has([(0, 1), (8, 2)])
+        let iw = lay(ImageWaitInfo { kind: 1, pad: 0, next: 2, timeout: 3 })
+        assert iw.size == 24 && iw.has([(0, 1), (8, 2), (16, 3)])
+        let sb = lay(SessionBeginInfo { kind: 1, pad: 0, next: 2, views: 3, pad2: 0 })
+        assert sb.size == 24 && sb.has([(0, 1), (8, 2), (16, 3)])
+        let fs = lay(FrameState { kind: 1, pad: 0, next: 2, display_time: 3, period: 4, should_render: 5, pad2: 0 })
+        assert fs.size == 40 && fs.has([(0, 1), (8, 2), (16, 3), (24, 4), (32, 5)])
+        let fe = lay(FrameEndInfo { kind: 1, pad: 0, next: 2, display_time: 3, blend: 4, layer_count: 5, layers: 6 })
+        assert fe.size == 40 && fe.has([(0, 1), (8, 2), (16, 3), (24, 4), (28, 5), (32, 6)])
+        let q = lay(Quad {
+            kind: 1, pad: 0, next: 2, flags: 3, space: 4, eye: 5, pad2: 0, swapchain: 6, x: 7, y: 8, width: 9, height: 10
+            array_index: 11, pad3: 0, pose, size_x: 12.0, size_y: 13.0, pad4: 0
+        })
+        assert q.size == 112
+        assert q.has([(0, 1), (8, 2), (16, 3), (24, 4), (32, 5), (40, 6), (48, 7), (52, 8), (56, 9), (60, 10), (64, 11), (72, f(1.0)), (84, f(4.0)), (88, f(5.0)), (96, f(7.0)), (100, f(12.0)), (104, f(13.0))])
+        // The buffer's own size, and the offsets of XrEventDataSessionStateChanged inside it.
+        let ev = lay(Event { kind: 1, pad: 0, next: 2, session: 3, state: 4, pad2: 0, time: 5, rest: [6; 3976] })
+        assert ev.size == 4016 && ev.has([(0, 1), (8, 2), (16, 3), (24, 4), (32, 5), (40, 0x06060606), (4012, 0x06060606)])
+        // Submitted by address, so the quads must be a plain C array with the pointers after them.
+        assert std.mem.size_of<Layers>() == 240
+        for x in [e.at, i.at, p.at, g.at, s.at, r.at, b.at, c.at, sp.at, v.at, w.at, im.at, n.at, iw.at, sb.at, fs.at, fe.at, q.at, ev.at] { native_free(x) }
+    } }
+}

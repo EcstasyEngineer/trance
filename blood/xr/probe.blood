@@ -1,0 +1,326 @@
+/// Looks for a headset without ever making the render thread wait on the OpenXR loader.
+///
+/// A registered but dead runtime can block for seconds on DLL loads and IPC, so discovery runs on a thread of its
+/// own, one at a time. It is a raw detached thread and not a `std.sys.Thread`, whose handle must be joined: joining
+/// a hung probe would hang the exit too.
+namespace xr
+
+/// An `XrInstance` this program must destroy. Linear, so the compiler refuses a path that keeps one: a retained
+/// instance pins the loader to the runtime that was active when it was made, which breaks switching runtimes.
+linear struct Instance { raw: u64, get_proc: u64, destroy: u64, to_string: u64 }
+
+fn Instance.destroy(move i: Instance) -> i32 needs { Native } {
+    let Instance { raw, destroy, .. } = move i
+    if raw == 0 { 0 } else { Native.with_handle(destroy, raw) }
+}
+
+/// A system that answered, with the instance it answered through.
+linear struct Verdict { instance: Instance, system: u64, runtime_name: str }
+
+@derive(Copy, Eq, Show)
+enum Leaf { NoLoader, NoEnumerate, NoExtensions, NoExtensionList, NoOpenGl, NoInstance, NoHmd, NoSystem, Ok }
+
+/// What the thread posts. Plain data: the text is made on the render thread, so the probe allocates nothing from
+/// Blood's heap.
+@derive(Copy)
+struct Finding {
+    leaf: Leaf
+    code: i32
+    raw: u64
+    get_proc: u64
+    destroy: u64
+    to_string: u64
+    system: u64
+    version: u64
+    runtime: [u8; 128]
+    system_name: [u8; 256]
+    code_name: [u8; 64]
+}
+
+/// Shared by the thread and `Probe` behind the lock in the first word of its block. `Probe` frees the block once the
+/// thread has exited. An abandoned one is leaked, at most once per run.
+@derive(Copy)
+struct Slot { done: bool, abandoned: bool, get_proc: u64, found: Finding }
+
+const SLOT_AT: u64 = 16
+
+fn slot_of(block: u64) -> std.ffi.MutPtr<Slot> needs { std.Unsafe } { std.ffi.MutPtr.from_raw<Slot>(block + SLOT_AT) }
+
+fn empty_finding() -> Finding {
+    Finding {
+        leaf: .NoLoader, code: 0, raw: 0, get_proc: 0, destroy: 0, to_string: 0, system: 0, version: 0
+        runtime: [0; 128], system_name: [0; 256], code_name: [0; 64]
+    }
+}
+
+@c_fn("xr_probe_thread")
+fn probe_thread(block: u64) -> u32 {
+    provide { std.Unsafe } { provide { Native } {
+        let slot = slot_of(block)
+        // Written before the thread started and never again, so it needs no lock.
+        let given = slot.read().get_proc
+        let found = discover(if given != 0 { given } else { open_loader(c"openxr_loader.dll") })
+        Native.lock(block)
+        let s = slot.read()
+        s.done = true
+        s.found = found
+        slot.write(s)
+        Native.unlock(block)
+        if s.abandoned && found.raw != 0 { let _ = Native.with_handle(found.destroy, found.raw) }
+        0
+    } }
+}
+
+/// The loader's `xrGetInstanceProcAddr`, or 0. Searches the program's folder and System32 only: the working
+/// directory and PATH must not decide what gets loaded.
+fn open_loader(name: std.ffi.CStr) -> u64 needs { Native } {
+    let module = Native.load_library(name, 0, 0xA00)
+    if module == 0 { 0 } else { Native.proc_address(module, c"xrGetInstanceProcAddr") }
+}
+
+fn lookup(get_proc: u64, instance: u64, name: std.ffi.CStr) -> u64 needs { Native } {
+    let fp: u64 = 0
+    if Native.get_proc(get_proc, instance, name, mut fp) < 0 { 0 } else { fp }
+}
+
+/// The probe itself. Every failure destroys the instance; on `.Ok` it is the caller's.
+fn discover(get_proc: u64) -> Finding needs { Native, std.Unsafe } {
+    let f = empty_finding()
+    if get_proc == 0 { return f }
+    f.get_proc = get_proc
+    let enumerate: u64 = 0
+    f.code = Native.get_proc(get_proc, 0, c"xrEnumerateInstanceExtensionProperties", mut enumerate)
+    let count: u32 = 0
+    if f.code >= 0 { f.code = Native.list(enumerate, 0, 0, mut count, 0) }
+    if f.code < 0 { f.leaf = .NoEnumerate; return f }
+    if count == 0 { f.leaf = .NoExtensions; return f }
+    let has_gl = false
+    f.code = has_opengl(enumerate, count, mut has_gl)
+    if f.code < 0 { f.leaf = .NoExtensionList; return f }
+    if !has_gl { f.leaf = .NoOpenGl; return f }
+
+    let names = native_alloc(8)
+    std.ffi.MutPtr.from_raw<u64>(names).write(c"XR_KHR_opengl_enable".as_ptr())
+    let info = InstanceCreateInfo {
+        kind: TYPE_INSTANCE_CREATE_INFO, pad: 0, next: 0, flags: 0, app_name: [0; 128], app_version: 1
+        engine_name: [0; 128], engine_version: 0, api_version: API_VERSION_1_0
+        layer_count: 0, pad2: 0, layers: 0, extension_count: 1, pad3: 0, extensions: names
+    }
+    let name: [u8; 6] = b"trance"
+    for i in 0..name.len() { info.app_name[i] = name[i] }
+    let create: u64 = 0
+    f.code = Native.get_proc(get_proc, 0, c"xrCreateInstance", mut create)
+    if f.code >= 0 { f.code = Native.create_instance(create, info, mut f.raw) }
+    native_free(names)
+    if f.code < 0 { f.raw = 0; f.leaf = .NoInstance; return f }
+    f.destroy = lookup(get_proc, f.raw, c"xrDestroyInstance")
+    f.to_string = lookup(get_proc, f.raw, c"xrResultToString")
+
+    let props = InstanceProperties { kind: TYPE_INSTANCE_PROPERTIES, pad: 0, next: 0, version: 0, name: [0; 128] }
+    let get_props = lookup(get_proc, f.raw, c"xrGetInstanceProperties")
+    if get_props != 0 && Native.instance_properties(get_props, f.raw, mut props) >= 0 {
+        f.runtime = props.name
+        f.version = props.version
+    }
+
+    let want = SystemGetInfo { kind: TYPE_SYSTEM_GET_INFO, pad: 0, next: 0, form_factor: FORM_FACTOR_HMD, pad2: 0 }
+    let get_system: u64 = 0
+    f.code = Native.get_proc(get_proc, f.raw, c"xrGetSystem", mut get_system)
+    if f.code >= 0 { f.code = Native.get_system(get_system, f.raw, want, mut f.system) }
+    if f.code < 0 {
+        f.leaf = if f.code == ERROR_FORM_FACTOR_UNAVAILABLE { .NoHmd } else { .NoSystem }
+        if f.to_string != 0 { let _ = Native.result_to_string(f.to_string, f.raw, f.code, mut f.code_name) }
+        let _ = Native.with_handle(f.destroy, f.raw)
+        f.raw = 0
+        return f
+    }
+    let sys = SystemProperties {
+        kind: TYPE_SYSTEM_PROPERTIES, pad: 0, next: 0, system: 0, vendor: 0, name: [0; 256]
+        max_height: 0, max_width: 0, max_layers: 0, orientation: 0, position: 0
+    }
+    let get_sys = lookup(get_proc, f.raw, c"xrGetSystemProperties")
+    if get_sys != 0 && Native.system_properties(get_sys, f.raw, f.system, mut sys) >= 0 { f.system_name = sys.name }
+    f.leaf = .Ok
+    f
+}
+
+fn has_opengl(enumerate: u64, count: u32, mut found: bool) -> i32 needs { Native, std.Unsafe } {
+    let block = native_alloc(count.to_u64() * std.mem.size_of<ExtensionProperties>())
+    let items = std.ffi.MutPtr.from_raw<ExtensionProperties>(block)
+    let blank = ExtensionProperties { kind: TYPE_EXTENSION_PROPERTIES, pad: 0, next: 0, name: [0; 128], version: 0, pad2: 0 }
+    for i in 0..count.to_u64() { items.write_at(i, blank) }
+    let got: u32 = 0
+    let code = Native.list(enumerate, 0, count, mut got, block)
+    if code >= 0 {
+        for i in 0..std.num.min(got, count).to_u64() {
+            let e = items.read_at(i)
+            if e.name[0..21] == b"XR_KHR_opengl_enable\0"[..] { found = true }
+        }
+    }
+    native_free(block)
+    code
+}
+
+/// The line a failed probe prints. Three cases stay apart because each needs something different from the user: no
+/// runtime registered, one registered that does not answer, and one that answers without a headset.
+fn Finding.message(f: Finding) -> str {
+    match f.leaf {
+        .Ok => ""
+        .NoLoader => "openxr_loader.dll is missing or unusable: put it beside the trance program for headset output; trance retries every 5 seconds"
+        .NoEnumerate => "could not connect to the OpenXR runtime (${plain_result(f.code)}): is Quest Link or SteamVR running? trance retries every 5 seconds"
+        // The loader's way of saying it had no runtime to ask, so it must not read as a missing feature.
+        .NoExtensions => "the OpenXR runtime is registered but answered with zero instance extensions; trance retries every 5 seconds"
+        .NoExtensionList => "xrEnumerateInstanceExtensionProperties failed: ${plain_result(f.code)}\n  trance retries every 5 seconds"
+        .NoOpenGl => "the active OpenXR runtime does not support XR_KHR_opengl_enable; no headset output is possible against it"
+        .NoInstance => "could not create an OpenXR instance (${plain_result(f.code)}); trance retries every 5 seconds"
+        .NoHmd => "no OpenXR HMD available (is the headset connected / Quest Link active?); trance retries every 5 seconds"
+        .NoSystem => {
+            let name = if f.code_name[0] != 0 { c_text(f.code_name) } else { plain_result(f.code) }
+            "xrGetSystem failed: $name; trance retries every 5 seconds"
+        }
+    }
+}
+
+fn Finding.state(f: Finding) -> State {
+    match f.leaf {
+        .NoLoader => .NoLoader
+        .NoOpenGl => .NoOpenGl
+        .NoHmd => .NoHmd
+        .NoEnumerate | .NoExtensions | .NoExtensionList | .NoInstance | .NoSystem | .Ok => .Unreachable
+    }
+}
+
+/// "<runtime> <major>.<minor>.<patch> (<system name>)"
+fn Finding.runtime_name(f: Finding) -> str {
+    let name = "(unnamed OpenXR runtime)"
+    if f.runtime[0] != 0 || f.version != 0 {
+        name = "${c_text(f.runtime)} ${version_major(f.version)}.${version_minor(f.version)}.${version_patch(f.version)}"
+    }
+    if f.system_name[0] != 0 { name.push(" (${c_text(f.system_name)})") }
+    name
+}
+
+/// Whether the loader has any runtime to load. Read only: choosing the runtime is the user's business.
+fn runtime_registered() -> bool needs { Native } {
+    // HKEY_CURRENT_USER, then HKEY_LOCAL_MACHINE, in the loader's order.
+    let roots: [u64; 2] = [0xFFFF_FFFF_8000_0001, 0xFFFF_FFFF_8000_0002]
+    for root in roots {
+        let size: u32 = 0
+        if Native.reg_get(root, c"SOFTWARE\\Khronos\\OpenXR\\1", c"ActiveRuntime", 2, 0, 0, mut size) == 0 { return true }
+    }
+    false
+}
+
+/// Linear, so nothing can drop it with a probe in flight.
+linear struct Probe { watch: Watch, block: u64 = 0, thread: u64 = 0 }
+
+/// The loader prints its own errors, on every retry, which would bury the once-only diagnostics here. A setting the
+/// user made is left alone. The loader reads it once, so this must come before the first probe.
+fn Probe.new(now: u64) -> Probe needs { Native, std.sys.Stdio } {
+    // A variable that is set but empty still reports room for its terminator, so 0 means absent.
+    if Native.get_env(c"XR_LOADER_DEBUG", 0, 0) == 0 && Native.set_env(c"XR_LOADER_DEBUG", c"none") == 0 {
+        std.sys.Stdio.eprintln("could not disable repetitive OpenXR loader diagnostics (Windows error ${Native.last_error()})")
+    }
+    Probe { watch: Watch { next: now } }
+}
+
+fn Probe.set_state(mut p: Probe, s: State, message: str) needs { std.sys.Stdio } {
+    if p.watch.enter(s) { std.sys.Stdio.eprintln(message) }
+}
+
+/// Never blocks. Call it once per loop while no headset is attached; with no runtime registered it costs one
+/// registry read every five seconds and loads nothing.
+fn Probe.poll(mut p: Probe, now: u64) -> Option<Verdict> needs { Native, std.Unsafe, std.sys.Stdio } {
+    match p.watch.due(now, p.thread != 0 && Native.wait_for(p.thread, 0) == 0) {
+        .Nothing => .None
+        .Collect => p.collect(now)
+        .GiveUp => {
+            p.abandon()
+            p.set_state(.Disabled, "XR probe is not responding; XR disabled until restart (broken runtime install?)")
+            .None
+        }
+        .Look => {
+            if runtime_registered() {
+                p.start(now, 0)
+            } else {
+                p.watch.retry_later(now)
+                p.set_state(.NoRuntime, "no active OpenXR runtime is registered: SOFTWARE\\Khronos\\OpenXR\\1\\ActiveRuntime is set in neither HKEY_CURRENT_USER nor HKEY_LOCAL_MACHINE -- set it in the Oculus (Quest Link) or SteamVR desktop app; trance retries every 5 seconds")
+            }
+            .None
+        }
+    }
+}
+
+/// `get_proc` is an `xrGetInstanceProcAddr` to use in place of the loader's, or 0.
+fn Probe.start(mut p: Probe, now: u64, get_proc: u64) needs { Native, std.Unsafe, std.sys.Stdio } {
+    let block = native_alloc(SLOT_AT + std.mem.size_of<Slot>())
+    slot_of(block).write(Slot { done: false, abandoned: false, get_proc, found: empty_finding() })
+    let thread = Native.create_thread(0, 0, Native.probe_thread(), block, 0, 0)
+    if thread == 0 {
+        native_free(block)
+        p.watch.retry_later(now)
+        p.set_state(.Unreachable, "could not start the XR probe thread (Windows error ${Native.last_error()}); trance retries every 5 seconds")
+        return
+    }
+    p.block = block
+    p.thread = thread
+    p.watch.in_flight = true
+    p.watch.started = now
+}
+
+fn Probe.collect(mut p: Probe, now: u64) -> Option<Verdict> needs { Native, std.Unsafe, std.sys.Stdio } {
+    // The thread has exited, so nothing else can touch the block.
+    let f = slot_of(p.block).read().found
+    p.release(true)
+    p.watch.retry_later(now)
+    if !(f.leaf is .Ok) {
+        p.set_state(f.state(), f.message())
+        return .None
+    }
+    .Some(Verdict {
+        instance: Instance { raw: f.raw, get_proc: f.get_proc, destroy: f.destroy, to_string: f.to_string }
+        system: f.system, runtime_name: f.runtime_name()
+    })
+}
+
+/// Lets go of the probe in flight, if any. A finished one leaves an instance to destroy; a running one is left to
+/// clean up after itself.
+fn Probe.abandon(mut p: Probe) needs { Native, std.Unsafe } {
+    if p.block == 0 { return }
+    let slot = slot_of(p.block)
+    Native.lock(p.block)
+    let s = slot.read()
+    s.abandoned = true
+    slot.write(s)
+    Native.unlock(p.block)
+    if s.done {
+        // Posted, so it is only returning.
+        let _ = Native.wait_for(p.thread, std.u32.MAX)
+        if s.found.raw != 0 { let _ = Native.with_handle(s.found.destroy, s.found.raw) }
+    }
+    p.release(s.done)
+}
+
+fn Probe.close(move p: Probe) needs { Native, std.Unsafe } {
+    p.abandon()
+    let Probe { .. } = move p
+}
+
+fn Probe.release(mut p: Probe, free: bool) needs { Native } {
+    let _ = Native.close_handle(p.thread)
+    if free { native_free(p.block) }
+    p.block = 0
+    p.thread = 0
+    p.watch.in_flight = false
+}
+
+fn Probe.note_attach_failure(mut p: Probe, now: u64, log: str) needs { std.sys.Stdio } {
+    p.watch.retry_later(now)
+    p.set_state(.AttachFailed, "${log}could not create an OpenXR session on the window's GL context; trance retries every 5 seconds")
+}
+
+/// Whatever ended the session is usually still going on, so the next look waits a full interval.
+fn Probe.note_detached(mut p: Probe, now: u64) {
+    p.watch.state = .Unknown
+    p.watch.retry_later(now)
+}

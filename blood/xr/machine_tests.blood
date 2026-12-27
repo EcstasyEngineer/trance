@@ -1,0 +1,98 @@
+namespace xr
+
+test "session states map to the actions the runtime is owed" {
+    let want: [Reaction; 9] = [.Ignore, .Ignore, .Begin, .Ignore, .Ignore, .Ignore, .End, .Detach, .Detach]
+    for i in 0..9i32 { assert reaction(i) == want[i.to_u64()] }
+    assert reaction(1000) == .Ignore
+}
+
+test "a probe is due every five seconds and given up after thirty" {
+    let w = Watch { next: 100 }
+    assert w.due(99, false) == .Nothing
+    assert w.due(100, false) == .Look
+    w.in_flight = true
+    w.started = 100
+    assert w.due(100 + PROBE_WATCHDOG - 1, false) == .Nothing
+    assert w.due(100 + PROBE_WATCHDOG, false) == .GiveUp
+    // A verdict that arrived late still counts.
+    assert w.due(100 + PROBE_WATCHDOG, true) == .Collect
+    w.in_flight = false
+    w.retry_later(1000)
+    assert w.due(1000 + PROBE_INTERVAL - 1, false) == .Nothing
+    assert w.due(1000 + PROBE_INTERVAL, false) == .Look
+    for s in [State.Attached, State.Disabled] {
+        w.state = s
+        assert w.due(std.u64.MAX, true) == .Nothing
+    }
+}
+
+test "a diagnostic prints on a change and never on a repeat" {
+    let w = Watch { next: 0 }
+    assert w.enter(.NoHmd) && !w.enter(.NoHmd) && w.enter(.Unreachable) && w.enter(.NoHmd)
+}
+
+test "only silence and success have no detail line" {
+    for s in [State.Unknown, State.Attached] { assert s.detail() == "" }
+    for s in [State.NoRuntime, State.NoLoader, State.Unreachable, State.NoOpenGl, State.NoHmd, State.AttachFailed, State.Disabled] {
+        assert s.detail().starts_with("no headset output: ")
+    }
+}
+
+test "however the clock moves, probes never overlap, never come early, and stop after a hang" (seed: u64, mut t: std.Tape) {
+    let w = Watch { next: 0 }
+    let now: u64 = 0
+    let last: Option<u64> = .None
+    let looks: u64 = 0
+    for _ in 0..40u64 {
+        now += t.pick(20) * 1_000_000_000
+        let done = t.pick(3) == 0
+        match w.due(now, done) {
+            .Nothing => ()
+            .Look => {
+                assert !w.in_flight && !(w.state is .Disabled)
+                if last is .Some(at) { assert now >= at + PROBE_INTERVAL }
+                looks += 1
+                w.in_flight = true
+                w.started = now
+            }
+            .Collect => {
+                assert w.in_flight && done
+                w.in_flight = false
+                w.retry_later(now)
+                last = .Some(now)
+            }
+            .GiveUp => {
+                assert w.in_flight && now - w.started >= PROBE_WATCHDOG
+                w.in_flight = false
+                assert w.enter(.Disabled)
+            }
+        }
+    }
+    assert looks > 0
+}
+
+test "GL_VERSION text gives the context version" {
+    let good: Vec<(str, u64, u64)> = [("4.6.0 NVIDIA 560.94", 4, 6), ("2.1 Mesa", 2, 1), ("3.", 3, 0), ("10.12", 10, 12)]
+    for (s, major, minor) in good { assert parse_gl_version(s) == (major, minor) }
+    for s in ["", ".", "4", "OpenGL ES 3.2", "4 6"] { assert parse_gl_version(s) == (0, 0) }
+}
+
+test "versions pack as XR_MAKE_VERSION does" {
+    let v = make_version(4, 5) + 7
+    assert v == 0x0004_0005_0000_0007
+    assert version_major(v) == 4 && version_minor(v) == 5 && version_patch(v) == 7
+    assert version_major(API_VERSION_1_0) == 1 && version_minor(API_VERSION_1_0) == 0
+}
+
+test "sRGB is preferred, then RGBA8 with a warning, then whatever there is" {
+    let log = ""
+    assert pick_format([GL_RGBA8, GL_SRGB8_ALPHA8], mut log) == GL_SRGB8_ALPHA8 && log == ""
+    assert pick_format([5, GL_RGBA8], mut log) == GL_RGBA8 && log.contains("falling back to GL_RGBA8")
+    log = ""
+    assert pick_format([5, 6], mut log) == 5 && log.ends_with("using format 5\n")
+}
+
+test "the default spacing gives physical parallax" {
+    let m = eye_spacing_multiplier()
+    assert m > 66.047 && m < 66.049
+}

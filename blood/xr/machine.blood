@@ -1,0 +1,92 @@
+/// The decisions behind the headset output, with no calls in them: when to look for a headset, which diagnostic is
+/// new, and what a session event asks for.
+namespace xr
+
+const PROBE_INTERVAL: u64 = 5_000_000_000
+const PROBE_WATCHDOG: u64 = 30_000_000_000
+
+/// Why there is no headset output. A change of value is what lets a diagnostic print.
+@derive(Copy, Eq, Show)
+enum State {
+    /// Nothing decided: at startup, and after a detach so that the next failure prints even if it is an old one.
+    Unknown
+    NoRuntime
+    NoLoader
+    Unreachable
+    NoOpenGl
+    NoHmd
+    AttachFailed
+    Attached
+    /// The watchdog gave up on a probe. Final for the run, since a hung thread cannot be killed.
+    Disabled
+}
+
+fn State.detail(s: State) -> str {
+    match s {
+        .Unknown | .Attached => ""
+        .NoRuntime => "no headset output: no active OpenXR runtime is registered (retrying every 5s)"
+        .NoLoader => "no headset output: openxr_loader.dll is not beside the program (retrying every 5s)"
+        .Unreachable => "no headset output: the OpenXR runtime is registered but did not answer (retrying every 5s)"
+        .NoOpenGl => "no headset output: the OpenXR runtime does not support XR_KHR_opengl_enable"
+        .NoHmd => "no headset output: no HMD (connect the headset / start Quest Link)"
+        .AttachFailed => "no headset output: the OpenXR session could not be created (see the console)"
+        .Disabled => "no headset output: the XR probe stopped responding; XR is off until restart"
+    }
+}
+
+@derive(Copy, Eq, Show)
+enum Due { Nothing, Look, Collect, GiveUp }
+
+/// The retry clock. Times are monotonic nanoseconds.
+@derive(Copy, Eq, Show)
+struct Watch { state: State = .Unknown, next: u64, started: u64 = 0, in_flight: bool = false }
+
+/// `done`: whether the probe in flight has posted its verdict.
+fn Watch.due(w: Watch, now: u64, done: bool) -> Due {
+    if w.state is .Disabled | .Attached { return .Nothing }
+    if w.in_flight {
+        if done { .Collect } else if now >= w.started + PROBE_WATCHDOG { .GiveUp } else { .Nothing }
+    } else if now >= w.next { .Look } else { .Nothing }
+}
+
+fn Watch.retry_later(mut w: Watch, now: u64) { w.next = now + PROBE_INTERVAL }
+
+/// True when `s` is news. A machine left running overnight must not print the same failure every five seconds.
+fn Watch.enter(mut w: Watch, s: State) -> bool {
+    if s == w.state { return false }
+    w.state = s
+    true
+}
+
+@derive(Copy, Eq, Show)
+enum Reaction { Ignore, Begin, End, Detach }
+
+/// What `XrSessionState` value `state` asks for. STOPPING is not a detach: taking the headset off sends it, and
+/// READY follows on return.
+fn reaction(state: i32) -> Reaction {
+    match state {
+        2 => .Begin
+        6 => .End
+        7 | 8 => .Detach
+        _ => .Ignore
+    }
+}
+
+/// `GL_VERSION` starts with "<major>.<minor>" on every context. (0, 0) when it does not.
+fn parse_gl_version(s: str) -> (u64, u64) {
+    let b: [u8] = s
+    let at: u64 = 0
+    let major = digits(b, mut at)
+    if at == 0 || at >= b.len() || b[at] != '.' { return (0, 0) }
+    at += 1
+    (major, digits(b, mut at))
+}
+
+fn digits(b: [u8], mut at: u64) -> u64 {
+    let n: u64 = 0
+    while at < b.len() && b[at] >= '0' && b[at] <= '9' && n < 0xFFFF {
+        n = n * 10 + (b[at] - '0').to_u64()
+        at += 1
+    }
+    n
+}
