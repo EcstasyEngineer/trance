@@ -25,3 +25,11 @@ test "requests read as plain JSON" {
     assert std.json.decode<live.Request>("\"look\"")? == .Look
     assert std.json.decode<live.Request>("{\"play\":{\"source\":\"x\"}}")? == .Play { source: "x" }
 }
+
+test "the defaults are in range and nonsense is not" {
+    assert live.wrong_with(live.Show {}) is .None
+    assert live.wrong_with(live.Show { fps: 0 }) is .Some
+    assert live.wrong_with(live.Show { zoom: 2.0 }) is .Some
+    assert live.wrong_with(live.Show { spiral: live.Spiral { a: "red" } }) is .Some
+    assert live.wrong_with(live.Show { sound: live.Sound { bed: [live.Tone { hz: 5.0 }] } }) is .Some
+}

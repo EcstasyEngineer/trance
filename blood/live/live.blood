@@ -2,14 +2,15 @@
 /// file `show.json` is optional and may name only what differs.
 namespace live
 
-/// One folder of media, named by its path from the show's root, such as `coast/night`.
+/// One folder of media, named by its path from the show's root, such as `coast/night`. Loose files in the root are `/`.
 @derive(std.Json, std.JsonSchema, Eq)
 @std.Json(deny_unknown_fields)
 pub struct Theme {
+    /// Off keeps it out of the show without touching its files.
     pub on: bool = true
     /// How often it comes up, relative to the others.
     pub weight: u32 = 1
-    /// While any theme or pattern has `only`, just those play.
+    /// While any theme has `only`, just those themes play. Patterns are counted separately.
     pub only: bool = false
     /// Also use what its parent folder holds.
     pub inherit: bool = false
@@ -19,16 +20,31 @@ pub struct Theme {
 
 @derive(std.Json, std.JsonSchema, Copy, Eq)
 @std.Json(deny_unknown_fields)
-pub struct Pattern { pub on: bool = true, pub weight: u32 = 1, pub only: bool = false }
+pub struct Pattern {
+    pub on: bool = true
+    /// How often it is chosen, relative to the others.
+    pub weight: u32 = 1
+    /// While any pattern has `only`, just those patterns play.
+    pub only: bool = false
+}
 
 @derive(std.Json, std.JsonSchema, Eq)
 @std.Json(deny_unknown_fields)
-pub struct Spiral { pub a: str = "#C81E78", pub b: str = "#000000", pub reverse: bool = false }
+pub struct Spiral {
+    /// First arm colour, `#RRGGBB` or `#RRGGBBAA`.
+    pub a: str = "#C81E78"
+    /// Second arm colour, `#RRGGBB` or `#RRGGBBAA`.
+    pub b: str = "#000000"
+    /// Turn the other way.
+    pub reverse: bool = false
+}
 
 @derive(std.Json, std.JsonSchema, Eq)
 @std.Json(deny_unknown_fields)
 pub struct Words {
+    /// `#RRGGBB` or `#RRGGBBAA`.
     pub colour: str = "#FF96C8"
+    /// Colour of the shadow and edge that keep words readable, `#RRGGBB` or `#RRGGBBAA`.
     pub shadow: str = "#000000C0"
     /// Shown instead of the themes' own words while it is not empty.
     pub say: Vec<str> = []
@@ -36,11 +52,28 @@ pub struct Words {
 
 @derive(std.Json, std.JsonSchema, Copy, Eq)
 @std.Json(deny_unknown_fields)
-pub struct Tone { pub hz: f32 = 200.0, pub binaural: f32 = 0.0, pub pulse: f32 = 0.0, pub db: f32 = 0.0 }
+pub struct Tone {
+    /// Pitch, 20 to 1000 Hz.
+    pub hz: f32 = 200.0
+    /// Difference between the ears, 0 to 40 Hz. 0 is none.
+    pub binaural: f32 = 0.0
+    /// Beats a second, 0 to 40. 0 is steady.
+    pub pulse: f32 = 0.0
+    /// Loudness against the other tones, -24 to 0 dB.
+    pub db: f32 = 0.0
+}
 
 @derive(std.Json, std.JsonSchema, Eq)
 @std.Json(deny_unknown_fields)
-pub struct Sound { pub mute: bool = false, pub volume: f32 = 1.0, pub bed_db: f32 = -28.0, pub bed: Vec<Tone> = [] }
+pub struct Sound {
+    pub mute: bool = false
+    /// Everything together, 0 to 1.
+    pub volume: f32 = 1.0
+    /// Loudness of the tones under the show, -60 to -6 dB.
+    pub bed_db: f32 = -28.0
+    /// Tones that play under the show. Empty is none.
+    pub bed: Vec<Tone> = []
+}
 
 @derive(std.Json, std.JsonSchema, Eq)
 @std.Json(rename_all: "lowercase")
@@ -49,17 +82,25 @@ pub enum Screen { Full, Window, Overlay, Hidden }
 @derive(std.Json, std.JsonSchema, Eq)
 @std.Json(deny_unknown_fields)
 pub struct Show {
+    /// full, window, overlay (see-through, clicks pass to the desktop) or hidden (nothing seen or heard).
     pub screen: Screen = .Full
+    /// Hold everything where it is.
     pub paused: bool = false
-    /// Overlay opacity.
+    /// How solid the overlay is, 0 to 1.
     pub opacity: f32 = 0.35
-    /// Content ticks per second: the speed of everything.
+    /// Speed of everything, in ticks a second, 1 to 240. Patterns are written for 120.
     pub fps: u32 = 120
+    /// How deep pictures move in, 0 to 1.
     pub zoom: f32 = 0.5
+    /// Arm colours and direction.
     pub spiral: Spiral = Spiral {}
+    /// Colours of words, and words to show instead of the themes' own.
     pub words: Words = Words {}
+    /// Mute, volume and the tones underneath.
     pub sound: Sound = Sound {}
+    /// By folder. A folder not named here plays with weight 1.
     pub themes: Map<str, Theme> = Map.new()
+    /// By name. A pattern not named here plays with weight 1.
     pub patterns: Map<str, Pattern> = Map.new()
     /// Values the playing pattern can read by name while it runs.
     pub inputs: Map<str, f32> = Map.new()
@@ -69,7 +110,7 @@ pub struct Show {
 @derive(std.Json, std.JsonSchema, Eq)
 @std.Json(rename_all: "lowercase")
 pub enum Request {
-    /// The show as it is now, and `Now`.
+    /// Every setting as it is now, and what is on screen.
     Look
     /// A partial `Show` laid over the file. `null` takes a value back to what the file says.
     Change { show: std.json.Value }
@@ -83,27 +124,42 @@ pub enum Request {
     See { path: str }
     /// Switch to another folder.
     Open { folder: str }
+    /// The grammar of a pattern by name, built in or from the folder.
+    Read { pattern: str }
+    /// End the player.
     Quit
 }
+
+/// A value the playing pattern lets you steer: its range, where it starts, where it is and where it is heading.
+@derive(std.Json, Copy, Eq)
+pub struct Bounds { pub low: f32, pub high: f32, pub start: f32, pub now: f32, pub goal: f32 }
+
+@derive(std.Json, Eq)
+pub struct Input { pub name: str, pub at: Bounds }
+
+/// A problem worth fixing. `file` is empty when it is not about a file; `line` and `col` are 0 when unknown.
+@derive(std.Json, Eq)
+pub struct Note { pub file: str = "", pub line: u64 = 0, pub col: u64 = 0, pub text: str }
 
 @derive(std.Json, Eq)
 pub struct Now {
     pub folder: str
     pub pattern: str
+    /// True while `play` holds one pattern in place of the show's own choice.
+    pub held: bool
     pub themes: Vec<str>
     /// Every theme folder and pattern found, on or not.
     pub found_themes: Vec<str>
     pub found_patterns: Vec<str>
-    /// The names the playing pattern reads from `inputs`.
-    pub inputs: Vec<str>
+    /// What the playing pattern lets you steer.
+    pub inputs: Vec<Input>
     pub changed: bool
-    /// Problems worth fixing, such as a pattern that does not parse, in plain words.
-    pub notes: Vec<str>
+    pub notes: Vec<Note>
 }
 
 @derive(std.Json, Eq)
 @std.Json(rename_all: "lowercase")
-pub enum Reply { Ok, Look { show: Show, now: Now }, Error { why: str } }
+pub enum Reply { Ok, Look { show: Show, now: Now }, Source { text: str }, Error { why: Note } }
 
 /// JSON merge patch (RFC 7396), except that `null` survives in `layer` so it can later uncover the file's value.
 pub fn overlay(move base: std.json.Value, layer: std.json.Value) -> std.json.Value {
@@ -116,7 +172,8 @@ pub fn overlay(move base: std.json.Value, layer: std.json.Value) -> std.json.Val
     move base
 }
 
-/// The show that results from the file's text and the live layer.
+/// The show that results from the file's text and the live layer. An error's position is in the merged text, not the
+/// file: decode the file alone first to point at the owner's line.
 pub fn resolve(file: str, layer: std.json.Value) -> Show fails { std.json.Bad } {
     let base = if file.trim().is_empty() { empty() } else { std.json.decode<std.json.Value>(file)? }
     std.json.decode<Show>(lay(move base, layer).encode())?
@@ -148,3 +205,33 @@ fn with(move object: std.json.Value, key: str, move value: std.json.Value) -> st
 }
 
 fn empty() -> std.json.Value { .Object { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() } }
+
+/// What is out of range in `s`, in words, or `.None`. The file, the console and an agent all go through this.
+pub fn wrong_with(s: Show) -> Option<str> {
+    if s.fps < 1 || s.fps > 240 { return .Some("fps must be 1 to 240") }
+    if !within(s.opacity, 0.0, 1.0) { return .Some("opacity must be 0 to 1") }
+    if !within(s.zoom, 0.0, 1.0) { return .Some("zoom must be 0 to 1") }
+    if !within(s.sound.volume, 0.0, 1.0) { return .Some("sound.volume must be 0 to 1") }
+    if !within(s.sound.bed_db, -60.0, -6.0) { return .Some("sound.bed_db must be -60 to -6") }
+    for t in s.sound.bed {
+        if !within(t.hz, 20.0, 1000.0) { return .Some("a tone's hz must be 20 to 1000") }
+        if !within(t.binaural, 0.0, 40.0) || !within(t.pulse, 0.0, 40.0) { return .Some("a tone's binaural and pulse must be 0 to 40") }
+        if !within(t.db, -24.0, 0.0) { return .Some("a tone's db must be -24 to 0") }
+    }
+    if !colour(s.spiral.a) || !colour(s.spiral.b) || !colour(s.words.colour) || !colour(s.words.shadow) {
+        return .Some("a colour must be #RRGGBB or #RRGGBBAA")
+    }
+    .None
+}
+
+/// False for NaN too.
+fn within(x: f32, low: f32, high: f32) -> bool { x >= low && x <= high }
+
+fn colour(s: str) -> bool {
+    if (s.len() != 7 && s.len() != 9) || s.byte(0) != '#' { return false }
+    for i in 1..s.len() {
+        let c = s.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) { return false }
+    }
+    true
+}
