@@ -1,0 +1,17 @@
+# Rapid cuts, interrupted by holds. A hold chooses one picture and moves it for as long as it lasts, so a still that
+# stands in for a missing animation moves too.
+pattern super_fast for 2048f {
+  input depth 0.1..0.9 = 0.7
+  input words 0..1 = 0.25
+  input swirl 0..8 = 3
+  input cut 8..64 = 8
+  input calm 0..64 = 12      # a hold comes about once in this many chances; 0 is never
+  burst -> rapid period 8f chance 1/[calm] cooldown 64f duration 64f..128f {
+    base {
+      every [cut]f { image runtime zoom (curve 0.0625 -> 0.1875) }
+    }
+    burst { image runtime zoom (curve 0.1 -> depth) anim }
+  }
+  every 8f { word primary chance words }
+  spiral speed swirl
+}

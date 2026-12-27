@@ -2,5 +2,7 @@
 Package {
     name: "lang"
     caps: []
+    // To compare the built-ins with their files.
+    test_caps: [.Fs]
     deps: [Dep { name: "core" }]
 }

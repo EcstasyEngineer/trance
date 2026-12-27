@@ -62,14 +62,6 @@ priv fn dump_hash(source: str) -> u64 fails { Error } {
     h
 }
 
-test "built-ins lower exactly as in the C++" {
-    let want: [u64; 8] = [
-        0x6c9b75c6103d2048, 0x9608dc4a6a7475d9, 0xbef0383572204f64, 0x3fa77cba6a11be95
-        0xeebc7e1e8f7c51fb, 0xfbf0d216b91ef4ff, 0xe7eee1ff91885fc2, 0x766e3a089dbe987d
-    ]
-    for i in 0..8 { assert dump_hash(lang.builtin(lang.BUILTINS[i].kind))? == want[i] }
-}
-
 test "every statement lowers exactly as in the C++" { assert dump_hash(EVERYTHING)? == 0x4737aa6c1302d24d }
 
 test "the catalogue names each built-in pattern" {
@@ -187,11 +179,12 @@ test "runaway ramps are refused, nested ones included" {
 }
 
 /// Fragments that steer random input past the first few checks.
-priv const PIECES: [str; 48] = [
+priv const PIECES: [str; 54] = [
     "pattern p for 8f {", "pattern q for 4294967295f loop 2 {", "every 8f {", "every ramp 9f -> -3f steps 5 -> c {", "burst period 8f duration 9f.. 20f {"
     "base {", "burst -> b {", "enter {", "}", "} ", "{", "image primary", "image alternate chance 0.5", " -> a", "anim every 3rd", "draw p.a", "copy a -> b"
     "word secondary", "caption runtime", "zoom (curve 0 -> 1 ease late over p)", "origin [p.frame * this.index]", "[", "]", "show 0.1..0.5", "show 0f..4f"
     "env in 0.1 hold 2f out 0.2", "fade inout", "spiral speed", "look { spiral type=2 }", "audio primary loop volume", "chance (", ")", "0.5", "-", ">", "..", "."
+    "input n 0..9 = 4 glide 2s", "every [n]f {", "chance 1/[n]", "chance n", "[n * (this.progress + 1)]", "curve n -> 1"
     "99999999999999999999999999999999999999999999", "4294967295", "0", "f", "# c\n", "\n", "\t", "warp amplitude 1", "drunk 0.1", "locked", "beats 9"
 ]
 
@@ -208,9 +201,9 @@ test "no input traps the parser" (seed: u64, mut t: std.Tape) {
     }
     let warnings: Vec<str> = []
     let beat = t.pick(3).to_u32() * 0x7fff_ffff
-    let result = try lang.parse_with_warnings(source, beat, mut warnings)
+    let result = try lang.read(source, beat, mut warnings)
     match result {
-        .Ok(p) => { assert p.root.kind == .One && p.root.children.len() == 2 }
+        .Ok(p) => { assert p.parsed.root.kind == .One && p.parsed.root.children.len() == 2 }
         .Err(e) => { assert !e.message.is_empty() && e.col <= source.len() + 1 }
     }
 }
@@ -224,4 +217,125 @@ test "damaged built-ins never trap the parser" (seed: u64, mut t: std.Tape) {
         .Ok(p) => { assert p.root.kind == .One }
         .Err(e) => { assert !e.message.is_empty() }
     }
+}
+
+test "the built-ins repeat their files" {
+    provide { std.sys.Host } {
+        for b in lang.BUILTINS {
+            let file = std.sys.Fs.read_text("lang/patterns/${b.name}.pattern")?
+            assert file.replace("\r\n", "\n") == lang.builtin(b.kind)
+        }
+    }
+}
+
+// ---- inputs ----
+
+priv fn accepted(source: str) -> Pattern fails { Error } {
+    let warnings: Vec<str> = []
+    lang.read(source, 0, mut warnings)?
+}
+
+test "inputs are listed as declared, and read as registers of their name" {
+    let p = accepted("pattern p for 64f { input depth -0.5..1.5 = 0.3 glide 2.5s input n 1..64 = 8 image primary zoom depth origin (curve 0.1 -> depth) alpha [n / 64] chance n }")?
+    assert p.inputs == [
+        Input { name: "depth", low: -0.5, high: 1.5, start: 0.3, glide: 2.5 }
+        Input { name: "n", low: 1.0, high: 64.0, start: 8.0, glide: 1.0 }
+    ]
+    let d = p.parsed.render_block[0]
+    assert d.zoom == "depth" && d.origin == "(0.100000 + (depth - 0.100000) * _n0.progress)" && d.alpha == "n / 64"
+    assert p.parsed.root.children[1].effects[0].src == "n"
+}
+
+test "a steered cadence and a burst's odds are left to the schedule" {
+    let p = accepted("pattern p for 64f { input n 1..64 = 8 every [n * 2]f { image primary } every [16]f {} burst period 4f chance 1/[n] {} }")?
+    assert p.paces.len() == 2
+    assert p.paces[0].value == "n * 2" && p.paces[0].id == p.parsed.root.children[1].children[0].id
+    assert p.paces[1].value == "n" && p.paces[1].id == p.parsed.root.children[1].children[2].id
+    assert p.parsed.root.children[1].children[1].length == 16
+}
+
+test "a player that cannot steer gets the defaults" {
+    let p = lang.parse("pattern p for 64f { input n 1..64 = 8 every [n]f { image primary zoom [n / 2] } }", 0)?
+    assert p.root.children[1].children[0].length == 8 && p.render_block[0].zoom == "8.000000 / 2"
+    assert refusal("pattern p for 64f { input n 1..64 = 8 every [n * 2]f {} }") == "1:45: this player cannot steer a schedule"
+}
+
+test "expressions are accepted as they were" {
+    for e in [
+        "1", " 1 + 2*3 ", "-1", "!this.active", "2 ^ -1", "min(1, max(2, 3))", "abs (this.frame - 4)", "1 < 2 and 3 >= 2 or 0 == 1"
+        "this.frame < 8 ? 1 : this.index > 2 ? .5 : 5.", "root.progress", "(1 < 2) == 1", "p.length\n * 2", "min(1 < 2, 2 < 3)", "self.position != 3"
+    ] {
+        assert accepted("pattern p for 64f { image primary zoom [$e] }")?.parsed.render_block.len() == 1
+    }
+}
+
+/// What follows `pattern p for 64f { input n 1..64 = 8 `, and why it is refused. Columns count from there.
+priv const REFUSED_INPUTS: [(str, u64, str); 46] = [
+    ("input n 0..1 = 0", 7, "input 'n' is declared twice")
+    ("input _x 0..1 = 0", 7, "'_x' cannot name an input")
+    ("input 9 0..1 = 0", 7, "'9' cannot name an input")
+    ("input min 0..1 = 0", 7, "'min' cannot name an input")
+    ("input this 0..1 = 0", 7, "'this' cannot name an input")
+    ("input m 1..1 = 1", 7, "input 'm' needs a range that rises (LOW..HIGH)")
+    ("input m 1..0 = 1", 7, "input 'm' needs a range that rises (LOW..HIGH)")
+    ("input m 0..1 = 2", 16, "the default of 'm' is outside its range")
+    ("input m 0..1 = 0 glide -1s", 24, "`glide` cannot be negative")
+    ("input m 0..1 = 0 glide 60f", 24, "`glide` is in seconds (as in `glide 2s`)")
+    ("input m 0..1", 14, "expected '='")
+    ("every 8f { input m 0..1 = 0 }", 18, "`input` belongs directly in the outermost pattern")
+    ("pattern q for 8f { input m 0..1 = 0 }", 26, "`input` belongs directly in the outermost pattern")
+    ("image primary zoom [m]", 21, "unknown name 'm' (declare it with `input m LOW..HIGH = DEFAULT`)")
+    ("image primary zoom m", 20, "expected a modulator (literal | curve A -> B | [expr])")
+    ("image primary zoom [sin(1)]", 21, "unknown name 'sin' (declare it with `input sin LOW..HIGH = DEFAULT`)")
+    ("image primary zoom [this]", 21, "'this' needs an attribute, as in `this.progress`")
+    ("image primary zoom [q.frame]", 21, "no enclosing pattern/clock named 'q' is in scope")
+    ("image primary zoom [p.speed]", 21, "a clock has no 'speed' (want progress|frame|length|position|index|active)")
+    ("image primary zoom []", 21, "expected a value")
+    ("image primary zoom [1 +]", 24, "expected a value")
+    ("image primary zoom [1 + * 2]", 25, "expected a value")
+    ("image primary zoom [1 2]", 23, "expected an operator")
+    ("image primary zoom [n n]", 23, "expected an operator")
+    ("image primary zoom [2(1)]", 22, "expected an operator")
+    ("image primary zoom [(1]", 23, "expected ')'")
+    ("image primary zoom [1)]", 22, "expected an operator")
+    ("image primary zoom [()]", 22, "expected a value")
+    ("image primary zoom [1 ? 2]", 26, "expected ':'")
+    ("image primary zoom [1 : 2]", 23, "expected an operator")
+    ("image primary zoom [min(1)]", 26, "expected an operator")
+    ("image primary zoom [abs(1, 2)]", 26, "expected an operator")
+    ("image primary zoom [(1, 2)]", 23, "expected an operator")
+    ("image primary zoom [1 = 2]", 23, "expected an operator")
+    ("image primary zoom [0 < n < 2]", 27, "comparisons do not chain: write `a < b and b < c`")
+    ("image primary zoom [.]", 21, "'.' is not a number")
+    ("image primary zoom [1.2.3]", 21, "'1.2.3' is not a number")
+    ("image primary zoom [é]", 21, "expected a value")
+    ("every [n] {}", 11, "expected 'f' after frame count")
+    ("every [p.frame]f {}", 8, "a schedule can read inputs but not clocks")
+    ("every [0]f {}", 7, "cadence length must be > 0")
+    ("every [n]f offset 4f {}", 12, "a steered cadence has no fixed length to offset")
+    ("every [n]f { image primary env in 2f out 2f }", 34, "`env in 2.000000f` needs an enclosing clock with a known length")
+    ("every [n]f { every ramp 8f -> 4f steps 2 {} }", 24, "ramp cadence needs a fixed duration: put it in a timed pattern or use a fixed burst duration")
+    ("pattern q for 8f seq { every [n]f {} }", 30, "a steered cadence cannot be a step of a `seq` pattern: put it in a timed pattern")
+    ("burst period 8f { base { word primary chance [this.progress] } }", 47, "'this' has no known duration here")
+]
+
+test "a mistake with inputs or in an expression is refused where it stands" {
+    let before = "pattern p for 64f { input n 1..64 = 8 "
+    let wrong: Vec<str> = []
+    for (body, col, why) in REFUSED_INPUTS {
+        let got = match try accepted("$before$body }") { .Ok(_) => "", .Err(e) => e.text() }
+        let want = "1:${before.len() + col}: $why"
+        if got != want { wrong.push("$got, not $want") }
+    }
+    assert std.text.join(wrong, "; ") == ""
+}
+
+test "deep and endless expressions are refused, not a stack overflow" {
+    for piece in ["(", "min(1,", "abs("] {
+        let source = "pattern p for 64f { image primary zoom ["
+        for _ in 0..40 { source.push(piece) }
+        assert refusal("$source 1] }").ends_with("parentheses nest more than 32 deep")
+    }
+    let long = std.text.join(Vec.filled<str>(1001, "-"), "")
+    assert refusal("pattern p for 64f { image primary zoom [${long}1] }").ends_with("an expression can have at most 1000 characters")
 }

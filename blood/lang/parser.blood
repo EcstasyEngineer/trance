@@ -594,6 +594,8 @@ priv fn Parser.expression(mut p: Parser, place: Place) -> str fails { Fault } {
                 out.push(".$attr")
             } else if p.input_text(word) is .Some(text) {
                 out.push(text)
+            } else if word is "this" | "self" {
+                fail fault("'$word' needs an attribute, as in `$word.progress`", here)
             } else {
                 let paren = at
                 while paren < n && raw.byte(paren) == ' ' { paren += 1 }
@@ -1060,7 +1062,7 @@ priv fn parse_cadence(mut p: Parser, span: u32, mut warnings: Vec<str>) -> core.
     p.c.expect_word("every")?
     if p.c.accept_word("ramp") { return parse_ramp(mut p, span, mut warnings)? }
     let at = p.c.at
-    let live = p.pace('f')?
+    let live = p.pace(true)?
     let len = match live { .Fixed(n) => n, .Live(_) => 0, .None => p.length()? }
     let id = p.new_id()
     // The occurrences share out their owner's span; how many fit is not known, so what runs inside must not need it.
@@ -1089,13 +1091,13 @@ priv fn parse_cadence(mut p: Parser, span: u32, mut warnings: Vec<str>) -> core.
 
 priv enum Rate { None, Fixed(u32), Live(str) }
 
-/// `[expr]` and, unless `unit` is 0, that letter: a count the schedule reads each time it comes due. One that names no input
+/// `[expr]`, or `[expr]f` for `frames`: a count the schedule reads each time it comes due. One that names no input
 /// is an ordinary count.
-priv fn Parser.pace(mut p: Parser, unit: u8) -> Rate fails { Fault } {
+priv fn Parser.pace(mut p: Parser, frames: bool) -> Rate fails { Fault } {
     if p.c.peek() != '[' { return .None }
     let at = p.c.at
     let value = p.expression(.Pace)?
-    if unit != 0 && !p.c.accept_word("f") { fail fault("expected 'f' after frame count", p.c.at) }
+    if frames && !p.c.accept_word("f") { fail fault("expected 'f' after frame count", p.c.at) }
     if as_literal(value) is .Some(v) { return .Fixed(v.round().to_u32()) }
     if p.fixed { fail fault("this player cannot steer a schedule", at) }
     .Live(value)
@@ -1247,7 +1249,7 @@ priv fn parse_burst(mut p: Parser, span: u32, mut warnings: Vec<str>) -> core.No
             let chance_at = p.c.at
             p.c.expect('1')?
             p.c.expect('/')?
-            chance_den = match p.pace(0)? {
+            chance_den = match p.pace(false)? {
                 .Fixed(n) => n
                 .Live(value) => {
                     p.paces.push(Pace { id: id.clone(), value })

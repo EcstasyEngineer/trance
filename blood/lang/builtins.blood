@@ -31,98 +31,129 @@ pub fn builtin(kind: core.VisualType) -> str {
     }
 }
 
-/// One continuous accelerating cadence into a sustained strobe. The ramp scales its samples to fill the span, so
-/// 56 -> 12 sets the shape and span / steps the tempo. The per-cut zoom rides on top of the whole-run origin creep:
-/// zoom must stay above origin or the projection shrinks the image grid to black bars. The word's window is a
-/// fraction because the fastest cuts are 7f, where a literal 8f window would be refused.
-priv const ACCELERATE: str = r"
-pattern accelerate for 2048f {
-  every ramp 56f -> 12f steps 140 ease early -> cut {
-    image alternate chance 0.5 zoom [0.4 * accelerate.progress + 0.1 * this.progress] origin (curve 0 -> 0.4 over accelerate) anim every 4th
-    word primary show 0..0.25 chance 0.5
-  }
-  spiral speed (curve 1 -> 4 over accelerate)
-}"
+// Blood cannot embed a file, so these repeat `patterns/*.pattern` to the letter. Edit the file, paste it here; a test
+// fails while they differ.
 
-/// A slow primary phase, then a fast secondary one whose zoom climbs across the whole phase: at 8f per cut a per-image
-/// zoom would strobe.
-priv const SLOW_FLASH: str = r"
+priv const ACCELERATE: str = r"# One long run of shortening cuts into a sustained strobe. The ramp scales its samples to fill the span, so 56 -> 12
+# sets the shape, and the span over the steps sets the tempo. Each cut's zoom rides on the approach of the whole run:
+# keep zoom above origin, or the picture shrinks until black shows around it. The word's window is a fraction because
+# the fastest cuts are 7f.
+pattern accelerate for 2048f {
+  input depth 0..0.9 = 0.4   # how far pictures come closer
+  input words 0..1 = 0.5     # how often a word shows
+  input swirl 0..8 = 4       # how fast the spiral ends up
+  every ramp 56f -> 12f steps 140 ease early -> cut {
+    image alternate chance 0.5 zoom [depth * accelerate.progress + 0.1 * this.progress] origin (curve 0 -> depth over accelerate) anim every 4th
+    word primary show 0..0.25 chance words
+  }
+  spiral speed (curve 1 -> swirl over accelerate)
+}
+"
+
+priv const SLOW_FLASH: str = r"# A slow phase, then a fast one whose zoom climbs across the whole phase: at 8f a cut, a zoom of its own would strobe.
 pattern slow_flash for 1536f loop 2 seq {
+  input depth 0..0.9 = 0.5
+  input words 0..1 = 1
+  input swirl 0..4 = 2
+  input cut 16..256 = 64     # frames each slow picture stays
   pattern slow for 1024f {
-    every 64f { image primary zoom (curve 0 -> 0.5) anim every 2nd }
-    every 64f { caption primary }
-    spiral speed 2
+    every [cut]f { image primary zoom (curve 0 -> depth) anim every 2nd }
+    every 64f { caption primary chance words }
+    spiral speed swirl
   }
   pattern fast for 512f {
-    every 8f  { image secondary zoom (curve 0 -> 0.8 over fast) }
-    every 16f { word secondary }
-    spiral speed 4
+    every 8f  { image secondary zoom [min(0.9, depth * 1.6) * fast.progress] }
+    every 16f { word secondary chance words }
+    spiral speed [swirl * 2]
   }
-}"
+}
+"
 
-/// A steady runtime image under a secondary subtext stream.
-priv const SUB_TEXT: str = r"
+priv const SUB_TEXT: str = r"# A steady picture under a stream of subtext from the other theme.
 pattern sub_text for 1024f {
-  every 64f { image runtime zoom (curve 0 -> 0.375) anim every 3rd }
-  every 32f { subtext secondary }
-  spiral speed 4
-}"
+  input depth 0..0.9 = 0.375
+  input words 0..1 = 1
+  input swirl 0..8 = 4
+  input cut 16..256 = 64
+  every [cut]f { image runtime zoom (curve 0 -> depth) anim every 3rd }
+  every 32f { subtext secondary chance words }
+  spiral speed swirl
+}
+"
 
-/// Images dissolve into one another through the `cur -> prev` handoff, each zooming 0 -> 0.8 across its two halves. Zoom
-/// stays well under 1.0: from about 0.9 the mirror-tiled grid degenerates into a mosaic.
-priv const FLASH_TEXT: str = r"
+priv const FLASH_TEXT: str = r"# Pictures dissolve into one another through the cur -> prev handoff, each zooming on through both of its halves. Keep the
+# zoom well under 1: from about 0.9 the mirrored tiles turn into a mosaic.
 pattern flash_text for 1024f {
+  input depth 0..0.9 = 0.8
+  input words 0..1 = 1
+  input swirl 0..8 = 2
   pattern life for 128f loop 8 {
     every 64f -> beat {
       copy cur -> prev
-      draw prev          zoom (curve 0.4 -> 0.8)
-      image secondary -> cur fade in zoom (curve 0 -> 0.4)
+      draw prev          zoom [depth / 2 + depth / 2 * this.progress]
+      image secondary -> cur fade in zoom [depth / 2 * this.progress]
     }
-    every 64f { word secondary }
+    every 64f { word secondary chance words }
   }
-  every 32f { caption primary }
-  spiral speed 2
-}"
+  every 32f { caption primary chance words }
+  spiral speed swirl
+}
+"
 
-/// One steady runtime image; every third showing animates.
-priv const SIMPLE: str = r"
+priv const SIMPLE: str = r"# One steady picture; every third showing moves.
 pattern simple for 2048f {
-  every 64f { image runtime zoom (curve 0 -> 0.5) anim every 3rd }
-  every 32f { caption primary }
-  spiral speed 3
-}"
+  input depth 0..0.9 = 0.5
+  input words 0..1 = 1
+  input swirl 0..8 = 3
+  input cut 16..256 = 64
+  every [cut]f { image runtime zoom (curve 0 -> depth) anim every 3rd }
+  every 32f { caption primary chance words }
+  spiral speed swirl
+}
+"
 
-/// Three layers a third of a cycle apart. Alphas 1, 0.5 and 0.33 let all three read as a stack; at full alpha only the
-/// last drawn would show.
-priv const SUPER_PARALLEL: str = r"
+priv const SUPER_PARALLEL: str = r"# Three layers a third of a cycle apart. At opacities of 1, 0.5 and 0.33 all three read as a stack; at 1 only the last
+# would show.
 pattern super_parallel for 1152f {
-  every 96f            { image primary   -> a zoom (curve 0 -> 0.875) anim every 2nd }
-  every 96f offset 32f { image primary   -> b alpha 0.5 zoom (curve 0 -> 0.875) }
-  every 96f offset 64f { image secondary -> c alpha 0.33 zoom (curve 0 -> 0.875) }
-  every 32f { word runtime }
-  spiral speed 3
-}"
+  input depth 0..0.9 = 0.875
+  input words 0..1 = 1
+  input swirl 0..8 = 3
+  every 96f            { image primary   -> a zoom (curve 0 -> depth) anim every 2nd }
+  every 96f offset 32f { image primary   -> b alpha 0.5 zoom (curve 0 -> depth) }
+  every 96f offset 64f { image secondary -> c alpha 0.33 zoom (curve 0 -> depth) }
+  every 32f { word runtime chance words }
+  spiral speed swirl
+}
+"
 
-/// Animation as the subject, with a still that visits on the offbeat. The still's envelope leaves about half of each 64f
-/// turn to the animation alone; `fade inout` would make it a permanent double exposure.
-priv const ANIMATION: str = r"
+priv const ANIMATION: str = r"# The animation is the subject, and a still visits on the offbeat, leaving half of each turn to the animation alone. A
+# still that faded in and out all the time would make it a double exposure.
 pattern animation for 1024f {
-  every 64f { image runtime zoom (curve 0 -> 0.625) anim }
-  every 64f offset 48f { image secondary -> still env in 8f hold 16f out 8f zoom (curve 0.5 -> 0.625) }
-  every 32f { caption runtime }
-  spiral speed 3
-}"
+  input depth 0..0.9 = 0.625
+  input words 0..1 = 1
+  input swirl 0..8 = 3
+  every 64f { image runtime zoom (curve 0 -> depth) anim }
+  every 64f offset 48f { image secondary -> still env in 8f hold 16f out 8f zoom [depth * 0.8 + depth * 0.2 * this.progress] }
+  every 32f { caption runtime chance words }
+  spiral speed swirl
+}
+"
 
-/// Rapid 8f cuts interrupted by 64..128f animated holds. A hold selects once and zooms across its own sampled lifetime,
-/// so a still fallback moves too.
-priv const SUPER_FAST: str = r"
+priv const SUPER_FAST: str = r"# Rapid cuts, interrupted by holds. A hold chooses one picture and moves it for as long as it lasts, so a still that
+# stands in for a missing animation moves too.
 pattern super_fast for 2048f {
-  burst -> rapid period 8f chance 1/12 cooldown 64f duration 64f..128f {
+  input depth 0.1..0.9 = 0.7
+  input words 0..1 = 0.25
+  input swirl 0..8 = 3
+  input cut 8..64 = 8
+  input calm 0..64 = 12      # a hold comes about once in this many chances; 0 is never
+  burst -> rapid period 8f chance 1/[calm] cooldown 64f duration 64f..128f {
     base {
-      every 8f { image runtime zoom (curve 0.0625 -> 0.1875) }
+      every [cut]f { image runtime zoom (curve 0.0625 -> 0.1875) }
     }
-    burst { image runtime zoom (curve 0.1 -> 0.7) anim }
+    burst { image runtime zoom (curve 0.1 -> depth) anim }
   }
-  every 8f { word primary chance 0.25 }
-  spiral speed 3
-}"
+  every 8f { word primary chance words }
+  spiral speed swirl
+}
+"

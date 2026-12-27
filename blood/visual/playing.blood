@@ -232,7 +232,7 @@ pub fn Playing.swap(mut p: Playing, move next: Playing) {
     for i in 0..names.len() {
         // `SCOPE$NAME`, with the scope's clock id.
         let cut = names[i].find("$$") ?? 0
-        let .Some(scope) = t.ids.get_cloned(names[i][..cut]) else { continue }
+        let .Some(scope) = t.ids.get_view(names[i][..cut]) else { continue }
         if p.visual.shot_names.get_cloned("$scope${names[i][cut..]}") is .Some(from) { next.visual.shots[i] = p.visual.shots[from] }
     }
     next.visual.anim_slot = p.visual.anim_slot

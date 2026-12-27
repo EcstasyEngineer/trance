@@ -319,3 +319,90 @@ test "steering, ticking and drawing allocate nothing" {
     play_without_allocating(mut p, mut h)
     assert h.sum > 0.0
 }
+
+// ---- the built-in patterns ----
+
+/// Hashes everything a pattern asks for, to the last bit. Rolls are fractions of a common stream, so that two ways of
+/// asking for the same odds agree.
+@derive(Copy)
+priv struct Digest { hash: u64 = 0xcbf2_9ce4_8422_2325, x: u32 = 2_463_534_242, drawn: u64 = 0 }
+
+priv fn Digest.mix(mut d: Digest, v: u64) { d.hash = (d.hash ^ v).wrapping_mul(0x100_0000_01b3) }
+
+priv fn Digest.sees(mut d: Digest, tag: u64, values: [f32]) {
+    d.drawn += 1
+    d.mix(tag)
+    for v in values { d.mix(v.to_bits().to_u64()) }
+}
+
+impl core.Control for Digest {
+    fn get_image(mut h: Self, alternate: bool) -> core.Pick {
+        h.mix(if alternate { 1 } else { 2 })
+        core.Pick { picture: core.Picture { id: h.hash | 1 }, current: true }
+    }
+    fn get_current_theme_image(mut h: Self, alternate: bool) -> core.Picture { core.Picture {} }
+    fn lane_generation(h: Self, alternate: bool) -> u32 { 0 }
+    fn get_theme_audio(mut h: Self, alternate: bool) -> str { "" }
+    fn rotate_spiral(mut h: Self, amount: f32) { h.sees(3, [amount]) }
+    fn change_spiral(mut h: Self) { h.mix(4) }
+    fn set_spiral(mut h: Self, kind: u32, width: u32) { h.mix(5) }
+    fn change_animation(mut h: Self, alternate: bool) { h.mix(if alternate { 6 } else { 7 }) }
+    fn change_font(mut h: Self, force: bool) { h.mix(8) }
+    fn change_text(mut h: Self, split: core.Split, alternate: bool) { h.mix(if alternate { 9 } else { 10 }) }
+    fn change_subtext(mut h: Self, alternate: bool) { h.mix(if alternate { 11 } else { 12 }) }
+    fn change_small_subtext(mut h: Self, force: bool, alternate: bool) { h.mix(if alternate { 13 } else { 14 }) }
+    fn change_themes(mut h: Self) -> bool {
+        h.mix(15)
+        false
+    }
+    fn play_theme_audio(mut h: Self, path: str, loops: bool) { h.mix(16) }
+    fn stop_theme_audio(mut h: Self) { h.mix(17) }
+    fn set_theme_audio_volume(mut h: Self, volume: f32) { h.sees(18, [volume]) }
+    fn random(mut h: Self, n: u32) -> u32 {
+        h.x ^= h.x << 13
+        h.x ^= h.x >> 17
+        h.x ^= h.x << 5
+        (h.x.to_u64() * n.to_u64() >> 32).to_u32()
+    }
+}
+
+impl core.Draw for Digest {
+    fn draw_animation_or_image(mut h: Self, anim: core.Anim, picture: core.Picture, alpha: f32, origin: f32, zoom: f32, slot: core.Slot) {
+        h.mix(match anim { .None => 19, .Primary => 20, .Alternate => 21 })
+        h.mix(picture.id)
+        h.sees(22, [alpha, origin, zoom])
+    }
+    fn draw_image(mut h: Self, picture: core.Picture, alpha: f32, origin: f32, zoom: f32, slot: core.Slot) {
+        h.mix(picture.id)
+        h.sees(23, [alpha, origin, zoom])
+    }
+    fn draw_text(mut h: Self, origin: f32, zoom: f32, shadow_origin: f32, shadow_zoom: f32) { h.sees(24, [origin, zoom, shadow_origin, shadow_zoom]) }
+    fn draw_subtext(mut h: Self, alpha: f32, origin: f32) { h.sees(25, [alpha, origin]) }
+    fn draw_small_subtext(mut h: Self, alpha: f32, origin: f32) { h.sees(26, [alpha, origin]) }
+    fn draw_spiral(mut h: Self) { h.sees(27, []) }
+    fn set_warp(mut h: Self, amp: f32, wavelength: f32, speed: f32) { h.sees(28, [amp, wavelength, speed]) }
+    fn mutations_enabled(h: Self) -> bool { true }
+    fn mutation_frames(h: Self) -> f64 { 1.0 }
+}
+
+/// Two whole cycles.
+priv fn digest(move p: Playing) -> Digest {
+    let h = Digest {}
+    for _ in 0..2 * p.length() {
+        p.tick(mut h)
+        p.render(mut h)
+    }
+    h
+}
+
+/// Taken from the sources before they had inputs, which lowered exactly as the C++ player's did.
+priv const LOOKS: [u64; 8] = [
+    0x8c267990e352ab2d, 0x553a00d337e04443, 0xdfcc000abbef5376, 0xa030197527850dfb
+    0x2a26b822c3babe65, 0x02729c10f232de25, 0x8ab7167e5129e55f, 0xda92c832959f6d68
+]
+
+test "the built-ins, left alone, look as they did before they could be steered" {
+    let same: Vec<bool> = []
+    for i in 0..8 { same.push(digest(open(lang.builtin(lang.BUILTINS[i].kind))?).hash == LOOKS[i]) }
+    assert same == [true, true, true, true, true, true, true, true]
+}

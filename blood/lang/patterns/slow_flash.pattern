@@ -1,0 +1,17 @@
+# A slow phase, then a fast one whose zoom climbs across the whole phase: at 8f a cut, a zoom of its own would strobe.
+pattern slow_flash for 1536f loop 2 seq {
+  input depth 0..0.9 = 0.5
+  input words 0..1 = 1
+  input swirl 0..4 = 2
+  input cut 16..256 = 64     # frames each slow picture stays
+  pattern slow for 1024f {
+    every [cut]f { image primary zoom (curve 0 -> depth) anim every 2nd }
+    every 64f { caption primary chance words }
+    spiral speed swirl
+  }
+  pattern fast for 512f {
+    every 8f  { image secondary zoom [min(0.9, depth * 1.6) * fast.progress] }
+    every 16f { word secondary chance words }
+    spiral speed [swirl * 2]
+  }
+}
