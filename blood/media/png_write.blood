@@ -1,0 +1,205 @@
+/// PNG for screenshots: quick, small enough, and nothing the picture does not need.
+namespace media
+
+/// A PNG of `rgba`, which has `width * height` straight RGBA8 pixels, top row first. Alpha is dropped, since
+/// a picture of the screen has none.
+pub fn png_encode(width: u32, height: u32, rgba: [u8]) -> Vec<u8> requires rgba.len() == width.to_u64() * height.to_u64() * 4 && width > 0 && height > 0 {
+    let out: Vec<u8> = b"\x89PNG\r\n\x1a\n"
+    let head: Vec<u8> = []
+    head.push_u32_be(width)
+    head.push_u32_be(height)
+    head.push_bytes(b"\x08\x02\0\0\0")
+    let sums = crc_table()
+    push_chunk(mut out, sums, b"IHDR", head)
+    push_chunk(mut out, sums, b"IDAT", deflate(filtered(width.to_u64(), height.to_u64(), rgba)))
+    push_chunk(mut out, sums, b"IEND", [])
+    out
+}
+
+priv fn push_chunk(mut out: Vec<u8>, sums: [u32; 256], kind: [u8], body: [u8]) {
+    out.push_u32_be(body.len().to_u32())
+    let from = out.len()
+    out.push_bytes(kind)
+    out.push_bytes(body)
+    let crc: u32 = 0xffff_ffff
+    for i in from..out.len() { crc = sums[(crc ^ out[i].to_u32()) & 255] ^ crc >> 8 }
+    out.push_u32_be(~crc)
+}
+
+priv fn crc_table() -> [u32; 256] {
+    let t = [0u32; 256]
+    for i in 0..256u32 {
+        let v = i
+        for _ in 0..8 { v = if v & 1 == 1 { v >> 1 ^ 0xedb8_8320 } else { v >> 1 } }
+        t[i] = v
+    }
+    t
+}
+
+/// Rows of RGB less the pixel above or the pixel before, whichever leaves less of the row.
+@overflow(wrap)
+priv fn filtered(w: u64, h: u64, rgba: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled((w * 3 + 1) * h, 0)
+    let to: u64 = 0
+    for y in 0..h {
+        let row = y * w * 4
+        let best: u64 = std.u64.MAX
+        for kind in 1..3u64 {
+            if kind == 2 && y == 0 { continue }
+            // Try it in place; the second replaces the first if it does better.
+            let sum: u64 = 0
+            for pass in 0..2u64 {
+                if pass == 1 {
+                    if sum >= best { break }
+                    best = sum
+                    out[to] = kind.to_u8()
+                }
+                for x in 0..w {
+                    let here = row + x * 4
+                    for i in 0..3u64 {
+                        let near = if kind == 2 { rgba[here - w * 4 + i] } else if x == 0 { 0 } else { rgba[here - 4 + i] }
+                        let v = rgba[here + i] - near
+                        if pass == 0 { sum += (if v < 128 { v } else { 0 - v }).to_u64() } else { out[to + 1 + x * 3 + i] = v }
+                    }
+                }
+            }
+        }
+        to += w * 3 + 1
+    }
+    out
+}
+
+priv struct BitsOut { bytes: Vec<u8>, held: u64 = 0, count: u32 = 0 }
+
+@inline
+@overflow(wrap)
+priv fn bits_put(mut b: BitsOut, v: u32, n: u32) {
+    b.held |= v.to_u64() << b.count
+    b.count += n
+    while b.count >= 8 {
+        b.bytes.push(b.held.to_u8())
+        b.held >>= 8
+        b.count -= 8
+    }
+}
+
+/// Bytes a block; each gets codes of its own.
+priv const BLOCK: u64 = 65536
+
+/// Zlib data in which only a repeat of the last byte is shortened. After filtering that is nearly all a
+/// search for longer matches would find in a rendered frame, at a fraction of the time and code.
+@overflow(wrap)
+priv fn deflate(d: [u8]) -> Vec<u8> {
+    let b = BitsOut { bytes: b"\x78\x01" }
+    let from: u64 = 0
+    while from < d.len() {
+        let to = std.num.min(from + BLOCK, d.len())
+        // Counts of literals and lengths, then of the one distance.
+        let counts = [0u32; 286]
+        counts[256] = 1
+        each_token(d, from, to) { symbol, _ => counts[symbol] += 1 }
+        let lengths = code_lengths(counts)
+        bits_put(mut b, if to == d.len() { 5 } else { 4 }, 3)
+        // All 286 codes, one distance; their lengths are sent plainly, as 4-bit codes for 0 to 15.
+        bits_put(mut b, 29, 5)
+        bits_put(mut b, 0, 5)
+        bits_put(mut b, 15, 4)
+        for s in LENGTH_ORDER { bits_put(mut b, if s < 16 { 4 } else { 0 }, 3) }
+        for i in 0..287u64 { bits_put(mut b, (if i < 286 { lengths[i] } else { 1 }).reverse_bits() >> 28, 4) }
+        let codes = [0u32; 286]
+        let next: u32 = 0
+        for n in 1..16u32 {
+            for i in 0..286u64 {
+                if lengths[i] != n { continue }
+                codes[i] = next.reverse_bits() >> (32 - n)
+                next += 1
+            }
+            next <<= 1
+        }
+        each_token(d, from, to) { symbol, extra =>
+            bits_put(mut b, codes[symbol], lengths[symbol])
+            // The extra bits, then the distance's only code, a single 0.
+            if symbol > 256 { bits_put(mut b, extra, (LENGTHS[symbol - 257] & 15).to_u32() + 1) }
+        }
+        bits_put(mut b, codes[256], lengths[256])
+        from = to
+    }
+    bits_put(mut b, 0, 7)
+    let one: u32 = 1
+    let two: u32 = 0
+    for v in d {
+        one += v.to_u32()
+        if one >= 65521 { one -= 65521 }
+        two += one
+        if two >= 65521 { two -= 65521 }
+    }
+    b.bytes.push_u32_be(two << 16 | one)
+    move b.bytes
+}
+
+/// Calls `use` with the symbol and extra bits of each literal and run in a block.
+@inline
+@overflow(wrap)
+priv fn each_token(d: [u8], from: u64, to: u64, use: (u64, u32) -> ()) {
+    let i = from
+    while i < to {
+        let v = d[i]
+        let n: u64 = 0
+        if i > 0 && d[i - 1] == v { while n < 258 && i + n < to && d[i + n] == v { n += 1 } }
+        let symbol = v.to_u64()
+        let extra: u32 = 0
+        if n < 3 { n = 1 } else {
+            let s: u64 = 28
+            while (LENGTHS[s] >> 4).to_u64() > n { s -= 1 }
+            symbol = 257 + s
+            extra = n.to_u32() - (LENGTHS[s] >> 4).to_u32()
+        }
+        use(symbol, extra)
+        i += n
+    }
+}
+
+/// Huffman code lengths of at most 15 bits.
+@overflow(wrap)
+priv fn code_lengths(from: [u32; 286]) -> [u32; 286] {
+    let counts = from
+    loop {
+        let weight = [0u32; 572]
+        let parent = [0u64; 572]
+        for i in 0..286u64 { weight[i] = counts[i] }
+        let nodes: u64 = 286
+        while true {
+            // The two lightest left; a few hundred of them, so plain looking is quick enough.
+            let a: u64 = 572
+            let b: u64 = 572
+            for i in 0..nodes {
+                if weight[i] == 0 { continue }
+                if a == 572 || weight[i] < weight[a] {
+                    b = a
+                    a = i
+                } else if b == 572 || weight[i] < weight[b] { b = i }
+            }
+            if b == 572 { break }
+            weight[nodes] = weight[a] + weight[b]
+            parent[a] = nodes
+            parent[b] = nodes
+            weight[a] = 0
+            weight[b] = 0
+            nodes += 1
+        }
+        let depth = [0u32; 572]
+        let most: u32 = 0
+        for k in 0..nodes {
+            let i = nodes - 1 - k
+            if parent[i] > 0 { depth[i] = depth[parent[i]] + 1 }
+            most = std.num.max(most, depth[i])
+        }
+        if most <= 15 {
+            let out = [0u32; 286]
+            for i in 0..286u64 { out[i] = if counts[i] > 0 && depth[i] == 0 { 1 } else { depth[i] } }
+            return out
+        }
+        // Too lopsided: flatten the counts and try again.
+        for i in 0..286u64 { if counts[i] > 0 { counts[i] = counts[i] / 2 + 1 } }
+    }
+}

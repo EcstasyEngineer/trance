@@ -1,128 +1,92 @@
-/// Still images and GIF: encoded bytes in, straight RGBA8 out, top row first. No I/O; the caller reads
-/// the file and prints [[Error.message]].
+/// Still pictures and GIF: encoded bytes in, straight RGBA8 out, top row first. No I/O; the caller reads
+/// the file and shows [[Error.message]].
+///
+/// A picture is shown as far as it can be read. Checksums are not checked, a file cut short keeps what came
+/// before the cut, and one larger than the caller can use is shrunk while it is decoded.
 namespace media
 
-/// Larger sides are refused: a corrupt header must not size a texture no GPU accepts.
+/// No result has a longer side or more pixels than this, whatever the caller asks for.
 pub const MAX_SIDE: u32 = 16384
-
-/// Every raster comes from the size limits below, never from a chunk count: a large PNG
-/// legitimately has more IDAT chunks than the `image` default of 4096.
-priv const CAPS: image.Caps = image.Caps { max_pixels: image.MAX_RASTER_PIXELS, max_chunks: 0xffff_ffff }
+priv const MAX_PIXELS: u64 = 67_108_864
+/// Most memory one decoder may take for its own working copy of a picture.
+priv const MAX_WORK: u64 = 1_073_741_824
 
 pub struct Still { pub width: u32, pub height: u32, pub rgba: Vec<u8> }
 
-/// Why a GIF was refused, in giflib's terms.
-@derive(Copy, Eq, Show)
-pub enum GifFault { Truncated, NotGif, NoScreen, NoImage, NoColorMap, WrongRecord, Defective }
-
 @derive(Copy, Eq, Show)
 pub enum Error {
-    /// Not a readable image.
-    Still
-    /// A side is over [[MAX_SIDE]].
-    StillSide { width: u32, height: u32 }
-    /// The sides are fine but the raster is over `image.MAX_RASTER_PIXELS`.
-    StillArea { width: u32, height: u32 }
-    /// Not a GIF at all.
-    GifOpen(GifFault)
-    /// A GIF whose records are damaged.
-    GifRead(GifFault)
-    GifSize { width: u32, height: u32 }
+    /// Not a JPEG, PNG, GIF, WebP or BMP.
+    Unknown
+    /// One of those, but nothing in it can be shown.
+    Damaged
+    /// Intact as far as can be told, in a variety nothing common writes.
+    Unsupported
+    /// Decoding it would take over a gigabyte.
+    TooBig { width: u32, height: u32 }
 }
 
-pub fn GifFault.text(f: GifFault) -> str {
-    match f {
-        .Truncated => "Failed to read from given file",
-        .NotGif => "Data is not in GIF format",
-        .NoScreen => "No screen descriptor detected",
-        .NoImage => "No Image Descriptor detected",
-        .NoColorMap => "Neither global nor local color map",
-        .WrongRecord => "Wrong record type detected",
-        .Defective => "Image is defective, decoding aborted",
-    }
-}
-
-/// The line the C++ player prints to stderr, including its leading newline for stills.
+/// One line for a person.
 pub fn Error.message(e: Error, path: str) -> str {
     match e {
-        .Still => "\ncouldn't load $path",
-        .StillSide { width, height } => "\nrefusing $path: bad dimensions ${width}x$height",
-        .StillArea { width, height } => "\nrefusing $path: ${width}x$height is too many pixels",
-        .GifOpen(f) => "couldn't load $path: ${f.text()}",
-        .GifRead(f) => "couldn't slurp $path: ${f.text()}",
-        .GifSize { width, height } => "couldn't load $path: bad dimensions ${width}x$height",
+        .Unknown => "$path is not a JPEG, PNG, GIF, WebP or BMP picture"
+        .Damaged => "$path is damaged and nothing in it can be shown"
+        .Unsupported => "$path is a kind of picture this player cannot read"
+        .TooBig { width, height } => "$path is too big to decode: ${width}x$height"
     }
 }
 
-/// Decodes PNG, JPEG, BMP, GIF (first frame), PSD, HDR, PGM, PPM and TGA by content, never by extension.
-/// WebP and QOI also load, which the C++ player could not do.
-pub fn load_still(bytes: [u8]) -> Still fails { Error } {
-    let picture = try { decode_any(bytes)? } catch {
-        image.Error.PixelLimit { w, h } if w > MAX_SIDE || h > MAX_SIDE => { fail .StillSide { width: w, height: h } },
-        image.Error.PixelLimit { w, h } => { fail .StillArea { width: w, height: h } },
-        _ => { fail .Still },
+/// Decodes JPEG, PNG, GIF, WebP and BMP by content, never by extension; of an animation, the first frame.
+/// Turned upright if its EXIF data says it is not. `max_side` is the longest side worth having, usually the
+/// screen's or the texture limit; larger pictures are shrunk to it, and smaller ones left alone.
+pub fn load_still(bytes: [u8], max_side: u32 = MAX_SIDE) -> Still fails { Error } {
+    if bytes.starts_with(b"\xff\xd8") { return jpeg_decode(bytes, max_side)? }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") { return png_decode(bytes, max_side)? }
+    if bytes.starts_with(b"GIF8") { return gif_first(bytes, max_side)? }
+    if bytes.starts_with(b"RIFF") && bytes.len() >= 12 && bytes[8..12].eq(b"WEBP") { return webp_decode(bytes, max_side)? }
+    if bytes.starts_with(b"BM") { return bmp_decode(bytes, max_side)? }
+    fail .Unknown
+}
+
+/// The orientation, 1 to 8, in a block of EXIF data; 1, upright, if it has none.
+priv fn exif_orientation(d: [u8]) -> u32 {
+    if d.starts_with(b"Exif\0") { return if d.len() > 6 { exif_orientation(d[6..]) } else { 1 } }
+    let big = d.starts_with(b"MM")
+    if d.len() < 8 || (!big && !d.starts_with(b"II")) { return 1 }
+    let dir = exif_number(d, 4, 4, big)
+    for i in 0..exif_number(d, dir, 2, big) {
+        let at = dir + 2 + i * 12
+        if at >= d.len() { break }
+        if exif_number(d, at, 2, big) == 0x112 {
+            let way = exif_number(d, at + 8, 2, big)
+            return if way >= 1 && way <= 8 { way.to_u32() } else { 1 }
+        }
     }
-    if picture.w > MAX_SIDE || picture.h > MAX_SIDE { fail .StillSide { width: picture.w, height: picture.h } }
-    Still { width: picture.w, height: picture.h, rgba: move picture.pixels }
+    1
 }
 
-priv fn decode_any(bytes: [u8]) -> image.Image fails { image.Error } {
-    if bytes.starts_with(b"8BPS") { return psd_decode(bytes)? }
-    if bytes.starts_with(b"#?RADIANCE\n") || bytes.starts_with(b"#?RGBE\n") { return hdr_decode(bytes)? }
-    if bytes.starts_with(b"P5") { return pgm_decode(bytes)? }
-    let jpeg = bytes.starts_with(b"\xff\xd8")
-    // TGA has no magic number, so it only gets what nothing else recognised.
-    let tga = tga_plausible(bytes)
-    let picture = try { image.decode(bytes, CAPS)? } catch {
-        image.Error.Malformed if jpeg => image.decode(jpeg_padded(bytes)?, CAPS)?,
-        image.Error.Unsupported if tga => tga_decode(bytes)?,
-        e => { fail e },
+/// Zero for anything past the end.
+priv fn exif_number(d: [u8], at: u64, size: u64, big: bool) -> u64 {
+    if at + size > d.len() { return 0 }
+    let n: u64 = 0
+    for i in 0..size { n = n << 8 | d[at + (if big { i } else { size - 1 - i })].to_u64() }
+    n
+}
+
+/// Undoes an EXIF orientation: 2 to 4 flip, 5 to 8 also swap the axes.
+priv fn upright(move s: Still, way: u32) -> Still {
+    if way < 2 || way > 8 { return move s }
+    let w = s.width.to_u64()
+    let h = s.height.to_u64()
+    let flip_x = way == 2 || way == 3 || way == 7 || way == 8
+    let flip_y = way == 3 || way == 4 || way == 6 || way == 7
+    let out: Vec<u8> = Vec.with_capacity(s.rgba.len())
+    let (nw, nh) = if way > 4 { (h, w) } else { (w, h) }
+    for y in 0..nh {
+        for x in 0..nw {
+            let (sx, sy) = if way > 4 { (y, x) } else { (x, y) }
+            let from = (if flip_y { h - 1 - sy } else { sy }) * w + (if flip_x { w - 1 - sx } else { sx })
+            out.push_u32_le(std.bytes.load_u32_le(s.rgba, from * 4))
+        }
     }
-    if bytes.starts_with(b"BM") { bmp_alpha(bytes, mut picture.pixels) }
-    picture
-}
-
-/// `image` treats the fourth byte of an uncompressed 32-bit BMP as padding. Many writers put alpha there,
-/// so use it unless every one is zero.
-priv fn bmp_alpha(d: [u8], mut rgba: Vec<u8>) {
-    if d.len() < 54 || std.bytes.load_u16_le(d, 28) != 32 || std.bytes.load_u32_le(d, 30) != 0 { return }
-    let at = std.bytes.load_u32_le(d, 10).to_u64()
-    let width = std.bytes.load_u32_le(d, 18).to_u64()
-    let count = rgba.len() / 4
-    if width == 0 || at + count * 4 > d.len() { return }
-    let seen: u8 = 0
-    for i in 0..count { seen |= d[at + i * 4 + 3] }
-    if seen == 0 { return }
-    let top_down = std.bytes.load_u32_le(d, 22) >> 31 == 1
-    let height = count / width
-    for y in 0..height {
-        let row = at + (if top_down { y } else { height - 1 - y }) * width * 4
-        for x in 0..width { rgba[(y * width + x) * 4 + 3] = d[row + x * 4 + 3] }
-    }
-}
-
-/// The C++ player shows the intact top of a JPEG cut off mid-scan, because stb_image reads zeros past the
-/// end. `image` refuses such a file, so give it those zeros and an end marker.
-priv fn jpeg_padded(bytes: [u8]) -> Vec<u8> fails { image.Error } {
-    let header = image.inspect(bytes, CAPS)?
-    // An all-zero block costs at most about 32 bytes; there are up to three per 8x8 pixels.
-    let blocks = (header.w.to_u64() / 8 + 2) * (header.h.to_u64() / 8 + 2) * 3
-    let end = bytes.len()
-    while end > 0 && bytes[end - 1] == 0xff { end -= 1 }
-    let out: Vec<u8> = Vec.filled(end + blocks * 32 + 2, 0)
-    out.copy_from_slice(0, bytes, 0, end)
-    out[out.len() - 2] = 0xff
-    out[out.len() - 1] = 0xd9
-    out
-}
-
-/// A zeroed RGBA8 raster, after the size checks every decoder here needs.
-priv fn raster(w: u32, h: u32) -> image.Image fails { image.Error } {
-    if w == 0 || h == 0 { fail .Malformed }
-    if w > MAX_SIDE || h > MAX_SIDE { fail .PixelLimit { w, h } }
-    image.Image { w, h, pixels: Vec.filled(image.pixel_bytes(w, h, CAPS.max_pixels)?, 0) }
-}
-
-priv fn need(d: [u8], at: u64, n: u64) fails { image.Error } {
-    if at > d.len() || n > d.len() - at { fail .Malformed }
+    Still { width: nw.to_u32(), height: nh.to_u32(), rgba: move out }
 }

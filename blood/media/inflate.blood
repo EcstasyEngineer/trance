@@ -1,0 +1,189 @@
+namespace media
+
+priv const WINDOW: u64 = 32768
+
+@derive(Copy, Eq)
+priv enum Block { Head, Stored, Coded, Done }
+
+/// DEFLATE, handed out a stretch at a time, so a picture need not be unpacked whole.
+priv struct Inflate {
+    bits: Bits
+    block: Block = .Head
+    last: bool = false
+    /// Bytes left in a stored block.
+    stored: u64 = 0
+    literals: Prefix = Prefix {}
+    distances: Prefix = Prefix {}
+    /// Unpacked bytes: those before `start` are taken but still referred to, those up to `end` are new.
+    out: Vec<u8>
+    start: u64 = 0
+    end: u64 = 0
+}
+
+/// `stretch` is the most that will be asked of one [[inflate_more]].
+priv fn inflate_new(at: u64, stretch: u64) -> Inflate {
+    Inflate { bits: Bits { at }, out: Vec.filled(WINDOW * 2 + stretch * 2 + 300, 0) }
+}
+
+/// Unpacks until `want` bytes are ready; false if the data ends or breaks first.
+priv fn inflate_more(d: [u8], mut z: Inflate, want: u64) -> bool {
+    if z.end - z.start >= want { return true }
+    // Room for what is wanted, a match past it and a copy past that.
+    let limit = z.out.len() - 280
+    if z.start + want > limit {
+        let from = z.start - std.num.min(z.start, WINDOW)
+        z.out.copy_within(0, from, z.end - from)
+        z.start -= from
+        z.end -= from
+    }
+    while z.end - z.start < want {
+        match z.block {
+            .Head => inflate_head(d, mut z)
+            .Stored => {
+                let n = std.num.min(std.num.min(z.stored, limit - z.end), d.len() - std.num.min(z.bits.at, d.len()))
+                if n == 0 && z.stored > 0 { z.block = .Done; continue }
+                z.out.copy_from_slice(z.end, d, z.bits.at, n)
+                z.end += n
+                z.bits.at += n
+                z.stored -= n
+                if z.stored == 0 { z.block = if z.last { .Done } else { .Head } }
+            }
+            .Coded => inflate_codes(d, mut z, limit)
+            .Done => { return false }
+        }
+    }
+    true
+}
+
+@overflow(wrap)
+priv fn inflate_head(d: [u8], mut z: Inflate) {
+    if z.last || bits_over(d, z.bits) { z.block = .Done; return }
+    bits_fill(d, mut z.bits)
+    z.last = bits_take(mut z.bits, 1) == 1
+    match bits_take(mut z.bits, 2) {
+        0 => {
+            // Back to the byte the bits had reached, then a length and its complement.
+            let at = z.bits.at - (z.bits.count / 8).to_u64()
+            z.bits = Bits { at: at + 4 }
+            z.stored = if at + 4 <= d.len() { std.bytes.load_u16_le(d, at).to_u64() } else { 0 }
+            z.block = if at + 4 <= d.len() { .Stored } else { .Done }
+        }
+        1 => {
+            let lengths = [8u8; 320]
+            for i in 144..256u64 { lengths[i] = 9 }
+            for i in 256..280u64 { lengths[i] = 7 }
+            for i in 288..320u64 { lengths[i] = 5 }
+            let ok = prefix_build(mut z.literals, lengths[..288], false) && prefix_build(mut z.distances, lengths[288..], false)
+            z.block = if ok { .Coded } else { .Done }
+        }
+        2 => { z.block = if inflate_lengths(d, mut z) { .Coded } else { .Done } }
+        _ => { z.block = .Done }
+    }
+}
+
+priv const LENGTH_ORDER: [u8; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+@overflow(wrap)
+priv fn inflate_lengths(d: [u8], mut z: Inflate) -> bool {
+    let literals = bits_take(mut z.bits, 5).to_u64() + 257
+    let total = literals + bits_take(mut z.bits, 5).to_u64() + 1
+    let count = bits_take(mut z.bits, 4).to_u64() + 4
+    let lengths = [0u8; 320]
+    for i in 0..count {
+        bits_fill(d, mut z.bits)
+        lengths[LENGTH_ORDER[i]] = bits_take(mut z.bits, 3).to_u8()
+    }
+    if !prefix_build(mut z.literals, lengths[..19], false) { return false }
+    lengths = [0; 320]
+    let i: u64 = 0
+    while i < total {
+        bits_fill(d, mut z.bits)
+        let s = prefix_next(z.literals, mut z.bits)
+        if s < 16 {
+            lengths[i] = s.to_u8()
+            i += 1
+            continue
+        }
+        if s == NO_CODE || (s == 16 && i == 0) || bits_over(d, z.bits) { return false }
+        let value = if s == 16 { lengths[i - 1] } else { 0 }
+        let n = if s == 16 { 3 + bits_take(mut z.bits, 2) } else if s == 17 { 3 + bits_take(mut z.bits, 3) } else { 11 + bits_take(mut z.bits, 7) }
+        if i + n.to_u64() > total { return false }
+        for _ in 0..n {
+            lengths[i] = value
+            i += 1
+        }
+    }
+    prefix_build(mut z.literals, lengths[..literals], false) && prefix_build(mut z.distances, lengths[literals..total], false)
+}
+
+/// Extra bits in the low four, base above, for each length and distance symbol.
+priv const LENGTHS: [u16; 29] = [
+    3 << 4, 4 << 4, 5 << 4, 6 << 4, 7 << 4, 8 << 4, 9 << 4, 10 << 4, 11 << 4 | 1, 13 << 4 | 1, 15 << 4 | 1, 17 << 4 | 1,
+    19 << 4 | 2, 23 << 4 | 2, 27 << 4 | 2, 31 << 4 | 2, 35 << 4 | 3, 43 << 4 | 3, 51 << 4 | 3, 59 << 4 | 3,
+    67 << 4 | 4, 83 << 4 | 4, 99 << 4 | 4, 115 << 4 | 4, 131 << 4 | 5, 163 << 4 | 5, 195 << 4 | 5, 227 << 4 | 5, 258 << 4,
+]
+
+@overflow(wrap)
+priv fn inflate_codes(d: [u8], mut z: Inflate, limit: u64) {
+    let b = z.bits
+    let end = z.end
+    while end < limit {
+        bits_fill(d, mut b)
+        if bits_over(d, b) { z.block = .Done; break }
+        let s = prefix_next(z.literals, mut b)
+        if s < 256 {
+            z.out[end] = s.to_u8()
+            end += 1
+            // The bits at hand are enough for two more.
+            s = prefix_next(z.literals, mut b)
+            if s < 256 {
+                z.out[end] = s.to_u8()
+                end += 1
+                s = prefix_next(z.literals, mut b)
+                if s < 256 {
+                    z.out[end] = s.to_u8()
+                    end += 1
+                    continue
+                }
+            }
+            bits_fill(d, mut b)
+        }
+        if s == 256 {
+            z.block = if z.last { .Done } else { .Head }
+            break
+        }
+        if s > 285 { z.block = .Done; break }
+        let e = LENGTHS[s - 257].to_u32()
+        let n = ((e >> 4) + bits_take(mut b, e & 15)).to_u64()
+        let c = prefix_next(z.distances, mut b).to_u32()
+        if c > 29 { z.block = .Done; break }
+        let extra = if c < 2 { 0 } else { c / 2 - 1 }
+        let back = (if c < 2 { c + 1 } else { (2 + (c & 1) << extra) + 1 + bits_take(mut b, extra) }).to_u64()
+        if back > end { z.block = .Done; break }
+        copy_match(mut z.out, end, back, n)
+        end += n
+    }
+    z.bits = b
+    z.end = end
+}
+
+/// Repeats `n` bytes from `back` behind `at`; may write up to 7 more.
+@inline
+@overflow(wrap)
+priv fn copy_match(mut out: Vec<u8>, at: u64, distance: u64, n: u64) {
+    let back = distance
+    let i: u64 = 0
+    if back < 8 {
+        while i < 8 {
+            out[at + i] = out[at + i - back]
+            i += 1
+        }
+        // What is there now repeats every `back`, so also every multiple of it.
+        back *= (7 + back) / back
+    }
+    while i < n {
+        let word = std.bytes.load_u64_le(out, at + i - back)
+        std.bytes.store_u64_le_slice(mut out, at + i, word)
+        i += 8
+    }
+}

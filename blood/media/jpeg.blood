@@ -1,0 +1,728 @@
+namespace media
+
+/// One colour component.
+priv struct Plane {
+    id: u8
+    /// Blocks across and down in one group of blocks (an MCU).
+    h: u64
+    v: u64
+    quant: u64
+    /// Blocks held, a whole number of groups.
+    across: u64 = 0
+    down: u64 = 0
+    dc_table: u64 = 0
+    ac_table: u64 = 0
+    dc: i32 = 0
+    pixels: Vec<u8> = []
+    /// Progressive only: every coefficient, until the last scan is in.
+    coefs: Vec<i16> = []
+}
+
+priv struct Jpeg {
+    w: u64 = 0
+    h: u64 = 0
+    progressive: bool = false
+    planes: Vec<Plane> = []
+    h_most: u64 = 1
+    v_most: u64 = 1
+    /// Pixels across a decoded block: 8, or fewer when shrinking.
+    edge: u64 = 8
+    quants: [[i32; 64]; 4] = [[1; 64]; 4]
+    tables: Vec<JpegCode>
+    restart: u64 = 0
+    /// What an Adobe marker says of the colours: 0 as stored, 1 YCbCr, 2 YCCK; 255 without one.
+    adobe: u8 = 255
+    way: u32 = 1
+    /// Blocks left of a run without coefficients.
+    empty: u32 = 0
+    /// Rows of the full picture that something was decoded for.
+    drawn: u64 = 0
+}
+
+/// Where a scan's bits are: `held` has `count` of them from the top down.
+@derive(Copy)
+priv struct JpegBits { at: u64, held: u64 = 0, count: u32 = 0, pad: u32 = 0 }
+
+priv struct JpegCode {
+    /// `length << 8 | symbol` by the next 10 bits; 0 for longer codes.
+    fast: [u16; 1024]
+    /// By length: the first code past the last of that length, left-aligned to 16 bits.
+    past: [u32; 17]
+    /// What to add to a code of that length for its place in `symbols`.
+    offset: [i32; 17]
+    symbols: [u8; 256]
+}
+
+/// Coefficient order to raster order; the spare entries catch runs off the end of damaged blocks.
+priv const ZIGZAG: [u8; 80] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+    63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+]
+
+priv fn jpeg_decode(d: [u8], max_side: u32) -> Still fails { Error } {
+    let j = Jpeg { tables: Vec.with_capacity(8) }
+    for _ in 0..8 { j.tables.push(JpegCode { fast: [0; 1024], past: [0; 17], offset: [0; 17], symbols: [0; 256] }) }
+    let at: u64 = 2
+    while at + 4 <= d.len() {
+        // Anything between segments is skipped, as are the fill bytes before a marker.
+        if d[at] != 0xff || d[at + 1] == 0 || d[at + 1] == 0xff { at += 1; continue }
+        let kind = d[at + 1]
+        if kind >= 0xd0 && kind <= 0xd8 || kind == 1 { at += 2; continue }
+        if kind == 0xd9 { break }
+        let size = std.bytes.load_u16_be(d, at + 2).to_u64()
+        if size < 2 { at += 2; continue }
+        let body = d[at + 4..std.num.min(std.num.max(at + 2 + size, at + 4), d.len())]
+        at += 2 + size
+        match kind {
+            0xc0 | 0xc1 | 0xc2 => {
+                if j.planes.is_empty() { jpeg_frame(body, mut j, kind == 0xc2, max_side)? }
+            }
+            0xc3 | 0xc5 | 0xc6 | 0xc7 | 0xc9 | 0xca | 0xcb | 0xcd | 0xce | 0xcf => { fail .Unsupported }
+            0xc4 => jpeg_codes(body, mut j)
+            0xdb => jpeg_quants(body, mut j)
+            0xdd => { if body.len() >= 2 { j.restart = std.bytes.load_u16_be(body, 0).to_u64() } }
+            0xda => { if !j.planes.is_empty() { at = jpeg_scan(d, body, at, mut j) } }
+            0xe1 => { if body.starts_with(b"Exif\0") { j.way = exif_orientation(body) } }
+            0xee => { if body.starts_with(b"Adobe") && body.len() >= 12 { j.adobe = body[11] } }
+            _ => {}
+        }
+    }
+    if j.drawn == 0 { fail .Damaged }
+    if j.progressive { jpeg_finish(mut j) }
+    upright(jpeg_paint(j, max_side)?, j.way)
+}
+
+priv fn jpeg_frame(b: [u8], mut j: Jpeg, progressive: bool, max_side: u32) fails { Error } {
+    if b.len() < 6 { fail .Damaged }
+    let n = b[5].to_u64()
+    if b[0] != 8 || (n != 1 && n != 3 && n != 4) { fail .Unsupported }
+    if b.len() < 6 + n * 3 { fail .Damaged }
+    j.h = std.bytes.load_u16_be(b, 1).to_u64()
+    j.w = std.bytes.load_u16_be(b, 3).to_u64()
+    if j.w == 0 || j.h == 0 { fail .Damaged }
+    j.progressive = progressive
+    let planes: Vec<Plane> = []
+    for i in 0..n {
+        let h = (b[7 + i * 3] >> 4).to_u64()
+        let v = (b[7 + i * 3] & 15).to_u64()
+        if h < 1 || h > 4 || v < 1 || v > 4 { fail .Damaged }
+        // A lone component is stored plainly, whatever its factors say.
+        planes.push(Plane { id: b[6 + i * 3], h: if n == 1 { 1 } else { h }, v: if n == 1 { 1 } else { v }, quant: (b[8 + i * 3] & 3).to_u64() })
+        if n > 1 {
+            j.h_most = std.num.max(j.h_most, h)
+            j.v_most = std.num.max(j.v_most, v)
+        }
+    }
+    j.edge = 8 / spare_scale(j.w, j.h, max_side)
+    let across = jpeg_up(j.w, j.h_most * 8)
+    let down = jpeg_up(j.h, j.v_most * 8)
+    let work: u64 = 0
+    for p in mut planes {
+        p.across = across * p.h
+        p.down = down * p.v
+        work += p.across * p.down * (j.edge * j.edge + (if progressive { 128 } else { 0 }))
+    }
+    if work > MAX_WORK { fail .TooBig { width: j.w.to_u32(), height: j.h.to_u32() } }
+    for p in mut planes {
+        // Rows are read a vector at a time, past the end of the last.
+        p.pixels = Vec.filled(p.across * p.down * j.edge * j.edge + 32, 128)
+        if progressive { p.coefs = Vec.filled(p.across * p.down * 64, 0) }
+    }
+    j.planes = move planes
+}
+
+priv fn jpeg_up(n: u64, by: u64) -> u64 { (n + by - 1) / by }
+
+priv fn jpeg_quants(b: [u8], mut j: Jpeg) {
+    let at: u64 = 0
+    while at < b.len() {
+        let wide = b[at] >> 4 != 0
+        let id = (b[at] & 3).to_u64()
+        at += 1
+        if at + (if wide { 128 } else { 64 }) > b.len() { return }
+        for i in 0..64u64 {
+            j.quants[id][ZIGZAG[i]] = if wide { std.bytes.load_u16_be(b, at + i * 2).to_i32() } else { b[at + i].to_i32() }
+        }
+        at += if wide { 128 } else { 64 }
+    }
+}
+
+@overflow(wrap)
+priv fn jpeg_codes(b: [u8], mut j: Jpeg) {
+    let at: u64 = 0
+    while at + 17 <= b.len() {
+        let id = (b[at] >> 4 & 1).to_u64() * 4 + (b[at] & 3).to_u64()
+        let counts = b[at + 1..at + 17]
+        at += 17
+        let total: u64 = 0
+        for n in counts { total += n.to_u64() }
+        if total > 256 || at + total > b.len() { return }
+        j.tables[id].fast = [0; 1024]
+        j.tables[id].symbols = [0; 256]
+        let code: u32 = 0
+        let k: u64 = 0
+        for n in 1..17u32 {
+            j.tables[id].offset[n] = k.to_i32() - code.to_i32()
+            for _ in 0..counts[n - 1] {
+                let symbol = b[at + k]
+                j.tables[id].symbols[k] = symbol
+                if n <= 10 {
+                    let first = (code << (10 - n)).to_u64()
+                    for i in first..first + (1u64 << (10 - n)) { if i < 1024 { j.tables[id].fast[i] = (n << 8).to_u16() | symbol.to_u16() } }
+                }
+                code += 1
+                k += 1
+            }
+            j.tables[id].past[n] = code << (16 - n)
+            code <<= 1
+        }
+        at += total
+    }
+}
+
+/// Makes at least 57 bits available: zeros, counted in `pad`, once the data reaches a marker or its end.
+@inline(always)
+@overflow(wrap)
+priv fn jpeg_fill(d: [u8], mut b: JpegBits) {
+    if b.count > 56 { return }
+    if d.len() >= 8 && b.at <= d.len() - 8 {
+        let v = std.bytes.load_u64_be(d, b.at)
+        // No byte is 0xff, so none is stuffing or a marker.
+        if (~v - 0x0101_0101_0101_0101) & v & 0x8080_8080_8080_8080 == 0 {
+            b.held |= v >> b.count
+            let n = 64 - b.count >> 3
+            b.at += n.to_u64()
+            b.count += n * 8
+            return
+        }
+    }
+    b = jpeg_fill_slow(d, b)
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn jpeg_fill_slow(d: [u8], from: JpegBits) -> JpegBits {
+    let b = from
+    while b.count <= 56 {
+        let v: u64 = 0
+        if b.at < d.len() && d[b.at] != 0xff {
+            v = d[b.at].to_u64()
+            b.at += 1
+        } else if b.at + 1 < d.len() && d[b.at + 1] == 0 {
+            v = 0xff
+            b.at += 2
+        } else { b.pad += 8 }
+        // Clear what an earlier wide load left below `count`.
+        b.held = (b.held >> 1 >> (63 - b.count) << 1 << (63 - b.count)) | v << (56 - b.count)
+        b.count += 8
+    }
+    b
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn jpeg_take(mut b: JpegBits, n: u32) -> i32 {
+    let v = (b.held >> 1 >> (63 - n)).to_i32()
+    b.held <<= n
+    b.count -= n
+    v
+}
+
+/// A number stored in `n` bits, negative if the first is 0.
+@inline(always)
+@overflow(wrap)
+priv fn jpeg_signed(mut b: JpegBits, n: u32) -> i32 {
+    let v = jpeg_take(mut b, n)
+    if n > 0 && v < (1u32 << (n - 1)).to_i32() { v - (1u32 << n).to_i32() + 1 } else { v }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn jpeg_symbol(t: JpegCode, mut b: JpegBits) -> u32 {
+    let e = t.fast[b.held >> 54].to_u32()
+    if e == 0 {
+        e = jpeg_symbol_slow(t, (b.held >> 48).to_u32())
+        // No such code: use the bits up so that the scan ends.
+        if e == 0 { b.pad += 64 }
+    }
+    b.held <<= e >> 8
+    b.count -= e >> 8
+    e & 255
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn jpeg_symbol_slow(t: JpegCode, next: u32) -> u32 {
+    for n in 1..17u32 {
+        if next < t.past[n] { return n << 8 | t.symbols[((next >> (16 - n)).to_i32() + t.offset[n]).to_u64() & 255].to_u32() }
+    }
+    0
+}
+
+/// Whether a scan has run out: more bits were used than there were.
+priv fn jpeg_starved(b: JpegBits) -> bool { b.pad > b.count }
+
+/// Decodes one scan and returns where the next marker may be.
+@overflow(wrap)
+priv fn jpeg_scan(d: [u8], head: [u8], start: u64, mut j: Jpeg) -> u64 {
+    if head.is_empty() { return start }
+    let n = head[0].to_u64()
+    if n < 1 || n > 4 || head.len() < 4 + n * 2 { return start }
+    let which: Vec<u64> = []
+    for i in 0..n {
+        for k in 0..j.planes.len() {
+            if j.planes[k].id != head[1 + i * 2] || which.contains(k) { continue }
+            j.planes[k].dc_table = (head[2 + i * 2] >> 4 & 3).to_u64()
+            j.planes[k].ac_table = 4 + (head[2 + i * 2] & 3).to_u64()
+            which.push(k)
+            break
+        }
+    }
+    if which.len() != n { return start }
+    let tail = head[1 + n * 2..]
+    let from = std.num.min(tail[0], 63).to_u32()
+    let to = std.num.min(tail[1], 63).to_u32()
+    let high = (tail[2] >> 4).to_u32()
+    let low = (tail[2] & 15).to_u32()
+    if low > 13 || (j.progressive && n > 1 && from > 0) { return start }
+    // A scan of one component has only the blocks the picture needs; of several, whole groups.
+    let lone = n == 1
+    let p = which[0]
+    let across = if lone { jpeg_up(j.w * j.planes[p].h, j.h_most * 8) } else { j.planes[p].across / j.planes[p].h }
+    let down = if lone { jpeg_up(j.h * j.planes[p].v, j.v_most * 8) } else { j.planes[p].down / j.planes[p].v }
+    let total = across * down
+    let b = JpegBits { at: start }
+    let every = if j.restart == 0 { total } else { j.restart }
+    let at: u64 = 0
+    let block = [0i16; 64]
+    while at < total {
+        for q in mut j.planes { q.dc = 0 }
+        j.empty = 0
+        let stop = std.num.min(at + every, total)
+        while at < stop {
+            let x = at % across
+            let y = at / across
+            for k in which {
+                for v in 0..if lone { 1 } else { j.planes[k].v } {
+                    for h in 0..if lone { 1 } else { j.planes[k].h } {
+                        let bx = if lone { x } else { x * j.planes[k].h + h }
+                        let by = if lone { y } else { y * j.planes[k].v + v }
+                        if j.progressive { jpeg_refine(d, mut b, mut j, k, by * j.planes[k].across + bx, from, to, high, low) } else {
+                            let last = jpeg_block(d, mut b, mut j, k, mut block)
+                            if jpeg_starved(b) { break }
+                            let stride = j.planes[k].across * j.edge
+                            jpeg_inverse(mut block, last, j.quants[j.planes[k].quant], j.edge, mut j.planes[k].pixels, (by * stride + bx) * j.edge, stride)
+                        }
+                    }
+                }
+            }
+            if jpeg_starved(b) { break }
+            j.drawn = std.num.max(j.drawn, jpeg_up((y + 1) * 8 * j.v_most, if lone { j.planes[p].v } else { 1 }))
+            at += 1
+        }
+        at = stop
+        // On to the next marker. A restart marker says, modulo 8, which stretch follows it.
+        while b.at + 1 < d.len() && !(d[b.at] == 0xff && d[b.at + 1] != 0 && d[b.at + 1] != 0xff) { b.at += 1 }
+        if b.at + 1 >= d.len() || d[b.at + 1] < 0xd0 || d[b.at + 1] > 0xd7 { return b.at }
+        if j.restart > 0 {
+            let lost = ((d[b.at + 1] & 7).to_u64() + 9 - at / every) & 7
+            // Far ahead is likelier to be a damaged marker than lost data.
+            if lost < 5 { at += lost * every }
+        }
+        b = JpegBits { at: b.at + 2 }
+    }
+    b.at
+}
+
+/// Reads a whole block; returns 0 if it has only the first coefficient.
+@inline
+@overflow(wrap)
+priv fn jpeg_block(d: [u8], mut from: JpegBits, mut j: Jpeg, k: u64, mut block: [i16; 64]) -> u32 {
+    let b = from
+    jpeg_fill(d, mut b)
+    let size = jpeg_symbol(j.tables[j.planes[k].dc_table], mut b)
+    j.planes[k].dc += jpeg_signed(mut b, size & 15)
+    block[0] = j.planes[k].dc.to_i16()
+    let last: u32 = 0
+    let i: u32 = 1
+    let table = j.planes[k].ac_table
+    while i < 64 {
+        if b.count < 32 { jpeg_fill(d, mut b) }
+        let s = jpeg_symbol(j.tables[table], mut b)
+        if s & 15 == 0 {
+            if s != 0xf0 { break }
+            i += 16
+            continue
+        }
+        i += s >> 4
+        last = ZIGZAG[i].to_u32() | last
+        block[ZIGZAG[i]] = jpeg_signed(mut b, s & 15).to_i16()
+        i += 1
+    }
+    from = b
+    last
+}
+
+/// One block's share of a progressive scan.
+@overflow(wrap)
+priv fn jpeg_refine(d: [u8], mut b: JpegBits, mut j: Jpeg, k: u64, block: u64, from: u32, to: u32, high: u32, low: u32) {
+    let at = block * 64
+    jpeg_fill(d, mut b)
+    let table = j.planes[k].ac_table
+    if from == 0 {
+        if high == 0 {
+            let size = jpeg_symbol(j.tables[j.planes[k].dc_table], mut b)
+            j.planes[k].dc += jpeg_signed(mut b, size & 15)
+            j.planes[k].coefs[at] = (j.planes[k].dc << low.to_i32()).to_i16()
+        } else if jpeg_take(mut b, 1) == 1 { j.planes[k].coefs[at] |= 1i16 << low.to_i16() }
+        return
+    }
+    if high == 0 {
+        if j.empty > 0 { j.empty -= 1; return }
+        let i = from
+        while i <= to {
+            if b.count < 32 { jpeg_fill(d, mut b) }
+            let s = jpeg_symbol(j.tables[table], mut b)
+            let run = s >> 4
+            if s & 15 == 0 {
+                if run < 15 {
+                    j.empty = (1u32 << run) - 1 + jpeg_take(mut b, run).to_u32()
+                    return
+                }
+                i += 16
+                continue
+            }
+            i += run
+            j.planes[k].coefs[at + ZIGZAG[i].to_u64()] = (jpeg_signed(mut b, s & 15) << low.to_i32()).to_i16()
+            i += 1
+        }
+        return
+    }
+    // One more bit for each coefficient seen before, and new ones in between.
+    let i = from
+    let bit = 1i32 << low.to_i32()
+    if j.empty == 0 {
+        while i <= to {
+            if b.count < 32 { jpeg_fill(d, mut b) }
+            let s = jpeg_symbol(j.tables[table], mut b)
+            let run = s >> 4
+            let fresh: i32 = 0
+            if s & 15 != 0 { fresh = if jpeg_take(mut b, 1) == 1 { bit } else { -bit } } else if run < 15 {
+                j.empty = (1u32 << run) + jpeg_take(mut b, run).to_u32()
+                break
+            }
+            while i <= to {
+                let z = at + ZIGZAG[i].to_u64()
+                if j.planes[k].coefs[z] != 0 {
+                    jpeg_sharpen(d, mut b, mut j.planes[k].coefs, z, bit)
+                } else if run == 0 {
+                    j.planes[k].coefs[z] = fresh.to_i16()
+                    i += 1
+                    break
+                } else { run -= 1 }
+                i += 1
+            }
+        }
+    }
+    if j.empty > 0 {
+        while i <= to {
+            let z = at + ZIGZAG[i].to_u64()
+            if j.planes[k].coefs[z] != 0 { jpeg_sharpen(d, mut b, mut j.planes[k].coefs, z, bit) }
+            i += 1
+        }
+        j.empty -= 1
+    }
+}
+
+@overflow(wrap)
+priv fn jpeg_sharpen(d: [u8], mut b: JpegBits, mut coefs: Vec<i16>, z: u64, bit: i32) {
+    if b.count == 0 { jpeg_fill(d, mut b) }
+    let v = coefs[z].to_i32()
+    if jpeg_take(mut b, 1) == 1 && v & bit == 0 { coefs[z] = (if v > 0 { v + bit } else { v - bit }).to_i16() }
+}
+
+/// Turns a progressive picture's coefficients into pixels.
+priv fn jpeg_finish(mut j: Jpeg) {
+    let block = [0i16; 64]
+    for k in 0..j.planes.len() {
+        let stride = j.planes[k].across * j.edge
+        for i in 0..j.planes[k].across * j.planes[k].down {
+            let last: u32 = 0
+            for c in 0..64u32 {
+                block[c] = j.planes[k].coefs[i * 64 + c.to_u64()]
+                if block[c] != 0 { last |= c }
+            }
+            let to = i / j.planes[k].across * stride * j.edge + i % j.planes[k].across * j.edge
+            jpeg_inverse(mut block, last, j.quants[j.planes[k].quant], j.edge, mut j.planes[k].pixels, to, stride)
+        }
+    }
+}
+
+/// Turns a block of coefficients into pixels and clears it for the next.
+@overflow(wrap)
+priv fn jpeg_inverse(mut block: [i16; 64], last: u32, quant: [i32], edge: u64, mut out: [u8], to: u64, stride: u64) {
+    if last == 0 {
+        let v = jpeg_byte((block[0].to_i32() * quant[0] + 4 >> 3) + 128).to_u64() * 0x0101_0101_0101_0101
+        block[0] = 0
+        for y in 0..edge { if edge == 8 { std.bytes.store_u64_le_slice(mut out, to + y * stride, v) } else { for x in 0..edge { out[to + y * stride + x] = v.to_u8() } } }
+        return
+    }
+    if edge < 8 {
+        jpeg_inverse_small(block, quant, edge, mut out, to, stride)
+        block = [0; 64]
+        return
+    }
+    let c = jpeg_butterfly(jpeg_turn(jpeg_butterfly([
+        jpeg_row(block, quant, 0), jpeg_row(block, quant, 8), jpeg_row(block, quant, 16), jpeg_row(block, quant, 24),
+        jpeg_row(block, quant, 32), jpeg_row(block, quant, 40), jpeg_row(block, quant, 48), jpeg_row(block, quant, 56),
+    ], 11)), 18)
+    block = [0; 64]
+    // Lane y of each half is four pixels of row y.
+    let left = jpeg_pack(c[0], c[1], c[2], c[3])
+    let right = jpeg_pack(c[4], c[5], c[6], c[7])
+    for y in 0..8u64 {
+        std.bytes.store_u64_le_slice(mut out, to + y * stride, left[y].to_u32().to_u64() | right[y].to_u32().to_u64() << 32)
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn jpeg_row(block: [i16], quant: [i32], at: u64) -> simd<i32, 8> {
+    std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(block, at)) * std.simd.i32x8.load_slice(quant, at)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn jpeg_pack(a: simd<i32, 8>, b: simd<i32, 8>, c: simd<i32, 8>, d: simd<i32, 8>) -> [i32; 8] {
+    std.simd.i32x8.to_array(jpeg_level(a) | (jpeg_level(b) << eight(8)) | (jpeg_level(c) << eight(16)) | (jpeg_level(d) << eight(24)))
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn jpeg_level(v: simd<i32, 8>) -> simd<i32, 8> { std.simd.i32x8.clamp(v + eight(128), 0, 255) }
+
+@inline(always)
+priv fn jpeg_byte(v: i32) -> u8 { if v < 0 { 0 } else if v > 255 { 255 } else { v.to_u8() } }
+
+@inline(always)
+priv fn eight(n: i32) -> simd<i32, 8> { std.simd.i32x8.splat(n) }
+
+/// The IJG "slow" integer transform, eight columns at once, so pictures match other viewers exactly.
+@inline(always)
+@overflow(wrap)
+priv fn jpeg_butterfly(v: [simd<i32, 8>; 8], shift: i32) -> [simd<i32, 8>; 8] {
+    let z = (v[2] + v[6]) * eight(4433)
+    let t2 = z - v[6] * eight(15137)
+    let t3 = z + v[2] * eight(6270)
+    let t0 = ((v[0] + v[4]) << eight(13)) + eight(1 << (shift - 1))
+    let t1 = ((v[0] - v[4]) << eight(13)) + eight(1 << (shift - 1))
+    let a = v[7] + v[1]
+    let b = v[5] + v[3]
+    let c = v[7] + v[3]
+    let e = v[5] + v[1]
+    let all = (c + e) * eight(9633)
+    let o0 = v[7] * eight(2446) - a * eight(7373) - c * eight(16069) + all
+    let o1 = v[5] * eight(16819) - b * eight(20995) - e * eight(3196) + all
+    let o2 = v[3] * eight(25172) - b * eight(20995) - c * eight(16069) + all
+    let o3 = v[1] * eight(12299) - a * eight(7373) - e * eight(3196) + all
+    let s = eight(shift)
+    [
+        (t0 + t3 + o3) >> s, (t1 + t2 + o2) >> s, (t1 - t2 + o1) >> s, (t0 - t3 + o0) >> s,
+        (t0 - t3 - o0) >> s, (t1 - t2 - o1) >> s, (t1 + t2 - o2) >> s, (t0 + t3 - o3) >> s,
+    ]
+}
+
+/// Swaps rows and columns: three rounds of interleaving row `i` with row `i + 4`. Spelled out, because a
+/// build for size keeps loops, and with them a trip through memory for every row.
+@inline(always)
+priv fn jpeg_turn(v: [simd<i32, 8>; 8]) -> [simd<i32, 8>; 8] { jpeg_weave(jpeg_weave(jpeg_weave(v))) }
+
+@inline(always)
+priv fn jpeg_weave(v: [simd<i32, 8>; 8]) -> [simd<i32, 8>; 8] {
+    [
+        weave_low(v[0], v[4]), weave_high(v[0], v[4]), weave_low(v[1], v[5]), weave_high(v[1], v[5]),
+        weave_low(v[2], v[6]), weave_high(v[2], v[6]), weave_low(v[3], v[7]), weave_high(v[3], v[7]),
+    ]
+}
+
+@inline(always)
+priv fn weave_low(x: simd<i32, 8>, y: simd<i32, 8>) -> simd<i32, 8> {
+    let a = std.simd.i32x8.to_array(x)
+    let b = std.simd.i32x8.to_array(y)
+    std.simd.i32x8.from_array([a[0], b[0], a[1], b[1], a[2], b[2], a[3], b[3]])
+}
+
+@inline(always)
+priv fn weave_high(x: simd<i32, 8>, y: simd<i32, 8>) -> simd<i32, 8> {
+    let a = std.simd.i32x8.to_array(x)
+    let b = std.simd.i32x8.to_array(y)
+    std.simd.i32x8.from_array([a[4], b[4], a[5], b[5], a[6], b[6], a[7], b[7]])
+}
+
+/// `cos((2x + 1) u pi / 2n)` for blocks of n = 4, 2 and 1 pixels, scaled so that a flat block keeps its level.
+priv const SMALL: [[f32; 4]; 7] = [
+    [1.0, 1.0, 1.0, 1.0], [1.306563, 0.5411961, -0.5411961, -1.306563], [1.0, -1.0, -1.0, 1.0], [0.5411961, -1.306563, 1.306563, -0.5411961],
+    [1.0, 1.0, 0.0, 0.0], [1.0, -1.0, 0.0, 0.0],
+    [1.0, 0.0, 0.0, 0.0],
+]
+
+/// A block at a half, quarter or eighth of its size, from its lowest frequencies.
+@overflow(wrap)
+priv fn jpeg_inverse_small(block: [i16], quant: [i32], n: u64, mut out: [u8], to: u64, stride: u64) {
+    let wave: u64 = if n == 4 { 0 } else if n == 2 { 4 } else { 6 }
+    let half = [0.0f32; 16]
+    for v in 0..n {
+        for x in 0..n {
+            for u in 0..n {
+                half[v * 4 + x] += (block[v * 8 + u].to_i32() * quant[v * 8 + u]).to_f32() * SMALL[wave + u][x]
+            }
+        }
+    }
+    for y in 0..n {
+        for x in 0..n {
+            let sum: f32 = 1028.0
+            for v in 0..n { sum += half[v * 4 + x] * SMALL[wave + v][y] }
+            out[to + y * stride + x] = (sum / 8.0).to_u8()
+        }
+    }
+}
+
+/// Brings every component to full size and the colours to RGB.
+@overflow(wrap)
+priv fn jpeg_paint(j: Jpeg, max_side: u32) -> Still fails { Error } {
+    let w = jpeg_up(j.w * j.edge, 8)
+    let h = jpeg_up(j.h * j.edge, 8)
+    let c = canvas_new(w, h, max_side)?
+    let n = j.planes.len()
+    // One row of each component, a sample of margin at either end, room to overrun by a vector.
+    let rows: Vec<Vec<i16>> = []
+    for _ in 0..n { rows.push(Vec.filled(w + 40, 0)) }
+    let line: Vec<i16> = Vec.filled(w + 40, 0)
+    let plain = j.adobe == 0 || (j.adobe == 255 && n == 3 && j.planes[0].id == 'R' && j.planes[1].id == 'G' && j.planes[2].id == 'B')
+    // What a cut-off file does not reach is left out.
+    for y in 0..std.num.min(h, j.drawn * j.edge / 8) {
+        for k in 0..n { jpeg_stretch(j, j.planes[k], w, h, y, mut line, mut rows[k]) }
+        if n == 1 {
+            for x in 0..w { std.bytes.store_u32_le_slice(mut c.buf, x * 4, rows[0][x].to_u32() * 0x01_0101 | 0xff00_0000) }
+        } else {
+            jpeg_colors(rows[0], rows[1], rows[2], mut c.buf, w, plain || (n == 4 && j.adobe == 255))
+            if n == 4 { jpeg_ink(rows[3], mut c.buf, w, j.adobe) }
+        }
+        canvas_next(mut c)
+    }
+    canvas_done(move c)
+}
+
+/// One row of a component at the picture's size. Half-size components, nearly all there are, are smoothed
+/// the way the IJG decoder does; anything rarer is repeated.
+@overflow(wrap)
+priv fn jpeg_stretch(j: Jpeg, p: Plane, w: u64, h: u64, y: u64, mut line: [i16], mut out: [i16]) {
+    let stride = p.across * j.edge
+    let wide = jpeg_up(w * p.h, j.h_most)
+    let tall = jpeg_up(h * p.v, j.v_most)
+    let row = y * p.v / j.v_most
+    let near = p.pixels.view_of()[row * stride..]
+    let across = j.edge > 1 && p.h * 2 == j.h_most && wide > 2
+    let between = j.edge > 1 && p.v * 2 == j.v_most && (across || p.h == j.h_most)
+    if between {
+        let other = if y & 1 == 0 { if row == 0 { 0 } else { row - 1 } } else { std.num.min(row + 1, tall - 1) }
+        let far = p.pixels.view_of()[other * stride..]
+        blend_rows(near, far, wide, mut line)
+        if !across {
+            let bias: i16 = if y & 1 == 0 { 1 } else { 2 }
+            for x in 0..wide { line[x + 1] = line[x + 1] + bias >> 2 }
+        }
+    } else {
+        let x: u64 = 0
+        while x < wide {
+            std.simd.i16x16.store_slice(std.simd.i16x16.widen_u8(std.simd.u8x16.load(near, x)), mut line, x + 1)
+            x += 16
+        }
+    }
+    if !across {
+        if p.h == j.h_most { out.copy_from(line[1..w + 1]) } else { for x in 0..w { out[x] = line[x * p.h / j.h_most + 1] } }
+        return
+    }
+    if between { widen_row(wide, mut line, mut out, 8, 7, 4) } else { widen_row(wide, mut line, mut out, 1, 2, 2) }
+}
+
+/// Doubles a row both ways from the nearer and farther rows of the half-size picture.
+priv fn smooth_up(near: [u8], far: [u8], wide: u64, mut line: [i16], mut out: [i16], even: i16, odd: i16, shift: i16) {
+    blend_rows(near, far, wide, mut line)
+    widen_row(wide, mut line, mut out, even, odd, shift)
+}
+
+/// Three parts the nearer row to one of the farther, from 1 on.
+@overflow(wrap)
+priv fn blend_rows(near: [u8], far: [u8], wide: u64, mut line: [i16]) {
+    let x: u64 = 0
+    while x < wide {
+        let a = std.simd.i16x16.widen_u8(std.simd.u8x16.load(near, x))
+        let b = std.simd.i16x16.widen_u8(std.simd.u8x16.load(far, x))
+        std.simd.i16x16.store_slice(a * std.simd.i16x16.splat(3) + b, mut line, x + 1)
+        x += 16
+    }
+}
+
+/// Doubles `line`, which starts at 1, three parts the nearer sample to one of the farther.
+@overflow(wrap)
+priv fn widen_row(wide: u64, mut line: [i16], mut out: [i16], even: i16, odd: i16, shift: i16) {
+    line[0] = line[1]
+    line[wide + 1] = line[wide]
+    let i: u64 = 0
+    while i < wide {
+        let here = std.simd.i16x8.load_slice(line, i + 1) * std.simd.i16x8.splat(3)
+        let a = std.simd.i16x8.to_array((here + std.simd.i16x8.load_slice(line, i) + std.simd.i16x8.splat(even)) >> std.simd.i16x8.splat(shift))
+        let b = std.simd.i16x8.to_array((here + std.simd.i16x8.load_slice(line, i + 2) + std.simd.i16x8.splat(odd)) >> std.simd.i16x8.splat(shift))
+        std.simd.i16x16.store_slice(std.simd.i16x16.from_array([
+            a[0], b[0], a[1], b[1], a[2], b[2], a[3], b[3], a[4], b[4], a[5], b[5], a[6], b[6], a[7], b[7],
+        ]), mut out, i * 2)
+        i += 8
+    }
+}
+
+/// YCbCr to RGBA with the IJG decoder's rounding, or plain RGB. Writes whole groups of eight while they fit.
+@overflow(wrap)
+priv fn jpeg_colors(ys: [i16], us: [i16], vs: [i16], mut out: [u8], w: u64, plain: bool) {
+    let x: u64 = 0
+    while x < w {
+        let y = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(ys, x))
+        let r = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(us, x))
+        let b = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(vs, x))
+        let g = r
+        if plain {
+            r = y
+        } else {
+            let u = r - eight(128)
+            let v = b - eight(128)
+            r = std.simd.i32x8.clamp(y + ((v * eight(91881) + eight(32768)) >> eight(16)), 0, 255)
+            g = std.simd.i32x8.clamp(y + ((eight(32768) - u * eight(22554) - v * eight(46802)) >> eight(16)), 0, 255)
+            b = std.simd.i32x8.clamp(y + ((u * eight(116130) + eight(32768)) >> eight(16)), 0, 255)
+        }
+        store_pixels(r, g, b, mut out, x, w)
+        x += 8
+    }
+}
+
+/// Eight opaque pixels, or as many as are left of the row.
+@inline(always)
+@overflow(wrap)
+priv fn store_pixels(r: simd<i32, 8>, g: simd<i32, 8>, b: simd<i32, 8>, mut out: [u8], x: u64, w: u64) {
+    let rgba = r | (g << std.simd.i32x8.splat(8)) | (b << std.simd.i32x8.splat(16)) | std.simd.i32x8.splat(-16777216)
+    if x + 8 <= w { std.simd.i32x8.store(rgba, mut out, x * 4) } else {
+        let v = std.simd.i32x8.to_array(rgba)
+        for i in 0..w - x { std.bytes.store_u32_le_slice(mut out, (x + i) * 4, v[i].to_u32()) }
+    }
+}
+
+/// Darkens a row of CMY by its black. Adobe stores all four inverted, and calls YCCK's first three RGB.
+priv fn jpeg_ink(black: [i16], mut out: [u8], w: u64, adobe: u8) {
+    for x in 0..w {
+        let k = if adobe == 255 { 255 - black[x].to_u32() } else { black[x].to_u32() }
+        for i in x * 4..x * 4 + 3 {
+            let v = if adobe == 0 { out[i].to_u32() } else { 255 - out[i].to_u32() }
+            out[i] = ((v * k + 127) / 255).to_u8()
+        }
+    }
+}

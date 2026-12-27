@@ -1,0 +1,148 @@
+namespace media
+
+/// Where decoders put rows, top first: each into `buf`, then [[canvas_next]]. A picture larger than wanted is
+/// averaged by area into the smaller result as its rows come, so the full size is never in memory.
+priv struct Canvas {
+    w: u64
+    h: u64
+    buf: Vec<u8>
+    y: u64 = 0
+    out_w: u64
+    out_h: u64
+    out: Vec<u8>
+    /// Only for shrinking.
+    line: Vec<f32> = []
+    sums: Vec<f32> = []
+}
+
+/// Longest row worth decoding.
+priv const WIDEST: u64 = 16_777_216
+
+/// The size a picture comes out at.
+priv fn fitted(w: u64, h: u64, max_side: u32) -> (u64, u64) {
+    let most = std.num.min(if max_side == 0 { 1 } else { max_side }, MAX_SIDE).to_u64()
+    let long = std.num.max(w, h)
+    let (fw, fh) = if long <= most { (w, h) } else { (part(w, most, long), part(h, most, long)) }
+    if fw * fh <= MAX_PIXELS { return (fw, fh) }
+    // Only near-square pictures of over 8192 a side come here.
+    (part(fw, 8192, std.num.max(fw, fh)), part(fh, 8192, std.num.max(fw, fh)))
+}
+
+priv fn part(n: u64, to: u64, of: u64) -> u64 { std.num.max((n * to + of / 2) / of, 1) }
+
+/// How many times over the picture can be halved before it is smaller than it comes out: 1, 2, 4 or 8.
+priv fn spare_scale(w: u64, h: u64, max_side: u32) -> u64 {
+    let (fw, fh) = fitted(w, h, max_side)
+    let s: u64 = 8
+    while s > 1 && (w / s < fw || h / s < fh) { s /= 2 }
+    s
+}
+
+priv fn canvas_new(w: u64, h: u64, max_side: u32) -> Canvas fails { Error } {
+    if w == 0 || h == 0 { fail .Damaged }
+    if w > WIDEST { fail .TooBig { width: w.to_u32(), height: h.to_u32() } }
+    canvas_make(w, h, max_side)
+}
+
+priv fn canvas_make(w: u64, h: u64, max_side: u32) -> Canvas {
+    let (out_w, out_h) = fitted(w, h, max_side)
+    let shrunk = if out_w == w && out_h == h { 0 } else { out_w * 4 }
+    Canvas {
+        w, h, buf: Vec.filled(w * 4, 0), out_w, out_h, out: Vec.with_capacity(out_w * out_h * 4),
+        line: Vec.filled(shrunk, 0.0), sums: Vec.filled(shrunk, 0.0),
+    }
+}
+
+/// A picture already whole in memory.
+priv fn canvas_whole(w: u64, h: u64, move rgba: Vec<u8>, max_side: u32) -> Still {
+    let (out_w, out_h) = fitted(w, h, max_side)
+    if out_w == w && out_h == h { return Still { width: w.to_u32(), height: h.to_u32(), rgba: move rgba } }
+    let c = canvas_make(w, h, max_side)
+    for y in 0..h {
+        c.buf.copy_from_slice(0, rgba, y * w * 4, w * 4)
+        canvas_next(mut c)
+    }
+    canvas_done(move c)
+}
+
+/// Takes the row just written.
+priv fn canvas_next(mut c: Canvas) {
+    if c.y >= c.h { return }
+    c.y += 1
+    if c.line.is_empty() {
+        c.out.push_bytes(c.buf)
+        return
+    }
+    squeeze(c.buf, mut c.line, c.w, c.out_w)
+    // The row covers `out_h` of the `h` units each output row needs; it may straddle two of them.
+    let start = (c.y - 1) * c.out_h
+    let edge = (start / c.h + 1) * c.h
+    let end = c.y * c.out_h
+    let area = c.h.to_f32() * c.w.to_f32()
+    pour(mut c.sums, c.line, (std.num.min(end, edge) - start).to_f32())
+    if end >= edge {
+        emit(mut c.out, c.sums, area)
+        for i in 0..c.sums.len() { c.sums[i] = 0.0 }
+        if end > edge { pour(mut c.sums, c.line, (end - edge).to_f32()) }
+    }
+}
+
+/// Averages a row down to `line`, in units where one output pixel is `w` wide and one input pixel `out_w`.
+/// Colour is weighted by alpha, so what is invisible does not bleed.
+@overflow(wrap)
+priv fn squeeze(row: [u8], mut line: [f32], w: u64, out_w: u64) {
+    let unit = out_w.to_f32()
+    let x: u64 = 0
+    let left = unit
+    for o in 0..out_w {
+        let room = w.to_f32()
+        let sum = std.simd.f32x4.splat(0.0)
+        while room > 0.0 && x < w {
+            let take = if left < room { left } else { room }
+            let p = std.bytes.load_u32_le(row, x * 4)
+            let a = (p >> 24).to_f32()
+            let c = std.simd.f32x4.from_array([(p & 255).to_f32() * a, (p >> 8 & 255).to_f32() * a, (p >> 16 & 255).to_f32() * a, a])
+            sum = sum + c * std.simd.f32x4.splat(take)
+            room -= take
+            left -= take
+            if left <= 0.0 {
+                x += 1
+                left = unit
+            }
+        }
+        std.simd.f32x4.store_slice(sum, mut line, o * 4)
+    }
+}
+
+@overflow(wrap)
+priv fn pour(mut sums: [f32], line: [f32], weight: f32) {
+    let by = std.simd.f32x4.splat(weight)
+    for i in 0..line.len() / 4 {
+        std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(sums, i * 4) + std.simd.f32x4.load_slice(line, i * 4) * by, mut sums, i * 4)
+    }
+}
+
+@overflow(wrap)
+priv fn emit(mut out: Vec<u8>, sums: [f32], area: f32) {
+    for i in 0..sums.len() / 4 {
+        let a = sums[i * 4 + 3]
+        let by: f32 = if a > 0.0 { 1.0 / a } else { 0.0 }
+        let r = (sums[i * 4] * by + 0.5).to_u32()
+        let g = (sums[i * 4 + 1] * by + 0.5).to_u32()
+        let b = (sums[i * 4 + 2] * by + 0.5).to_u32()
+        out.push_u32_le(r | g << 8 | b << 16 | (a / area + 0.5).to_u32() << 24)
+    }
+}
+
+/// Whatever never came is transparent.
+priv fn canvas_done(move c: Canvas) -> Still {
+    let missing = c.out_w * c.out_h * 4 - c.out.len()
+    // The last output row may have had only some of what goes into it.
+    if missing > 0 && !c.sums.is_empty() {
+        emit(mut c.out, c.sums, c.h.to_f32() * c.w.to_f32())
+        missing -= c.out_w * 4
+    }
+    let blank: Vec<u8> = Vec.filled(missing, 0)
+    c.out.push_bytes(blank)
+    Still { width: c.out_w.to_u32(), height: c.out_h.to_u32(), rgba: move c.out }
+}
