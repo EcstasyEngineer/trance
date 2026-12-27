@@ -1,2 +1,491 @@
-/// Cyclers and pattern compiler.
+/// The schedule runtime: `core.Node` trees lowered to a flat arena of clocks, as `cyclers.cpp` and
+/// `pattern_compiler.cpp` do with a pointer tree.
+///
+/// A node's index is its place in a preorder walk of the source tree, so callers can keep their own per-node
+/// tables: the root is 0, the first child of `i` is `i + 1`, and `end(i)` is the index after its subtree.
 namespace sched
+
+/// Hot per-node state. Positions of composite nodes are cached, so reading one never walks its children.
+@derive(Copy)
+priv struct Cell {
+    kind: core.NodeKind
+    /// The effects list is not empty, so an entry is worth reporting.
+    acts: bool = false
+    /// `Phase` from `pattern .. seq`: `index` reads through to the ordered body.
+    sequence: bool = false
+    end: u32 = 0
+    length: u32 = 0
+    pos: u32 = 0
+    /// Action: divider. Rep: repetitions. Off: offset. Seq: the child that is on. Burst: its place in `Tree.bursts`.
+    arg: u32 = 0
+    /// Action: firings so far, which `reset` keeps. Rep: current repetition. Seq: a child that
+    /// every unfinished one is at or after.
+    turn: u32 = 0
+}
+
+@derive(Copy)
+priv struct Burst {
+    period: u32
+    chance_den: u32
+    cooldown: u32
+    dur_min: u32
+    dur_max: u32
+    in_burst: bool = false
+    started: bool = false
+    /// Ticks of cooldown left.
+    wait: u32 = 0
+}
+
+priv struct Label { phase: str, slot: core.Slot, image: str }
+
+/// A compiled schedule and its clocks.
+pub struct Tree {
+    priv cells: Vec<Cell>
+    priv live: Vec<bool>
+    priv bursts: Vec<Burst>
+    priv labels: Vec<Label>
+    priv ids: Map<str, u32>
+    /// Set while the children of a One or Seq move: it rewrites every flag below itself afterwards, so work on
+    /// them in between would be thrown away.
+    priv unsettled: bool = false
+}
+
+/// Traps when a Rep, Off or Burst lacks the children its kind needs, or a Burst's are not Phases.
+pub fn compile(root: core.Node) -> Tree {
+    let t = Tree { cells: [], live: [], bursts: [], labels: [], ids: Map.new() }
+    lower(mut t, root)
+    t
+}
+
+priv fn lower(mut t: Tree, n: core.Node) {
+    let at = t.cells.len().to_u32()
+    t.cells.push(Cell { kind: n.kind, acts: n.effects.len() > 0, sequence: n.sequence, length: n.length, arg: n.count })
+    t.live.push(true)
+    t.labels.push(Label { phase: n.phase.clone(), slot: n.image_slot, image: n.image_label.clone() })
+    match n.kind {
+        .Action => { t.cells[at].arg = std.num.max(n.divide, 1) }
+        .Rep | .Off => lower(mut t, n.children[0])
+        .Burst => {
+            assert n.children[0].kind == .Phase && n.children[1].kind == .Phase
+            t.cells[at].arg = t.bursts.len().to_u32()
+            t.bursts.push(Burst {
+                period: n.burst_period
+                chance_den: n.burst_chance_den
+                cooldown: n.burst_cooldown
+                dur_min: n.burst_dur_min
+                dur_max: n.burst_dur_max
+            })
+            lower(mut t, n.children[0])
+            lower(mut t, n.children[1])
+        }
+        .Seq | .Par | .One | .Phase => {
+            for kid in n.children { lower(mut t, kid) }
+        }
+    }
+    t.cells[at].end = t.cells.len().to_u32()
+    match n.kind {
+        .Seq | .Par | .One | .Rep | .Off => { t.cells[at].length = composite_length(t, at) }
+        .Action | .Phase | .Burst => {}
+    }
+    match n.kind {
+        .Seq => rewind_seq(mut t, at)
+        .One => settle_one(mut t, at)
+        .Off => pre_roll(mut t, at)
+        .Phase => deactivate(mut t, at)
+        .Action | .Par | .Rep | .Burst => {}
+    }
+    // After the children, so an outer node wins an id it shares with one of them.
+    if n.id.len() > 0 { t.ids.insert(n.id.clone(), at) }
+}
+
+/// Only a burst's own phases change length after this, and a burst's length does not depend on theirs.
+@overflow(wrap)
+priv fn composite_length(t: Tree, at: u32) -> u32 {
+    let c = t.cells[at]
+    if c.kind == .Rep { return c.arg * t.cells[at + 1].length }
+    let total: u32 = 0
+    let kid = at + 1
+    while kid < c.end {
+        let length = t.cells[kid].length
+        total = match c.kind {
+            .Seq => total + length
+            .Par if kid != at + 1 => lcm(total, length)
+            .One => std.num.max(total, length)
+            _ => length
+        }
+        kid = t.cells[kid].end
+    }
+    total
+}
+
+@overflow(wrap)
+priv fn lcm(a: u32, b: u32) -> u32 {
+    if a == 0 || b == 0 { return std.num.max(a, b) }
+    let x = a
+    let y = b
+    while y != 0 {
+        let r = x % y
+        x = y
+        y = r
+    }
+    b * (a / x)
+}
+
+priv fn complete_at(t: Tree, at: u32) -> bool {
+    t.cells[at].pos == t.cells[at].length
+}
+
+/// Runs one content tick. Appends to `fired` the index of every node whose effects run in this tick, in the order
+/// they run; nodes without effects are not reported. `random(n)` is uniform in `0..n` and is asked only by a
+/// burst that is running and due to roll.
+pub fn Tree.advance(mut t: Tree, mut fired: Vec<u32>, random: u32 -> u32) {
+    step(mut t, 0, true, mut fired, random)
+}
+
+/// Moves every clock one tick without effects or randomness. Bursts only count time.
+pub fn Tree.advance_silent(mut t: Tree) {
+    step_silent(mut t, 0)
+}
+
+/// Back to the state `compile` left, except for `divide` counters, which keep counting as in the C++.
+pub fn Tree.reset(mut t: Tree) {
+    reset_at(mut t, 0)
+}
+
+priv fn step_silent(mut t: Tree, at: u32) {
+    let none: Vec<u32> = []
+    step(mut t, at, false, mut none, { _ => 0 })
+}
+
+@overflow(wrap)
+priv fn step(mut t: Tree, at: u32, fire: bool, mut fired: Vec<u32>, random: u32 -> u32) {
+    let c = t.cells[at]
+    match c.kind {
+        .Action => {
+            let pos = if c.pos == c.length { 0 } else { c.pos }
+            if fire && c.acts && pos == 0 {
+                if c.turn % c.arg == 0 { fired.push(at) }
+                t.cells[at].turn = c.turn + 1
+            }
+            t.cells[at].pos = if c.length == 0 { 0 } else { pos + 1 }
+        }
+        .Par => {
+            step_children(mut t, at, fire, mut fired, random)
+            t.cells[at].pos = if c.pos == c.length { 1 } else { c.pos + 1 }
+        }
+        .One => {
+            let outer = t.unsettled
+            t.unsettled = true
+            if !step_unfinished(mut t, at, fire, mut fired, random) {
+                reset_at(mut t, at)
+                let _ = step_unfinished(mut t, at, fire, mut fired, random)
+            }
+            t.unsettled = outer
+            settle_one(mut t, at)
+        }
+        .Seq => {
+            let outer = t.unsettled
+            t.unsettled = true
+            let kid = first_unfinished(t, c.turn, c.end)
+            if kid == c.end {
+                reset_at(mut t, at)
+                kid = first_unfinished(t, at + 1, c.end)
+            }
+            if kid != c.end {
+                let was = t.cells[kid].pos
+                step(mut t, kid, fire, mut fired, random)
+                let now = t.cells[kid].pos
+                t.cells[at].turn = kid
+                t.cells[at].pos += now - was
+                if (was == 0) != (now == 0) { t.cells[at].arg = seq_on(t, at) }
+            }
+            t.unsettled = outer
+            set_active(mut t, at, t.live[at])
+        }
+        .Rep => {
+            let kid = at + 1
+            let turn = c.turn
+            if complete_at(t, kid) {
+                turn = (turn + 1) % c.arg
+                t.cells[at].turn = turn
+            }
+            step(mut t, kid, fire, mut fired, random)
+            t.cells[at].pos = t.cells[kid].pos + turn * t.cells[kid].length
+        }
+        .Off => {
+            // Only the counter wraps: the child wraps itself, and a reset here would shift it again every cycle.
+            t.cells[at].pos = if c.pos == c.length { 1 } else { c.pos + 1 }
+            step(mut t, at + 1, fire, mut fired, random)
+        }
+        .Phase => {
+            if c.pos == c.length { restart(mut t, at, c.length) }
+            if fire && c.acts && t.cells[at].pos == 0 { fired.push(at) }
+            step_children(mut t, at, fire, mut fired, random)
+            t.cells[at].pos += 1
+        }
+        .Burst => step_burst(mut t, at, fire, mut fired, random)
+    }
+}
+
+priv fn step_children(mut t: Tree, at: u32, fire: bool, mut fired: Vec<u32>, random: u32 -> u32) {
+    let kid = at + 1
+    let end = t.cells[at].end
+    while kid < end {
+        step(mut t, kid, fire, mut fired, random)
+        kid = t.cells[kid].end
+    }
+}
+
+priv fn step_unfinished(mut t: Tree, at: u32, fire: bool, mut fired: Vec<u32>, random: u32 -> u32) -> bool {
+    let any = false
+    let kid = at + 1
+    let end = t.cells[at].end
+    while kid < end {
+        if !complete_at(t, kid) {
+            step(mut t, kid, fire, mut fired, random)
+            any = true
+        }
+        kid = t.cells[kid].end
+    }
+    any
+}
+
+/// The first unfinished child from `kid` on, or `end`.
+priv fn first_unfinished(t: Tree, from: u32, end: u32) -> u32 {
+    let kid = from
+    while kid < end && complete_at(t, kid) { kid = t.cells[kid].end }
+    kid
+}
+
+@overflow(wrap)
+priv fn step_burst(mut t: Tree, at: u32, fire: bool, mut fired: Vec<u32>, random: u32 -> u32) {
+    let c = t.cells[at]
+    if c.pos == c.length { reset_at(mut t, at) }
+    let pos = t.cells[at].pos
+    let base = at + 1
+    let held = t.cells[base].end
+    if fire {
+        let b = t.bursts[c.arg]
+        let exited = b.in_burst && complete_at(t, held)
+        if exited {
+            b.in_burst = false
+            b.wait = b.cooldown
+            deactivate(mut t, held)
+            restart(mut t, base, c.length - pos)
+        }
+        // Leaving a burst gives the base one period before the next roll, even with no cooldown.
+        if b.period != 0 && pos % b.period == 0 && !b.in_burst && !exited {
+            if b.wait != 0 { b.wait -= 1 }
+            if b.wait == 0 && b.chance_den != 0 && random(b.chance_den) == 0 {
+                let ticks = b.dur_min + if b.dur_max > b.dur_min { random(b.dur_max - b.dur_min + 1) } else { 0 }
+                b.in_burst = true
+                deactivate(mut t, base)
+                restart(mut t, held, ticks * b.period)
+            }
+        }
+        if !b.started && !b.in_burst { restart(mut t, base, c.length - pos) }
+        b.started = true
+        t.bursts[c.arg] = b
+        let phase = if b.in_burst { held } else { base }
+        activate(mut t, phase)
+        step(mut t, phase, true, mut fired, random)
+    } else {
+        deactivate(mut t, base)
+        deactivate(mut t, held)
+    }
+    if c.length != 0 { t.cells[at].pos = pos + 1 }
+}
+
+priv fn restart(mut t: Tree, at: u32, length: u32) {
+    reset_at(mut t, at)
+    t.cells[at].length = length
+    activate(mut t, at)
+}
+
+priv fn reset_at(mut t: Tree, at: u32) {
+    let c = t.cells[at]
+    t.cells[at].pos = 0
+    let kid = at + 1
+    while kid < c.end {
+        reset_at(mut t, kid)
+        kid = t.cells[kid].end
+    }
+    match c.kind {
+        .Seq => rewind_seq(mut t, at)
+        .One => settle_one(mut t, at)
+        .Rep => { t.cells[at].turn = 0 }
+        .Off => pre_roll(mut t, at)
+        .Phase => deactivate(mut t, at)
+        .Burst => {
+            let b = t.bursts[c.arg]
+            t.bursts[c.arg] = Burst { in_burst: false, started: false, wait: 0, ..b }
+        }
+        .Action | .Par => {}
+    }
+}
+
+priv fn pre_roll(mut t: Tree, at: u32) {
+    let c = t.cells[at]
+    for _ in 0..c.length - c.arg % c.length { step_silent(mut t, at + 1) }
+}
+
+/// Marks a whole subtree inactive; preorder makes that one run of flags.
+priv fn deactivate(mut t: Tree, at: u32) {
+    if t.unsettled { return }
+    clear_flags(mut t, at, t.cells[at].end)
+}
+
+priv fn clear_flags(mut t: Tree, from: u32, to: u32) {
+    let flags = t.live.items.slice_mut(from.to_u64(), to.to_u64())
+    flags.fill(false)
+}
+
+/// Marks `at` active, and below it whatever its kind says is on.
+priv fn activate(mut t: Tree, at: u32) {
+    if t.unsettled { return }
+    let end = t.cells[at].end
+    t.live[at] = true
+    match t.cells[at].kind {
+        .Action => {}
+        .Seq => {
+            let on = t.cells[at].arg
+            clear_flags(mut t, at + 1, end)
+            if on != at { activate(mut t, on) }
+        }
+        .One => settle_one(mut t, at)
+        .Par | .Rep | .Off | .Phase => {
+            let kid = at + 1
+            while kid < end {
+                activate(mut t, kid)
+                kid = t.cells[kid].end
+            }
+        }
+        .Burst => {
+            let b = t.bursts[t.cells[at].arg]
+            let base = at + 1
+            let held = t.cells[base].end
+            set_active(mut t, base, b.started && !b.in_burst)
+            set_active(mut t, held, b.in_burst)
+        }
+    }
+}
+
+priv fn set_active(mut t: Tree, at: u32, on: bool) {
+    if on { activate(mut t, at) } else { deactivate(mut t, at) }
+}
+
+/// A Seq whose children are all at 0.
+priv fn rewind_seq(mut t: Tree, at: u32) {
+    t.cells[at].turn = at + 1
+    t.cells[at].arg = seq_on(t, at)
+    set_active(mut t, at, t.live[at])
+}
+
+/// The first child that has run while the one after it has not, else the last. `at` itself without children.
+priv fn seq_on(t: Tree, at: u32) -> u32 {
+    let on = at
+    let kid = at + 1
+    while kid < t.cells[at].end {
+        if on != at && t.cells[kid].pos == 0 && t.cells[on].pos != 0 { return on }
+        on = kid
+        kid = t.cells[kid].end
+    }
+    on
+}
+
+/// Recomputes a One's position after its children moved. Those furthest along are on.
+priv fn settle_one(mut t: Tree, at: u32) {
+    let end = t.cells[at].end
+    let furthest: u32 = 0
+    let kid = at + 1
+    while kid < end {
+        furthest = std.num.max(furthest, t.cells[kid].pos)
+        kid = t.cells[kid].end
+    }
+    t.cells[at].pos = furthest
+    if t.unsettled { return }
+    let on = t.live[at]
+    kid = at + 1
+    while kid < end {
+        set_active(mut t, kid, on && furthest <= t.cells[kid].pos)
+        kid = t.cells[kid].end
+    }
+}
+
+/// How many nodes the tree has; indices run from 0 to here.
+pub fn Tree.len(t: Tree) -> u32 { t.cells.len().to_u32() }
+
+/// The index of the node carrying `id`. Among nodes that share one, the last to finish compiling wins.
+pub fn Tree.find(t: Tree, id: str) -> Option<u32> { t.ids.lookup(id) }
+
+pub fn Tree.kind(t: Tree, at: u32) -> core.NodeKind { t.cells[at].kind }
+
+/// The index after `at`'s subtree, which is its next sibling when it has one.
+pub fn Tree.end(t: Tree, at: u32) -> u32 { t.cells[at].end }
+
+pub fn Tree.length(t: Tree, at: u32) -> u32 { t.cells[at].length }
+
+/// Ticks run in this cycle: 0 before the first advance, `length` on the last frame.
+pub fn Tree.position(t: Tree, at: u32) -> u32 { t.cells[at].pos }
+
+pub fn Tree.active(t: Tree, at: u32) -> bool { t.live[at] }
+
+/// Whether the cycle has run its last frame; the next advance starts another.
+pub fn Tree.complete(t: Tree, at: u32) -> bool { complete_at(t, at) }
+
+/// The frame on screen, one behind `position`. A clock that has not started reads as its last frame.
+@overflow(wrap)
+pub fn Tree.frame(t: Tree, at: u32) -> u32 {
+    let c = t.cells[at]
+    (if c.pos != 0 { c.pos } else { c.length }) - 1
+}
+
+/// `frame / length`, so 0 up to but not including 1.
+pub fn Tree.progress(t: Tree, at: u32) -> f32 { t.frame(at).to_f32() / t.length(at).to_f32() }
+
+/// Which child a Seq is on, which repetition a Rep is on, 1 for a Burst in its burst, otherwise 0.
+@overflow(wrap)
+pub fn Tree.index(t: Tree, at: u32) -> u32 {
+    let c = t.cells[at]
+    match c.kind {
+        .Seq => {
+            let frame = t.frame(at)
+            let total: u32 = 0
+            let count: u32 = 0
+            let kid = at + 1
+            while kid < c.end {
+                total += t.cells[kid].length
+                if frame < total { return count }
+                count += 1
+                kid = t.cells[kid].end
+            }
+            0
+        }
+        .Rep => t.frame(at) / t.cells[at + 1].length
+        .Phase => if c.sequence && c.end > at + 1 { t.index(at + 1) } else { 0 }
+        .Burst => if t.bursts[c.arg].in_burst { 1 } else { 0 }
+        .Action | .Par | .One | .Off => 0
+    }
+}
+
+/// The name the debug overlay prints for a kind.
+pub fn type_name(kind: core.NodeKind) -> str {
+    match kind {
+        .Action => "Action"
+        .Seq => "Sequence"
+        .Par => "Parallel"
+        .One => "OneShot"
+        .Rep => "Repeat"
+        .Off => "Offset"
+        .Phase => "Phase"
+        .Burst => "Burst"
+    }
+}
+
+/// The section label for the debug overlay, usually empty.
+pub fn Tree.phase(t: Tree, at: u32) -> view str { t.labels[at].phase }
+
+/// The theme side an image-bearing node draws from. `None` on every other node, whose `image_label` means nothing.
+pub fn Tree.image_slot(t: Tree, at: u32) -> core.Slot { t.labels[at].slot }
+
+pub fn Tree.image_label(t: Tree, at: u32) -> view str { t.labels[at].image }
