@@ -1,0 +1,87 @@
+namespace show
+
+priv const BUILTINS: Vec<str> = ["accelerate", "slow_flash", "sub_text", "flash_text", "simple", "super_parallel", "animation", "super_fast"]
+
+/// What the C++ version writes for a folder it has just been given.
+priv const FRESH: str = r##"{
+  "first_playlist_item": "default", "format": "trance-session", "format_version": 1,
+  "playlist": { "default": { "standard": { "program": "default" } } },
+  "program_map": { "default": {
+    "enabled_theme": [ { "random_weight": 1, "theme_name": "/root/" } ],
+    "entrainment": { "layer": [
+      { "binaural_hz": 3.0, "center_hz": 312.0, "pulse_hz": 5.0 },
+      { "amplitude_db": -6.0, "binaural_hz": 3.0, "center_hz": 60.0, "pulse_hz": 3.25 } ], "master_db": -28.0 },
+    "global_fps": 120, "main_text_colour": "#FF96C8E0", "shadow_text_colour": "#000000C0",
+    "spiral_colour_a": "#FF96C832", "spiral_colour_b": "#00000032",
+    "visual_type": [ { "random_weight": 1, "type": "accelerate" }, { "random_weight": 1, "type": "slow_flash" },
+      { "random_weight": 1, "type": "sub_text" }, { "random_weight": 1, "type": "flash_text" }, { "random_weight": 1, "type": "parallel" },
+      { "random_weight": 1, "type": "super_parallel" }, { "random_weight": 1, "type": "animation" }, { "random_weight": 1, "type": "super_fast" } ],
+    "zoom_intensity": 0.5 } },
+  "theme_map": { "/root/": { "scan": "." } }, "theme_scan_root": "." }"##
+
+test "a plain session loses nothing" {
+    let c = convert(FRESH, BUILTINS)?
+    assert c.lost.is_empty() && c.files.len() == 1 && c.files[0].path == "show.json"
+    let s = std.json.decode<live.Show>(c.files[0].text)?
+    assert s.fps == 120 && s.zoom == 0.5 && s.spiral.a == "#FF96C832" && s.words.colour == "#FF96C8E0"
+    assert s.sound.bed.len() == 2 && s.sound.bed[1] == live.Tone { hz: 60.0, binaural: 3.0, pulse: 3.25, db: -6.0 }
+    assert s.themes.is_empty() && s.patterns.is_empty()
+}
+
+test "a full session says what became of everything" {
+    let c = convert(r##"{ "format": "trance-session", "format_version": 1, "first_playlist_item": "start", "_note": "mine",
+      "playlist": { "start": { "subroutine": ["one", "two"] },
+        "one": { "standard": { "program": "Calm: slow" }, "audio_event": [ { "type": "play", "path": "music\\a.mp3" } ] },
+        "two": { "standard": { "program": "main" }, "next_item": [ { "playlist_item_name": "one", "random_weight": 1 } ] } },
+      "variable_map": { "mood": { "value": ["a"] } },
+      "theme_scan_root": { "dir": "media", "auto_rescan": false },
+      "theme_map": {
+        "coast": { "scan": { "dir": "./media\\coast/", "inherit": true, "exclude": ["media/coast/x.png", "other/y.png"] } },
+        "/root/": { "scan": "media" },
+        "picked": { "image_path": ["pics\\1.png", "pics/2.png"], "text_line": ["LET\nGO", "CAFÉ"] },
+        "scattered": { "image_path": ["a/1.png", "b/2.png"] },
+        "outside": { "scan": "../elsewhere" } },
+      "program_map": {
+        "main": { "global_fps": 500, "zoom_intensity": 7, "enabled_theme": [ { "theme_name": "picked", "random_weight": 3 } ],
+          "visual_type": [ { "type": "parallel", "random_weight": 2 }, { "type": "animation", "random_weight": 1, "pinned": true } ],
+          "custom_visual_pattern": [ { "name": "Mine", "file": "patterns/mine.pattern", "random_weight": 4, "enabled": true }, { "name": "T", "file": "t.txt" } ] },
+        "Calm: slow": { "global_fps": 60, "reverse_spiral_direction": true, "enabled_theme": [ { "theme_name": "coast", "pinned": true } ], "colour": 1 } } }"##, BUILTINS)?
+    assert c.files.map({ f => f.path.clone() }) == ["show.json", "main.json", "pics/words from the session.txt"]
+    assert c.files[2].text == "LET GO\nCAFÉ\n"
+    let calm = std.json.decode<live.Show>(c.files[0].text)?
+    assert calm.fps == 60 && calm.spiral.reverse && calm.zoom == 0.0
+    assert calm.themes.get("media/coast")? == live.Theme { only: true, inherit: true, skip: ["x.png"] }
+    assert !calm.themes.get("pics")?.on && !calm.themes.get("media")?.on && calm.themes.len() == 3
+    // Nothing was chosen among the patterns, so all play, but not the other program's own.
+    assert calm.patterns.len() == 1 && !calm.patterns.get("patterns/mine")?.on
+    let main = std.json.decode<live.Show>(c.files[1].text)?
+    assert main.fps == 240 && main.zoom == 1.0 && main.themes.get("pics")?.weight == 3
+    assert main.patterns.get("simple")?.weight == 2 && main.patterns.get("animation")?.only && !main.patterns.get("super_fast")?.on
+    assert main.patterns.get("patterns/mine")? == live.Pattern { weight: 4 }
+    let all = std.text.join(c.lost, "\n")
+    for word in ["playlist (start, one, two)", "music\\a.mp3", "mood", "\"media\" used to be", "folders added later", "other/y.png", "2 folders (a, b)",
+        "outside the session's own", "called \"colour\"", "ends in .pattern", "plays alone", "whole folder", "words from the session.txt"] {
+        assert all.contains(word)
+    }
+    assert !all.contains("_note")
+}
+
+test "what is not a session is refused" {
+    for bad in ["", "{", "[]", "7", "{\"format\":\"trance-system\"}", "{\"format\":\"trance-session\",\"format_version\":9}"] {
+        assert (try convert(bad, BUILTINS)) is .Err(_)
+    }
+    // Hollow, or with everything of the wrong type: nothing to carry over, and nothing breaks.
+    for hollow in ["{\"format\":\"trance-session\"}",
+        "{\"format\":\"trance-session\",\"playlist\":[],\"program_map\":7,\"theme_map\":{\"a\":3},\"theme_scan_root\":[]}"] {
+        assert convert(hollow, BUILTINS)?.files.is_empty()
+    }
+    let wrong = convert("{\"format\":\"trance-session\",\"first_playlist_item\":\"a\",\"playlist\":{\"a\":{\"subroutine\":[\"a\"]}},\"program_map\":{\"../../x\":{\"global_fps\":\"no\",\"enabled_theme\":{},\"entrainment\":{\"layer\":[1]},\"spiral_colour_a\":\"red\",\"visual_type\":[[]]}, \"CON\":{}}}", BUILTINS)?
+    assert wrong.files.len() == 2 && wrong.files[0].path == "show.json" && !wrong.files[1].path.contains("/")
+    for f in wrong.files { assert (try std.json.decode<live.Show>(f.text)) is .Ok(_) }
+}
+
+test "file names for programs" {
+    let taken: Vec<str> = ["show"]
+    assert free_name("Show", mut taken) == "Show-2" && free_name("../a:b", mut taken) == "___a_b" && free_name("  ", mut taken) == "program" && free_name("séance", mut taken) == "séance"
+    assert tidy("a\\.\\b//c") == .Some("a/b/c") && tidy("..\\a") == .None && tidy("C:\\a") == .None && tidy("/a") == .None && tidy("") == .Some("/")
+}
