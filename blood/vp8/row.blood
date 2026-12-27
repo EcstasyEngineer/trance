@@ -1,0 +1,255 @@
+/// One row of macroblocks at a time: read, predict, add the residual, then smooth.
+namespace vp8
+
+/// Reads the coefficients of one macroblock and returns whether there were any. `counts` gets how far each block's go.
+@overflow(wrap)
+priv fn residual(
+    mut b: Bits, probs: [u8], steps: Steps, averaged: bool, mut above: [u8; 9], mut left: [u8; 9], mut coef: [i16]
+    mut counts: [u8; 25]
+) -> bool {
+    let any: u64 = 0
+    let first: u64 = 0
+    let luma: u64 = 792
+    if averaged {
+        let n = coefficients(
+            mut b, probs, 264, (above[8] + left[8]).to_u64(), 0, steps.average[0], steps.average[1], mut coef, 384
+        )
+        above[8] = if n > 0 { 1 } else { 0 }
+        left[8] = above[8]
+        counts[24] = n.to_u8()
+        any = n
+        first = 1
+        luma = 0
+    }
+    for i in 0..24 {
+        let chroma = i >= 16
+        // Places in `above` and `left`: 0 to 3 for luma, 4 and 5 for one chroma plane, 6 and 7 for the other.
+        let x = if chroma { 4 + (i - 16) / 4 * 2 + (i & 1) } else { i & 3 }
+        let y = if chroma { 4 + (i - 16) / 4 * 2 + (i >> 1 & 1) } else { i >> 2 }
+        let q = if chroma { steps.chroma } else { steps.luma }
+        let n = coefficients(
+            mut b, probs, if chroma { 528 } else { luma }, (above[x] + left[y]).to_u64(), if chroma { 0 } else { first }
+            q[0], q[1], mut coef, i * 16
+        )
+        above[x] = if n > 0 { 1 } else { 0 }
+        left[y] = above[x]
+        counts[i] = n.to_u8()
+        any |= n
+    }
+    any != 0
+}
+
+@inline(always) @overflow(wrap)
+priv fn add(mut coef: [i16], i: u64, count: u8, mut out: [u8], to: u64, stride: u64) {
+    if count > 1 {
+        add_block(mut coef, i * 16, mut out, to, stride)
+    } else if coef[i * 16] != 0 {
+        add_flat(coef[i * 16], mut out, to, stride)
+        coef[i * 16] = 0
+    }
+}
+
+/// Predicts luma in 16 blocks from their neighbours, adding each one's residual before the next needs it. `top[t..]` is
+/// the row above.
+@overflow(wrap)
+priv fn submodes_luma(
+    modes: [u8; 16], counts: [u8; 25], mut coef: [i16], mut out: [u8], to: u64, stride: u64, top: [u8], t: u64, first_col: bool
+) {
+    for i in 0..16 {
+        let x = (i & 3) * 4
+        let y = i >> 2
+        let at = to + y * 4 * stride + x
+        let near = [129u8; 18]
+        if x > 0 || !first_col {
+            for k in 0..4 { near[4 - k] = out[at + k * stride - 1] }
+            if y > 0 { near[5] = out[at - stride - 1] }
+        }
+        if y == 0 {
+            for k in 0..9 { near[5 + k] = top[t + x + k - 1] }
+        } else {
+            for k in 0..4 { near[6 + k] = out[at - stride + k] }
+            for k in 0..4 { near[10 + k] = if x == 12 { top[t + 16 + k] } else { out[at - stride + 4 + k] } }
+        }
+        submode(modes[i], mut near, mut out, at, stride)
+        add(mut coef, i, counts[i], mut out, at, stride)
+    }
+}
+
+/// Predicts a macroblock from picture `from`.
+@overflow(wrap)
+priv fn inter(from: [u8], m: Block, vectors: [Vector; 16], version: u32, mut out: [u8], col: u64, row: u64, cols: u64, rows: u64) {
+    let stride = cols * 16
+    let taps: [i16] = if version == 0 { SIX_TAP } else { TWO_TAP }
+    let grid: i32 = if version == 3 { -8 } else { -1 }
+    let x = col * 16
+    let y = row * 16
+    let luma = Plane { start: 0, w: stride.to_i64(), h: (rows * 16).to_i64() }
+    let half = stride / 2
+    let chroma = [
+        Plane { start: rows * 16 * stride, w: half.to_i64(), h: (rows * 8).to_i64() }
+        Plane { start: rows * 16 * stride + half, w: half.to_i64(), h: (rows * 8).to_i64() }
+    ]
+    if m.mode != .Split {
+        let vy = m.vector.y.to_i32()
+        let vx = m.vector.x.to_i32()
+        fetch(from, luma, stride, x.to_i64(), y.to_i64(), vy, vx, taps, mut out, y * stride + x, 16, 16)
+        vy = (vy / 2) & grid
+        vx = (vx / 2) & grid
+        for p in chroma {
+            fetch(from, p, stride, (x / 2).to_i64(), (y / 2).to_i64(), vy, vx, taps, mut out, p.start + y / 2 * stride + x / 2, 8, 8)
+        }
+        return
+    }
+    for i in [0u64, 2, 8, 10] {
+        let v = vectors[i]
+        let even = v == vectors[i + 1] && v == vectors[i + 4] && v == vectors[i + 5]
+        for k in [i, i + 1, i + 4, i + 5] {
+            let bx = x + (k & 3) * 4
+            let by = y + (k >> 2) * 4
+            let size: u64 = if even { 8 } else { 4 }
+            let w = vectors[k]
+            fetch(from, luma, stride, bx.to_i64(), by.to_i64(), w.y.to_i32(), w.x.to_i32(), taps, mut out, by * stride + bx, size, size)
+            if even { break }
+        }
+        let vy = eighth(v.y.to_i32() + vectors[i + 1].y.to_i32() + vectors[i + 4].y.to_i32() + vectors[i + 5].y.to_i32()) & grid
+        let vx = eighth(v.x.to_i32() + vectors[i + 1].x.to_i32() + vectors[i + 4].x.to_i32() + vectors[i + 5].x.to_i32()) & grid
+        let bx = x / 2 + (i & 3) * 2
+        let by = y / 2 + (i >> 2) * 2
+        for p in chroma {
+            fetch(from, p, stride, bx.to_i64(), by.to_i64(), vy, vx, taps, mut out, p.start + by * stride + bx, 4, 4)
+        }
+    }
+}
+
+/// `v / 8`, rounded to the nearest, halves away from zero.
+@overflow(wrap)
+priv fn eighth(v: i32) -> i32 { (if v < 0 { v - 4 } else { v + 4 }) / 8 }
+
+@inline(never) @overflow(wrap)
+priv fn decode_row(
+    mut d: Decoder, mut b: Bits, mut tokens: Bits, h: Reading, tree: [u8; 3], steps: [Steps; 4], row: u64, mut out: [u8]
+) {
+    let cols = d.cols
+    let stride = cols * 16
+    let half = stride / 2
+    let luma = row * 16 * stride
+    let chroma = (d.rows * 16 + row * 8) * stride
+    let side = lane(cols)
+    let left = Trace {}
+    let corner = Block {}
+    let vectors = [Vector {}; 16]
+    let submodes = [0u8; 16]
+    for col in 0..cols {
+        let above = d.above[col]
+        let m = modes(
+            mut b, h, d.probs, tree, d.segment_of[row * cols + col], reach_at(col, row, cols, d.rows), above, left, corner
+            mut vectors, mut submodes
+        )
+        d.segment_of[row * cols + col] = m.segment
+        let averaged = m.mode != .Sub && m.mode != .Split
+        let counts = [0u8; 25]
+        let any = false
+        // A section cut short leaves the rest of its macroblocks bare, though not marked as skipped.
+        let inside = !averaged
+        if !m.skip {
+            if spent(tokens) {
+                inside = true
+            } else {
+                any = residual(
+                    mut tokens, d.probs.coef, steps[m.segment.to_u64()], averaged, mut above.filled, mut left.filled
+                    mut d.coef, mut counts
+                )
+                inside = inside || any
+            }
+        } else {
+            for i in 0..8 {
+                above.filled[i] = 0
+                left.filled[i] = 0
+            }
+            if averaged {
+                above.filled[8] = 0
+                left.filled[8] = 0
+            }
+        }
+        d.levels[col] = level_of(d, h.level, m) + (if inside { 128 } else { 0 })
+
+        let y = luma + col * 16
+        let u = chroma + col * 8
+        let v = u + half
+        if counts[24] > 0 { spread(mut d.coef) }
+        if m.source != 0 {
+            inter(d.pictures[d.references[m.source.to_u64()]], m, vectors, h.version, mut out, col, row, cols, d.rows)
+        } else {
+            let t = 1 + col * 16
+            if m.mode == .Sub {
+                submodes_luma(submodes, counts, mut d.coef, mut out, y, stride, d.edge, t, col == 0)
+            } else {
+                whole(m.mode, mut out, y, stride, 16, d.edge, t, col == 0, row == 0)
+            }
+            whole(m.chroma, mut out, u, stride, 8, d.edge, side + 1 + col * 8, col == 0, row == 0)
+            whole(m.chroma, mut out, v, stride, 8, d.edge, side * 2 + 1 + col * 8, col == 0, row == 0)
+        }
+        if any {
+            if m.mode != .Sub {
+                for i in 0..16 { add(mut d.coef, i, counts[i], mut out, y + (i >> 2) * 4 * stride + (i & 3) * 4, stride) }
+            }
+            for i in 0..8 {
+                add(mut d.coef, 16 + i, counts[16 + i], mut out, u + (i >> 2) * half + (i >> 1 & 1) * 4 * stride + (i & 1) * 4, stride)
+            }
+        }
+        corner = above.block
+        above.block = m
+        left.block = m
+        for i in 0..4 {
+            above.vectors[i] = vectors[12 + i]
+            left.vectors[i] = vectors[i * 4 + 3]
+            above.submodes[i] = submodes[12 + i]
+            left.submodes[i] = submodes[i * 4 + 3]
+        }
+        d.above[col] = above
+    }
+
+    // Prediction uses these pixels as they are now, before filtering.
+    let last = luma + 15 * stride
+    for i in 0..cols { std.simd.u8x16.load(out, last + i * 16).store(mut d.edge, 1 + i * 16) }
+    last = chroma + 7 * stride
+    for i in 0..cols {
+        for k in 0..2 { put(std.simd.u8x16.load(out, last + k * half + i * 8), mut d.edge, side * (k + 1) + 1 + i * 8, 8) }
+    }
+    for i in 0..3 { d.edge[side * i] = 129 }
+    for i in 0..4 { d.edge[1 + stride + i] = d.edge[stride] }
+}
+
+/// The filter level of one macroblock.
+@overflow(wrap)
+priv fn level_of(d: Decoder, base: i32, m: Block) -> u8 {
+    let n = base
+    if d.segments.on {
+        n = limit(d.segments.level[m.segment.to_u64()] + (if d.segments.absolute { 0 } else { base }), 0, 63)
+    }
+    if d.nudges.on {
+        n += d.nudges.source[m.source.to_u64()]
+        n += match m.mode {
+            .Sub => d.nudges.mode[0]
+            .Zero => d.nudges.mode[1]
+            .Split => d.nudges.mode[3]
+            .Nearest | .Near | .New => d.nudges.mode[2]
+            .Dc | .Vertical | .Horizontal | .Gradient => 0
+        }
+    }
+    limit(n, 0, 63).to_u8()
+}
+
+@inline(never) @overflow(wrap)
+priv fn filter_row(d: Decoder, row: u64, sharpness: u8, simple: bool, key: bool, mut out: [u8]) {
+    let stride = d.cols * 16
+    for col in 0..d.cols {
+        let level = d.levels[col] & 127
+        if level == 0 { continue }
+        let y = row * 16 * stride + col * 16
+        let u = (d.rows * 16 + row * 8) * stride + col * 8
+        filter_block(
+            mut out, y, u, u + stride / 2, stride, col == 0, row == 0, level, sharpness, simple, key, d.levels[col] >= 128
+        )
+    }
+}

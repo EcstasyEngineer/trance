@@ -1,0 +1,2 @@
+/// `vp8`: a VP8 video decoder.
+Package { name: "vp8", caps: [] }
