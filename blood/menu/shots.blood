@@ -1,0 +1,88 @@
+/// Draws every page off screen at two window sizes and saves it: `blood run menu.shots.main`, from the `blood`
+/// directory. Looking at the result is how layout faults were found; nothing appears on the desktop.
+namespace menu
+
+/// Does what the window's loop does with one action, with no window.
+priv fn perform(mut m: Model, move a: Act) needs { Player, std.sys.Fs } {
+    let cmds = ui.Cmds.new<Act>()
+    on(mut m, move a, mut cmds)
+    let _ = serve(mut m)
+}
+
+priv fn save(mut m: Model, name: str) -> bool needs { ui.WindowHost } {
+    let ok = true
+    for wide in [false, true] {
+        let (w, h): (f32, f32) = if wide { (1360.0, 860.0) } else { (MIN_W, MIN_H + 40.0) }
+        let sh = ui.Window.open(w, h, "shot", .Dark, .Headless { scale: .Scale1x })
+        defer sh.close()
+        if !sh.is_open() { return false }
+        m.image = ui.ImageId.none()
+        m.image_name = ""
+        if picture_waiting(m) { upload(mut m, mut sh) }
+        let scene = ui.Scene.open<Act>(1024, w, h)
+        scene.prefer(.Instant)
+        let kind = scene.step_host_with(m, mut sh) { s, mut v => draw(s, mut v) }
+        let _ = sh.flush_offscreen(scene.slab.v.decl.bytes.view_of(), kind, false)
+        ok = sh.screenshot("menu/shots/$name${if wide { "-wide" } else { "" }}.png") && ok
+    }
+    ok
+}
+
+priv fn fresh_model() -> Model needs { Player, std.sys.Fs } {
+    let m = Model {}
+    let _ = refresh(mut m)
+    let _ = read_limits(mut m)
+    m
+}
+
+priv fn library() -> Fake { sample(300) }
+
+priv fn shoot_all() -> bool needs { ui.WindowHost, Player, std.sys.Fs } {
+    furnish()
+    let ok = true
+    for s in SECTIONS {
+        let m = fresh_model()
+        perform(mut m, .Go { to: s })
+        match s {
+            .Look => perform(mut m, .ShowColour { of: .SpiralA })
+            .Sound => perform(mut m, .ShowTone { index: 1 })
+            _ => {}
+        }
+        ok = save(mut m, page_key(s)) && ok
+    }
+    let t = fresh_model()
+    perform(mut t, .Go { to: .Themes })
+    perform(mut t, .Open { kind: .Theme, name: "coast/storm" })
+    perform(mut t, .Peek { file: "IMG_10037.jpg" })
+    perform(mut t, .Set { edit: .Row { kind: .Theme, name: "coast/storm", to: .Weight { weight: 9 } }, done: true })
+    ok = save(mut t, "theme-open") && ok
+    let e = fresh_model()
+    perform(mut e, .Go { to: .Patterns })
+    perform(mut e, .Open { kind: .Pattern, name: "custom_1" })
+    ok = save(mut e, "pattern-error") && ok
+    perform(mut e, .DropPattern)
+    perform(mut e, .Open { kind: .Pattern, name: "drift" })
+    perform(mut e, .Try { on: true })
+    perform(mut e, .Sheet { touch: .Focus { on: true }, grid: Grid {} })
+    perform(mut e, .Sheet { touch: .Press { line: 5, cell: 200, clicks: 1, extend: false }, grid: Grid {} })
+    perform(mut e, .Sheet { touch: .Key { key: .Enter, mods: ui.Mods {} }, grid: Grid {} })
+    perform(mut e, .Sheet { touch: .Text { text: "every 64f { word secondary }" }, grid: Grid {} })
+    perform(mut e, .Sheet { touch: .Press { line: 3, cell: 2, clicks: 1, extend: false }, grid: Grid {} })
+    perform(mut e, .Sheet { touch: .Drag { line: 4, cell: 14 }, grid: Grid {} })
+    perform(mut e, .Back)
+    ok = save(mut e, "pattern-edit") && ok
+    let g = Model { gone: "nobody is listening on the pipe" }
+    ok = save(mut g, "gone") && ok
+    ok
+}
+
+namespace menu.shots
+
+/// 0 when every page was written.
+pub fn main() -> u8 {
+    let state = std.sync.Shared.new_mutex(menu.library())
+    defer std.sync.Shared.release_mutex(move state)
+    provide { ui.WindowHost, std.sys.MemFs, menu.Player.Memory(state) } {
+        if menu.shoot_all() { 0 } else { 1 }
+    }
+}
