@@ -1,0 +1,79 @@
+namespace render.tests
+
+fn near(a: f32, b: f32) -> bool { (a - b).abs() <= 0.0001 * std.f32.max(1.0, b.abs()) }
+
+/// The C++'s loop.
+fn counted(size: f32, reach: f32) -> f32 {
+    let n: f32 = 0.0
+    while size * (2.0 * n - 1.0) < reach { n += 1.0 }
+    n
+}
+
+test "tile counts match the C++ loop" (seed: u64, mut t: std.Tape) {
+    for _ in 0..200u64 {
+        let size = (t.pick(1000) + 4).to_f32() / 1000.0
+        let reach = 1.0 + t.pick(100).to_f32() / 200.0
+        assert render.tiles(size, reach) == counted(size, reach)
+    }
+}
+
+test "tile counts at exact boundaries" {
+    for size in [1.0f32, 0.5, 0.2, 1.0 / 3.0, 0.4, 0.0625] { assert render.tiles(size, 1.0) == counted(size, 1.0) }
+    assert render.tiles(1.0, 1.0) == 1.0
+}
+
+/// `m_perspective * m_virtual * vec4(x, y, zoom, 1)` from `new_vertex`, divided by w.
+fn projected(far: f32, eye: f32, x: f32, y: f32, zoom: f32, origin: f32) -> (f32, f32) {
+    let s = (1.0 - origin) * far + origin
+    let w = -(zoom * (far - 1.0) - far)
+    ((s * x - eye) / w, s * y / w)
+}
+
+test "a place projects like the vertex shader" (seed: u64, mut t: std.Tape) {
+    for _ in 0..200u64 {
+        let far = 1.0 + t.pick(256).to_f32()
+        let eye = t.pick(200).to_f32() / 100.0 - 1.0
+        let zoom = t.pick(101).to_f32() / 100.0
+        let origin = t.pick(101).to_f32() / 100.0
+        let x = t.pick(200).to_f32() / 100.0 - 1.0
+        let p = render.Lens { far, eye }.place(origin, zoom, 0.5, 0.25, 0.1, -0.2)
+        assert p.is_some()
+        if p is .Some(at) {
+            let want = projected(far, eye, 0.5 * x + 0.1, 0.25 * x - 0.2, zoom, origin)
+            assert near(at.sx * x + at.x, want.0) && near(at.sy * x + at.y, want.1)
+        }
+    }
+}
+
+test "zoom past either plane draws nothing, and the planes themselves draw" {
+    let l = render.Lens { far: 129.0 }
+    assert l.place(0.0, 1.5, 1.0, 1.0, 0.0, 0.0).is_none() && l.place(0.0, -0.5, 1.0, 1.0, 0.0, 0.0).is_none()
+    assert l.place(0.0, 0.0 / 0.0, 1.0, 1.0, 0.0, 0.0).is_none()
+    assert l.place(0.0, 0.0, 1.0, 1.0, 0.0, 0.0) == .Some(render.Place { sx: 1.0, sy: 1.0, x: 0.0, y: 0.0 })
+    assert l.place(1.0, 1.0, 1.0, 1.0, 0.0, 0.0) == .Some(render.Place { sx: 1.0, sy: 1.0, x: 0.0, y: 0.0 })
+}
+
+test "without draw depth nothing zooms" {
+    // The C++ divides by zero here.
+    let l = render.Lens { far: 1.0 }
+    assert l.place(0.3, 0.8, 1.0, 1.0, 0.0, 0.0) == .Some(render.Place { sx: 1.0, sy: 1.0, x: 0.0, y: 0.0 })
+    assert render.cover(l, 0.3, 0.8) == 1.0
+}
+
+test "cover is one at the origin and floored at a sixteenth" {
+    let l = render.Lens { far: 129.0 }
+    assert near(render.cover(l, 0.5, 0.5), 1.0)
+    assert render.cover(l, 0.0, 0.9) == 1.0
+    assert render.cover(l, 1.0, 0.0) == 0.0625
+}
+
+test "pictures keep their shape and shrink for the eyes" {
+    let wide = core.Picture { id: 1, width: 200, height: 100 }
+    assert render.tile_size(wide, 100, 100, false) == (1.0, 0.5)
+    assert render.tile_size(wide, 100, 100, true) == (0.4, 0.2)
+    assert render.tile_size(core.Picture { id: 1, width: 100, height: 100 }, 1600, 800, false) == (0.5, 1.0)
+}
+
+test "zoom intensity scales the distance from the origin" {
+    assert near(render.zoom_intensity(0.2, 0.6, 0.5), 0.4) && render.zoom_intensity(0.2, 0.6, 0.0) == 0.2
+}

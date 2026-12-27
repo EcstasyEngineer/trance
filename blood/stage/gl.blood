@@ -12,6 +12,15 @@ const VERTEX_SHADER: u32 = 0x8B31
 const FRAGMENT_SHADER: u32 = 0x8B30
 const COMPILE_STATUS: u32 = 0x8B81
 const LINK_STATUS: u32 = 0x8B82
+const PIXEL_UNPACK_BUFFER: u32 = 0x88EC
+const DYNAMIC_DRAW: u32 = 0x88E8
+const TEXTURE_2D: u32 = 0x0DE1
+const FRAMEBUFFER: u32 = 0x8D40
+const COLOR_ATTACHMENT0: u32 = 0x8CE0
+const FRAMEBUFFER_COMPLETE: u32 = 0x8CD5
+pub const TRIANGLE_STRIP: u32 = 0x0005
+pub const QUADS: u32 = 0x0007
+pub const RED: u32 = 0x1903
 
 pub extern service Gl11 {
     fn clear_color(r: f32, g: f32, b: f32, a: f32) = "glClearColor"
@@ -22,6 +31,14 @@ pub extern service Gl11 {
     fn draw_arrays(mode: u32, first: i32, count: i32) = "glDrawArrays"
     fn read_pixels(x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, @ptr mut out: [u8]) = "glReadPixels"
     fn finish() = "glFinish"
+    fn disable(cap: u32) = "glDisable"
+    fn pixel_store(name: u32, value: i32) = "glPixelStorei"
+    fn gen_textures(n: i32, mut id: u32) = "glGenTextures"
+    fn delete_textures(n: i32, mut id: u32) = "glDeleteTextures"
+    fn bind_texture(target: u32, id: u32) = "glBindTexture"
+    fn tex_parameter(target: u32, name: u32, value: i32) = "glTexParameteri"
+    fn tex_image(target: u32, level: i32, internal: i32, w: i32, h: i32, border: i32, format: u32, kind: u32, @ptr data: Option<[u8]>) = "glTexImage2D"
+    fn tex_sub_image(target: u32, level: i32, x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, @ptr data: Option<[u8]>) = "glTexSubImage2D"
     fn get_error() -> u32 = "glGetError"
 }
 
@@ -38,8 +55,18 @@ pub extern service GlCall {
     @indirect fn uniform4f(fp: u64, loc: i32, x: f32, y: f32, z: f32, w: f32)
     @indirect fn gen(fp: u64, n: i32, mut id: u32)
     @indirect fn buffer_data(fp: u64, target: u32, bytes: i64, @ptr data: [f32], usage: u32)
+    @indirect fn uniform2f(fp: u64, loc: i32, x: f32, y: f32)
+    @indirect fn delete(fp: u64, n: i32, mut id: u32)
+    @indirect fn corner_data(fp: u64, target: u32, bytes: i64, @ptr data: [Corner], usage: u32)
+    @indirect fn byte_data(fp: u64, target: u32, bytes: i64, @ptr data: [u8], usage: u32)
+    @indirect fn bind_attrib(fp: u64, program: u32, index: u32, name: std.ffi.CStr)
+    @indirect fn framebuffer_texture(fp: u64, target: u32, attachment: u32, kind: u32, texture: u32, level: i32)
     @indirect fn attrib_pointer(fp: u64, index: u32, size: i32, kind: u32, norm: u8, stride: i32, offset: u64)
 }
+
+/// A glyph corner: pixels from the centre of its text (y down), then texels in the atlas.
+@repr(C) @derive(Copy, Eq)
+pub struct Corner { pub x: f32, pub y: f32, pub u: f32, pub v: f32 }
 
 /// Loaded entry points. Valid only for the context that was current in `load_gl`.
 @derive(Copy)
@@ -63,6 +90,22 @@ pub struct Gl {
     buffer_data: u64
     enable_attrib: u64
     attrib_pointer: u64
+    uniform2f: u64
+    disable_attrib: u64
+    delete_buffers: u64
+    delete_shader: u64
+    delete_program: u64
+    program_log: u64
+    bind_attrib: u64
+    gen_arrays: u64
+    bind_array: u64
+    delete_arrays: u64
+    active_texture: u64
+    gen_framebuffers: u64
+    bind_framebuffer: u64
+    delete_framebuffers: u64
+    framebuffer_texture: u64
+    framebuffer_status: u64
 }
 
 fn load(name: std.ffi.CStr) -> u64 needs { Win32 } fails { Error } {
@@ -93,6 +136,22 @@ pub fn load_gl() -> Gl needs { Win32 } fails { Error } {
         buffer_data: load(c"glBufferData")?
         enable_attrib: load(c"glEnableVertexAttribArray")?
         attrib_pointer: load(c"glVertexAttribPointer")?
+        disable_attrib: load(c"glDisableVertexAttribArray")?
+        uniform2f: load(c"glUniform2f")?
+        delete_buffers: load(c"glDeleteBuffers")?
+        delete_shader: load(c"glDeleteShader")?
+        delete_program: load(c"glDeleteProgram")?
+        program_log: load(c"glGetProgramInfoLog")?
+        bind_attrib: load(c"glBindAttribLocation")?
+        gen_arrays: load(c"glGenVertexArrays")?
+        bind_array: load(c"glBindVertexArray")?
+        delete_arrays: load(c"glDeleteVertexArrays")?
+        active_texture: load(c"glActiveTexture")?
+        gen_framebuffers: load(c"glGenFramebuffers")?
+        bind_framebuffer: load(c"glBindFramebuffer")?
+        delete_framebuffers: load(c"glDeleteFramebuffers")?
+        framebuffer_texture: load(c"glFramebufferTexture2D")?
+        framebuffer_status: load(c"glCheckFramebufferStatus")?
     }
 }
 
@@ -139,13 +198,153 @@ pub fn Gl.set4(g: Gl, program: u32, name: std.ffi.CStr, x: f32, y: f32, z: f32, 
     GlCall.uniform4f(g.uniform4f, GlCall.location(g.uniform_loc, program, name), x, y, z, w)
 }
 
-/// Uploads tightly packed vertices and points attribute `name` at them.
-pub fn Gl.vertices(g: Gl, program: u32, name: std.ffi.CStr, width: i32, data: [f32]) needs { GlCall } {
+/// A program whose only attribute is `attribute`, at location 0, so every program can share a vertex layout.
+pub fn Gl.linked(g: Gl, vertex: str, fragment: str, attribute: std.ffi.CStr) -> u32 needs { GlCall } fails { Error } {
+    let vs = g.compile(VERTEX_SHADER, vertex)?
+    let fs = g.compile(FRAGMENT_SHADER, fragment)?
+    let id = GlCall.make_program(g.create_program)
+    GlCall.unit_u32x2(g.attach, id, vs)
+    GlCall.unit_u32x2(g.attach, id, fs)
+    GlCall.bind_attrib(g.bind_attrib, id, 0, attribute)
+    GlCall.unit_u32(g.link, id)
+    GlCall.unit_u32(g.delete_shader, vs)
+    GlCall.unit_u32(g.delete_shader, fs)
+    let ok: i32 = 0
+    GlCall.get_iv(g.get_program, id, LINK_STATUS, mut ok)
+    if ok == 0 {
+        let log: Vec<u8> = Vec.filled(4096, 0)
+        let n: i32 = 0
+        GlCall.info_log(g.program_log, id, 4096, mut n, mut log)
+        fail .Shader { log: std.text.from_utf8_slice(log[0..n.to_u64()]) ?? "unreadable log" }
+    }
+    id
+}
+
+/// Look locations up once, at link time: the driver searches by name on every call.
+pub fn Gl.uniform(g: Gl, program: u32, name: std.ffi.CStr) -> i32 needs { GlCall } {
+    GlCall.location(g.uniform_loc, program, name)
+}
+
+pub fn Gl.put1(g: Gl, at: i32, x: f32) needs { GlCall } { GlCall.uniform1f(g.uniform1f, at, x) }
+
+pub fn Gl.put2(g: Gl, at: i32, x: f32, y: f32) needs { GlCall } { GlCall.uniform2f(g.uniform2f, at, x, y) }
+
+pub fn Gl.put4(g: Gl, at: i32, x: f32, y: f32, z: f32, w: f32) needs { GlCall } { GlCall.uniform4f(g.uniform4f, at, x, y, z, w) }
+
+/// A vertex array and its buffer. Attribute 0 reads `width` floats per vertex.
+@derive(Copy, Eq)
+pub struct Mesh { pub array: u32, pub buffer: u32 }
+
+pub fn Gl.mesh(g: Gl, width: i32) -> Mesh needs { GlCall } {
+    let m = Mesh { array: 0, buffer: 0 }
+    GlCall.gen(g.gen_arrays, 1, mut m.array)
+    GlCall.gen(g.gen_buffers, 1, mut m.buffer)
+    GlCall.unit_u32(g.bind_array, m.array)
+    GlCall.unit_u32x2(g.bind_buffer, ARRAY_BUFFER, m.buffer)
+    GlCall.unit_u32(g.enable_attrib, 0)
+    GlCall.attrib_pointer(g.attrib_pointer, 0, width, FLOAT, 0, 0, 0)
+    m
+}
+
+pub fn Gl.fill(g: Gl, m: Mesh, data: [f32]) needs { GlCall } {
+    GlCall.unit_u32x2(g.bind_buffer, ARRAY_BUFFER, m.buffer)
+    GlCall.buffer_data(g.buffer_data, ARRAY_BUFFER, (data.len() * 4).to_i64(), data, DYNAMIC_DRAW)
+}
+
+pub fn Gl.fill_corners(g: Gl, m: Mesh, data: [Corner]) needs { GlCall } {
+    GlCall.unit_u32x2(g.bind_buffer, ARRAY_BUFFER, m.buffer)
+    GlCall.corner_data(g.buffer_data, ARRAY_BUFFER, (data.len() * 16).to_i64(), data, DYNAMIC_DRAW)
+}
+
+pub fn Gl.use_mesh(g: Gl, array: u32) needs { GlCall } { GlCall.unit_u32(g.bind_array, array) }
+
+pub fn Gl.drop_mesh(g: Gl, move m: Mesh) needs { GlCall } {
+    GlCall.delete(g.delete_arrays, 1, mut m.array)
+    GlCall.delete(g.delete_buffers, 1, mut m.buffer)
+}
+
+pub fn Gl.drop_program(g: Gl, program: u32) needs { GlCall } { GlCall.unit_u32(g.delete_program, program) }
+
+/// Drawing samples unit 0 only; code sharing the context may leave another unit active.
+pub fn Gl.unit0(g: Gl) needs { GlCall } { GlCall.unit_u32(g.active_texture, 0x84C0) }
+
+/// Storage with linear filtering and `GL_CLAMP` edges; contents undefined. `alpha` stores one byte per texel and
+/// samples as white with that alpha. Leaves the texture bound.
+pub fn Gl.texture(g: Gl, w: u32, h: u32, alpha: bool) -> u32 needs { Gl11 } {
+    let id: u32 = 0
+    Gl11.gen_textures(1, mut id)
+    Gl11.bind_texture(TEXTURE_2D, id)
+    Gl11.tex_parameter(TEXTURE_2D, 0x2802, 0x2900)
+    Gl11.tex_parameter(TEXTURE_2D, 0x2803, 0x2900)
+    Gl11.tex_parameter(TEXTURE_2D, 0x2800, 0x2601)
+    Gl11.tex_parameter(TEXTURE_2D, 0x2801, 0x2601)
+    if alpha {
+        // Swizzle to (1, 1, 1, red).
+        for name in [0x8E42i32, 0x8E43, 0x8E44] { Gl11.tex_parameter(TEXTURE_2D, name.to_u32(), 1) }
+        Gl11.tex_parameter(TEXTURE_2D, 0x8E45, 0x1903)
+        Gl11.tex_image(TEXTURE_2D, 0, 0x8229, w.to_i32(), h.to_i32(), 0, RED, UNSIGNED_BYTE, .None)
+    } else {
+        Gl11.tex_image(TEXTURE_2D, 0, 0x8058, w.to_i32(), h.to_i32(), 0, RGBA, UNSIGNED_BYTE, .None)
+    }
+    id
+}
+
+pub fn Gl.bind_texture(g: Gl, id: u32) needs { Gl11 } { Gl11.bind_texture(TEXTURE_2D, id) }
+
+pub fn Gl.drop_texture(g: Gl, move id: u32) needs { Gl11 } { Gl11.delete_textures(1, mut id) }
+
+pub fn Gl.buffer(g: Gl) -> u32 needs { GlCall } {
     let id: u32 = 0
     GlCall.gen(g.gen_buffers, 1, mut id)
-    GlCall.unit_u32x2(g.bind_buffer, ARRAY_BUFFER, id)
+    id
+}
+
+pub fn Gl.drop_buffer(g: Gl, move id: u32) needs { GlCall } { GlCall.delete(g.delete_buffers, 1, mut id) }
+
+/// Writes tightly packed rows into the bound texture through pixel buffer `staging`, so the GPU copies when it is
+/// ready and the caller does not wait. Orphans the buffer's previous contents.
+pub fn Gl.write_rows(g: Gl, staging: u32, y: u32, w: u32, rows: u32, format: u32, bytes: [u8]) needs { Gl11, GlCall } {
+    Gl11.pixel_store(0x0CF5, 1)
+    Gl11.pixel_store(0x0CF2, 0)
+    GlCall.unit_u32x2(g.bind_buffer, PIXEL_UNPACK_BUFFER, staging)
+    GlCall.byte_data(g.buffer_data, PIXEL_UNPACK_BUFFER, bytes.len().to_i64(), bytes, STREAM_DRAW)
+    Gl11.tex_sub_image(TEXTURE_2D, 0, 0, y.to_i32(), w.to_i32(), rows.to_i32(), format, UNSIGNED_BYTE, .None)
+    GlCall.unit_u32x2(g.bind_buffer, PIXEL_UNPACK_BUFFER, 0)
+    // The initial value, which other code sharing the context may rely on.
+    Gl11.pixel_store(0x0CF5, 4)
+}
+
+/// A framebuffer that draws into `texture`. Leaves it bound; `.None` if the driver rejects the texture.
+pub fn Gl.framebuffer(g: Gl, texture: u32) -> Option<u32> needs { GlCall } {
+    let id: u32 = 0
+    GlCall.gen(g.gen_framebuffers, 1, mut id)
+    g.use_framebuffer(id)
+    GlCall.framebuffer_texture(g.framebuffer_texture, FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, texture, 0)
+    if GlCall.u32_u32(g.framebuffer_status, FRAMEBUFFER) == FRAMEBUFFER_COMPLETE { return .Some(id) }
+    g.drop_framebuffer(id)
+    .None
+}
+
+pub fn Gl.use_framebuffer(g: Gl, id: u32) needs { GlCall } { GlCall.unit_u32x2(g.bind_framebuffer, FRAMEBUFFER, id) }
+
+pub fn Gl.drop_framebuffer(g: Gl, move id: u32) needs { GlCall } { GlCall.delete(g.delete_framebuffers, 1, mut id) }
+
+/// Uploads tightly packed vertices and points attribute `name` at them.
+pub fn Gl.vertices(g: Gl, program: u32, name: std.ffi.CStr, width: i32, data: [f32]) needs { GlCall } {
+    g.stream(g.buffer(), program, name, width, data)
+}
+
+/// `vertices` into a buffer the caller owns.
+pub fn Gl.stream(g: Gl, buffer: u32, program: u32, name: std.ffi.CStr, width: i32, data: [f32]) needs { GlCall } {
+    GlCall.unit_u32x2(g.bind_buffer, ARRAY_BUFFER, buffer)
     GlCall.buffer_data(g.buffer_data, ARRAY_BUFFER, (data.len() * 4).to_i64(), data, STREAM_DRAW)
     let loc = GlCall.location(g.attrib_loc, program, name).to_u32()
     GlCall.unit_u32(g.enable_attrib, loc)
     GlCall.attrib_pointer(g.attrib_pointer, loc, width, FLOAT, 0, 0, 0)
+}
+
+/// Undoes `stream`, deleting the buffer.
+pub fn Gl.unstream(g: Gl, buffer: u32, program: u32, name: std.ffi.CStr) needs { GlCall } {
+    GlCall.unit_u32(g.disable_attrib, GlCall.location(g.attrib_loc, program, name).to_u32())
+    g.drop_buffer(buffer)
 }

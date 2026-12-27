@@ -1,5 +1,8 @@
-/// `render`: GL renderer.
+/// `render`: draws pictures, text and the spiral into any framebuffer of the current OpenGL context.
 Package {
     name: "render"
-    deps: [Dep { name: "core" }]
+    entry: "render.bench.main"
+    // Only `main` and the tests provide `stage.GlCall`; calling loaded functions needs `Unsafe`, hence `ffi`.
+    ffi: Ffi { symbols: ["@indirect"] }
+    deps: [Dep { name: "core" }, Dep { name: "stage", allow_ffi: true }]
 }

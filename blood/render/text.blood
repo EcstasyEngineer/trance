@@ -1,0 +1,82 @@
+/// Text layout above the level of glyphs, ported from the drawing half of `src/trance/visual/api.cpp`.
+namespace render
+
+/// Laid-out text, whatever drew its glyphs: four corners per glyph, in order round the quad. `width` and `height`
+/// bound the ink, in pixels, and the corners are centred on it.
+pub struct Run { pub atlas: u64 = 0, pub width: f32 = 0.0, pub height: f32 = 0.0, pub corners: Vec<stage.Corner> }
+
+pub fn Run.new() -> Run { Run { corners: [] } }
+
+/// Ready for another string, keeping its storage.
+pub fn Run.reset(mut r: Run) {
+    r.width = 0.0
+    r.height = 0.0
+    r.corners.clear()
+}
+
+/// The size of the pass being drawn.
+@derive(Copy, Eq)
+pub struct View { pub width: u32, pub height: u32, pub eye: bool = false }
+
+/// The largest scale at which the title fits its share of the view.
+pub fn title_scale(width: f32, height: f32, v: View) -> f32 {
+    let x: f32 = if v.eye { 0.375 } else { 0.625 }
+    let y: f32 = 1.0 / 3.0
+    std.f32.min(x / (width / v.width.to_f32()), y / (height / v.height.to_f32()))
+}
+
+/// The share of the view's height one row of subtext takes.
+pub fn row_height(v: View) -> f32 { if v.eye { 0.03125 } else { 0.0625 } }
+
+pub fn small_height(v: View) -> f32 { if v.eye { 1.0 / 24.0 } else { 0.125 } }
+
+/// Rows of subtext in one vertex buffer. The first `centre` corners sit on the far plane and never zoom.
+@derive(Copy, Eq)
+pub struct Rows { pub scale: f32 = 0.0, pub centre: u64 = 0, pub atlas: u64 = 0 }
+
+/// Fills the view with rows of `lines`, repeated as often as it takes. `shape` lays out one string, and is given an
+/// already reset `Run`. The C++ does all of this on every pass of every frame; the renderer keeps the result.
+pub fn compose(lines: [str], v: View, mut out: Vec<stage.Corner>, mut run: Run, shape: (str, mut Run) -> () from { shape }) -> Rows {
+    out.clear()
+    if lines.len() == 0 || v.width == 0 || v.height == 0 { return Rows {} }
+    let target = row_height(v)
+    let next: u64 = 0
+    let text = ""
+    next = fill(lines, next, v, mut text, mut run, shape)
+    if run.width == 0.0 || run.height == 0.0 { return Rows {} }
+    let high = v.height.to_f32()
+    let scale = target / (run.height / high)
+    let atlas = run.atlas
+    out.append_copy(run.corners)
+    let centre = out.len()
+    let gap = 2.0 * target + 1.0 / 512.0
+    let i: f32 = 1.0
+    while (i - 1.0) * 2.0 * target < 1.0 {
+        for side in [1.0f32, -1.0] {
+            next = fill(lines, next, v, mut text, mut run, shape)
+            if run.width != 0.0 && run.height != 0.0 {
+                let down = -side * i * gap * high / (2.0 * scale)
+                for c in run.corners { out.push(stage.Corner { y: c.y + down, ..c }) }
+            }
+        }
+        i += 1.0
+    }
+    Rows { scale, centre, atlas }
+}
+
+/// Joins lines from `from` on until the row is as wide as the view. Returns the line to start the next row with.
+fn fill(lines: [str], from: u64, v: View, mut text: str, mut run: Run, shape: (str, mut Run) -> () from { shape }) -> u64 {
+    text = ""
+    let n = from
+    for _ in 0..64u64 {
+        text.push(" ")
+        text.push(lines[n])
+        n = (n + 1) % lines.len()
+        run.reset()
+        shape(text, mut run)
+        let wide = run.width / v.width.to_f32() * row_height(v) / (run.height / v.height.to_f32())
+        // Not `wide >= 1.0`: text with no ink divides zero by zero, and that must stop here as it does in C++.
+        if !(wide < 1.0) { break }
+    }
+    n
+}

@@ -1,0 +1,31 @@
+/// A frame's drawing as plain data.
+namespace render
+
+/// What `core.Draw` asks for. A trait method cannot use a service, so an implementation cannot call OpenGL: it records
+/// these, once per frame, and `play` draws them in each pass. That also shows both eyes and the desktop the same
+/// pictures without `Replay`.
+@derive(Copy, Eq)
+pub enum Command {
+    Picture { picture: core.Picture, alpha: f32, origin: f32, zoom: f32, slot: core.Slot }
+    Spiral { phase: f32, width: u32, kind: u32 }
+    Title { origin: f32, zoom: f32, shadow_origin: f32, shadow_zoom: f32 }
+    Subtext { alpha: f32, origin: f32 }
+    SmallSubtext { alpha: f32, origin: f32, x: f32, y: f32 }
+    Warp { amp: f32, wavelength: f32, speed: f32 }
+}
+
+/// Draws `commands` in order into the current pass. Lay the text out first.
+pub fn Renderer.play(mut r: Renderer, commands: [Command]) needs { stage.Gl11, stage.GlCall } {
+    for c in commands {
+        match c {
+            .Picture { picture, alpha, origin, zoom, slot } => {
+                r.draw_animation_or_image(.None, picture, alpha, origin, zoom, slot, { _ => false }, { _ => picture })
+            }
+            .Spiral { phase, width, kind } => r.draw_spiral(phase, width, kind)
+            .Title { origin, zoom, shadow_origin, shadow_zoom } => r.draw_title(origin, zoom, shadow_origin, shadow_zoom)
+            .Subtext { alpha, origin } => r.draw_subtext(alpha, origin)
+            .SmallSubtext { alpha, origin, x, y } => r.draw_small_subtext(alpha, origin, x, y)
+            .Warp { amp, wavelength, speed } => r.set_warp(amp, wavelength, speed)
+        }
+    }
+}
