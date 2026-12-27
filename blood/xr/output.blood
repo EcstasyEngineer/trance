@@ -390,7 +390,7 @@ fn Output.end_frame(mut o: Output, display_time: i64, show: bool) -> bool needs 
 }
 
 /// Draws and submits one frame. Only while `running`.
-fn Output.render(mut o: Output, draw: Eye -> ()) needs { Native, std.sys.Stdio } {
+fn Output.render(mut o: Output, draw: (Eye, u32) -> ()) needs { Native, std.sys.Stdio } {
     let .Frame { display_time, wanted } = o.begin_frame() else { return }
     let drawn = wanted && o.draw_eyes(draw)
     // A frame the runtime refused is not one to show again.
@@ -398,7 +398,7 @@ fn Output.render(mut o: Output, draw: Eye -> ()) needs { Native, std.sys.Stdio }
 }
 
 /// Draws both eyes into their swapchains. False when either is unusable, and then nothing may be submitted.
-fn Output.draw_eyes(mut o: Output, draw: Eye -> ()) -> bool needs { Native, std.sys.Stdio } {
+fn Output.draw_eyes(mut o: Output, draw: (Eye, u32) -> ()) -> bool needs { Native, std.sys.Stdio } {
     let xr = o.xr
     let gl = o.gl
     // How many eyes hold an image that must be released.
@@ -418,12 +418,13 @@ fn Output.draw_eyes(mut o: Output, draw: Eye -> ()) -> bool needs { Native, std.
             break
         }
         held += 1
-        Native.gl_bind(gl.bind, GL_FRAMEBUFFER, o.fbos[if eye == 0 { index.to_u64() } else { o.right + index.to_u64() }])
+        let framebuffer = o.fbos[if eye == 0 { index.to_u64() } else { o.right + index.to_u64() }]
+        Native.gl_bind(gl.bind, GL_FRAMEBUFFER, framebuffer)
         // GL_FRAMEBUFFER_SRGB off: the bytes are already encoded.
         Native.gl_u32(gl.disable, 0x8DB9)
         Native.gl_u32(gl.clear, 0x4000)
         Native.gl_viewport(gl.viewport, 0, 0, o.width.to_i32(), o.height.to_i32())
-        draw(if eye == 0 { .Left } else { .Right })
+        draw(if eye == 0 { .Left } else { .Right }, framebuffer)
         Native.gl_bind(gl.bind, GL_FRAMEBUFFER, 0)
     }
     let ready = held == 2

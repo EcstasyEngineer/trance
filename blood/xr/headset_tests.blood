@@ -155,15 +155,16 @@ test "an attach reports the runtime, then follows the session through a doff" {
         // Nothing has been drawn yet, so there is nothing to show again.
         assert h.idle(false) && p.read().layers == 0
         let seen: Vec<Eye> = []
-        h.render(false) { eye =>
+        h.render(false) { eye, framebuffer =>
             seen.push(eye)
             let s = p.read()
             // Eye by eye, into the acquired image of that eye.
             assert s.bound == (if eye is .Left { 1 } else { 4 }) + s.frames % 3
+            assert framebuffer == s.bound
         }
         assert seen == [Eye.Left, Eye.Right] && p.read().layers == 2
         assert h.idle(false) && p.read().layers == 2
-        h.render(true) { eye => seen.push(eye) }
+        h.render(true) { eye, _ => seen.push(eye) }
         assert seen.len() == 2 && p.read().layers == 0
         assert h.idle(true) && p.read().layers == 0
         assert p.read().ended == 5
@@ -172,14 +173,14 @@ test "an attach reports the runtime, then follows the session through a doff" {
         let s = p.read()
         s.unwanted = true
         p.write(s)
-        h.render(false) { eye => seen.push(eye) }
+        h.render(false) { eye, _ => seen.push(eye) }
         assert seen.len() == 2 && p.read().ended == 6 && p.read().layers == 0
         assert h.idle(false) && p.read().layers == 0
 
         p.send([6, 1])
         h.update(2 * SECOND)
         assert h.attached() && !h.running() && h.status() == "attached-idle"
-        h.render(false) { eye => seen.push(eye) }
+        h.render(false) { eye, _ => seen.push(eye) }
         assert seen.len() == 2
         p.send([2, 3, 4, 5])
         h.update(3 * SECOND)
@@ -278,7 +279,7 @@ test "each failure while attached detaches with one line naming it, and the sear
                 p.write(s)
                 p.send([event])
                 for _ in 0..3u64 {
-                    if h.attached() { h.render(false) { _ => () } }
+                    if h.attached() { h.render(false) { _, _ => () } }
                     let _ = h.idle(false)
                     // Not past the retry interval, so the real registry is never consulted.
                     h.update(SECOND)
@@ -308,7 +309,7 @@ test "a refused frame is never shown again" {
         let s = p.read()
         s.fail = .EndFrame
         p.write(s)
-        h.render(false) { _ => () }
+        h.render(false) { _, _ => () }
         assert p.read().layers == 0 && !(h.out is .Some(o) && o.has_content)
         // Nothing more reaches a session that is about to be destroyed, and the caller is told to pace itself.
         let waits = p.read().frames
@@ -376,7 +377,7 @@ test "random events and faults never break the call order or leak" (seed: u64) {
                         f.unwanted = r.below(4) == 0
                         p.write(f)
                     }
-                    _ => h.render(r.below(6) == 0) { _ => () }
+                    _ => h.render(r.below(6) == 0) { _, _ => () }
                 }
                 h.update(0)
             }
@@ -392,7 +393,7 @@ fn hundred_frames(mut h: Headset) -> u64 needs { Native, std.Unsafe, std.sys.Std
     let eyes: u64 = 0
     for _ in 0..100u64 {
         h.update(0)
-        h.render(false) { _ => eyes += 1 }
+        h.render(false) { _, _ => eyes += 1 }
         let _ = h.idle(false)
     }
     eyes

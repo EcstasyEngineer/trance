@@ -137,8 +137,9 @@ priv fn close_device(d: Device) needs { Wasapi } {
 }
 
 /// The audio thread: plays on the default device, follows it when it changes, and keeps sounds advancing in
-/// silence while there is none, so one-shots still end and free their channels.
-fn feed<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(mix: Mutex<Mixer<S, B>>, line: Line) needs { Wasapi, std.sys.Clock } {
+/// silence while there is none, so one-shots still end and free their channels. `Sound.play_while` runs it; a program
+/// that forks tasks of its own can fork this among them, with `Sound.outlet`, and end it with `Sound.finish`.
+pub fn feed<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(mix: Mutex<Mixer<S, B>>, line: Line) needs { Wasapi, std.sys.Clock } {
     let owns_com = Wasapi.co_initialize(0, 0) >= 0
     defer leave_com(owns_com)
     let index: u32 = 0

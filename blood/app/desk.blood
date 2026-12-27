@@ -1,0 +1,361 @@
+/// The control panel's two directions: the player as `panel.State`, and `panel.Msg` as edits to the player.
+/// Ported from the section code of `src/trance/ui/app_ui.cpp`.
+namespace app
+
+/// The nearest theme above `name`, or "".
+pub fn theme_parent(s: core.Session, name: str) -> str {
+    if name == session.ROOT_THEME { return "" }
+    let at = name.clone()
+    while true {
+        let cut = last_slash(at)
+        at = if cut is .Some(i) { at[..i].clone() } else { session.ROOT_THEME.clone() }
+        if s.theme_map.contains(at) { return at }
+        if at == session.ROOT_THEME { return "" }
+    }
+    ""
+}
+
+priv fn last_slash(s: str) -> Option<u64> {
+    let i = s.len()
+    while i > 0 {
+        i -= 1
+        if s.byte(i) == '/' { return .Some(i) }
+    }
+    .None
+}
+
+/// Images `name` will have after the next load, with inheritance as it is set now. It chains: a theme reaches its
+/// grandparent only through a parent that inherits too.
+priv fn predicted_pool(p: Player, name: str) -> u32 {
+    let total: u32 = 0
+    let at = name.clone()
+    while !at.is_empty() {
+        total += p.sidecar.theme_own_count.get_cloned(at) ?? 0
+        if !p.sidecar.theme_inherit.contains(at) { break }
+        at = theme_parent(p.session, at)
+    }
+    total
+}
+
+/// Why the session would refuse or skip this pattern, or "".
+fn pattern_problem(program: core.Program, index: u64) -> str {
+    let p = program.custom_visual_pattern[index]
+    for i in 0..program.custom_visual_pattern.len() {
+        if i != index && program.custom_visual_pattern[i].name == p.name { return "duplicate name '${p.name}' (a load-time error)" }
+    }
+    if p.name.is_empty() { return "empty name (a load-time error)" }
+    let warnings: Vec<str> = []
+    match try { compile_source(p.source_text, 0, mut warnings)? } { .Ok(_) => "", .Err(e) => e.message.clone() }
+}
+
+priv fn visual_rows(p: Player) -> Vec<panel.Visual> {
+    let rows: Vec<panel.Visual> = []
+    let listed: Vec<u32> = []
+    for i in 0..p.program.visual_type.len() {
+        let row = p.program.visual_type[i]
+        let n = type_number(row.kind)
+        if n == 0 { continue }
+        listed.push(n)
+        let b = lang.BUILTINS[(n - 1).to_u64()]
+        rows.push(panel.Visual { id: .Row { index: i }, name: b.name.clone(), blurb: b.blurb.clone(), source: lang.builtin(b.kind), weight: row.random_weight, solo: row.pinned })
+    }
+    for b in lang.BUILTINS {
+        if listed.contains(type_number(b.kind)) { continue }
+        rows.push(panel.Visual { id: .Unlisted { kind: b.kind }, name: b.name.clone(), blurb: b.blurb.clone(), source: lang.builtin(b.kind) })
+    }
+    for i in 0..p.program.custom_visual_pattern.len() {
+        let c = p.program.custom_visual_pattern[i]
+        rows.push(panel.Visual { id: .Custom { index: i }, name: c.name.clone(), source: c.source_text.clone(), weight: c.random_weight, enabled: c.enabled, solo: c.pinned, problem: pattern_problem(p.program, i) })
+    }
+    rows
+}
+
+priv fn theme_rows(p: Player) -> Vec<panel.Theme> {
+    let names = p.session.theme_map.keys()
+    names.sort()
+    let overlay = p.host.bank.pins()
+    let rows: Vec<panel.Theme> = []
+    for name in names {
+        let weight: u32 = 0
+        let solo = false
+        for row in p.program.enabled_theme { if row.theme_name == name { weight = row.random_weight; solo = row.pinned } }
+        if !overlay.is_empty() { solo = overlay.contains(name) }
+        let parent = theme_parent(p.session, name)
+        rows.push(panel.Theme {
+            folder: p.sidecar.theme_scan.get_cloned(name) ?? "", weight, solo, inherits: p.sidecar.theme_inherit.contains(name)
+            parent_inherits: p.sidecar.theme_inherit.contains(parent), own: p.sidecar.theme_own_count.get_cloned(name) ?? 0
+            pool: predicted_pool(p, name), parent: move parent, name: name.clone()
+        })
+    }
+    rows
+}
+
+/// The files of one theme, its own apart from the inherited ones.
+fn theme_files(p: Player, name: str) -> Option<panel.ThemeFiles> {
+    let theme = p.session.theme_map.get_view(name)?
+    if !p.sidecar.theme_scan.contains(name) { return .None }
+    let tiers = p.sidecar.theme_tiers.get_cloned(name) ?? []
+    if tiers.is_empty() { tiers.push(core.Tier { source: name.clone(), count: theme.image_path.len().to_u32() }) }
+    let excluded = p.sidecar.theme_exclude.get_cloned(name) ?? []
+    let out = panel.ThemeFiles { theme: name.clone() }
+    let own: Vec<str> = []
+    let at: u64 = 0
+    for t in 0..tiers.len() {
+        let end = std.num.min(at + tiers[t].count.to_u64(), theme.image_path.len())
+        for i in at..end {
+            if t == 0 { own.push(theme.image_path[i].clone()) } else { out.inherited.push(panel.Inherited { path: theme.image_path[i].clone(), owner: tiers[t].source.clone() }) }
+        }
+        at = end
+    }
+    // Excluded files are not in the pool, and still have to be shown to be let back in.
+    for path in excluded { if !own.contains(path) { own.push(path.clone()) } }
+    own.sort()
+    for path in own { out.files.push(panel.File { excluded: excluded.contains(path), path: path.clone() }) }
+    .Some(move out)
+}
+
+priv fn lane(p: Player, place: u64) -> panel.Lane {
+    let s = p.host.bank.slot(place)
+    panel.Lane { theme: s.name.to_owned(), loaded: s.loaded.to_u32(), total: s.total.to_u32(), animations: s.animations.to_u32() }
+}
+
+/// The part that changes while playing.
+pub fn panel_live(p: Player) -> panel.Live {
+    let custom = p.director.custom_playing()
+    let id: Option<panel.VisualId> = .None
+    let n = p.director.builtin_playing()
+    for i in 0..p.program.visual_type.len() { if n > 0 && type_number(p.program.visual_type[i].kind) == n { id = .Some(.Row { index: i }) } }
+    if n > 0 && id.is_none() { id = .Some(.Unlisted { kind: lang.BUILTINS[(n - 1).to_u64()].kind }) }
+    for i in 0..p.program.custom_visual_pattern.len() {
+        if !custom.is_empty() && p.program.custom_visual_pattern[i].name == custom { id = .Some(.Custom { index: i }) }
+    }
+    panel.Live {
+        playing: if n > 0 { lang.BUILTINS[(n - 1).to_u64()].name.clone() } else { p.director.visual_name() }, playing_id: id
+        forced: p.director.is_forced(), primary: lane(p, 1), secondary: lane(p, 2)
+        paused: p.wanted.paused, muted: p.muted, overlay: p.wanted.overlay, opacity: p.wanted.opacity
+        headset: p.headset is .Attached | .AttachedIdle, runtime_solo: !p.host.bank.pins().is_empty()
+        headset_problem: p.headset_detail.clone(), save_problem: p.save_problem.clone(), pattern_problem: p.pattern_problem.clone()
+        export_note: p.export_note.clone(), system_note: p.system_note.clone()
+    }
+}
+
+/// Everything but the picture preview, which the caller keeps.
+pub fn panel_state(p: Player, refresh_hz: u32) -> panel.State {
+    let q = p.program
+    let bed: Option<core.Entrainment> = if bed_layers(q) > 0 { q.entrainment.clone() } else { .None }
+    panel.State {
+        live: panel_live(p)
+        program: panel.Program {
+            name: p.program_name.clone(), editable: !p.program_name.is_empty(), fps: q.global_fps, refresh_hz
+            main_text: q.main_text_colour, shadow_text: q.shadow_text_colour, spiral_a: q.spiral_colour_a, spiral_b: q.spiral_colour_b, bed
+        }
+        visuals: visual_rows(p), themes: theme_rows(p), open_theme: theme_files(p, p.open_theme)
+        auto_rescan: p.sidecar.theme_scan_root_auto, session_path: p.session_path.clone()
+        windowed: p.system.system.windowed, eye_spacing: p.system.system.eye_spacing
+    }
+}
+
+/// Saves the edit and, unless a slider is still moving, plays it.
+priv fn Player.commit(mut p: Player, edited: bool, done: bool) {
+    if !edited || !done { return }
+    p.dirty = true
+    p.reload()
+}
+
+priv fn Player.edit_bed(mut p: Player, done: bool, change: (mut core.Entrainment) -> () from { change }) {
+    let edited = p.edit { mut q =>
+        let held = std.mem.replace(mut q.entrainment, .None)
+        if move held is .Some(bed) {
+            change(mut bed)
+            q.entrainment = .Some(move bed)
+        }
+    }
+    p.commit(edited, done)
+}
+
+priv fn visual_row(mut q: core.Program, kind: core.VisualType) -> u64 {
+    for i in 0..q.visual_type.len() { if q.visual_type[i].kind == kind { return i } }
+    q.visual_type.push(core.VisualTypeConfig { kind })
+    q.visual_type.len() - 1
+}
+
+priv fn theme_row(mut q: core.Program, name: str) -> u64 {
+    for i in 0..q.enabled_theme.len() { if q.enabled_theme[i].theme_name == name { return i } }
+    q.enabled_theme.push(core.EnabledTheme { theme_name: name.clone() })
+    q.enabled_theme.len() - 1
+}
+
+/// Does what the panel asked. The panel has already shown the change to itself; `panel_stale` corrects it.
+pub fn Player.panel_msg(mut p: Player, msg: panel.Msg) {
+    match msg {
+        .Pause { on } => p.wanted.paused = on
+        .Mute { on } => p.muted = on
+        .Overlay { on } => p.wanted.overlay = on
+        .Opacity { value, .. } => p.wanted.opacity = value
+        .PlayVisual { id } => p.play_row(id)
+        .ReleaseVisual => { let _ = p.director.release(p.program, mut p.host) }
+        .VisualWeight { id, weight, done } => {
+            let edited = p.edit { mut q =>
+                match id {
+                    .Row { index } => if index < q.visual_type.len() { q.visual_type[index].random_weight = weight }
+                    .Unlisted { kind } => {
+                        let i = visual_row(mut q, kind)
+                        q.visual_type[i].random_weight = weight
+                    }
+                    .Custom { index } => if index < q.custom_visual_pattern.len() {
+                        q.custom_visual_pattern[index].random_weight = weight
+                        q.custom_visual_pattern[index].enabled = weight > 0
+                        if weight == 0 { q.custom_visual_pattern[index].pinned = false }
+                    }
+                }
+            }
+            p.commit(edited, done)
+        }
+        .VisualSolo { id, on } => {
+            let edited = p.edit { mut q =>
+                match id {
+                    .Row { index } => if index < q.visual_type.len() { q.visual_type[index].pinned = on }
+                    .Unlisted { kind } => {
+                        let i = visual_row(mut q, kind)
+                        q.visual_type[i].pinned = on
+                    }
+                    .Custom { index } => if index < q.custom_visual_pattern.len() {
+                        q.custom_visual_pattern[index].pinned = on && q.custom_visual_pattern[index].enabled
+                    }
+                }
+            }
+            p.commit(edited, true)
+        }
+        .NewPattern { name, source } => {
+            let edited = p.edit { mut q => q.custom_visual_pattern.push(core.PatternSource { name: name.clone(), source_text: source.clone(), random_weight: 1, enabled: true }) }
+            p.commit(edited, true)
+        }
+        .EditPattern { program, index, name, source } => {
+            // Saved, not played: `ApplyPatterns` does that.
+            let edited = edit_program(mut p.session, program) { mut q =>
+                if index < q.custom_visual_pattern.len() {
+                    q.custom_visual_pattern[index].name = name.clone()
+                    q.custom_visual_pattern[index].source_text = source.clone()
+                }
+            }
+            if edited {
+                p.dirty = true
+                p.panel_stale = true
+            }
+        }
+        .ApplyPatterns => p.reload()
+        .RemovePattern { index } => {
+            let edited = p.edit { mut q => let _ = q.custom_visual_pattern.try_remove(index) }
+            p.commit(edited, true)
+        }
+        .ThemeWeight { theme, weight, done } => {
+            let edited = p.edit { mut q =>
+                let i = theme_row(mut q, theme)
+                q.enabled_theme[i].random_weight = weight
+            }
+            p.commit(edited, done)
+        }
+        .ThemeSolo { theme, on } => {
+            if !p.host.bank.pins().is_empty() {
+                if (try p.host.bank.toggle_pin(theme)) is .Err(e) { p.log.push("theme solo: ${e.message()}") }
+                p.panel_stale = true
+                return
+            }
+            let edited = p.edit { mut q =>
+                let i = theme_row(mut q, theme)
+                q.enabled_theme[i].pinned = on
+            }
+            p.commit(edited, true)
+        }
+        .Inherit { theme, on } => {
+            if on { let _ = p.sidecar.theme_inherit.insert(theme.clone()) } else { let _ = p.sidecar.theme_inherit.remove(theme) }
+            p.dirty = true
+            p.panel_stale = true
+        }
+        .InheritAll { on } => {
+            p.sidecar.theme_inherit = Set.new()
+            if on {
+                for name in p.session.theme_map.keys() {
+                    if p.sidecar.theme_scan.contains(name) && !theme_parent(p.session, name).is_empty() { let _ = p.sidecar.theme_inherit.insert(name.clone()) }
+                }
+            }
+            p.dirty = true
+            p.panel_stale = true
+        }
+        .AutoRescan { on } => {
+            p.sidecar.theme_scan_root_auto = on
+            p.dirty = true
+        }
+        .OpenTheme { theme } => {
+            p.open_theme = theme.clone()
+            p.panel_stale = true
+        }
+        .Exclude { theme, path, on } => {
+            let list = p.sidecar.theme_exclude.get_cloned(theme) ?? []
+            list.retain { x => x != path }
+            if on { list.push(path.clone()) }
+            p.sidecar.theme_exclude.insert(theme.clone(), move list)
+            p.dirty = true
+        }
+        .ShowPreview { path } => p.preview_wanted = path.clone()
+        .Fps { value, done } => {
+            let edited = p.edit { mut q => q.global_fps = std.num.clamp(value, 15, 240) }
+            p.commit(edited, done)
+        }
+        .SetColour { slot, value, done } => {
+            let edited = p.edit { mut q =>
+                match slot {
+                    .MainText => q.main_text_colour = value
+                    .ShadowText => q.shadow_text_colour = value
+                    .SpiralA => q.spiral_colour_a = value
+                    .SpiralB => q.spiral_colour_b = value
+                }
+            }
+            p.commit(edited, done)
+        }
+        .BedOn { restore } => {
+            let bed = match restore { .Some(old) if !old.layers.is_empty() => old.clone(), _ => entrain.default_bed() }
+            let edited = p.edit { mut q => q.entrainment = .Some(bed.clone()) }
+            p.commit(edited, true)
+        }
+        .BedOff => {
+            let edited = p.edit { mut q => q.entrainment = .None }
+            p.commit(edited, true)
+        }
+        .MasterDb { value, done } => p.edit_bed(done) { mut bed => bed.master_db = value }
+        .SetLayer { index, layer, done } => p.edit_bed(done) { mut bed => if index < bed.layers.len() { bed.layers[index] = layer } }
+        .AddLayer { layer } => p.edit_bed(true) { mut bed => bed.layers.push(layer) }
+        .RemoveLayer { index } => p.edit_bed(true) { mut bed => let _ = bed.layers.try_remove(index) }
+        .Export { path } => p.export_wanted = path.clone()
+        .Windowed { on } => {
+            p.system.system.windowed = on
+            p.system_dirty = true
+        }
+        .EyeSpacing { value, done } => {
+            p.system.system.eye_spacing = value
+            if done { p.system_dirty = true }
+        }
+        .Quit => p.quit = true
+    }
+}
+
+priv fn Player.play_row(mut p: Player, id: panel.VisualId) {
+    match id {
+        .Row { index } => {
+            if index < p.program.visual_type.len() {
+                let n = type_number(p.program.visual_type[index].kind)
+                if n > 0 { p.force_builtin(n) }
+            }
+        }
+        .Unlisted { kind } => p.force_builtin(type_number(kind))
+        .Custom { index } => {
+            // The session's text, not the program's copy: edits play before they are applied.
+            let found: Option<(str, str)> = .None
+            if p.session.program_map.get_view(p.program_name) is .Some(q) && index < q.custom_visual_pattern.len() {
+                found = .Some((q.custom_visual_pattern[index].name.clone(), q.custom_visual_pattern[index].source_text.clone()))
+            }
+            let .Some((name, source)) = found else { return }
+            p.pattern_problem = if p.force_text(source, name) is .Err(e) { e.clone() } else { "" }
+        }
+    }
+}

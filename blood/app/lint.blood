@@ -1,0 +1,63 @@
+/// `--lint`: parses and compiles patterns and samples their render expressions. No window, no sound.
+namespace app
+
+/// Prints one result line per pattern through `say` and answers whether it is sound.
+///
+/// Three frames are enough to catch an expression the lowering got wrong: the parser cannot see those, and they
+/// would silently draw nothing. The check is finite and sane, not exact.
+pub fn lint_pattern(label: str, source: str, beat: u32, say: str -> ()) -> bool {
+    let warnings: Vec<str> = []
+    let parsed = match try { lang.parse_with_warnings(source, beat, mut warnings)? } {
+        .Ok(p) => p
+        .Err(e) => {
+            say("FAIL  $label: ${e.text()}")
+            return false
+        }
+    }
+    for w in warnings { say("warn  $label: $w") }
+    let length = sched.compile(parsed.root).length(0)
+    if length == 0 {
+        say("FAIL  $label: compiles to an empty tree")
+        return false
+    }
+    let bad: u32 = 0
+    for target in [0u32, length / 2, length - 1] {
+        let now = match try { play(parsed, .Stale)? } {
+            .Ok(p) => p
+            .Err(e) => {
+                say("FAIL  $label: bad number '${e.text}'")
+                return false
+            }
+        }
+        for _ in 0..target + 1 { now.tree.advance_silent() }
+        bad += unsound(now.tree, mut now.visual)
+    }
+    if bad > 0 {
+        say("FAIL  $label: $bad render expr evaluations non-finite or out of sane bounds")
+        return false
+    }
+    say("  ok  $label (${length}f)")
+    true
+}
+
+priv fn unsound(tree: sched.Tree, mut v: visual.Visual) -> u32 { v.unsound_params(ClockView { tree }) }
+
+pub fn lint_builtins(say: str -> ()) -> bool {
+    let ok = true
+    for b in lang.BUILTINS {
+        if !lint_pattern("builtin ${b.name}", lang.builtin(b.kind), 0, say) { ok = false }
+    }
+    ok
+}
+
+/// A session's own patterns, each against its program's beat.
+pub fn lint_session(s: core.Session, say: str -> ()) -> bool {
+    let ok = true
+    for name in s.program_map.keys() {
+        let .Some(program) = s.program_map.get_view(name) else { continue }
+        for p in program.custom_visual_pattern {
+            if !lint_pattern("program '$name' pattern '${p.name}'", p.source_text, locked_period_frames(program), say) { ok = false }
+        }
+    }
+    ok
+}

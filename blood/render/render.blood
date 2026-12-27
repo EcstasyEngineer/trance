@@ -86,6 +86,7 @@ pub struct Renderer {
     priv small: TextMesh
     priv desktop_rows: TextMesh
     priv eye_rows: TextMesh
+    priv overlay: TextMesh
     priv run: Run
     priv corners: Vec<stage.Corner>
     priv replay: Replay
@@ -131,7 +132,7 @@ pub fn Renderer.new(gl: stage.Gl) -> Renderer needs { stage.Gl11, stage.GlCall }
         shapes
         pictures: Pictures.new(gl)
         atlases: Map.new()
-        title: text_mesh(gl), small: text_mesh(gl), desktop_rows: text_mesh(gl), eye_rows: text_mesh(gl)
+        title: text_mesh(gl), small: text_mesh(gl), desktop_rows: text_mesh(gl), eye_rows: text_mesh(gl), overlay: text_mesh(gl)
         run: Run.new()
         corners: []
         replay: Replay.new()
@@ -146,7 +147,7 @@ pub fn Renderer.close(move r: Renderer) needs { stage.Gl11, stage.GlCall } {
     let gl = r.gl
     r.pictures.close(gl)
     for a in r.atlases.values_view() { gl.drop_texture(a.name) }
-    for m in [r.shapes, r.title.mesh, r.small.mesh, r.desktop_rows.mesh, r.eye_rows.mesh] { gl.drop_mesh(m) }
+    for m in [r.shapes, r.title.mesh, r.small.mesh, r.desktop_rows.mesh, r.eye_rows.mesh, r.overlay.mesh] { gl.drop_mesh(m) }
     for p in [r.image.id, r.text.id, r.spiral.id] { gl.drop_program(p) }
 }
 
@@ -397,6 +398,16 @@ pub fn Renderer.draw_small_subtext(mut r: Renderer, alpha: f32, origin: f32, x: 
     let v = r.view()
     let scale = small_height(v) / (m.height / v.height.to_f32())
     r.draw_corners(m, 0, m.count, quantise(r.style.shadow_text, alpha), scale, x / 2.0, y / 2.0, origin, origin)
+}
+
+/// Draws `run` flat over the pass. Its corners are pixels from the top left of the view, y down, and nothing about it
+/// is kept: it suits text that changes every frame.
+pub fn Renderer.draw_overlay(mut r: Renderer, run: Run, colour: core.Colour) needs { stage.Gl11, stage.GlCall } {
+    r.gl.fill_corners(r.overlay.mesh, run.corners)
+    // The program may be the text program already, with another mesh.
+    r.array = 0
+    let m = TextMesh { atlas: run.atlas, count: run.corners.len(), ..r.overlay }
+    r.draw_corners(m, 0, m.count, colour, 1.0, -1.0, 1.0, 0.0, 0.0)
 }
 
 fn Renderer.draw_corners(

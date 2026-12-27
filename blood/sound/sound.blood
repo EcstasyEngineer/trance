@@ -12,7 +12,7 @@ pub linear struct Sound<S, B> {
 }
 
 /// What both threads touch without the lock. Apart from `Sound` because a linear struct cannot be lent to a `fork`.
-struct Line { closing: Atomic<bool>, blocks: Atomic<u64>, underruns: Atomic<u64>, rate: Atomic<u32>, error: Atomic<i32> }
+pub struct Line { closing: Atomic<bool>, blocks: Atomic<u64>, underruns: Atomic<u64>, rate: Atomic<u32>, error: Atomic<i32> }
 
 /// What a visual asked of the theme-audio slot during a frame, in order. `core.Control` methods take no services,
 /// so a host records these and applies them with `Sound.apply`.
@@ -46,26 +46,34 @@ pub fn Sound.with<S: Source + std.Portable + std.Storable, B: Source + std.Porta
     s.mix.with(f)
 }
 
+/// The mixer's lock, for a task that opens and feeds files: a linear `Sound` cannot be lent to a `fork`, this can.
+pub fn Sound.mixer<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(s: Sound<S, B>) -> view Mutex<Mixer<S, B>> { s.mix }
+
 /// Runs a playlist item's events. `open` decodes the file at a full path, or answers `.None` after which the
 /// channel stays stopped and the rest of the events still run.
 pub fn Sound.trigger<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(s: Sound<S, B>, events: [core.AudioEvent], open: str -> Option<S> from { open }) needs { std.sys.Clock, std.sys.Stdio } {
+    trigger(s.mix, s.root, events, open)
+}
+
+/// `Sound.trigger` for a task that holds only the mixer.
+pub fn trigger<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(mix: Mutex<Mixer<S, B>>, root: str, events: [core.AudioEvent], open: str -> Option<S> from { open }) needs { std.sys.Clock, std.sys.Stdio } {
     for e in events {
         match e.kind {
             .None => {}
             .Play => {
-                let id = s.mix.with { mut m => m.pick(e) }
-                let _ = if s.open_or_warn(e.path, open) is .Some(src) {
-                    s.mix.with { mut m => m.play(id, move src, e.loops, e.volume) }
+                let id = mix.with { mut m => m.pick(e) }
+                let _ = if open_or_warn(root, e.path, open) is .Some(src) {
+                    mix.with { mut m => m.play(id, move src, e.loops, e.volume) }
                 } else {
-                    s.mix.with { mut m => m.stop(id) }
+                    mix.with { mut m => m.stop(id) }
                 }
             }
             .Stop => {
-                let _ = s.mix.with { mut m => m.stop(e.channel) }
+                let _ = mix.with { mut m => m.stop(e.channel) }
             }
             .Fade => {
                 let now = std.sys.Clock.now()
-                s.mix.with { mut m => m.fade(e.channel, e.volume, e.time_seconds, now) }
+                mix.with { mut m => m.fade(e.channel, e.volume, e.time_seconds, now) }
             }
         }
     }
@@ -73,26 +81,31 @@ pub fn Sound.trigger<S: Source + std.Portable + std.Storable, B: Source + std.Po
 
 /// Applies and clears a frame's theme-audio requests.
 pub fn Sound.apply<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(s: Sound<S, B>, mut cues: Vec<Cue>, open: str -> Option<S> from { open }) needs { std.sys.Stdio } {
+    apply(s.mix, s.root, mut cues, open)
+}
+
+/// `Sound.apply` for a task that holds only the mixer.
+pub fn apply<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(mix: Mutex<Mixer<S, B>>, root: str, mut cues: Vec<Cue>, open: str -> Option<S> from { open }) needs { std.sys.Stdio } {
     for cue in cues {
         match cue {
             .Play { path, loops } => {
-                let _ = if s.open_or_warn(path, open) is .Some(src) {
-                    s.mix.with { mut m => m.play_theme(move src, loops) }
+                let _ = if open_or_warn(root, path, open) is .Some(src) {
+                    mix.with { mut m => m.play_theme(move src, loops) }
                 } else {
-                    s.mix.with { mut m => m.stop_theme() }
+                    mix.with { mut m => m.stop_theme() }
                 }
             }
             .Stop => {
-                let _ = s.mix.with { mut m => m.stop_theme() }
+                let _ = mix.with { mut m => m.stop_theme() }
             }
-            .Volume(v) => s.mix.with { mut m => m.set_theme_volume(v) }
+            .Volume(v) => mix.with { mut m => m.set_theme_volume(v) }
         }
     }
     cues.clear()
 }
 
-priv fn Sound.open_or_warn<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(s: Sound<S, B>, path: str, open: str -> Option<S> from { open }) -> Option<S> needs { std.sys.Stdio } {
-    let src = open("${s.root}/$path")
+priv fn open_or_warn<S>(root: str, path: str, open: str -> Option<S> from { open }) -> Option<S> needs { std.sys.Stdio } {
+    let src = open(if root.is_empty() { path.clone() } else { "$root/$path" })
     if src is .None { std.sys.Stdio.eprintln("\ncouldn't load $path") }
     move src
 }
@@ -118,6 +131,15 @@ pub fn Sound.muted<S: Source + std.Portable + std.Storable, B: Source + std.Port
 pub fn Sound.stats<S, B>(s: Sound<S, B>) -> Stats {
     Stats { blocks: s.line.blocks.load(.Relaxed), underruns: s.line.underruns.load(.Relaxed), rate: s.line.rate.load(.Relaxed), error: s.line.error.load(.Relaxed) }
 }
+
+/// The other half of what `feed` needs, ready for a new run.
+pub fn Sound.outlet<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(s: Sound<S, B>) -> view Line {
+    s.line.closing.store(false, .Release)
+    s.line
+}
+
+/// Asks `feed` to return. Join its task afterwards.
+pub fn Sound.finish<S, B>(s: Sound<S, B>) { s.line.closing.store(true, .Release) }
 
 /// Runs `body` with the default output device playing from another thread, and stops that thread after it.
 /// The calling thread may stall as long as it likes: only the audio thread feeds the device.

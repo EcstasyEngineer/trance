@@ -1,0 +1,94 @@
+/// The frame loop: carries out what `Player` wants, moves time on, and draws. Ported from `play_session` in
+/// `src/trance/main.cpp`.
+///
+/// One thread owns the window, OpenGL and all state. Decoding theme media, decoding audio files, slow errands and the
+/// sound device each have a task, reached only through channels and the mixer's lock.
+namespace app
+
+pub struct Setup {
+    pub flags: Flags
+    /// The session file's folder, or "".
+    pub root: str
+    pub system_path: str
+    pub started_ns: u64
+}
+
+/// Collects what the playlist did; `Player` acts on it after `advance`, which borrows the session.
+priv struct Moves { rng: std.rand.Rng, entered: Vec<str>, warnings: Vec<str> }
+
+impl playlist.Host for Moves {
+    fn random(mut h: Self, n: u32) -> u32 { h.rng.below(n.to_u64()).to_u32() }
+    fn enter(mut h: Self, name: str, _item: core.PlaylistItem) { h.entered.push(name.clone()) }
+    fn warn(mut h: Self, message: str) { h.warnings.push(message.clone()) }
+}
+
+/// The channels to the tasks.
+priv struct Lines {
+    jobs: view std.sync.Channel<themes.Job>
+    done: view std.sync.Channel<themes.Done>
+    orders: view std.sync.Channel<AudioOrder>
+    errands: view std.sync.Channel<Errand>
+    previews: view std.sync.Channel<panel.Preview>
+}
+
+pub enum Failed { Window { why: str }, Picture { id: u64 }, Playlist { item: str } }
+
+pub fn Failed.message(f: Failed) -> str {
+    match f {
+        .Window { why } => "error: $why"
+        .Picture { id } => "error: picture $id has the wrong size"
+        .Playlist { item } => "error: no playlist item named '$item'"
+    }
+}
+
+fn window_error(e: stage.Error) -> Failed {
+    .Window { why: match e {
+        .Window => "couldn't create the window"
+        .PixelFormat => "couldn't set the window's pixel format"
+        .Context => "couldn't create an OpenGL context"
+        .MissingGl { name } => "OpenGL function $name is not available"
+        .Shader { log } => "a shader did not compile: $log"
+    } }
+}
+
+/// Starts the tasks, plays until something asks to quit, and stops them again, also after a failure.
+pub fn run(mut p: Player, move variables: std.OrderedMap<str, str>, setup: Setup) needs {
+    stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, webm.Vpx, decode.Win, sound.Wasapi, xr.Native, std.Unsafe, ui.WindowHost
+    std.tasks.Tasks, std.sys.Threads, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Signals
+} fails { Failed } {
+    let root = setup.root.clone()
+    let jobs: std.sync.Channel<themes.Job> = std.sync.Channel.new(8)
+    defer std.sync.Channel.release(move jobs)
+    let done: std.sync.Channel<themes.Done> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move done)
+    let orders: std.sync.Channel<AudioOrder> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move orders)
+    let errands: std.sync.Channel<Errand> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move errands)
+    let previews: std.sync.Channel<panel.Preview> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move previews)
+    let s: sound.Sound<Track, BedSource> = sound.Sound.new(root.clone(), BedSource { bed: entrain.Bed.new() })
+    defer sound.Sound.close(move s)
+    let mix = s.mixer()
+    let line = s.outlet()
+    scope {
+        let speaker = fork { sound.feed(mix, line) }
+        defer std.tasks.Task.join_ok(move speaker)
+        defer s.finish()
+        let loader = fork { load_media(root, jobs, done) }
+        defer std.tasks.Task.join_ok(move loader)
+        let feeder = fork { feed_audio(mix, root, orders) }
+        defer std.tasks.Task.join_ok(move feeder)
+        let runner = fork { run_errands(root, errands, previews) }
+        defer std.tasks.Task.join_ok(move runner)
+        // Runs before the joins, which wait for it.
+        defer close_all(jobs, orders, errands)
+        play_frames(mut p, move variables, setup, s, Lines { jobs, done, orders, errands, previews })?
+    }
+}
+
+priv fn close_all(jobs: std.sync.Channel<themes.Job>, orders: std.sync.Channel<AudioOrder>, errands: std.sync.Channel<Errand>) {
+    std.sync.Channel.close(jobs)
+    std.sync.Channel.close(orders)
+    std.sync.Channel.close(errands)
+}

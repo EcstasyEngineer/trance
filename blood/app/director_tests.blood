@@ -1,0 +1,229 @@
+namespace app
+
+/// Answers random draws from a script, then with zeros, and counts what the visual asked for.
+struct Recorder {
+    draws: Vec<u32>
+    at: u64 = 0
+    asked: Vec<u32> = []
+    images: u64 = 0
+    pictures: u64 = 0
+    spirals: u64 = 0
+}
+
+fn recorder(move draws: Vec<u32>) -> Recorder { Recorder { draws } }
+
+impl core.Control for Recorder {
+    fn get_image(mut h: Self, _alternate: bool) -> core.Pick {
+        h.images += 1
+        core.Pick { picture: core.Picture { id: h.images, width: 4, height: 4 }, current: true }
+    }
+    fn get_current_theme_image(mut h: Self, _alternate: bool) -> core.Picture { core.Picture {} }
+    fn lane_generation(h: Self, _alternate: bool) -> u32 { 1 }
+    fn get_theme_audio(mut h: Self, _alternate: bool) -> str { "" }
+    fn rotate_spiral(mut h: Self, _amount: f32) {}
+    fn change_spiral(mut h: Self) {}
+    fn set_spiral(mut h: Self, _kind: u32, _width: u32) {}
+    fn change_animation(mut h: Self, _alternate: bool) {}
+    fn change_font(mut h: Self, _force: bool) {}
+    fn change_text(mut h: Self, _split: core.Split, _alternate: bool) {}
+    fn change_subtext(mut h: Self, _alternate: bool) {}
+    fn change_small_subtext(mut h: Self, _force: bool, _alternate: bool) {}
+    fn change_themes(mut h: Self) -> bool { false }
+    fn play_theme_audio(mut h: Self, _path: str, _loops: bool) {}
+    fn stop_theme_audio(mut h: Self) {}
+    fn set_theme_audio_volume(mut h: Self, _volume: f32) {}
+    fn random(mut h: Self, n: u32) -> u32 {
+        h.asked.push(n)
+        h.at += 1
+        if h.at <= h.draws.len() { h.draws[h.at - 1] % n } else { 0 }
+    }
+}
+
+impl core.Draw for Recorder {
+    fn draw_animation_or_image(mut h: Self, _anim: core.Anim, _picture: core.Picture, _alpha: f32, _origin: f32, _zoom: f32, _slot: core.Slot) { h.pictures += 1 }
+    fn draw_image(mut h: Self, _picture: core.Picture, _alpha: f32, _origin: f32, _zoom: f32, _slot: core.Slot) { h.pictures += 1 }
+    fn draw_text(mut h: Self, _origin: f32, _zoom: f32, _shadow_origin: f32, _shadow_zoom: f32) {}
+    fn draw_subtext(mut h: Self, _alpha: f32, _origin: f32) {}
+    fn draw_small_subtext(mut h: Self, _alpha: f32, _origin: f32) {}
+    fn draw_spiral(mut h: Self) { h.spirals += 1 }
+    fn set_warp(mut h: Self, _amp: f32, _wavelength: f32, _speed: f32) {}
+    fn mutations_enabled(h: Self) -> bool { true }
+    fn mutation_frames(h: Self) -> f64 { 1.0 }
+}
+
+const TINY: str = "pattern tiny for 64f { every 32f { image primary } }"
+
+fn program(rows: [(core.VisualType, u32, bool)], customs: [(str, u32, bool)]) -> core.Program {
+    let p = core.Program { enabled_theme: [], visual_type: [], global_fps: 120, custom_visual_pattern: [] }
+    for (kind, random_weight, pinned) in rows { p.visual_type.push(core.VisualTypeConfig { kind, random_weight, pinned }) }
+    for (name, random_weight, pinned) in customs {
+        p.custom_visual_pattern.push(core.PatternSource { name: name.clone(), random_weight, source_text: TINY, enabled: true, pinned })
+    }
+    p
+}
+
+test "weights cover built-ins first, then customs" {
+    let p = program([(.Accelerate, 3, false), (.SubText, 2, false)], [("mine", 5, false)])
+    let want: [(u32, Pick); 5] = [(0, .Builtin(1)), (2, .Builtin(1)), (3, .Builtin(3)), (5, .Custom(0)), (9, .Custom(0))]
+    for (draw, pick) in want {
+        let log: Vec<str> = []
+        let d = Director.new(p, mut log)?
+        let h = recorder([draw])
+        d.start(p, mut h)
+        assert d.now.pick == pick
+        assert h.asked[0] == 10
+    }
+}
+
+test "one solo is exclusive and several draw among themselves" {
+    let log: Vec<str> = []
+    let one = program([(.Accelerate, 90, false), (.SubText, 0, true)], [])
+    let h = recorder([])
+    let d = Director.new(one, mut log)?
+    d.start(one, mut h)
+    assert d.now.pick == .Builtin(3) && h.asked.is_empty()
+
+    // A solo at weight 0 still counts for 1.
+    let two = program([(.Accelerate, 90, false), (.SubText, 0, true)], [("mine", 4, true)])
+    d.set_program(two, mut log)
+    let picks: Vec<Pick> = []
+    for draw in 0..5u32 {
+        let e = Director.new(two, mut log)?
+        let r = recorder([draw])
+        e.start(two, mut r)
+        assert r.asked[0] == 5
+        picks.push(e.now.pick)
+    }
+    assert picks[0] == .Builtin(3) && picks[1] == .Custom(0) && picks[4] == .Custom(0)
+}
+
+test "a long cycle may stay, a short one never does, and the odds follow wall time" {
+    let log: Vec<str> = []
+    let p = program([(.Accelerate, 1, false), (.SubText, 1, false)], [])
+    for (fps, length, kept) in [(120u32, 2048u32, true), (120, 1024, false), (60, 1024, true), (60, 512, false), (240, 2048, false)] {
+        let q = p.clone()
+        q.global_fps = fps
+        let d = Director.new(q, mut log)?
+        let h = recorder([0])
+        d.start(q, mut h)
+        // 1500 is past the 1024 that a change needs.
+        let again = recorder([1500, 1])
+        let next = choose(d, q, length, mut again)
+        assert next.is_none() == kept
+        if !kept { assert again.asked[0] == 2 }
+    }
+}
+
+test "forcing holds until it is released" {
+    let log: Vec<str> = []
+    let p = program([(.SubText, 1, false)], [("mine", 0, false)])
+    let h = recorder([])
+    let d = Director.new(p, mut log)?
+    d.start(p, mut h)
+    d.force_builtin(8, p, mut h)
+    assert d.now.pick == .Builtin(8) && d.is_forced() && d.builtin_playing() == 8
+    assert d.visual_name().starts_with("super_fast [")
+    assert d.force_source("pattern broken for {", "x", p, mut h, mut log) is .Err(e) && !e.is_empty()
+    assert d.now.pick == .Builtin(8)
+    assert d.force_source(TINY, "(inline)", p, mut h, mut log).is_ok()
+    assert d.now.pick == .Forced && d.custom_playing() == "(inline)"
+    // Another source plays at once, though the choice is still "the forced pattern".
+    assert d.force_source("pattern other for 32f { every 8f { image primary } }", "two", p, mut h, mut log).is_ok()
+    assert d.now.tree.length(0) == 32
+    for _ in 0..100u64 { d.update(p, mut h, 0, mut log) }
+    assert d.now.pick == .Forced
+    assert d.release(p, mut h) && d.now.pick == .Builtin(3)
+    assert !d.release(p, mut h)
+}
+
+test "a pattern that does not parse is skipped, and its solo with it" {
+    let log: Vec<str> = []
+    let p = program([(.Animation, 1, false)], [("bad", 9, true), ("good", 0, false)])
+    p.custom_visual_pattern[0].source_text = "pattern nope {"
+    let h = recorder([])
+    let d = Director.new(p, mut log)?
+    d.start(p, mut h)
+    assert log.len() == 1 && log[0].starts_with("skipping custom pattern 'bad': ")
+    assert d.now.pick == .Builtin(7)
+    // Off means not loaded at all, however it is written.
+    p.custom_visual_pattern[0].enabled = false
+    log.clear()
+    d.set_program(p, mut log)
+    assert log.is_empty()
+}
+
+test "an edited program lets the present cycle finish" {
+    let log: Vec<str> = []
+    let p = program([], [("mine", 1, false)])
+    let h = recorder([])
+    let d = Director.new(p, mut log)?
+    d.start(p, mut h)
+    for _ in 0..10u64 { d.update(p, mut h, 0, mut log) }
+    d.set_program(p, mut log)
+    assert d.now.tree.position(0) == 10 && d.custom_playing() == ""
+    for _ in 0..54u64 { d.update(p, mut h, 0, mut log) }
+    assert d.now.pick == .Custom(0) && d.now.tree.position(0) == 0
+}
+
+test "every built-in fires, draws and comes round on every seed" (seed: u64) {
+    let log: Vec<str> = []
+    let p = program([(.Accelerate, 1, false)], [])
+    let rng = std.rand.seeded(seed)
+    for n in 1..9u32 {
+        let draws: Vec<u32> = []
+        for _ in 0..4000u64 { draws.push(rng.below(1000).to_u32()) }
+        let h = recorder(move draws)
+        let d = Director.new(p, mut log)?
+        d.start(p, mut h)
+        d.force_builtin(n, p, mut h)
+        let length = d.now.tree.length(0)
+        for i in 0..length + 10 {
+            d.update(p, mut h, i.to_u64() * 8_000_000, mut log)
+            if i % 7 == 0 { d.render(mut h) }
+        }
+        assert d.now.pick == .Builtin(n) && d.now.tree.position(0) == 10
+        assert h.pictures > 0
+    }
+}
+
+test "effects run once per divide, in the director's own loop" {
+    let log: Vec<str> = []
+    let p = program([], [("mine", 1, false)])
+    let h = recorder([])
+    let d = Director.new(p, mut log)?
+    d.start(p, mut h)
+    for _ in 0..64u64 { d.update(p, mut h, 0, mut log) }
+    assert h.images == 2
+}
+
+test "the beat is the loudest pulsed layer's" {
+    let p = program([], [])
+    assert locked_period_frames(p) == 0
+    p.entrainment = .Some(core.Entrainment { layers: [
+        core.EntrainmentLayer { pulse_hz: 5.0, amplitude_db: -9.0 },
+        core.EntrainmentLayer { pulse_hz: 8.0, amplitude_db: -3.0 },
+        core.EntrainmentLayer { amplitude_db: 0.0 },
+    ] })
+    assert locked_period_frames(p) == 15
+}
+
+test "progress lines name traversals and sections, four times a second at most" {
+    let log: Vec<str> = []
+    let p = program([(.SlowFlash, 1, false)], [])
+    let h = recorder([])
+    let d = Director.new(p, mut log)?
+    d.start(p, mut h)
+    d.update(p, mut h, 1_000_000_000, mut log)
+    assert log.len() == 1 && log[0].starts_with("pattern slow_flash #1: ")
+    for i in 0..240u64 { d.update(p, mut h, 1_000_000_000 + i * 1_000_000, mut log) }
+    assert log.len() == 1
+}
+
+test "lint accepts the built-ins and names what is wrong" {
+    let lines: Vec<str> = []
+    assert lint_builtins({ line => lines.push(line.clone()) })
+    assert lines.len() == 8 && lines[0].starts_with("  ok  builtin accelerate (")
+    lines.clear()
+    assert !lint_pattern("x", "pattern x for {", 0, { line => lines.push(line.clone()) })
+    assert lines.len() == 1 && lines[0].starts_with("FAIL  x: 1:")
+}

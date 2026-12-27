@@ -1,2 +1,252 @@
-/// The trance program.
+/// The trance program: the command line, the session and system files, and the hand-over to `run`.
+///
+///     blood build app.main -o trance.exe
 namespace app
+
+priv const DEFAULT_SESSION: str = "default.json"
+priv const SYSTEM_FILE: str = "system.json"
+
+pub fn main() -> u8 needs {
+    std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Signals, std.sys.Threads, std.sys.Random
+} {
+    let started_ns = std.sys.Clock.now()
+    let f = parse_flags(std.os.args()) catch { e => {
+        std.sys.Stdio.eprintln(e.message)
+        return 1
+    } }
+    if f.help {
+        say(help_text(), false)
+        return 0
+    }
+    if f.version {
+        say("trance version $VERSION", false)
+        return 0
+    }
+    let problem = f.problem()
+    if !problem.is_empty() {
+        std.sys.Stdio.eprintln(problem)
+        return 1
+    }
+    if f.lint { return lint(f) }
+    provide { std.Unsafe } { provide {
+        std.tasks.PoolTasks, stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, webm.Vpx, decode.Win, sound.Wasapi, xr.Native, ui.WindowHost
+    } { start(f, started_ns) } }
+}
+
+priv fn lint(f: Flags) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let lines: Vec<str> = []
+    let ok = lint_builtins({ line => lines.push(line.clone()) })
+    if !f.pattern.is_empty() {
+        let .Some(source) = read_pattern(f.pattern) else { return 1 }
+        if !lint_pattern("--pattern ${f.pattern}", source, 0, { line => lines.push(line.clone()) }) { ok = false }
+    }
+    if f.paths.len() > 0 {
+        match open_session(f.paths[0], f.mcp) {
+            .Ok(loaded) => if !lint_session(loaded.session, { line => lines.push(line.clone()) }) { ok = false }
+            .Err(e) => {
+                lines.push("FAIL  ${f.paths[0]}: $e")
+                ok = false
+            }
+        }
+    }
+    lines.push(if ok { "LINT OK" } else { "LINT FAILED" })
+    for line in lines { say(line, f.mcp) }
+    if ok { 0 } else { 1 }
+}
+
+priv fn read_pattern(path: str) -> Option<str> needs { std.sys.Fs, std.sys.Stdio } {
+    match try std.sys.Fs.read(path) {
+        .Ok(bytes) => .Some(std.text.from_utf8_lossy(bytes))
+        .Err(_) => {
+            std.sys.Stdio.eprintln("error: --pattern '$path' could not be opened")
+            .None
+        }
+    }
+}
+
+/// Loads a session, importing a legacy one into JSON beside it first.
+pub fn open_session(path: str, mcp: bool) -> Result<session.Loaded, str> needs { std.sys.Fs, std.sys.Stdio } {
+    let first = try { session.load_session(path)? }
+    match move first {
+        .Ok(loaded) => {
+            if !loaded.notice.is_empty() { say(loaded.notice, mcp) }
+            .Ok(move loaded)
+        }
+        .Err(.LegacyText { path: old, json_path }) => import_session(old, json_path, mcp)
+        .Err(e) => .Err(e.message())
+    }
+}
+
+priv fn import_session(old: str, json_path: str, mcp: bool) -> Result<session.Loaded, str> needs { std.sys.Fs, std.sys.Stdio } {
+    let read = try { legacy.load_session(old)? }
+    match move read {
+        .Ok(imported) => {
+            if !imported.warning.is_empty() { std.sys.Stdio.eprintln(imported.warning) }
+            let legacy.Imported { value, .. } = move imported
+            match move (try { session.adopt_legacy(move value, old, json_path)? }) {
+                .Ok(loaded) => {
+                    say(loaded.notice, mcp)
+                    .Ok(move loaded)
+                }
+                .Err(e) => .Err("auto-convert of legacy $old -> $json_path failed: ${e.message()}")
+            }
+        }
+        .Err(e) => {
+            if !e.detail.is_empty() { std.sys.Stdio.eprintln(e.detail) }
+            .Err("auto-convert of legacy $old -> $json_path failed: ${e.message}")
+        }
+    }
+}
+
+/// The session to play. With none named and none here, one is made from the folder's media.
+priv fn choose_session(f: Flags) -> Option<session.Loaded> needs { std.sys.Fs, std.sys.Stdio } {
+    let named = f.paths.len() > 0
+    let path = if named { f.paths[0].clone() } else { "./$DEFAULT_SESSION" }
+    match move open_session(path, f.mcp) {
+        .Ok(loaded) => return .Some(move loaded)
+        .Err(e) => {
+            // A broken file is never replaced: it may hold someone's edits.
+            if named || (std.sys.Fs.exists(DEFAULT_SESSION) ?? true) {
+                std.sys.Stdio.eprintln("error: $e")
+                return .None
+            }
+            std.sys.Stdio.eprintln(e)
+        }
+    }
+    let made = session.from_folder(".") catch { e => {
+        std.sys.Stdio.eprintln("error: ${e.message()}")
+        return .None
+    } }
+    let saved = try { session.save_session(made.session, path, mut made.sidecar)? }
+    if saved is .Err(e) {
+        std.sys.Stdio.eprintln("couldn't write $path: ${e.message()}")
+        made.path = move path
+        return .Some(move made)
+    }
+    say("wrote $path", f.mcp)
+    // Play what was written, so that the first run is like every later one.
+    match move (try { session.load_session(path)? }) {
+        .Ok(loaded) => .Some(move loaded)
+        .Err(_) => .Some(move made)
+    }
+}
+
+/// The folder a path is in, as the C++ takes it: "" for a bare name.
+priv fn folder(path: str) -> str {
+    let i = path.len()
+    while i > 0 {
+        i -= 1
+        if path.byte(i) == '/' || path.byte(i) == '\\' { return path[..if i == 0 { 1 } else { i }].clone() }
+    }
+    ""
+}
+
+priv fn choose_system(f: Flags) -> (session.SystemFile, str) needs { std.sys.Fs, std.sys.Stdio } {
+    let path = if f.paths.len() > 1 { f.paths[1].clone() } else { "./$SYSTEM_FILE" }
+    if has_ext(path, "cfg") { path = std.path.join(folder(path), SYSTEM_FILE) }
+    let problem = match move (try { session.load_system(path)? }) {
+        .Ok(file) => return (move file, move path)
+        .Err(e) => e.message()
+    }
+    let old = std.path.join(folder(path), "system.cfg")
+    let file = match move (try { legacy.load_system(old)? }) {
+        .Ok(imported) => {
+            if !imported.warning.is_empty() { std.sys.Stdio.eprintln(imported.warning) }
+            let legacy.Imported { value, .. } = move imported
+            let file = session.SystemFile { system: move value, has_draw_depth: true, has_eye_spacing: true }
+            session.validate_system(mut file)
+            say("migrated legacy $old -> $path", f.mcp)
+            file
+        }
+        .Err(_) => {
+            std.sys.Stdio.eprintln(problem)
+            session.default_system()
+        }
+    }
+    if (try { session.save_system(file, path)? }) is .Err(e) { std.sys.Stdio.eprintln("couldn't write $path: ${e.message()}") }
+    (move file, move path)
+}
+
+priv fn export(loaded: session.Loaded, root: str, target: str, mcp: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let sidecar = loaded.sidecar.clone()
+    let json = std.text.from_utf8_lossy(session.to_json(loaded.session, mut sidecar))
+    match try { archive.export(loaded.session, sidecar, json, root, target) { line => say(line, mcp) }? } {
+        .Ok(_) => {
+            say("wrote archive: $target", mcp)
+            0
+        }
+        .Err(e) => {
+            std.sys.Stdio.eprintln("export_archive failed: ${e.message}")
+            1
+        }
+    }
+}
+
+priv fn fresh_seed(fallback: u64) -> u64 needs { std.sys.Random } {
+    let .Ok(bytes) = try std.sys.Random.bytes(8) else { return fallback }
+    let seed: u64 = 0
+    for b in bytes { seed = seed << 8 | b.to_u64() }
+    seed
+}
+
+priv fn start(f: Flags, started_ns: u64) -> u8 needs {
+    stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, webm.Vpx, decode.Win, sound.Wasapi, xr.Native, std.Unsafe, ui.WindowHost
+    std.tasks.Tasks, std.sys.Threads, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Signals, std.sys.Random
+} {
+    let forced: u32 = 0
+    if !f.visual.is_empty() {
+        let names = ""
+        for b in lang.BUILTINS {
+            if b.name == f.visual { forced = type_number(b.kind) }
+            if !names.is_empty() { names.push(", ") }
+            names.push(b.name)
+        }
+        if forced == 0 {
+            std.sys.Stdio.eprintln("error: --visual '${f.visual}' is not a known built-in visual. Valid names: $names")
+            return 1
+        }
+    }
+    let pattern = ""
+    if !f.pattern.is_empty() {
+        let .Some(source) = read_pattern(f.pattern) else { return 1 }
+        pattern = move source
+    }
+    let variables = parse_variables(f.variables) ?? {
+        std.sys.Stdio.eprintln("couldn't parse variables: ${f.variables}")
+        std.OrderedMap.new<str, str>()
+    }
+    variables.for_each { key, value => say("variable $key = $value", f.mcp) }
+
+    let .Some(loaded) = choose_session(f) else { return 1 }
+    let (system, system_path) = choose_system(f)
+    let root = folder(loaded.path)
+    if !f.export_archive.is_empty() { return export(loaded, root, f.export_archive, f.mcp) }
+
+    let seed = if f.seed != 0 { f.seed } else { fresh_seed(started_ns) }
+    let font = themes.system_font({ path => std.sys.Fs.exists(path) ?? false })
+    let options = themes.Options { image_cache_size: system.system.image_cache_size, animation_buffer_size: system.system.animation_buffer_size, system_font: move font, seed }
+    let session.Loaded { session, sidecar, path, .. } = move loaded
+    let first = session.first_playlist_item.clone()
+    let player = Player.new(move session, move sidecar, path, move system, first, options) catch { e => {
+        std.sys.Stdio.eprintln("error: ${e.message}")
+        return 1
+    } }
+    if forced > 0 {
+        say("-> forcing every visual to built-in '${f.visual}'", f.mcp)
+        player.force_builtin(forced)
+    } else if !f.pattern.is_empty() {
+        say("-> forcing every visual to --pattern '${f.pattern}'", f.mcp)
+        if player.force_text(pattern, f.pattern) is .Err(e) {
+            std.sys.Stdio.eprintln("error: --pattern '${f.pattern}' $e")
+            return 1
+        }
+    }
+    let setup = Setup { flags: f.clone(), root, system_path, started_ns }
+    match try { run(mut player, move variables, setup)? } {
+        .Ok(_) => 0
+        .Err(e) => {
+            std.sys.Stdio.eprintln(e.message())
+            1
+        }
+    }
+}

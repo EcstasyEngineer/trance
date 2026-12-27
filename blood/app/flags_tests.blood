@@ -1,0 +1,26 @@
+namespace app
+
+test "flags take gflags' spellings" {
+    let f = parse_flags(["--visual=simple", "-muted", "--command_port", "9191", "a.json", "--nooverlay", "--hidden=false", "--offscreen=640x360", "--", "--odd.json"])?
+    assert f.visual == "simple" && f.muted && f.command_port == 9191 && !f.overlay && !f.hidden
+    assert f.offscreen is .Some((w, h)) && w == 640 && h == 360
+    assert f.paths.len() == 2 && f.paths[1] == "--odd.json"
+    assert f.problem() == ""
+}
+
+test "bad flags are refused, not ignored" {
+    for line in ["--wat", "--command_port=x", "--muted=perhaps", "--visual", "--offscreen=0x4", "--offscreen=9"] {
+        assert (try parse_flags([line.clone()])).is_err()
+    }
+    assert (try parse_flags(["--visual=a", "--pattern=b"])).ok() is .Some(f) && f.problem().contains("mutually")
+    assert (try parse_flags(["--overlay_opacity=1.5"])).ok() is .Some(f) && f.problem().contains("overlay_opacity")
+    assert (try parse_flags(["--command_port=70000"])).ok() is .Some(f) && f.problem().contains("65535")
+}
+
+test "variables follow the C++ grammar" {
+    let .Some(v) = parse_variables("mood=calm;a\\;b=c\\=d") else { fail NotFound {} }
+    assert v.len() == 2 && v.get("mood")? == "calm" && v.get("a;b")? == "c=d"
+    assert parse_variables("") is .Some(e) && e.is_empty()
+    assert parse_variables("x=1;") is .Some(e) && e.len() == 1
+    for bad in ["x", "=1", "x=", "x=1=2", "x=1;;", "a\\q=1"] { assert parse_variables(bad) is .None }
+}

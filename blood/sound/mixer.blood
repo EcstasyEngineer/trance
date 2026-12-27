@@ -192,6 +192,14 @@ pub fn Mixer.theme_status<S: Source, B: Source>(m: Mixer<S, B>) -> (Status, u32)
 
 pub fn Mixer.bed_status<S: Source, B: Source>(m: Mixer<S, B>) -> Status { m.bed.status }
 
+/// Visits every loaded file, playing or not, so that whoever decodes them can top them up.
+pub fn Mixer.sources<S: Source, B: Source>(mut m: Mixer<S, B>, visit: (mut S) -> () from { visit }) {
+    for i in 0..m.channels.len() {
+        if m.channels[i].voice.source.len() > 0 { visit(mut m.channels[i].voice.source[0]) }
+    }
+    if m.theme.source.len() > 0 { visit(mut m.theme.source[0]) }
+}
+
 /// Writes the next interleaved stereo block, clipped to [-1, 1]. Muted sounds still advance.
 pub fn Mixer.render<S: Source, B: Source>(mut m: Mixer<S, B>, mut out: [f32]) {
     for x in mut out { x = 0.0 }

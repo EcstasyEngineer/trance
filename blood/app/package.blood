@@ -1,5 +1,34 @@
-/// `app`: the trance program.
+/// `app`: the trance program. It wires every other package together; nothing depends on it.
 Package {
     name: "app"
-    deps: [Dep { name: "core" }]
+    entry: "app.main"
+    caps: [.Fs, .Stdio, .Env, .Clock, .Net, .Scheduler, .Random, .Process]
+    // `std.Unsafe` has to be provided around the services with `@indirect` ops.
+    ffi: Ffi {
+        symbols: ["@indirect"]
+    }
+    deps: [
+        Dep { name: "core" },
+        Dep { name: "lang" },
+        Dep { name: "sched" },
+        Dep { name: "visual" },
+        Dep { name: "session" },
+        Dep { name: "legacy" },
+        Dep { name: "archive" },
+        Dep { name: "themes" },
+        Dep { name: "playlist" },
+        Dep { name: "entrain" },
+        Dep { name: "media" },
+        Dep { name: "net" },
+        Dep { name: "glyphs" },
+        Dep { name: "stage", allow_ffi: true },
+        Dep { name: "render", allow_ffi: true },
+        Dep { name: "webm", allow_ffi: true },
+        Dep { name: "decode", allow_ffi: true },
+        Dep { name: "sound", allow_ffi: true, caps: [.Clock, .Scheduler, .Stdio] },
+        Dep { name: "xr", allow_ffi: true },
+        Dep { name: "panel" },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "image", source: .Blood },
+    ]
 }

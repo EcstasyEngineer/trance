@@ -27,7 +27,7 @@ priv const IMAGE_BYTES: u64 = 96
 priv const ABI: i32 = 12
 
 /// The decoder. Provide this wherever a `Streamer` is used.
-pub extern service Vpx {
+pub shareable extern service Vpx {
     fn vp8() -> Interface = "vpx_codec_vp8_dx"
     fn vp9() -> Interface = "vpx_codec_vp9_dx"
     fn init(mut c: Context, codec: Interface, config: u64, flags: i32, abi: i32) -> i32 = "vpx_codec_dec_init_ver"

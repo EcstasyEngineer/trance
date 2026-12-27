@@ -5,7 +5,7 @@
 /// let headset = xr.Headset.new(std.sys.Clock.now())
 /// // each loop:
 /// headset.update(std.sys.Clock.now())
-/// if headset.running() { headset.render(paused) { eye => draw(eye) } }
+/// if headset.running() { headset.render(paused) { eye, framebuffer => draw(eye, framebuffer) } }
 /// // before the window closes:
 /// headset.close()
 /// ```
@@ -68,10 +68,11 @@ pub fn Headset.close(move h: Headset) needs { Native, std.Unsafe, std.sys.Stdio 
     probe.close()
 }
 
-/// Draws one headset frame: `draw` runs once per eye with that eye's framebuffer bound and its viewport set. With
+/// Draws one headset frame: `draw` runs once per eye with that eye's framebuffer, which is also bound with its
+/// viewport set; a renderer that binds its own target needs the number. With
 /// `blank` (paused or hidden) nothing is drawn and the headset empties. Does nothing unless `running`. Leaves
 /// framebuffer 0 bound and an eye-sized viewport.
-pub fn Headset.render(mut h: Headset, blank: bool, draw: Eye -> ()) needs { Native, std.sys.Stdio } {
+pub fn Headset.render(mut h: Headset, blank: bool, draw: (Eye, u32) -> ()) needs { Native, std.sys.Stdio } {
     if blank { let _ = h.idle(true); return }
     if !h.running() { return }
     let .Some(o) = std.Option.take(mut h.out) else { return }

@@ -1,0 +1,205 @@
+/// The command line, with the names and spellings gflags gave the C++ player.
+namespace app
+
+pub struct Flags {
+    pub export_archive: str = ""
+    pub variables: str = ""
+    pub visual: str = ""
+    pub pattern: str = ""
+    pub overlay: bool = false
+    pub overlay_opacity: f64 = 0.35
+    pub lint: bool = false
+    pub command_port: i64 = 0
+    pub mcp: bool = false
+    pub hidden: bool = false
+    pub muted: bool = false
+    pub help: bool = false
+    pub version: bool = false
+    // Not in the C++: for tests and benchmarks.
+    /// Play into a framebuffer of this size; no window is ever mapped, and no tray icon, hotkey or headset is used.
+    pub offscreen: Option<(u32, u32)> = .None
+    /// Quit after this many presented frames; 0 runs on.
+    pub frames: u64 = 0
+    pub stats: bool = false
+    /// Fixes every random choice; 0 asks the system for a seed.
+    pub seed: u64 = 0
+    /// The session and system files.
+    pub paths: Vec<str> = []
+}
+
+pub struct BadFlag { pub message: str }
+
+priv const HELP: str = """
+trance [flags] [session.json [system.json]]
+
+  --visual=NAME           play one built-in: accelerate, slow_flash, sub_text, flash_text, simple,
+                          super_parallel, animation, super_fast
+  --pattern=FILE          play one v3 pattern from a file; not with --visual
+  --overlay               start as a click-through, translucent, always-on-top window
+  --overlay_opacity=0.35  its opacity, 0 to 1
+  --hidden                start hidden, paused and silent; `show` or Shift+F11 brings it up
+  --muted                 start with the global mute on
+  --command_port=0        serve the line protocol on 127.0.0.1; 0 is off
+  --mcp                   serve MCP on stdin and stdout, and quit when stdin closes
+  --variables=k=v;k=v     playlist variables
+  --export_archive=FILE   write the session and its media to a zip, and quit
+  --lint                  check the built-in patterns, and a session's own, and quit
+
+For tests and benchmarks:
+  --offscreen=WxH         play into a framebuffer; no window, tray icon, hotkey or headset
+  --frames=N              quit after N presented frames
+  --stats                 print frame times and allocations to stderr as JSON on exit
+  --seed=N                make every random choice repeatable
+
+"""
+
+pub fn help_text() -> str { HELP }
+
+/// Accepts `--name=value`, `--name value`, `--flag`, `--noflag` and `--flag=false`, with one dash or two.
+pub fn parse_flags(args: [str]) -> Flags fails { BadFlag } {
+    let f = Flags {}
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if arg == "--" {
+            for rest in args[i..] { f.paths.push(rest.clone()) }
+            break
+        }
+        if arg.len() < 2 || !arg.starts_with("-") {
+            f.paths.push(arg.clone())
+            continue
+        }
+        let body = arg[if arg.starts_with("--") { 2u64 } else { 1 }..].clone()
+        let eq = body.find("=") ?? body.len()
+        let name = body[..eq].clone()
+        let value: Option<str> = if eq < body.len() { .Some(body[eq + 1..].clone()) } else { .None }
+        if set_switch(mut f, name, value)? { continue }
+        if !takes_value(name) { fail BadFlag { message: "ERROR: unknown command line flag '$name'" } }
+        let text: str = match move value {
+            .Some(v) => v
+            .None => {
+                if i >= args.len() { fail BadFlag { message: "ERROR: flag '--$name' is missing its argument" } }
+                i += 1
+                args[i - 1].clone()
+            }
+        }
+        set_value(mut f, name, text)?
+    }
+    f
+}
+
+priv fn takes_value(name: str) -> bool {
+    match name {
+        "export_archive" | "variables" | "visual" | "pattern" | "overlay_opacity" | "command_port" | "offscreen" | "frames" | "seed" => true
+        _ => false
+    }
+}
+
+/// True when `name` is a switch, or `no` and a switch.
+priv fn set_switch(mut f: Flags, name: str, value: Option<str>) -> bool fails { BadFlag } {
+    let on = true
+    if value is .Some(v) {
+        on = match v {
+            "true" | "t" | "1" | "yes" | "y" => true
+            "false" | "f" | "0" | "no" | "n" => false
+            _ => {
+                if takes_value(name) { return false }
+                fail BadFlag { message: "ERROR: illegal value '$v' specified for bool flag '$name'" }
+            }
+        }
+    }
+    if assign(mut f, name, on) { return true }
+    if value.is_none() && name.starts_with("no") {
+        let bare = name[2..].clone()
+        return assign(mut f, bare, false)
+    }
+    false
+}
+
+priv fn assign(mut f: Flags, name: str, on: bool) -> bool {
+    match name {
+        "overlay" => f.overlay = on
+        "lint" => f.lint = on
+        "mcp" => f.mcp = on
+        "hidden" => f.hidden = on
+        "muted" => f.muted = on
+        "stats" => f.stats = on
+        "help" => f.help = on
+        "version" => f.version = on
+        _ => return false
+    }
+    true
+}
+
+priv fn set_value(mut f: Flags, name: str, text: str) fails { BadFlag } {
+    match name {
+        "export_archive" => f.export_archive = text.clone()
+        "variables" => f.variables = text.clone()
+        "visual" => f.visual = text.clone()
+        "pattern" => f.pattern = text.clone()
+        "overlay_opacity" => f.overlay_opacity = std.num.parse_f64(text) catch { _ => fail illegal(name, text) }
+        "command_port" => f.command_port = std.num.parse_i64(text) catch { _ => fail illegal(name, text) }
+        "frames" => f.frames = std.num.parse_u64(text) catch { _ => fail illegal(name, text) }
+        "seed" => f.seed = std.num.parse_u64(text) catch { _ => fail illegal(name, text) }
+        "offscreen" => {
+            let parts = text.split("x")
+            if parts.len() != 2 { fail illegal(name, text) }
+            let w = std.num.parse_u64(parts[0]) catch { _ => fail illegal(name, text) }
+            let h = std.num.parse_u64(parts[1]) catch { _ => fail illegal(name, text) }
+            if w == 0 || h == 0 || w > 16384 || h > 16384 { fail illegal(name, text) }
+            f.offscreen = .Some((w.to_u32(), h.to_u32()))
+        }
+        _ => fail BadFlag { message: "ERROR: unknown command line flag '$name'" }
+    }
+}
+
+priv fn illegal(name: str, text: str) -> BadFlag { BadFlag { message: "ERROR: illegal value '$text' specified for flag '$name'" } }
+
+/// Checks that cross flags, worded as the C++ does. Empty when all is well.
+pub fn Flags.problem(f: Flags) -> str {
+    if f.paths.len() > 2 { return "usage: trance [session.json [system.json]]" }
+    if !f.visual.is_empty() && !f.pattern.is_empty() { return "error: --visual and --pattern are mutually exclusive" }
+    if !(f.overlay_opacity >= 0.0 && f.overlay_opacity <= 1.0) { return "error: --overlay_opacity must be between 0 and 1" }
+    if f.command_port < 0 || f.command_port > 65535 { return "error: --command_port must be between 0 and 65535" }
+    ""
+}
+
+/// `key=value;key=value`, where a backslash keeps the next `\`, `;` or `=` as text. `.None` when it does not parse.
+pub fn parse_variables(text: str) -> Option<std.OrderedMap<str, str>> {
+    let found: std.OrderedMap<str, str> = std.OrderedMap.new()
+    let key: Vec<u8> = []
+    let value: Vec<u8> = []
+    let in_value = false
+    let escaped = false
+    let bytes: [u8] = text
+    for c in bytes {
+        if c == '\\' && !escaped {
+            escaped = true
+            continue
+        }
+        if escaped {
+            if c != '\\' && c != ';' && c != '=' { return .None }
+            escaped = false
+            if in_value { value.push(c) } else { key.push(c) }
+            continue
+        }
+        if c == '=' && !in_value && !key.is_empty() {
+            in_value = true
+        } else if c == ';' && in_value && !value.is_empty() {
+            found.insert(std.text.from_utf8_lossy(key), std.text.from_utf8_lossy(value))
+            key.clear()
+            value.clear()
+            in_value = false
+        } else if c != '=' && c != ';' {
+            if in_value { value.push(c) } else { key.push(c) }
+        } else {
+            return .None
+        }
+    }
+    if in_value && !value.is_empty() {
+        found.insert(std.text.from_utf8_lossy(key), std.text.from_utf8_lossy(value))
+        return .Some(move found)
+    }
+    if !in_value && key.is_empty() { .Some(move found) } else { .None }
+}

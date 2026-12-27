@@ -15,6 +15,9 @@ pub struct Options {
     pub vsync: bool = true
     /// Confine the pointer while focused, as the C++ player does unless it starts as an overlay.
     pub grab_cursor: bool = true
+    /// Never put the window on screen or take the focus, whatever is asked later: for tests and benchmarks, which
+    /// draw into a framebuffer of their own.
+    pub unmapped: bool = false
 }
 
 const WS_BORDERLESS: u32 = 0x8600_0000
@@ -54,6 +57,7 @@ pub linear struct Screen {
     priv frequency: i64
     priv due: i64
     priv applied: Applied
+    priv unmapped: bool
 }
 
 /// Opens the window hidden, with its GL context current on this thread. Call `show` once there is a frame.
@@ -69,7 +73,7 @@ pub fn Screen.open(title: std.ffi.CStr, o: Options) -> Screen needs { Win32, Wgl
     let timer = if sharp != 0 { sharp } else { Win32.create_timer(0, 0, 0, 0x1F0003) }
     let s = Screen {
         win, before: .None, swap_interval: if loaded(fp) { fp } else { 0 }, vsync: o.vsync, limit: 0,
-        external: false, timer, frequency, due: 0, applied: Applied {},
+        external: false, timer, frequency, due: 0, applied: Applied {}, unmapped: o.unmapped,
     }
     if o.vsync && s.swap_interval == 0 {
         std.sys.Stdio.eprintln("Setting vertical sync not supported")
@@ -90,7 +94,7 @@ pub fn Screen.close(move s: Screen) needs { Win32, std.sys.Stdio } {
 /// The handles `load_gl` and an OpenXR binding need.
 pub fn Screen.window(s: Screen) -> Window { s.win }
 
-pub fn Screen.show(s: Screen) needs { Win32 } { let _ = Win32.show_window(s.win.hwnd, 5) }
+pub fn Screen.show(s: Screen) needs { Win32 } { if !s.unmapped { let _ = Win32.show_window(s.win.hwnd, 5) } }
 
 /// Takes the overlay off first, so no click-through state survives a hide.
 pub fn Screen.hide(mut s: Screen) needs { Win32, std.sys.Stdio } {
@@ -112,6 +116,7 @@ pub fn Screen.focused(s: Screen) -> bool needs { Win32 } { Win32.foreground() ==
 /// Takes the keyboard focus, or flashes the taskbar button when Windows refuses. Call it only while the window is
 /// shown and not an overlay.
 pub fn Screen.focus(s: Screen) needs { Win32 } {
+    if s.unmapped { return }
     if Win32.set_foreground(s.win.hwnd) == 0 { let _ = Win32.flash(s.win.hwnd, 1) }
     let _ = Win32.set_active(s.win.hwnd)
 }
@@ -129,6 +134,13 @@ pub fn Screen.poll(s: Screen) -> Option<Event> needs { Win32 } {
     // Peeking also delivers sent messages, even when it then reports an empty queue.
     let w = pop(s.win.hwnd)?
     decode(w)
+}
+
+/// The primary display's size in pixels.
+pub fn desktop_size() -> (i32, i32) needs { Win32 } {
+    // Before this the numbers would be scaled for a program that knows nothing of DPI.
+    let _ = Win32.set_dpi_awareness(-4)
+    (Win32.system_metric(0), Win32.system_metric(1))
 }
 
 /// Refresh rate of the primary display, or 0 when Windows does not name one. Read afresh each time.
@@ -198,6 +210,7 @@ priv fn warn(what: str, then: str) needs { Win32, std.sys.Stdio } {
 /// One pixel of overscan and the strip of the layered style keep the compositor from promoting an exactly
 /// fullscreen GL window to a path that ignores its opacity.
 pub fn Screen.overlay_on(mut s: Screen, opacity: f32) needs { Win32, std.sys.Stdio } {
+    if s.unmapped { return }
     let hwnd = s.win.hwnd
     let ex = Win32.get_long(hwnd, GWL_EXSTYLE)
     if s.before is .None {

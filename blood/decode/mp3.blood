@@ -7,7 +7,7 @@ priv struct Guid { a: u32, b: u16, c: u16, d: [u8; 8] }
 @repr(C) @derive(Copy)
 priv struct PropVariant { kind: u16, r1: u16, r2: u32, value: i64, spare: u64 }
 
-pub extern service Win {
+pub shareable extern service Win {
     fn move_u64(mut to: u64, from: u64, bytes: u64) = "RtlMoveMemory"
     fn move_f32(@ptr mut to: [f32], from: u64, bytes: u64) = "RtlMoveMemory"
     /// Keeps COM alive for the process, unlike `CoInitializeEx`, which is tied to the calling thread.

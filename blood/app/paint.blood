@@ -1,0 +1,148 @@
+/// Draws a frame the visual recorded: lays out its text with real fonts, keeps their atlases on the GPU, and plays
+/// the commands into each pass.
+namespace app
+
+priv const HUD_PX: u32 = 14
+priv const HUD_ATLAS: u64 = 0xFFFF_0000_0000
+priv const HUD_WHITE: u64 = 0xFFFF_0000_0001
+priv const HUD_FONTS: [str; 3] = ["C:/Windows/Fonts/consola.ttf", "C:/Windows/Fonts/cour.ttf", "C:/Windows/Fonts/arial.ttf"]
+
+pub struct Painter {
+    pub gl: render.Renderer
+    priv fonts: glyphs.FontCache
+    priv quads: Vec<glyphs.Vertex>
+    /// Loaded when F1 is first pressed. Empty after a failure, which is not tried again.
+    priv hud: Vec<glyphs.Font>
+    priv hud_tried: bool = false
+}
+
+/// `height` is the largest output's, because fonts are drawn once at one size.
+pub fn Painter.new(move gl: render.Renderer, root: str, s: core.Session, height: u32, font_cache: u32) -> Painter needs { std.sys.Fs } {
+    // Two, because the title and the subtext may each have a font.
+    Painter { gl: move gl, fonts: glyphs.FontCache.new(root, s, height, std.num.max(font_cache, 2)), quads: [], hud: [] }
+}
+
+pub fn Painter.close(move p: Painter) needs { stage.Gl11, stage.GlCall } {
+    let Painter { gl, .. } = move p
+    gl.close()
+}
+
+/// Glyph quads to renderer corners, whose texture coordinates are texels so that a growing atlas leaves them right.
+priv fn shape(mut f: glyphs.Font, text: str, px: u32, atlas: u64, mut quads: Vec<glyphs.Vertex>, mut run: render.Run) {
+    quads.clear()
+    let size = f.quads(text, px, mut quads)
+    if quads.is_empty() { return }
+    let texels: f32 = if f.atlas(px) is .Some(a) { a.size.to_f32() } else { 0.0 }
+    run.atlas = atlas
+    run.width = size.x
+    run.height = size.y
+    for q in quads { run.corners.push(stage.Corner { x: q.x, y: q.y, u: q.u * texels, v: q.v * texels }) }
+}
+
+/// Sends the rows of an atlas that gained glyphs.
+priv fn send_atlas(mut gl: render.Renderer, mut f: glyphs.Font, px: u32, id: u64) needs { stage.Gl11, stage.GlCall } fails { render.BadUpload } {
+    let sent = false
+    if f.atlas(px) is .Some(a) {
+        if a.dirty_from < a.dirty_to {
+            gl.set_atlas(render.Atlas { id, width: a.size, height: a.size, alpha: true, first: a.dirty_from, rows: a.dirty_to - a.dirty_from }, a.alpha)?
+            sent = true
+        }
+    }
+    if sent { f.uploaded(px) }
+}
+
+priv fn atlas_id(font: u64, large: bool) -> u64 { font * 2 + if large { 1u64 } else { 0 } }
+
+@derive(Copy)
+priv struct Texts { title: bool = false, subtext: bool = false, small: bool = false }
+
+priv fn texts(commands: [render.Command]) -> Texts {
+    let t = Texts {}
+    for c in commands {
+        match c {
+            .Title { .. } => t.title = true
+            .Subtext { .. } => t.subtext = true
+            .SmallSubtext { .. } => t.small = true
+            .Picture { .. } | .Spiral { .. } | .Warp { .. } => {}
+        }
+    }
+    t
+}
+
+/// Starts a pass on `target` and draws the recorded frame there. Call `finish` when nothing more goes on it.
+pub fn Painter.pass(mut p: Painter, h: Host, target: render.Target) needs { stage.Gl11, stage.GlCall, std.sys.Fs } fails { render.BadUpload } {
+    p.gl.begin_pass(target)
+    let t = texts(h.commands)
+    if t.title {
+        p.fonts.load(h.font)
+        let px = p.fonts.large
+        let id = atlas_id(p.fonts.fonts[0].id, true)
+        p.title(h, px, id)
+        send_atlas(mut p.gl, mut p.fonts.fonts[0], px, id)?
+    }
+    if t.subtext || t.small {
+        p.fonts.load(h.subfont)
+        let px = p.fonts.small
+        let id = atlas_id(p.fonts.fonts[0].id, false)
+        if t.subtext { lay_subtext(mut p.gl, mut p.fonts.fonts[0], mut p.quads, h, px, id) }
+        if t.small { lay_small(mut p.gl, mut p.fonts.fonts[0], mut p.quads, h, px, id) }
+        send_atlas(mut p.gl, mut p.fonts.fonts[0], px, id)?
+    }
+    if !p.fonts.evicted.is_empty() {
+        for id in p.fonts.evicted {
+            p.gl.drop_atlas(atlas_id(id, true))
+            p.gl.drop_atlas(atlas_id(id, false))
+        }
+        p.fonts.evicted.clear()
+    }
+    p.gl.play(h.commands)
+}
+
+pub fn Painter.finish(mut p: Painter) needs { stage.Gl11, stage.GlCall } { p.gl.end_pass() }
+
+priv fn Painter.title(mut p: Painter, h: Host, px: u32, id: u64) needs { stage.GlCall } { lay_title(mut p.gl, mut p.fonts.fonts[0], mut p.quads, h, px, id) }
+
+priv fn lay_title(mut gl: render.Renderer, mut f: glyphs.Font, mut quads: Vec<glyphs.Vertex>, h: Host, px: u32, id: u64) needs { stage.GlCall } {
+    gl.layout_title(h.title_stamp, h.words[0]) { text, mut run => shape(mut f, text, px, id, mut quads, mut run) }
+}
+
+priv fn lay_subtext(mut gl: render.Renderer, mut f: glyphs.Font, mut quads: Vec<glyphs.Vertex>, h: Host, px: u32, id: u64) needs { stage.GlCall } {
+    gl.layout_subtext(h.subtext_stamp, h.subtext) { text, mut run => shape(mut f, text, px, id, mut quads, mut run) }
+}
+
+priv fn lay_small(mut gl: render.Renderer, mut f: glyphs.Font, mut quads: Vec<glyphs.Vertex>, h: Host, px: u32, id: u64) needs { stage.GlCall } {
+    gl.layout_small(h.small_stamp, h.small) { text, mut run => shape(mut f, text, px, id, mut quads, mut run) }
+}
+
+/// The F1 text, over the present pass.
+pub fn Painter.hud(mut p: Painter, text: str) needs { stage.Gl11, stage.GlCall, std.sys.Fs } fails { render.BadUpload } {
+    if !p.hud_tried {
+        p.hud_tried = true
+        for path in HUD_FONTS {
+            let .Ok(data) = try std.sys.Fs.read(path) else { continue }
+            let f = glyphs.Font.from_bytes(path, 0, move data)
+            if f.error.is_some() { continue }
+            p.hud.push(move f)
+            break
+        }
+        p.gl.set_atlas(render.Atlas { id: HUD_WHITE, width: 1, height: 1, alpha: true, rows: 1 }, [255])?
+    }
+    if p.hud.is_empty() { return }
+    let run = render.Run.new()
+    shape(mut p.hud[0], text, HUD_PX, HUD_ATLAS, mut p.quads, mut run)
+    send_atlas(mut p.gl, mut p.hud[0], HUD_PX, HUD_ATLAS)?
+    let w = run.width
+    let hgt = run.height
+    // The text is centred on its ink; the C++ puts that ink's corner about here.
+    for c in mut run.corners {
+        c.x = std.f32.floor(c.x + w / 2.0 + 0.5) + 14.0
+        c.y = std.f32.floor(c.y + hgt / 2.0 + 0.5) + 16.0
+    }
+    let back = render.Run.new()
+    back.atlas = HUD_WHITE
+    let right = w + 34.0
+    let bottom = hgt + 30.0
+    for (x, y) in [(6.0f32, 6.0f32), (right, 6.0), (right, bottom), (6.0, bottom)] { back.corners.push(stage.Corner { x, y, u: 0.5, v: 0.5 }) }
+    p.gl.draw_overlay(back, core.Colour { a: 0.686 })
+    p.gl.draw_overlay(run, core.Colour { r: 0.47, g: 1.0, b: 0.627, a: 1.0 })
+}

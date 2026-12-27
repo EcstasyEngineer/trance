@@ -1,0 +1,58 @@
+/// `--stats`: what a frame costs, for comparing builds.
+namespace app
+
+/// Frames after which nothing should need new memory.
+priv const WARM_UP: u64 = 240
+
+pub struct Stats {
+    priv started_ns: u64
+    priv samples: Vec<f32>
+    priv first_frame_ns: u64 = 0
+    priv first_picture_ns: u64 = 0
+    priv warm_allocs: u64 = 0
+    priv warm_frames: u64 = 0
+    pub frames: u64 = 0
+}
+
+/// Room for `expect` frames is taken now, so that measuring does not show up in what is measured.
+pub fn Stats.new(started_ns: u64, on: bool, expect: u64) -> Stats {
+    Stats { started_ns, samples: if on { Vec.with_capacity(std.num.clamp(expect, 4096, 1_000_000)) } else { [] } }
+}
+
+/// A frame was presented at `now`, after `busy_ns` of work up to but not including the present.
+pub fn Stats.frame(mut s: Stats, busy_ns: u64, now: u64, on: bool, pictured: bool) {
+    s.frames += 1
+    if s.frames == 1 { s.first_frame_ns = now - s.started_ns }
+    if pictured && s.first_picture_ns == 0 { s.first_picture_ns = now - s.started_ns }
+    if !on { return }
+    s.samples.push(busy_ns.to_f32() / 1_000_000.0)
+    let made = std.perf.heap_allocs()
+    if s.frames == WARM_UP {
+        s.warm_allocs = made
+        s.warm_frames = s.frames
+    }
+}
+
+/// One line of JSON. Times are CPU milliseconds of update plus render on the frame thread, present excluded; the two
+/// `first_` times count from the start of `main`. `allocs_per_frame` is `null` for runs shorter than the warm-up.
+pub fn Stats.line(s: Stats) -> str {
+    let made = std.perf.heap_allocs()
+    let v = s.samples.clone()
+    v.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let total: f64 = 0.0
+    for x in v { total += x.to_f64() }
+    let mean = if v.is_empty() { 0.0 } else { total / v.len().to_f64() }
+    let allocs = if s.warm_frames == 0 || s.frames == s.warm_frames { "null" } else {
+        panel.fixed(((made - s.warm_allocs).to_f64() / (s.frames - s.warm_frames).to_f64()).to_f32(), 3)
+    }
+    "{\"frames\":${s.frames},\"mean_ms\":${ms(mean)},\"p50_ms\":${rank(v, 50)},\"p95_ms\":${rank(v, 95)},\"p99_ms\":${rank(v, 99)},\"max_ms\":${rank(v, 100)},\"first_frame_ms\":${ms(s.first_frame_ns.to_f64() / 1.0e6)},\"first_picture_ms\":${ms(s.first_picture_ns.to_f64() / 1.0e6)},\"allocs_per_frame\":$allocs}"
+}
+
+priv fn ms(x: f64) -> str { panel.fixed(x.to_f32(), 4) }
+
+/// The nearest-rank percentile of sorted samples.
+fn rank(sorted: [f32], percent: u64) -> str {
+    if sorted.len() == 0 { return "0" }
+    let at = std.num.max((sorted.len() * percent + 99) / 100, 1) - 1
+    ms(sorted[at].to_f64())
+}
