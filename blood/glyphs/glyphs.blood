@@ -33,7 +33,7 @@ priv struct Shelf { top: u32, height: u32, used: u32 = 0 }
 
 @derive(Copy)
 priv struct Glyph {
-    /// Within the font, or `BORROWED` and up for a character from another one.
+    /// Within the font, or `BORROWED` and up for a loan.
     index: u32
     advance: f32 = 0.0
     /// How far rounding moved the advance, in 1/64 pixels. SFML pays it back through kerning.
@@ -43,6 +43,9 @@ priv struct Glyph {
     v: u32 = 0
 }
 
+@derive(Copy)
+priv struct Slot { char: u32, slot: u16 }
+
 /// One character size of a font.
 priv struct Page {
     px: u32
@@ -50,7 +53,8 @@ priv struct Page {
     line: f32
     /// Slot in `glyphs` plus one for each ASCII code, or 0 before the glyph is drawn; then the other characters.
     slots: Vec<u16>
-    others: Map<u32, u16>
+    /// Sorted by character.
+    others: Vec<Slot>
     glyphs: Vec<Glyph>
     shelves: Vec<Shelf>
     next: u32
@@ -60,7 +64,7 @@ priv struct Page {
 priv const BORROWED: u32 = 0x8000_0000
 
 /// A character's outline from another font, in units of `upem` to the em. One with no outline is in no font at all.
-priv struct Loan { segs: Vec<Seg>, advance: u32, upem: u32, found: bool }
+priv struct Loan { char: u32, segs: Vec<Seg>, advance: u32, upem: u32, found: bool }
 
 /// A font and the glyphs drawn from it so far. A file that failed to load is still a font, as in SFML: it measures
 /// zero, so nothing is drawn, and `error` says why.
@@ -71,7 +75,7 @@ pub struct Font {
     pub error: Option<str>
     priv face: Option<Face>
     priv pages: Vec<Page>
-    priv loans: Map<u32, Loan>
+    priv loans: Vec<Loan>
     priv segs: Vec<Seg>
     priv cover: Vec<f32>
 }
@@ -89,7 +93,7 @@ pub fn Font.from_bytes(path: str, id: u64, move data: Vec<u8>) -> Font {
             .None
         },
     }
-    Font { path: path.clone(), id, error: move error, face: move face, pages: [], loans: Map.new(), segs: [], cover: [] }
+    Font { path: path.clone(), id, error: move error, face: move face, pages: [], loans: [], segs: [], cover: [] }
 }
 
 /// The atlas behind quads of size `px`, or none before any text of that size.
@@ -126,7 +130,7 @@ priv fn page_of(mut f: Font, px: u32) -> u64 {
         scale,
         line,
         slots: Vec.filled(128, 0),
-        others: Map.new(),
+        others: [],
         glyphs: [],
         shelves: [],
         next: 0,
@@ -160,7 +164,28 @@ priv fn mark_of(c: u32) -> Mark {
 
 /// The slot of a character plus one, or 0 when it has not been drawn.
 @inline
-priv fn Page.slot(p: Page, c: u32) -> u64 { if c < 128 { p.slots[c.to_u64()].to_u64() } else { (p.others.lookup(c) ?? 0).to_u64() } }
+priv fn Page.slot(p: Page, c: u32) -> u64 {
+    if c < 128 { return p.slots[c.to_u64()].to_u64() }
+    let at = p.place_of(c)
+    if at < p.others.len() && p.others[at].char == c { p.others[at].slot.to_u64() } else { 0 }
+}
+
+/// Where `c` is among the characters beyond ASCII, or where it would go.
+priv fn Page.place_of(p: Page, c: u32) -> u64 {
+    let low: u64 = 0
+    let high = p.others.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if p.others[middle].char < c { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// Which loan is for `c`.
+priv fn loan_at(f: Font, c: u32) -> Option<u64> {
+    for i in 0..f.loans.len() { if f.loans[i].char == c { return .Some(i) } }
+    .None
+}
 
 /// Draws glyphs `text` needs into the atlas for `px`, until about `budget` square pixels are used up. Returns the page
 /// and whether nothing is left to draw. After that, laying the text out changes nothing, so quads made together share
@@ -185,7 +210,7 @@ priv fn prepare(mut f: Font, text: str, px: u32, budget: u64) -> (u64, bool) {
 priv fn Font.ensure(mut f: Font, page: u64, c: u32) {
     if f.pages[page].slot(c) != 0 { return }
     let index: u32 = if f.face is .Some(face) { glyph_of(face, c) } else { 0 }
-    if index == 0 && f.loans.get_view(c) is .Some(loan) && loan.found { index = BORROWED + c }
+    if index == 0 && loan_at(f, c) is .Some(i) && f.loans[i].found { index = BORROWED + i.to_u32() }
     let slot = f.pages[page].glyphs.len()
     // More different characters than fit two bytes share the box.
     if slot >= 65_534 { slot = 1 }
@@ -201,18 +226,31 @@ priv fn Font.ensure(mut f: Font, page: u64, c: u32) {
 }
 
 /// Takes a character from another font. It may have been drawn as a box before.
-priv fn lend(mut f: Font, c: u32, move loan: Loan) {
-    f.loans.insert(c, move loan)
+priv fn lend(mut f: Font, move loan: Loan) {
+    let c = loan.char
+    f.loans.push(move loan)
     for p in mut f.pages { p.keep(c, 0) }
 }
 
-priv fn Page.keep(mut p: Page, c: u32, slot: u64) { if c < 128 { p.slots[c.to_u64()] = slot.to_u16() } else { p.others.insert(c, slot.to_u16()) } }
+priv fn Page.keep(mut p: Page, c: u32, slot: u64) {
+    let slot = slot.to_u16()
+    if c < 128 {
+        p.slots[c.to_u64()] = slot
+        return
+    }
+    let at = p.place_of(c)
+    if at < p.others.len() && p.others[at].char == c {
+        p.others[at].slot = slot
+    } else {
+        p.others.insert(at, Slot { char: c, slot }) catch { NotFound {} => {} }
+    }
+}
 
 priv fn Font.draw(mut f: Font, page: u64, index: u32) -> Glyph fails { BadFont } {
     let scale = f.pages[page].scale
     let units: u32 = 0
     if index >= BORROWED {
-        let .Some(loan) = f.loans.get_view(index - BORROWED) else { return Glyph { index } }
+        let loan: view Loan = f.loans[(index - BORROWED).to_u64()]
         scale = f.pages[page].px.to_f64() / loan.upem.to_f64()
         units = loan.advance
         f.segs.clear()

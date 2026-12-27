@@ -114,7 +114,7 @@ fn Renderer.predict(mut r: Renderer, commands: [Command]) {
                 if !shown(picture) || !(alpha > 0.0) { continue }
                 let near = zoom_intensity(origin, zoom, strength)
                 let .Some((p, across, down)) = r.layout_picture(picture, origin, near) else { continue }
-                if r.pictures.light.get_view(picture.id) is .Some(s) { r.guard.picture(s, p, across, down, std.f32.min(alpha, 1.0)) }
+                if r.pictures.find(picture.id) is .Some(i) { r.guard.picture(r.pictures.live[i].summary, p, across, down, std.f32.min(alpha, 1.0)) }
             }
             .Spiral { .. } => r.guard.arms(r.style.spiral_a, r.style.spiral_b)
             .Title { origin, zoom, .. } => {

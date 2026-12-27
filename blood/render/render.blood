@@ -51,7 +51,7 @@ pub struct Target { pub framebuffer: u32 = 0, pub width: u32, pub height: u32, p
 pub struct Atlas { pub id: u64, pub width: u32, pub height: u32, pub alpha: bool, pub first: u32 = 0, pub rows: u32 }
 
 @derive(Copy)
-struct AtlasTexture { name: u32, width: u32, height: u32, alpha: bool }
+struct AtlasTexture { id: u64, name: u32, width: u32, height: u32, alpha: bool }
 
 @derive(Copy)
 struct ImageProgram { id: u32, place: i32, tiles: i32, alpha: i32, warp: i32 }
@@ -92,7 +92,7 @@ pub struct Renderer {
     priv spiral: SpiralProgram
     priv shapes: stage.Mesh
     priv pictures: Pictures
-    priv atlases: Map<u64, AtlasTexture>
+    priv atlases: Vec<AtlasTexture>
     priv title: Label
     priv small: Label
     priv desktop_rows: TextMesh
@@ -160,7 +160,7 @@ pub fn Renderer.new(gl: stage.Gl) -> Renderer needs { stage.Gl11, stage.GlCall }
         }
         shapes
         pictures: Pictures.new(gl)
-        atlases: Map.new()
+        atlases: []
         title: label(gl), small: label(gl), desktop_rows: text_mesh(gl), eye_rows: text_mesh(gl), overlay: text_mesh(gl)
         run: Run.new()
         line: Run.new()
@@ -180,7 +180,7 @@ pub fn Renderer.new(gl: stage.Gl) -> Renderer needs { stage.Gl11, stage.GlCall }
 pub fn Renderer.close(move r: Renderer) needs { stage.Gl11, stage.GlCall } {
     let gl = r.gl
     r.pictures.close(gl)
-    for a in r.atlases.values_view() { gl.drop_texture(a.name) }
+    for a in r.atlases { gl.drop_texture(a.name) }
     for m in [r.shapes, r.title.meshes[0].mesh, r.title.meshes[1].mesh, r.small.meshes[0].mesh, r.small.meshes[1].mesh, r.desktop_rows.mesh, r.eye_rows.mesh, r.overlay.mesh] { gl.drop_mesh(m) }
     for p in [r.image.id, r.text.id, r.spiral.id] { gl.drop_program(p) }
 }
@@ -194,7 +194,9 @@ pub fn Renderer.apply(mut r: Renderer, move op: core.TextureOp) needs { stage.Gl
 
 /// Whether `id` could be drawn now without waiting. False for a picture that was never sent.
 pub fn Renderer.arrived(r: Renderer, id: u64) -> bool {
-    if r.pictures.live.lookup(id) is .Some(t) { t.rows == t.height } else { false }
+    let .Some(i) = r.pictures.find(id) else { return false }
+    let t = r.pictures.live[i].texture
+    t.rows == t.height
 }
 
 /// Pictures still on their way to the GPU.
@@ -207,14 +209,15 @@ pub fn Renderer.set_atlas(mut r: Renderer, a: Atlas, bytes: [u8]) needs { stage.
     }
     let first = a.first
     let rows = a.rows
-    let name = match r.atlases.lookup(a.id) {
+    let name = match r.atlas(a.id) {
         .Some(t) if t.width == a.width && t.height == a.height && t.alpha == a.alpha => t.name
         old => {
             if old is .Some(t) { r.gl.drop_texture(t.name) }
             first = 0
             rows = a.height
             let name = r.gl.texture(a.width, a.height, a.alpha)
-            r.atlases.insert(a.id, AtlasTexture { name, width: a.width, height: a.height, alpha: a.alpha })
+            r.atlases.retain { t => t.id != a.id }
+            r.atlases.push(AtlasTexture { id: a.id, name, width: a.width, height: a.height, alpha: a.alpha })
             name
         }
     }
@@ -226,12 +229,18 @@ pub fn Renderer.set_atlas(mut r: Renderer, a: Atlas, bytes: [u8]) needs { stage.
     r.gl.write_rows(r.pictures.staging, first, a.width, rows, format, bytes[first.to_u64() * row..(first + rows).to_u64() * row])
 }
 
+fn Renderer.atlas(r: Renderer, id: u64) -> Option<AtlasTexture> {
+    for t in r.atlases { if t.id == id { return .Some(t) } }
+    .None
+}
+
 pub fn Renderer.drop_atlas(mut r: Renderer, id: u64) needs { stage.Gl11 } {
     if r.title.uses(id) || r.small.uses(id) {
         r.retired.push(id)
         return
     }
-    if r.atlases.remove(id) is .Some(t) { r.gl.drop_texture(t.name) }
+    if r.atlas(id) is .Some(t) { r.gl.drop_texture(t.name) }
+    r.atlases.retain { t => t.id != id }
     r.texture = 0
 }
 
@@ -555,7 +564,7 @@ fn Renderer.draw_corners(
     let v = r.view()
     if count == 0 || !(colour.a > 0.0) || v.width == 0 || v.height == 0 { return }
     let .Some(p) = r.lens().place(origin, zoom, 2.0 * scale / v.width.to_f32(), -2.0 * scale / v.height.to_f32(), x, y) else { return }
-    let .Some(a) = r.atlases.lookup(m.atlas) else {
+    let .Some(a) = r.atlas(m.atlas) else {
         r.missing += 1
         return
     }

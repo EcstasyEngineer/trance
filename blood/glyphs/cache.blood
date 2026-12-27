@@ -32,7 +32,7 @@ pub struct FontCache {
     priv borrowing: Vec<str>
     priv lenders: Vec<Lender>
     /// How many lenders have been searched for a character in vain.
-    priv hunt: Map<u32, u64>
+    priv hunt: Vec<(u32, u64)>
 }
 
 /// A cache with nothing in it. `height` is the largest output height, so a headset does not get an atlas sized for the
@@ -50,7 +50,7 @@ pub fn FontCache.open(root: str, height: u32, limit: u32) -> FontCache {
         asked: [],
         borrowing: [],
         lenders: [],
-        hunt: Map.new(),
+        hunt: [],
     }
 }
 
@@ -148,12 +148,15 @@ priv fn FontCache.borrow(mut c: FontCache, text: str) -> bool {
         at += d.len
         let code = plain(d.c)
         if code >= 0x3040 && code < 0x3100 { kana = true }
-        if silent(code) || code == '\n' || code == '\t' || code == 11 || c.fonts[0].loans.contains(code) { continue }
+        if silent(code) || code == '\n' || code == '\t' || code == 11 || loan_at(c.fonts[0], code) is .Some(_) { continue }
         if c.fonts[0].face is .Some(face) && (glyph_of(face, code) != 0 || code == ' ') { continue }
         loop {
-            let i = c.hunt.lookup(code) ?? 0
+            let at: u64 = 0
+            while at < c.hunt.len() && c.hunt[at].0 != code { at += 1 }
+            if at == c.hunt.len() { c.hunt.push((code, 0)) }
+            let i = c.hunt[at].1
             let .Some(name) = lender_of(code, kana, i) else {
-                lend(mut c.fonts[0], code, Loan { segs: [], advance: 0, upem: 1, found: false })
+                lend(mut c.fonts[0], Loan { char: code, segs: [], advance: 0, upem: 1, found: false })
                 break
             }
             let path = "$SYSTEM$name"
@@ -165,7 +168,7 @@ priv fn FontCache.borrow(mut c: FontCache, text: str) -> bool {
                 if l.face is .Some(face) { loan = loan_of(face, code) }
             }
             if move loan is .Some(found) {
-                lend(mut c.fonts[0], code, move found)
+                lend(mut c.fonts[0], move found)
                 break
             }
             if !open {
@@ -176,7 +179,7 @@ priv fn FontCache.borrow(mut c: FontCache, text: str) -> bool {
                 }
                 break
             }
-            c.hunt.insert(code, i + 1)
+            c.hunt[at] = (code, i + 1)
         }
     }
     complete
@@ -190,7 +193,7 @@ priv fn loan_of(face: Face, code: u32) -> Option<Loan> {
         load_outline(face, glyph, mut segs)?
         glyph_advance(face, glyph)?
     } catch { _ => return .None }
-    .Some(Loan { segs: move segs, advance, upem: face.upem, found: true })
+    .Some(Loan { char: code, segs: move segs, advance, upem: face.upem, found: true })
 }
 
 /// Windows' fonts to look for a character in, the likeliest first. Chinese and Japanese share characters and differ in

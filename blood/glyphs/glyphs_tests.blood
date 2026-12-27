@@ -161,7 +161,7 @@ test "the atlas grows without losing glyphs and reports what to upload" {
     let text = "A"
     for i in 0..80u32 {
         let code = 0x5000 + i
-        if f.face is .Some(face) && loan_of(face, 'A') is .Some(loan) { lend(mut f, code, loan.clone()) }
+        if f.face is .Some(face) && loan_of(face, 'A') is .Some(loan) { lend(mut f, Loan { char: code, segs: loan.segs.clone(), advance: loan.advance, upem: loan.upem, found: true }) }
         text.push(std.text.from_utf8([0xE5, (0x80 + i / 64).to_u8(), (0x80 + i % 64).to_u8()])?)
     }
     f.quads(text, 20, mut out)

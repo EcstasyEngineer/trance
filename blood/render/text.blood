@@ -92,39 +92,22 @@ fn count_lines(words: [Word], gap: f32, limit: f32) -> (u64, f32) {
 
 /// How a phrase was laid out: the height of its tallest line, and the share of its box that is ink.
 @derive(Copy)
-struct Flow { line: f32 = 0.0, ink: f32 = 0.0, x: f32 = 0.0, y: f32 = 0.0 }
+struct Flow { line: f32 = 0.0, ink: f32 = 0.0 }
 
-/// Lays `text` out in as many lines as make it largest in its room, centred, and leaves it all in `run`. `shape` lays
-/// out one line, and is given an already reset `Run`.
-fn flow(text: str, room: Room, v: View, mut run: Run, mut line: Run, mut parts: Vec<Word>, shape: (str, mut Run) -> () from { shape }) -> Flow {
-    run.reset()
-    words(text, mut parts)
-    if parts.len() == 0 { return Flow {} }
-    let row = ""
-    let sum: f32 = 0.0
-    let tall: f32 = 0.0
+/// The widest line that makes `parts` largest in `room`, given the height of the tallest.
+fn best_limit(parts: [Word], gap: f32, tall: f32, room: Room, v: View) -> f32 {
     let longest: f32 = 0.0
-    let gaps: f32 = 0.0
-    for i in 0..parts.len() {
-        line.reset()
-        row = ""
-        row.push(text[parts[i].from..parts[i].to])
-        shape(row, mut line)
-        parts[i].width = line.width
-        sum += line.width
-        longest = std.f32.max(longest, line.width)
-        tall = std.f32.max(tall, line.height)
-        if parts[i].spaced { gaps += 1.0 }
+    let sum: f32 = 0.0
+    for w in parts {
+        longest = std.f32.max(longest, w.width)
+        sum += w.width + gap
     }
-    if longest == 0.0 || tall == 0.0 { return Flow {} }
-    // About a word space, and the side bearings that ink widths leave out.
-    let gap = tall * 0.45
     let best: f32 = 0.0
     let limit = std.f32.INFINITY
     for n in 1..std.num.min(parts.len(), room.lines) + 1 {
         // The narrowest limit that needs no more than `n` lines.
         let low = longest
-        let high = sum + gaps * gap
+        let high = sum
         for _ in 0..14u64 {
             let middle = (low + high) / 2.0
             if count_lines(parts, gap, middle).0 <= n { high = middle } else { low = middle }
@@ -137,47 +120,74 @@ fn flow(text: str, room: Room, v: View, mut run: Run, mut line: Run, mut parts: 
             limit = high
         }
     }
+    limit
+}
+
+/// Adds a line's corners to `run`, its baseline at `y`.
+fn add_line(mut run: Run, line: Run, y: f32) {
+    run.atlas = line.atlas
+    for c in line.corners { run.corners.push(stage.Corner { y: c.y + y - line.base, ..c }) }
+}
+
+/// Centres `run` on its ink and measures it.
+fn finish(mut run: Run, tall: f32) -> Flow {
+    if run.corners.len() == 0 { return Flow {} }
+    let low = run.corners[0]
+    let high = low
     let ink: f32 = 0.0
-    row = ""
+    for i in 0..run.corners.len() {
+        let c = run.corners[i]
+        low = stage.Corner { x: std.f32.min(low.x, c.x), y: std.f32.min(low.y, c.y), ..low }
+        high = stage.Corner { x: std.f32.max(high.x, c.x), y: std.f32.max(high.y, c.y), ..high }
+        if i % 4 == 0 { ink += (run.corners[i + 2].x - c.x) * (run.corners[i + 2].y - c.y) }
+    }
+    run.width = high.x - low.x
+    run.height = high.y - low.y
+    for c in mut run.corners { c = stage.Corner { x: c.x - (low.x + high.x) / 2.0, y: c.y - (low.y + high.y) / 2.0, ..c } }
+    // About half of a letter's box is letter.
+    Flow { line: tall, ink: std.f32.min(1.0, ink / (run.width * run.height) / 2.0) }
+}
+
+/// Lays `text` out in as many lines as make it largest in its room, centred, and leaves it all in `run`. `shape` lays
+/// out one line, and is given an already reset `Run`. Callers' closures make copies of this, so it only drives.
+fn flow(text: str, room: Room, v: View, mut run: Run, mut line: Run, mut parts: Vec<Word>, shape: (str, mut Run) -> () from { shape }) -> Flow {
+    run.reset()
+    words(text, mut parts)
+    let row = ""
+    let tall: f32 = 0.0
+    for i in 0..parts.len() {
+        row = ""
+        row.push(text[parts[i].from..parts[i].to])
+        line.reset()
+        shape(row, mut line)
+        parts[i].width = line.width
+        tall = std.f32.max(tall, line.height)
+    }
+    if tall == 0.0 { return Flow {} }
+    // About a word space, and the side bearings that ink widths leave out.
+    let gap = tall * 0.45
+    let limit = best_limit(parts, gap, tall, room, v)
     let x: f32 = 0.0
     let y: f32 = 0.0
-    let left = std.f32.INFINITY
-    let right = std.f32.NEG_INFINITY
-    let top = std.f32.INFINITY
-    let bottom = std.f32.NEG_INFINITY
+    row = ""
     for i in 0..parts.len() + 1 {
-        let step: f32 = if i < parts.len() { parts[i].width + if parts[i].spaced { gap } else { 0.0 } } else { 0.0 }
-        if i == parts.len() || (x > 0.0 && x + step > limit) {
+        let last = i == parts.len()
+        let step: f32 = if last { 0.0 } else { parts[i].width + if parts[i].spaced && x > 0.0 { gap } else { 0.0 } }
+        if last || (x > 0.0 && x + step > limit) {
             line.reset()
             shape(row, mut line)
-            run.atlas = line.atlas
-            for c in line.corners {
-                let at = stage.Corner { y: c.y + y - line.base, ..c }
-                left = std.f32.min(left, at.x)
-                right = std.f32.max(right, at.x)
-                top = std.f32.min(top, at.y)
-                bottom = std.f32.max(bottom, at.y)
-                run.corners.push(at)
-            }
-            for q in 0..line.corners.len() / 4 { ink += (line.corners[q * 4 + 2].x - line.corners[q * 4].x) * (line.corners[q * 4 + 2].y - line.corners[q * 4].y) }
-            if i == parts.len() { break }
+            add_line(mut run, line, y)
+            if last { break }
             y += tall * PITCH
             row = ""
             x = 0.0
+            step = parts[i].width
         }
         if x > 0.0 && parts[i].spaced { row.push(" ") }
         row.push(text[parts[i].from..parts[i].to])
-        x += if x > 0.0 { step } else { parts[i].width }
+        x += step
     }
-    if run.corners.len() == 0 { return Flow {} }
-    run.width = right - left
-    run.height = bottom - top
-    for i in 0..run.corners.len() {
-        run.corners[i].x -= (left + right) / 2.0
-        run.corners[i].y -= (top + bottom) / 2.0
-    }
-    // About half of a letter's box is letter.
-    Flow { line: tall, ink: std.f32.min(1.0, ink / (run.width * run.height) / 2.0) }
+    finish(mut run, tall)
 }
 
 /// The share of the view's height one row of subtext takes.
