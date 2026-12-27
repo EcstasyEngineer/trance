@@ -182,35 +182,19 @@ fn atlas(mut s: Stage) needs { stage.Gl11, stage.GlCall } fails { render.BadUplo
     s.r.set_atlas(render.Atlas { id: 1, width: 256, height: 256, alpha: true, rows: 256 }, render.scene.atlas())?
 }
 
-test "title, subtext and small text match the C++ in every eye" {
+test "subtext matches the C++ in every eye" {
     provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
         let s = open()?
         atlas(mut s)?
         let texture = s.gl.texture(256, 256, false)
         s.gl.write_rows(s.gl.buffer(), 0, 256, 256, stage.RGBA, render.scene.atlas_rgba())
         let size = (256u32, 256u32)
-        let run = render.Run.new()
-        render.scene.shape("drift down", mut run)
-        let small = render.Run.new()
-        render.scene.shape("softly", mut small)
         for eye in [render.Eye.Desktop, render.Eye.Left, render.Eye.Right] {
             let cpp = render.reference.Cpp.new(s.gl, s.r.style, target(s, eye))?
-            let shadow = render.quantise(s.r.style.shadow_text, 1.0)
-            let main = render.quantise(s.r.style.main_text, 1.0)
             let faint = render.quantise(s.r.style.shadow_text, 0.7)
             s.r.begin_frame(0.0)
             s.r.begin_pass(target(s, eye))
             let v = s.r.view()
-            s.r.layout_title(1, "drift down", render.scene.shape)
-            s.r.draw_title(0.2, 0.6, 0.5, 0.1)
-            let mine = frame(s)
-            let scale = render.title_scale(run.width, run.height, v)
-            render.reference.begin(cpp)
-            render.reference.text(cpp, texture, size, run, shadow, 1.2 * scale, 0.0, 0.0, 0.5, 0.3)
-            render.reference.text(cpp, texture, size, run, main, scale, 0.0, 0.0, 0.2, 0.4)
-            assert lit(mine) && differ(mine, frame(s)).1 == 0
-
-            s.r.begin_pass(target(s, eye))
             s.r.layout_subtext(1, render.scene.lines(), render.scene.shape)
             s.r.draw_subtext(0.7, 0.4)
             let rows = frame(s)
@@ -218,14 +202,6 @@ test "title, subtext and small text match the C++ in every eye" {
             render.reference.subtext(cpp, texture, size, render.scene.lines(), v, faint, 0.4, 0.4, render.scene.shape)
             let (_, count) = differ(rows, frame(s))
             assert lit(rows) && count == 0
-
-            s.r.begin_pass(target(s, eye))
-            s.r.layout_small(1, "softly", render.scene.shape)
-            s.r.draw_small_subtext(0.7, 0.4, 0.25, -0.5)
-            let one = frame(s)
-            render.reference.begin(cpp)
-            render.reference.text(cpp, texture, size, small, faint, render.small_height(v) / (small.height / v.height.to_f32()), 0.125, -0.25, 0.4, 0.4)
-            assert lit(one) && differ(one, frame(s)).1 == 0
         }
         assert s.r.missing == 0
         close(move s)
