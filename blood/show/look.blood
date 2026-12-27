@@ -9,7 +9,7 @@ priv fn look(mut f: Folder, job: Job, now: u64) needs { Disk } {
     let found = Disk.list(place) catch {
         std.sys.IoError { kind, .. } => {
             // If the whole show has just gone, this folder is not deleted, and neither is what was loaded from it.
-            let gone = job.dir != ROOT && (try Disk.list(f.root)) is .Err(_)
+            let gone = job.dir != ROOT && !Disk.there(f.root)
             unlisted(mut f, if gone { ROOT } else { job.dir }, kind, now)
             return
         }
@@ -163,14 +163,14 @@ priv fn unlisted(mut f: Folder, id: u32, kind: std.sys.IoKind, now: u64) {
     if id == ROOT {
         if !f.missing { f.news = true }
         f.missing = true
-        f.dirs[0].fault = kind.message()
+        f.dirs[0].fault = in_words(kind)
         return
     }
     if kind is .NotFound | .NotDir {
         leave(mut f, i)
         return
     }
-    let why = "${f.dirs[i].name} cannot be opened: ${kind.message()}"
+    let why = "${f.dirs[i].name} cannot be opened: ${in_words(kind)}"
     if f.dirs[i].fault != why {
         f.dirs[i].fault = why
         f.news = true
@@ -178,19 +178,29 @@ priv fn unlisted(mut f: Folder, id: u32, kind: std.sys.IoKind, now: u64) {
     touch(mut f, id, false, now + BEAT)
 }
 
+/// std's own words come with a table of every error there is, network ones included.
+priv fn in_words(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound | .NotDir => "it is not there",
+        .Denied | .NotPermitted => "Windows does not allow it",
+        .Other { code } => "error $code",
+        _ => "it did not work",
+    }
+}
+
 priv const TOO_LONG: str = "is over 1 MB"
 
 /// Text from a file, or why not.
 priv fn read_text(path: str) -> Result<str, str> needs { Disk } {
     let bytes = Disk.read(path, LONGEST_TEXT) catch {
-        std.sys.IoError { kind, .. } => return .Err(if kind is .Invalid { TOO_LONG } else { "cannot be read: ${kind.message()}" })
+        std.sys.IoError { kind, .. } => return .Err(if kind is .Invalid { TOO_LONG } else { "cannot be read: ${in_words(kind)}" })
     }
     .Ok(text_of(bytes))
 }
 
 /// Fills in the phrases of a text file or the source of a pattern. False when it could not be read this time.
-priv fn keep_text(mut x: Entry, move text: Result<str, str>, bad: Option<Fault>) -> bool {
-    match move text {
+priv fn keep_text(mut x: Entry, move read: Result<str, str>, bad: Option<Fault>) -> bool {
+    match move read {
         .Err(why) => {
             x.fault = why.clone()
             why == TOO_LONG

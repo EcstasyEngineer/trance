@@ -190,14 +190,14 @@ pub fn Folder.poll(mut f: Folder) -> Option<Update> needs { std.sys.Fs, std.sys.
     settle(mut f)
 }
 
-priv fn listen(mut f: Folder, now: u64) needs { std.sys.Fs } {
+priv fn listen(mut f: Folder, now: u64) needs { std.sys.Fs, Disk } {
     let paths: Vec<Touched> = []
     let beat = now >= f.beat
     if beat { f.beat = now + BEAT }
     if f.watch.take() is .Some(w) {
         let heard = hear(mut w, mut paths)
         if heard is .TooMuch { touch(mut f, ROOT, true, now) }
-        if heard is .Lost || (beat && moved_away(w)) {
+        if heard is .Lost || (beat && (moved_away(w) || !Disk.there(f.root))) {
             end_watch(move w)
             // Look for it straight away.
             beat = true

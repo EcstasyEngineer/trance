@@ -20,11 +20,11 @@ test "phrases are capitals, accents included, broken near the middle" {
 }
 
 test "capitals agree with Unicode in the scripts people write" {
-    let ranges: Vec<(u32, u32)> = [(0, 0x180), (0x384, 0x3CF), (0x400, 0x530), (0x1E00, 0x1F00), (0x4E00, 0x4E80), (0x3040, 0x3100)]
+    // Only long s with a dot is missing, whose capital belongs to another letter.
+    let ranges: Vec<(u32, u32)> = [(0, 0x180), (0x384, 0x3CF), (0x400, 0x530), (0x1E00, 0x1E9B), (0x1E9C, 0x1F00), (0x4E00, 0x4E80), (0x3040, 0x3100)]
     for (from, to) in ranges {
         for c in from..to {
-            // Long s with a dot, whose capital is shared with another letter.
-            if c != 0x1E9B { assert upper(c) == std.text.upper_char(std.text.Char(c)) }
+            assert upper(c) == std.text.upper_char(std.text.Char(c))
         }
     }
 }

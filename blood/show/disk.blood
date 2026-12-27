@@ -15,6 +15,7 @@ pub struct Found { pub name: str, pub what: What, pub size: u64 = 0, pub time: u
 pub shareable service Disk {
     /// What is directly inside folder `path`, in no particular order, without hidden files.
     fn list(path: str) -> Vec<Found> fails { std.sys.IoError }
+    fn there(path: str) -> bool
     /// False while another program still has `path` open for writing.
     fn finished(path: str) -> bool
     /// The whole file, which may be `most` bytes long and no longer.
@@ -24,7 +25,7 @@ pub shareable service Disk {
 }
 
 /// `WIN32_FIND_DATAW`.
-@repr(C) @derive(Copy)
+@repr(C)
 priv struct FindData {
     attributes: u32
     times: [u32; 4]
@@ -41,6 +42,7 @@ pub shareable extern service Win {
     fn close_find(find: u64) -> i32 = "FindClose"
     fn open(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
     fn close(file: u64) -> i32 = "CloseHandle"
+    fn attributes(@ptr path: [u16]) -> u32 = "GetFileAttributesW"
     fn size(file: u64, mut size: i64) -> i32 = "GetFileSizeEx"
     fn read(file: u64, @ptr mut into: [u8], count: u32, mut done: u32, overlapped: u64) -> i32 = "ReadFile"
     fn write(file: u64, @ptr from: [u8], count: u32, mut done: u32, overlapped: u64) -> i32 = "WriteFile"
@@ -72,6 +74,7 @@ pub layer Disk.Windows: Disk needs { Win } {
     fn list(path: str) -> Vec<Found> fails { std.sys.IoError } {
         list_windows(path)?
     }
+    fn there(path: str) -> bool { Win.attributes(std.sys.to_win32_wide_path(path)) != 0xffff_ffff }
     fn finished(path: str) -> bool {
         let wide = std.sys.to_win32_wide_path(path)
         // Read access, sharing everything except writing: refused exactly while a writer has the file.
@@ -172,6 +175,7 @@ pub layer Disk.Plain: Disk needs { std.sys.Fs } {
         }
         all
     }
+    fn there(path: str) -> bool { std.sys.Fs.exists(path) ?? false }
     fn finished(_path: str) -> bool { true }
     fn read(path: str, most: u64) -> Vec<u8> fails { std.sys.IoError } {
         let bytes = std.sys.Fs.read(path)?

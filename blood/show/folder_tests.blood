@@ -199,7 +199,7 @@ test "the folder itself goes and comes back" {
                 f.close()
                 assert false
             },
-            .Err(e) => assert e.why == "/nowhere cannot be opened: No such file or directory",
+            .Err(e) => assert e.why == "/nowhere cannot be opened: it is not there",
         }
         file("/s/a/x.png", "1")?
         file("/s/a/y.png", "1")?
@@ -208,6 +208,8 @@ test "the folder itself goes and comes back" {
         let c = Catalog {}
         let _ = all_news(mut f, mut c)
         let was = c.themes.clone()
+        // Something in it was about to be looked at. That it is not there now does not mean it was deleted.
+        touch(mut f, named(c, "a").id, false, std.sys.Clock.now())
         std.sys.Fs.rename("/s", "/t")?
         let news = all_news(mut f, mut c)
         assert news.len() == 1 && c.themes == was && f.notes()[0].contains("/s is not there now")

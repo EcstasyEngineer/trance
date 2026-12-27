@@ -8,7 +8,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "FindFirstFileExW", "FindNextFileW", "FindClose", "CreateFileW", "CloseHandle", "GetLastError",
-            "GetFileSizeEx", "ReadFile", "WriteFile", "MoveFileExW", "DeleteFileW",
+            "GetFileAttributesW", "GetFileSizeEx", "ReadFile", "WriteFile", "MoveFileExW", "DeleteFileW",
         ]
         windows: Link { libs: ["kernel32"] }
     }

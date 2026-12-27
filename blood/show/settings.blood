@@ -147,7 +147,7 @@ pub fn Folder.save(mut f: Folder) needs { Disk } fails { Refused } {
     if f.fault != "" { fail Refused { why: "${f.file}${f.fault}. Put that right first, then save." } }
     let on_disk = Disk.read(path, LONGEST_TEXT) catch {
         std.sys.IoError { kind, .. } => {
-            if !(kind is .NotFound) { fail Refused { why: "${f.file} cannot be read: ${kind.message()}" } }
+            if !(kind is .NotFound) { fail Refused { why: "${f.file} cannot be read: ${in_words(kind)}" } }
             []
         }
     }
@@ -159,7 +159,7 @@ pub fn Folder.save(mut f: Folder) needs { Disk } fails { Refused } {
         fail Refused { why: "${f.file} could not be put together correctly, so it was left alone." }
     }
     try { Disk.replace(path, text)? } catch {
-        std.sys.IoError { kind, .. } => fail Refused { why: "${f.file} could not be written: ${kind.message()}" }
+        std.sys.IoError { kind, .. } => fail Refused { why: "${f.file} could not be written: ${in_words(kind)}" }
     }
     f.text = move text
     f.layer = nothing()
