@@ -1,0 +1,206 @@
+/// One lane's animation: the one playing and the one queued behind it, each a ring of decoded frames.
+namespace themes
+
+/// Decode requests outstanding per stream. Keeps a still from waiting behind a whole ring of frames.
+priv const ASK: u64 = 8
+/// A tick shows one frame at most, so this only stops a nonsense delay walking the whole ring.
+priv const MAX_STEPS: u64 = 8
+priv const MIN_DELAY: f32 = 0.004166667
+
+/// Everything the bank has asked of the outside world and not yet handed over.
+struct Outbox { jobs: std.VecDeque<Job>, ops: Vec<core.TextureOp>, retired: Vec<u64>, last_id: u64 = 0 }
+
+/// A picture and, until it is first drawn, its pixels.
+struct Cell { picture: core.Picture = core.Picture {}, rgba: Vec<u8>, delay: f32 = DEFAULT_DELAY }
+
+fn Cell.of(move f: Frame, mut out: Outbox) -> Cell {
+    out.last_id += 1
+    let Frame { width, height, rgba, delay } = move f
+    Cell { picture: core.Picture { id: out.last_id, width, height }, rgba: move rgba, delay }
+}
+
+/// The picture, sending its pixels to the renderer the first time.
+fn Cell.draw(mut c: Cell, mut out: Outbox) -> core.Picture {
+    if !c.rgba.is_empty() { out.ops.push(.Upload { picture: c.picture, rgba: std.mem.take(mut c.rgba) }) }
+    c.picture
+}
+
+/// Empties the cell. A picture never drawn has no texture and nobody holding it, so it just goes.
+fn Cell.release(mut c: Cell, mut out: Outbox) {
+    if c.picture.id != 0 && c.rgba.is_empty() { out.retired.push(c.picture.id) }
+    c.rgba = []
+    c.picture = core.Picture {}
+}
+
+@derive(Copy, Eq)
+enum TrackState { Idle, Opening, Open, Ended }
+
+/// A stream and its ring. It was picked for `theme`, and is stale once the lane holds another.
+struct Track {
+    slot: u32
+    epoch: u32 = 0
+    state: TrackState = .Idle
+    theme: u32 = 0
+    animation: u32 = 0
+    cells: Vec<Cell>
+    begin: u64 = 0
+    size: u64 = 0
+    asked: u64 = 0
+}
+
+priv fn Track.new(slot: u32, room: u64) -> Track {
+    let cells: Vec<Cell> = Vec.with_capacity(room)
+    for _ in 0..room { cells.push(Cell { rgba: [] }) }
+    Track { slot, cells: move cells }
+}
+
+priv fn Track.last(t: Track) -> u64 { (t.begin + t.size + t.cells.len() - 1) % t.cells.len() }
+
+priv fn Track.ask(mut t: Track, frames: u64, mut out: Outbox) {
+    let want = std.num.min(frames, ASK)
+    while t.asked < want {
+        t.asked += 1
+        out.jobs.push_back(.Next { slot: t.slot, epoch: t.epoch })
+    }
+}
+
+priv fn Track.retire(mut t: Track, mut out: Outbox) {
+    if t.state is .Opening | .Open { out.jobs.push_back(.Close { slot: t.slot }) }
+    for c in mut t.cells { c.release(mut out) }
+    t.epoch += 1
+    t.state = .Idle
+    t.begin = 0
+    t.size = 0
+    t.asked = 0
+}
+
+priv fn Track.end(mut t: Track, mut out: Outbox) {
+    out.jobs.push_back(.Close { slot: t.slot })
+    t.state = .Ended
+}
+
+struct Reel {
+    playing: Track
+    queued: Track
+    priv time: f32 = 0.0
+    priv index: u64 = 0
+    priv backwards: bool = false
+    /// The playing animation has shown its last frame, so a requested change may happen.
+    priv passed: bool = false
+}
+
+fn Reel.new(first_slot: u32, room: u64) -> Reel { Reel { playing: Track.new(first_slot, room), queued: Track.new(first_slot + 1, room) } }
+
+/// The current frame if it belongs to `theme`, else the empty picture. Another theme's frame is never handed out.
+fn Reel.frame(mut r: Reel, theme: u32, mut out: Outbox) -> core.Picture {
+    if r.playing.size == 0 || r.playing.theme != theme { return core.Picture {} }
+    r.playing.cells[r.index].draw(mut out)
+}
+
+/// Starts the queued animation if it is for `theme`, fully buffered, and the playing one is absent, stale, or done
+/// and asked to change.
+fn Reel.install(mut r: Reel, theme: u32, change: bool, mut out: Outbox) {
+    let ready = r.queued.theme == theme && (r.queued.state == .Ended || r.queued.state == .Open && r.queued.size == r.queued.cells.len())
+    let due = r.playing.size == 0 || r.playing.theme != theme || change && r.passed
+    if !ready || !due { return }
+    std.mem.swap(mut r.playing, mut r.queued)
+    r.queued.retire(mut out)
+    r.time = 0.0
+    r.index = 0
+    r.backwards = false
+    r.passed = false
+}
+
+/// One content tick. Frames change when their own delay is paid, so an animation keeps its file's speed. At the end
+/// of the ring it plays backwards rather than jumping.
+fn Reel.advance(mut r: Reel, fps: u32, change: bool, theme: u32, mut out: Outbox) {
+    r.install(theme, change, mut out)
+    if r.playing.size == 0 { return }
+    let room = r.playing.cells.len()
+    let last = r.playing.last()
+    let begin = r.playing.begin
+    r.time += 1.0 / std.num.max(fps, 1).to_f32()
+    for _ in 0..MAX_STEPS {
+        let delay = std.num.max(MIN_DELAY, r.playing.cells[r.index].delay)
+        if r.time < delay { break }
+        r.time -= delay
+        if begin == last { continue }
+        if r.index == last { r.backwards = true }
+        if r.index == begin { r.backwards = false }
+        r.index = if r.backwards { (r.index + room - 1) % room } else { (r.index + 1) % room }
+    }
+    if r.playing.state == .Ended && r.index == last { r.passed = true }
+}
+
+/// Asks for the frames both rings have room for. True when the queue is empty and wants an animation.
+fn Reel.fill(mut r: Reel, theme: u32, mut out: Outbox) -> bool {
+    let room = r.playing.cells.len()
+    if r.playing.state == .Open && r.playing.theme == theme {
+        let behind = (r.index + room - r.playing.begin) % room
+        r.playing.ask(behind, mut out)
+    }
+    if r.queued.state != .Idle && r.queued.theme != theme { r.queued.retire(mut out) }
+    if r.queued.state == .Open {
+        let free = room - r.queued.size
+        r.queued.ask(free, mut out)
+    }
+    r.queued.state == .Idle
+}
+
+fn Reel.open(mut r: Reel, theme: u32, animation: u32, path: str, mut out: Outbox) {
+    r.queued.epoch += 1
+    r.queued.state = .Opening
+    r.queued.theme = theme
+    r.queued.animation = animation
+    out.jobs.push_back(.Open { slot: r.queued.slot, epoch: r.queued.epoch, path: path.clone() })
+}
+
+/// The animation that turned out to be unreadable, if this answer says so.
+fn Reel.opened(mut r: Reel, slot: u32, epoch: u32, ok: bool, mut out: Outbox) -> Option<u32> {
+    if r.queued.slot != slot || r.queued.epoch != epoch { return .None }
+    if ok {
+        r.queued.state = .Open
+        return .None
+    }
+    // Nothing is open, so there is nothing to close.
+    r.queued.state = .Idle
+    .Some(r.queued.animation)
+}
+
+/// Files a frame. Returns the animation if it ended without giving one.
+fn Reel.receive(mut r: Reel, slot: u32, epoch: u32, move frame: Option<Frame>, mut out: Outbox) -> Option<u32> {
+    if r.queued.slot == slot {
+        if r.queued.epoch != epoch || r.queued.state != .Open { return .None }
+        r.queued.asked -= 1
+        if move frame is .Some(f) && f.valid() {
+            let at = r.queued.size
+            r.queued.cells[at] = Cell.of(move f, mut out)
+            r.queued.size += 1
+            return .None
+        }
+        if r.queued.size == 0 {
+            r.queued.retire(mut out)
+            return .Some(r.queued.animation)
+        }
+        r.queued.end(mut out)
+        return .None
+    }
+    if r.playing.slot != slot || r.playing.epoch != epoch || r.playing.state != .Open { return .None }
+    r.playing.asked -= 1
+    if move frame is .Some(f) && f.valid() {
+        // Playback has come back to the oldest frame: replacing it would pull the picture off the screen.
+        if r.index == r.playing.begin { return .None }
+        let at = r.playing.begin
+        r.playing.cells[at].release(mut out)
+        r.playing.cells[at] = Cell.of(move f, mut out)
+        r.playing.begin = (at + 1) % r.playing.cells.len()
+    } else {
+        r.playing.end(mut out)
+    }
+    .None
+}
+
+fn Reel.close(mut r: Reel, mut out: Outbox) {
+    r.playing.retire(mut out)
+    r.queued.retire(mut out)
+}
