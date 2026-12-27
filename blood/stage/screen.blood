@@ -1,0 +1,256 @@
+/// The output window: open, show, poll, present, overlay.
+namespace stage
+
+@derive(Copy, Eq, Show)
+pub enum Mode {
+    /// Borderless over the primary monitor. Overlay needs this mode.
+    Fullscreen
+    /// A normal frame around a client area of this many pixels.
+    Windowed { width: i32, height: i32 }
+}
+
+@derive(Copy)
+pub struct Options {
+    pub mode: Mode = .Fullscreen
+    pub vsync: bool = true
+    /// Confine the pointer while focused, as the C++ player does unless it starts as an overlay.
+    pub grab_cursor: bool = true
+}
+
+const WS_BORDERLESS: u32 = 0x8600_0000
+const WS_WINDOWED: u32 = 0x06CF_0000
+
+const SWP_NOSIZE: u32 = 0x01
+const SWP_NOMOVE: u32 = 0x02
+const SWP_NOZORDER: u32 = 0x04
+const SWP_NOACTIVATE: u32 = 0x10
+const SWP_FRAMECHANGED: u32 = 0x20
+const SWP_QUIET: u32 = 0x14
+const SWP_RESTYLE: u32 = 0x33
+const TOPMOST: u64 = std.u64.MAX
+const NOT_TOPMOST: u64 = std.u64.MAX - 1
+
+/// Layered, transparent to input, tool window, never activated.
+const EX_OVERLAY: i64 = 0x0808_00A0
+const EX_LAYERED: i64 = 0x0008_0000
+const EX_TOPMOST: i64 = 0x8
+
+/// What to put back when the overlay comes off. Captured once per engagement: a later re-apply would capture the
+/// overlay's own enlarged frame.
+@derive(Copy)
+priv struct Before { ex_style: i64, frame: Option<Rect> }
+
+/// Owns the window, its GL context and its pacing. Linear, so a path that forgets `close` does not compile. Use it
+/// only on the thread that opened it.
+pub linear struct Screen {
+    priv win: Window
+    priv before: Option<Before>
+    priv swap_interval: u64
+    priv vsync: bool
+    /// Hz the presenter sleeps to; 0 is off.
+    priv limit: u32
+    priv external: bool
+    priv timer: u64
+    priv frequency: i64
+    priv due: i64
+    priv applied: Applied
+}
+
+/// Opens the window hidden, with its GL context current on this thread. Call `show` once there is a frame.
+pub fn Screen.open(title: std.ffi.CStr, o: Options) -> Screen needs { Win32, WglCall, std.sys.Stdio } fails { Error } {
+    let win = open_as(title, o.mode)?
+    upgrade_context(mut win)
+    if o.grab_cursor { let _ = Win32.set_long(win.hwnd, AT_GRAB, 1) }
+    let fp = Win32.wgl_proc(c"wglSwapIntervalEXT")
+    let frequency: i64 = 0
+    let _ = Win32.frequency(mut frequency)
+    // 2 asks for a high-resolution timer (Windows 10 1803); 0x1F0003 is TIMER_ALL_ACCESS.
+    let sharp = Win32.create_timer(0, 0, 2, 0x1F0003)
+    let timer = if sharp != 0 { sharp } else { Win32.create_timer(0, 0, 0, 0x1F0003) }
+    let s = Screen {
+        win, before: .None, swap_interval: if loaded(fp) { fp } else { 0 }, vsync: o.vsync, limit: 0,
+        external: false, timer, frequency, due: 0, applied: Applied {},
+    }
+    if o.vsync && s.swap_interval == 0 {
+        std.sys.Stdio.eprintln("Setting vertical sync not supported")
+        s.vsync = false
+    }
+    s.pace()
+    s
+}
+
+pub fn Screen.close(move s: Screen) needs { Win32, std.sys.Stdio } {
+    if s.before is .Some(_) { s.overlay_off() }
+    if grabs(s.win.hwnd) { clip(s.win.hwnd, false) }
+    let Screen { win, timer, .. } = move s
+    let _ = Win32.close_handle(timer)
+    close_window(win)
+}
+
+/// The handles `load_gl` and an OpenXR binding need.
+pub fn Screen.window(s: Screen) -> Window { s.win }
+
+pub fn Screen.show(s: Screen) needs { Win32 } { let _ = Win32.show_window(s.win.hwnd, 5) }
+
+/// Takes the overlay off first, so no click-through state survives a hide.
+pub fn Screen.hide(mut s: Screen) needs { Win32, std.sys.Stdio } {
+    if s.before is .Some(_) { s.overlay_off() }
+    let _ = Win32.show_window(s.win.hwnd, 0)
+}
+
+/// Client size in pixels; (0, 0) while minimised.
+pub fn Screen.size(s: Screen) -> (u32, u32) needs { Win32 } {
+    let r = NO_RECT
+    let _ = Win32.client_rect(s.win.hwnd, mut r)
+    (r.right.to_u32(), r.bottom.to_u32())
+}
+
+pub fn Screen.minimised(s: Screen) -> bool needs { Win32 } { Win32.is_iconic(s.win.hwnd) != 0 }
+
+pub fn Screen.focused(s: Screen) -> bool needs { Win32 } { Win32.foreground() == s.win.hwnd }
+
+/// Takes the keyboard focus, or flashes the taskbar button when Windows refuses. Call it only while the window is
+/// shown and not an overlay.
+pub fn Screen.focus(s: Screen) needs { Win32 } {
+    if Win32.set_foreground(s.win.hwnd) == 0 { let _ = Win32.flash(s.win.hwnd, 1) }
+    let _ = Win32.set_active(s.win.hwnd)
+}
+
+/// The next event, or `.None` when Windows has nothing more: `while screen.poll() is .Some(e) { .. }`. Allocates
+/// nothing. Does not return while the user drags the frame of a windowed run, because Windows pumps that itself.
+pub fn Screen.poll(s: Screen) -> Option<Event> needs { Win32 } {
+    let m = NO_MSG
+    while true {
+        if pop(s.win.hwnd) is .Some(w) { return decode(w) }
+        if Win32.peek_message(mut m, 0, 0, 0, 1) == 0 { break }
+        let _ = Win32.translate_message(m)
+        let _ = Win32.dispatch_message(m)
+    }
+    // Peeking also delivers sent messages, even when it then reports an empty queue.
+    let w = pop(s.win.hwnd)?
+    decode(w)
+}
+
+/// Refresh rate of the primary display, or 0 when Windows does not name one. Read afresh each time.
+pub fn refresh_hz() -> u32 needs { Win32 } {
+    let mode: [u8; 220] = [0; 220]
+    // DEVMODEW: dmSize at 68, dmDisplayFrequency at 184.
+    mode[68] = 220
+    if Win32.display_settings(0, 0xFFFF_FFFF, mut mode) == 0 { return 0 }
+    named_hz(mode[184].to_u32() | (mode[185].to_u32() << 8) | (mode[186].to_u32() << 16))
+}
+
+/// 0 and 1 both mean "the hardware's default rate".
+priv fn named_hz(hz: u32) -> u32 { if hz <= 1 { 0 } else { hz } }
+
+/// Hands pacing to `xrWaitFrame` and back. A blocking swap or a sleep here would drag the headset to the monitor's
+/// rate, and leaving both off afterwards would spin.
+pub fn Screen.pace_externally(mut s: Screen, on: bool) needs { Win32, WglCall } {
+    if on == s.external { return }
+    s.external = on
+    s.pace()
+}
+
+priv fn Screen.pace(mut s: Screen) needs { Win32, WglCall } {
+    let block = s.vsync && !s.external
+    if s.swap_interval != 0 { let _ = WglCall.swap_interval(s.swap_interval, if block { 1 } else { 0 }) }
+    s.limit = if block || s.external { 0 } else { refresh_hz() }
+}
+
+/// Whether to draw the desktop pass. Only a minimised window behind a running headset is skipped; otherwise the
+/// present is what paces the loop.
+pub fn Screen.present_due(s: Screen, force: bool) -> bool needs { Win32 } {
+    force || !s.external || !s.minimised()
+}
+
+/// Swaps buffers, then waits out the frame when nothing else paces it.
+pub fn Screen.present(mut s: Screen) needs { Win32 } {
+    let _ = Win32.swap_buffers(s.win.dc)
+    if s.limit == 0 { return }
+    let now: i64 = 0
+    let _ = Win32.counter(mut now)
+    s.due = next_due(s.due, now, s.frequency / s.limit.to_i64())
+    if s.due <= now || s.timer == 0 { return }
+    // A negative count of 100 ns is a relative time.
+    let left = (now - s.due) * 10_000_000 / s.frequency
+    if Win32.set_timer(s.timer, mut left, 0, 0, 0, 0) != 0 {
+        let _ = Win32.wait(s.timer, 1000)
+    }
+}
+
+/// Deadlines step by whole periods so rounding never accumulates; a late frame restarts the schedule rather than
+/// being chased with a burst.
+priv fn next_due(due: i64, now: i64, period: i64) -> i64 {
+    let next = due + period
+    if next < now || next > now + period { now } else { next }
+}
+
+priv fn alpha_of(opacity: f32) -> u8 { (std.num.clamp(opacity, 0.0, 1.0) * 255.0).to_u8() }
+
+priv fn warn(what: str, then: str) needs { Win32, std.sys.Stdio } {
+    let code = Win32.last_error()
+    std.sys.Stdio.eprintln("overlay mode: $what failed (error $code); $then")
+}
+
+/// Makes the window click-through, translucent and topmost. Calling it again re-asserts everything, which is how an
+/// opacity change, a re-shown window or a hint Windows ignored is put right.
+///
+/// One pixel of overscan and the strip of the layered style keep the compositor from promoting an exactly
+/// fullscreen GL window to a path that ignores its opacity.
+pub fn Screen.overlay_on(mut s: Screen, opacity: f32) needs { Win32, std.sys.Stdio } {
+    let hwnd = s.win.hwnd
+    let ex = Win32.get_long(hwnd, GWL_EXSTYLE)
+    if s.before is .None {
+        let r = NO_RECT
+        let ok = Win32.window_rect(hwnd, mut r) != 0
+        if !ok { warn("GetWindowRect", "overlay-off may not restore the previous window bounds") }
+        s.before = .Some(Before { ex_style: ex, frame: if ok { .Some(r) } else { .None } })
+        // The pointer has to be free to click what is underneath.
+        if grabs(hwnd) { clip(hwnd, false) }
+        if Win32.get_long(hwnd, AT_GRAB) > 0 { let _ = Win32.set_long(hwnd, AT_GRAB, -1) }
+    }
+    let m = monitor_rect(hwnd)
+    if Win32.set_pos(hwnd, 0, m.left - 1, m.top - 1, m.width() + 2, m.height() + 2, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED) == 0 {
+        warn("overscan SetWindowPos", "DWM may still treat the window as exact fullscreen")
+    }
+    if ex & EX_LAYERED != 0 {
+        let _ = Win32.set_long(hwnd, GWL_EXSTYLE, ex & ~EX_LAYERED)
+        let _ = Win32.set_pos(hwnd, 0, 0, 0, 0, 0, SWP_RESTYLE | SWP_NOZORDER)
+    }
+    let _ = Win32.set_long(hwnd, GWL_EXSTYLE, ex | EX_OVERLAY)
+    let _ = Win32.set_pos(hwnd, TOPMOST, 0, 0, 0, 0, SWP_RESTYLE)
+    // Now and then, for a second or so at a time, Windows reports success and leaves the window where it was.
+    // Repeating the call does nothing; leaving the topmost band first does.
+    if Win32.get_long(hwnd, GWL_EXSTYLE) & EX_TOPMOST == 0 {
+        let _ = Win32.set_pos(hwnd, NOT_TOPMOST, 0, 0, 0, 0, SWP_RESTYLE)
+        let _ = Win32.set_pos(hwnd, TOPMOST, 0, 0, 0, 0, SWP_RESTYLE)
+    }
+    if Win32.set_alpha(hwnd, 0, alpha_of(opacity), 2) == 0 {
+        warn("SetLayeredWindowAttributes", "window may render opaque")
+    }
+}
+
+/// Puts back the exact extended style and frame from before `overlay_on`, without taking the focus: call `focus`
+/// afterwards if the window stays on screen.
+pub fn Screen.overlay_off(mut s: Screen) needs { Win32, std.sys.Stdio } {
+    let hwnd = s.win.hwnd
+    let ex = Win32.get_long(hwnd, GWL_EXSTYLE)
+    if ex & EX_LAYERED != 0 { let _ = Win32.set_alpha(hwnd, 0, 255, 2) }
+    let old = std.mem.replace(mut s.before, .None)
+    let style = if old is .Some(b) { b.ex_style } else { ex & ~EX_OVERLAY }
+    let _ = Win32.set_long(hwnd, GWL_EXSTYLE, style)
+    if old is .Some(b) && b.frame is .Some(r) {
+        if Win32.set_pos(hwnd, NOT_TOPMOST, r.left, r.top, r.width(), r.height(), SWP_NOACTIVATE | SWP_FRAMECHANGED) == 0 {
+            warn("restore SetWindowPos", "window keeps the overscanned overlay bounds")
+        }
+    } else { let _ = Win32.set_pos(hwnd, NOT_TOPMOST, 0, 0, 0, 0, SWP_RESTYLE) }
+    if Win32.get_long(hwnd, AT_GRAB) < 0 { let _ = Win32.set_long(hwnd, AT_GRAB, 1) }
+}
+
+pub fn Screen.overlaid(s: Screen) -> bool { s.before is .Some(_) }
+
+priv fn monitor_rect(hwnd: u64) -> Rect needs { Win32 } {
+    let info = MonitorInfo { size: 40, monitor: NO_RECT, work: NO_RECT, flags: 0 }
+    if Win32.monitor_info(Win32.monitor_of(hwnd, 2), mut info) != 0 { return info.monitor }
+    Rect { left: 0, top: 0, right: Win32.system_metric(0), bottom: Win32.system_metric(1) }
+}

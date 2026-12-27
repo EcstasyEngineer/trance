@@ -1,13 +1,17 @@
-/// Win32 window and WGL context, called straight from Blood.
+/// The Win32 calls the window needs, straight from Blood, and the first-context setup.
 namespace stage
-
-pub const WM_STAGE_CLOSE: u32 = 0x8001
 
 @repr(C) @derive(Copy)
 pub struct Msg { pub hwnd: u64, pub message: u32, pub pad: u32, pub wparam: u64, pub lparam: i64, pub time: u32, pub x: i32, pub y: i32, pub priv_: u32 }
 
-@repr(C) @derive(Copy)
+@repr(C) @derive(Copy, Eq, Show)
 pub struct Rect { pub left: i32, pub top: i32, pub right: i32, pub bottom: i32 }
+
+pub fn Rect.width(r: Rect) -> i32 { r.right - r.left }
+pub fn Rect.height(r: Rect) -> i32 { r.bottom - r.top }
+
+const NO_RECT: Rect = Rect { left: 0, top: 0, right: 0, bottom: 0 }
+const NO_MSG: Msg = Msg { hwnd: 0, message: 0, pad: 0, wparam: 0, lparam: 0, time: 0, x: 0, y: 0, priv_: 0 }
 
 @repr(C) @derive(Copy)
 struct WndClass {
@@ -33,58 +37,170 @@ struct PixelFormat {
     layer_mask: u32, visible_mask: u32, damage_mask: u32
 }
 
+@repr(C) @derive(Copy)
+struct MonitorInfo { size: u32, monitor: Rect, work: Rect, flags: u32 }
+
+@repr(C) @derive(Copy)
+struct TrackMouse { size: u32, flags: u32, hwnd: u64, hover: u32, pad: u32 }
+
+/// `NOTIFYICONDATAA` cut at its first documented size, which ends after the 64-byte tip.
+@repr(C) @derive(Copy)
+struct NotifyIcon { size: u32, pad: u32, hwnd: u64, id: u32, flags: u32, message: u32, pad2: u32, icon: u64, tip: [u8; 64] }
+
 pub extern service Win32 {
     @c_symbol("stage_wndproc")
-    fn wndproc_address() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>
+    priv fn wndproc_address() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>
+    @c_symbol("stage_tray_wndproc")
+    priv fn tray_wndproc_address() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>
+    @c_symbol("stage_tray_thread")
+    priv fn tray_thread_address() -> std.ffi.CFn<fn(u64) -> u32>
+
     fn module_handle(name: Option<std.ffi.CStr>) -> u64 = "GetModuleHandleA"
     fn proc_address(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
-    fn register_class(c: WndClass) -> u16 = "RegisterClassA"
-    fn create_window(ex: u32, class: std.ffi.CStr, title: std.ffi.CStr, style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, instance: u64, param: u64) -> u64 = "CreateWindowExA"
-    fn destroy_window(hwnd: u64) -> i32 = "DestroyWindow"
-    fn def_window_proc(hwnd: u64, msg: u32, w: u64, l: i64) -> i64 = "DefWindowProcA"
-    fn post_message(hwnd: u64, msg: u32, w: u64, l: i64) -> i32 = "PostMessageA"
-    fn peek_message(mut m: Msg, hwnd: u64, lo: u32, hi: u32, remove: u32) -> i32 = "PeekMessageA"
+    priv fn last_error() -> u32 = "GetLastError"
+    priv fn register_class(c: WndClass) -> u16 = "RegisterClassA"
+    priv fn create_window(ex: u32, class: std.ffi.CStr, title: Option<std.ffi.CStr>, style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, instance: u64, param: u64) -> u64 = "CreateWindowExA"
+    priv fn set_title(hwnd: u64, title: std.ffi.CStr) -> i32 = "SetWindowTextA"
+    priv fn destroy_window(hwnd: u64) -> i32 = "DestroyWindow"
+    priv fn def_window_proc(hwnd: u64, msg: u32, w: u64, l: i64) -> i64 = "DefWindowProcW"
+    fn post_message(hwnd: u64, msg: u32, w: u64, l: i64) -> i32 = "PostMessageW"
+    priv fn post_thread_message(thread: u32, msg: u32, w: u64, l: i64) -> i32 = "PostThreadMessageW"
+    priv fn post_quit(code: i32) = "PostQuitMessage"
+    fn peek_message(mut m: Msg, hwnd: u64, lo: u32, hi: u32, remove: u32) -> i32 = "PeekMessageW"
+    priv fn get_message(mut m: Msg, hwnd: u64, lo: u32, hi: u32) -> i32 = "GetMessageW"
     fn translate_message(m: Msg) -> i32 = "TranslateMessage"
-    fn dispatch_message(m: Msg) -> i64 = "DispatchMessageA"
+    fn dispatch_message(m: Msg) -> i64 = "DispatchMessageW"
     fn show_window(hwnd: u64, how: i32) -> i32 = "ShowWindow"
     fn client_rect(hwnd: u64, mut r: Rect) -> i32 = "GetClientRect"
+    fn window_rect(hwnd: u64, mut r: Rect) -> i32 = "GetWindowRect"
+    fn is_window(hwnd: u64) -> i32 = "IsWindow"
+    fn is_visible(hwnd: u64) -> i32 = "IsWindowVisible"
+    fn is_iconic(hwnd: u64) -> i32 = "IsIconic"
+    priv fn is_unicode(hwnd: u64) -> i32 = "IsWindowUnicode"
+    priv fn get_long(hwnd: u64, index: i32) -> i64 = "GetWindowLongPtrW"
+    priv fn set_long(hwnd: u64, index: i32, value: i64) -> i64 = "SetWindowLongPtrW"
+    priv fn set_pos(hwnd: u64, after: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos"
+    priv fn set_alpha(hwnd: u64, key: u32, alpha: u8, flags: u32) -> i32 = "SetLayeredWindowAttributes"
+    priv fn get_alpha(hwnd: u64, mut key: u32, mut alpha: u8, mut flags: u32) -> i32 = "GetLayeredWindowAttributes"
+    priv fn set_foreground(hwnd: u64) -> i32 = "SetForegroundWindow"
+    priv fn foreground() -> u64 = "GetForegroundWindow"
+    priv fn set_active(hwnd: u64) -> u64 = "SetActiveWindow"
+    priv fn flash(hwnd: u64, invert: i32) -> i32 = "FlashWindow"
+
+    priv fn set_dpi_awareness(context: i64) -> i32 = "SetProcessDpiAwarenessContext"
+    priv fn window_dpi(hwnd: u64) -> u32 = "GetDpiForWindow"
+    priv fn adjust_rect(mut r: Rect, style: u32, menu: i32, ex: u32, dpi: u32) -> i32 = "AdjustWindowRectExForDpi"
+    priv fn system_metric(index: i32) -> i32 = "GetSystemMetrics"
+    priv fn system_rect(action: u32, param: u32, mut r: Rect, flags: u32) -> i32 = "SystemParametersInfoA"
+    priv fn display_settings(device: u64, mode: u32, @ptr mut out: [u8]) -> i32 = "EnumDisplaySettingsW"
+    priv fn monitor_of(hwnd: u64, fallback: u32) -> u64 = "MonitorFromWindow"
+    priv fn monitor_info(monitor: u64, mut info: MonitorInfo) -> i32 = "GetMonitorInfoA"
+    /// These two take the address a message carries, so no raw pointer is read or written in Blood.
+    priv fn write_rect(at: u64, left: i32, top: i32, right: i32, bottom: i32) -> i32 = "SetRect"
+    priv fn read_rect(mut out: Rect, at: u64) -> i32 = "CopyRect"
+
+    priv fn clip_cursor(r: Option<Rect>) -> i32 = "ClipCursor"
+    priv fn client_to_screen(from: u64, to: u64, mut r: Rect, points: u32) -> i32 = "MapWindowPoints"
+    priv fn load_cursor(instance: u64, id: u64) -> u64 = "LoadCursorA"
+    priv fn set_capture(hwnd: u64) -> u64 = "SetCapture"
+    priv fn release_capture() -> i32 = "ReleaseCapture"
+    priv fn track_mouse(mut t: TrackMouse) -> i32 = "TrackMouseEvent"
+    priv fn key_state(vk: i32) -> i16 = "GetKeyState"
+
     fn get_dc(hwnd: u64) -> u64 = "GetDC"
     fn release_dc(hwnd: u64, dc: u64) -> i32 = "ReleaseDC"
-    fn choose_pixel_format(dc: u64, p: PixelFormat) -> i32 = "ChoosePixelFormat"
-    fn set_pixel_format(dc: u64, n: i32, p: PixelFormat) -> i32 = "SetPixelFormat"
+    priv fn choose_pixel_format(dc: u64, p: PixelFormat) -> i32 = "ChoosePixelFormat"
+    priv fn set_pixel_format(dc: u64, n: i32, p: PixelFormat) -> i32 = "SetPixelFormat"
     fn swap_buffers(dc: u64) -> i32 = "SwapBuffers"
-    fn wgl_create(dc: u64) -> u64 = "wglCreateContext"
+    priv fn wgl_create(dc: u64) -> u64 = "wglCreateContext"
     fn wgl_make_current(dc: u64, rc: u64) -> i32 = "wglMakeCurrent"
-    fn wgl_delete(rc: u64) -> i32 = "wglDeleteContext"
+    priv fn wgl_delete(rc: u64) -> i32 = "wglDeleteContext"
     fn wgl_proc(name: std.ffi.CStr) -> u64 = "wglGetProcAddress"
+
+    priv fn counter(mut ticks: i64) -> i32 = "QueryPerformanceCounter"
+    priv fn frequency(mut per_second: i64) -> i32 = "QueryPerformanceFrequency"
+    priv fn create_timer(attributes: u64, name: u64, flags: u32, access: u32) -> u64 = "CreateWaitableTimerExW"
+    priv fn set_timer(timer: u64, mut due: i64, period: i32, done: u64, arg: u64, wake: i32) -> i32 = "SetWaitableTimer"
+    priv fn wait(handle: u64, ms: u32) -> u32 = "WaitForSingleObject"
+    priv fn close_handle(handle: u64) -> i32 = "CloseHandle"
+    priv fn thread_id() -> u32 = "GetCurrentThreadId"
+    priv fn create_thread(attributes: u64, stack: u64, start: std.ffi.CFn<fn(u64) -> u32>, param: u64, flags: u32, id: u64) -> u64 = "CreateThread"
+
+    priv fn register_message(name: std.ffi.CStr) -> u32 = "RegisterWindowMessageA"
+    priv fn register_hotkey(hwnd: u64, id: i32, mods: u32, vk: u32) -> i32 = "RegisterHotKey"
+    priv fn unregister_hotkey(hwnd: u64, id: i32) -> i32 = "UnregisterHotKey"
+    priv fn load_icon(instance: u64, id: u64) -> u64 = "LoadIconA"
+    priv fn notify_icon(action: u32, icon: NotifyIcon) -> i32 = "Shell_NotifyIconA"
+    priv fn create_menu() -> u64 = "CreatePopupMenu"
+    priv fn append_menu(menu: u64, flags: u32, id: u64, text: Option<std.ffi.CStr>) -> i32 = "AppendMenuA"
+    priv fn track_menu(menu: u64, flags: u32, x: i32, y: i32, reserved: i32, hwnd: u64, r: u64) -> i32 = "TrackPopupMenu"
+    priv fn destroy_menu(menu: u64) -> i32 = "DestroyMenu"
+    priv fn menu_text(menu: u64, item: u32, @ptr mut out: [u8], cap: i32, flags: u32) -> i32 = "GetMenuStringA"
+    priv fn menu_state(menu: u64, item: u32, flags: u32) -> u32 = "GetMenuState"
+    priv fn menu_id(menu: u64, at: i32) -> u32 = "GetMenuItemID"
+    priv fn cursor_pos(mut at: Point) -> i32 = "GetCursorPos"
+    priv fn screen_to_client(hwnd: u64, mut at: Point) -> i32 = "ScreenToClient"
 }
 
-/// Holds no state: a close request is reposted so the frame loop sees it with the queued input.
-@c_fn("stage_wndproc")
-fn wndproc(hwnd: u64, msg: u32, w: u64, l: i64) -> i64 {
-    provide { Win32 } {
-        if msg == 0x0010 {
-            let _ = Win32.post_message(hwnd, WM_STAGE_CLOSE, 0, 0)
-            return 0
-        }
-        Win32.def_window_proc(hwnd, msg, w, l)
-    }
+/// The two WGL extensions, called by address. Apart from `Win32` so that the window procedures, which provide that
+/// for themselves, need no `std.Unsafe`.
+pub extern service WglCall {
+    @indirect priv fn create_versioned(fp: u64, dc: u64, share: u64, @ptr attribs: [i32]) -> u64
+    @indirect priv fn swap_interval(fp: u64, interval: i32) -> i32
 }
+
+@repr(C) @derive(Copy)
+struct Point { x: i32, y: i32 }
 
 pub enum Error { Window, PixelFormat, Context, MissingGl { name: str }, Shader { log: str } }
 
+/// What GL loading and drawing need. `Screen` owns one; the probe uses it bare.
 @derive(Copy)
 pub struct Window { pub hwnd: u64, pub dc: u64, pub rc: u64 }
 
-pub fn open_window(title: std.ffi.CStr, w: i32, h: i32) -> Window needs { Win32 } fails { Error } {
-    let inst = Win32.module_handle(.None)
-    let class = c"trance_stage"
-    let _ = Win32.register_class(WndClass {
-        style: 0x23, pad: 0, proc: Win32.wndproc_address(), cls_extra: 0, wnd_extra: 0, instance: inst,
-        icon: 0, cursor: 0, brush: 0, menu_name: 0, class_name: class.as_ptr(),
+const GWLP_WNDPROC: i32 = -4
+const GWL_STYLE: i32 = -16
+const GWL_EXSTYLE: i32 = -20
+
+/// Registers `class` with room for a mailbox and makes a hidden window of it. The class is registered through the
+/// `A` call because its name is plain ASCII; re-setting the procedure through the `W` call makes the window
+/// Unicode, so `WM_CHAR` carries UTF-16. The title waits for that: during creation it would reach
+/// `DefWindowProcW` as ANSI text, be read as UTF-16 past its end, and sometimes abort the window.
+priv fn hidden_window(class: std.ffi.CStr, title: std.ffi.CStr, proc: std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>, class_style: u32, style: u32) -> u64 needs { Win32 } fails { Error } {
+    let instance = Win32.module_handle(.None)
+    let atom = Win32.register_class(WndClass {
+        style: class_style, pad: 0, proc, cls_extra: 0, wnd_extra: BOX_BYTES, instance,
+        icon: 0, cursor: Win32.load_cursor(0, 32512), brush: 0, menu_name: 0, class_name: class.as_ptr(),
     })
-    let hwnd = Win32.create_window(0, class, title, 0x00CF_0000, 100, 100, w, h, 0, 0, inst, 0)
+    // 1410 is ERROR_CLASS_ALREADY_EXISTS.
+    if atom == 0 && Win32.last_error() != 1410 { fail .Window }
+    let hwnd = Win32.create_window(0, class, .None, style, 0, 0, 64, 64, 0, 0, instance, 0)
     if hwnd == 0 { fail .Window }
+    let _ = Win32.set_long(hwnd, GWLP_WNDPROC, std.ffi.CFn.raw(proc).to_i64())
+    let _ = Win32.set_title(hwnd, title)
+    hwnd
+}
+
+/// Swaps the plain context for OpenGL 4.5 or the best below it. The version is asked for because OpenXR runtimes
+/// publish a range and reject a session whose context falls outside it. No profile is asked for: the shaders need a
+/// compatibility context.
+priv fn upgrade_context(mut win: Window) needs { Win32, WglCall } {
+    let fp = Win32.wgl_proc(c"wglCreateContextAttribsARB")
+    if !loaded(fp) { return }
+    for version in [45i32, 44, 43, 42, 41, 40, 33, 32, 31, 30, 21] {
+        let rc = WglCall.create_versioned(fp, win.dc, 0, [0x2091, version / 10, 0x2092, version % 10, 0])
+        if rc == 0 { continue }
+        let _ = Win32.wgl_make_current(win.dc, rc)
+        let _ = Win32.wgl_delete(win.rc)
+        win.rc = rc
+        return
+    }
+}
+
+/// `wglGetProcAddress` reports failure as 0, 1, 2, 3 or -1 depending on the driver.
+priv fn loaded(fp: u64) -> bool { fp > 3 && fp != std.u64.MAX }
+
+priv fn attach_gl(hwnd: u64) -> Window needs { Win32 } fails { Error } {
     let dc = Win32.get_dc(hwnd)
     let pf = PixelFormat {
         size: 40, version: 1, flags: 0x25, pixel_type: 0, color_bits: 32,
@@ -97,6 +213,43 @@ pub fn open_window(title: std.ffi.CStr, w: i32, h: i32) -> Window needs { Win32 
     let rc = Win32.wgl_create(dc)
     if rc == 0 || Win32.wgl_make_current(dc, rc) == 0 { fail .Context }
     Window { hwnd, dc, rc }
+}
+
+/// A hidden window with a current GL context and a client area of exactly `w` by `h` pixels.
+pub fn open_window(title: std.ffi.CStr, w: i32, h: i32) -> Window needs { Win32 } fails { Error } {
+    open_as(title, .Windowed { width: w, height: h })?
+}
+
+priv fn open_as(title: std.ffi.CStr, mode: Mode) -> Window needs { Win32 } fails { Error } {
+    // -4 is per-monitor awareness v2. It fails harmlessly once the process has chosen.
+    let _ = Win32.set_dpi_awareness(-4)
+    let style = if mode is .Fullscreen { WS_BORDERLESS } else { WS_WINDOWED }
+    let hwnd = hidden_window(c"trance_stage", title, Win32.wndproc_address(), 0x23, style)?
+    errdefer discard_window(hwnd)
+    match mode {
+        .Fullscreen => {
+            let _ = Win32.set_pos(hwnd, 0, 0, 0, Win32.system_metric(0), Win32.system_metric(1), SWP_QUIET)
+        }
+        .Windowed { width, height } => fit_client(hwnd, width, height)
+    }
+    let win = attach_gl(hwnd)?
+    // Creation itself sized the window; the caller starts from `size`, not from a queue of stale events.
+    empty_box(hwnd)
+    win
+}
+
+priv fn discard_window(hwnd: u64) needs { Win32 } { let _ = Win32.destroy_window(hwnd) }
+
+/// Sizes the frame so the client area is `w` by `h` at the window's own DPI, centred on the work area. A window
+/// larger than the screen starts at the corner so its title bar can still be reached.
+priv fn fit_client(hwnd: u64, w: i32, h: i32) needs { Win32 } {
+    let r = Rect { left: 0, top: 0, right: w, bottom: h }
+    let _ = Win32.adjust_rect(mut r, WS_WINDOWED, 0, 0, Win32.window_dpi(hwnd))
+    let work = NO_RECT
+    let _ = Win32.system_rect(0x30, 0, mut work, 0)
+    let x = work.left + std.num.max((work.width() - r.width()) / 2, 0)
+    let y = work.top + std.num.max((work.height() - r.height()) / 2, 0)
+    let _ = Win32.set_pos(hwnd, 0, x, y, r.width(), r.height(), SWP_QUIET)
 }
 
 pub fn close_window(w: Window) needs { Win32 } {

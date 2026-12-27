@@ -1,0 +1,412 @@
+/// Windows stay hidden, no test takes the focus or opens the menu, and only one installs the icon and the key,
+/// for the moment it takes to check that they come off again.
+namespace stage
+
+priv fn hidden(mode: Mode) -> Screen needs { Win32, WglCall, std.sys.Stdio } fails { Error } {
+    Screen.open(c"trance test", Options { mode, vsync: true, grab_cursor: true })?
+}
+
+priv fn post(s: Screen, msg: u32, w: u64, l: i64) needs { Win32 } { let _ = Win32.post_message(s.window().hwnd, msg, w, l) }
+
+priv fn next(s: Screen) -> Event needs { Win32 } fails { NotFound } {
+    if s.poll() is .Some(e) { e } else { fail NotFound {} }
+}
+
+@target(os: "windows")
+test "a window opens hidden with the client size asked for" {
+    provide { std.Unsafe } { provide { Win32, WglCall, std.sys.Host } {
+        // The last is larger than most screens, which Windows would clip without WM_GETMINMAXINFO.
+        for (w, h) in [(1280i32, 720i32), (333, 211), (5000, 3000)] {
+            let s = hidden(.Windowed { width: w, height: h })?
+            let got = s.size()
+            let hwnd = s.window().hwnd
+            assert got.0 == w.to_u32() && got.1 == h.to_u32()
+            assert Win32.is_visible(hwnd) == 0
+            assert !s.focused() && !s.minimised()
+            assert s.poll() is .None
+            s.close()
+            assert Win32.is_window(hwnd) == 0
+        }
+        let bare = open_window(c"trance test", 640, 360)?
+        let r = NO_RECT
+        let _ = Win32.client_rect(bare.hwnd, mut r)
+        close_window(bare)
+        assert r == Rect { left: 0, top: 0, right: 640, bottom: 360 }
+    } }
+}
+
+@target(os: "windows")
+test "fullscreen covers the primary monitor without a frame" {
+    provide { std.Unsafe } { provide { Win32, WglCall, std.sys.Host } {
+        let s = hidden(.Fullscreen)?
+        let size = s.size()
+        let frame = NO_RECT
+        let _ = Win32.window_rect(s.window().hwnd, mut frame)
+        let monitor = monitor_rect(s.window().hwnd)
+        s.close()
+        assert frame == monitor
+        assert size.0 == monitor.width().to_u32() && size.1 == monitor.height().to_u32()
+    } }
+}
+
+@target(os: "windows")
+test "Windows messages arrive as events, in order" {
+    provide { std.Unsafe } { provide { Win32, WglCall, std.sys.Host } {
+        let s = hidden(.Windowed { width: 320, height: 240 })?
+        defer Screen.close(move s)
+        assert Win32.is_unicode(s.window().hwnd) != 0
+        post(s, 0x0100, 0x71, 1)
+        post(s, 0x0100, 0x4D, 0x4000_0001)
+        post(s, 0x0101, 0x4D, 1)
+        post(s, 0x0102, 0xD83D, 1)
+        post(s, 0x0102, 0xDE00, 1)
+        post(s, 0x0102, 0x20AC, 1)
+        post(s, 0x0201, 1, (7 << 16) | 0xFFFE)
+        post(s, 0x0202, 0, (7 << 16) | 5)
+        post(s, 0x020B, 0x0002_0000, 0)
+        post(s, 0x0010, 0, 0)
+        assert next(s)? is .KeyDown { key: .F(2), repeat: false, .. }
+        assert next(s)? is .KeyDown { key: .Char('M'), repeat: true, .. }
+        assert next(s)? is .KeyUp { key: .Char('M'), .. }
+        assert next(s)? == .Text { ch: 0x1F600 }
+        assert next(s)? == .Text { ch: 0x20AC }
+        assert next(s)? == .MouseDown { button: .Left, x: -2, y: 7 }
+        assert next(s)? == .MouseUp { button: .Left, x: 5, y: 7 }
+        assert next(s)? == .MouseDown { button: .Forward, x: 0, y: 0 }
+        assert next(s)? == .Close
+        let _ = Win32.release_capture()
+        // Closing is only a request.
+        assert Win32.is_window(s.window().hwnd) != 0
+    } }
+}
+
+@target(os: "windows")
+test "resizes collapse to the last one and an unchanged size is not reported" {
+    provide { std.Unsafe } { provide { Win32, WglCall, std.sys.Host } {
+        let s = hidden(.Windowed { width: 320, height: 240 })?
+        defer Screen.close(move s)
+        let hwnd = s.window().hwnd
+        for w in [400i32, 500, 600] { fit_client(hwnd, w, 300) }
+        assert next(s)? == .Resized { width: 600, height: 300 }
+        fit_client(hwnd, 600, 300)
+        // SIZE_MINIMIZED.
+        post(s, 0x0005, 1, 0)
+        assert s.poll() is .None
+        // More unread events than the ring holds: the oldest survive and the window still works.
+        for _ in 0..70u64 { push(hwnd, word(EV_CLOSE, 0, 0)) }
+        let n: u64 = 0
+        while s.poll() is .Some(e) {
+            assert e == .Close
+            n += 1
+        }
+        assert n == 64
+    } }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn quiet_frames(mut s: Screen, mut w: Wanted) -> u64 needs { Win32, std.sys.Stdio } {
+    let seen: u64 = 0
+    for _ in 0..200u64 {
+        post(s, 0x0100, 0x71, 1)
+        while s.poll() is .Some(_) { seen += 1 }
+        let c = s.reconcile(mut w)
+        assert c == Change {}
+        s.present()
+    }
+    seen
+}
+
+@target(os: "windows")
+test "polling, reconciling and presenting allocate nothing" {
+    provide { std.Unsafe } { provide { Win32, WglCall, std.sys.Host } {
+        let s = hidden(.Windowed { width: 64, height: 64 })?
+        let w = Wanted {}
+        assert quiet_frames(mut s, mut w) == 200
+        s.close()
+    } }
+}
+
+@target(os: "windows")
+test "the overlay goes on over a pixel of overscan and comes off exactly" {
+    provide { std.Unsafe } { provide { Win32, WglCall, std.sys.Host } {
+        for mode in [Mode.Fullscreen, .Windowed { width: 300, height: 200 }] {
+            let s = hidden(mode)?
+            let hwnd = s.window().hwnd
+            let ex = Win32.get_long(hwnd, GWL_EXSTYLE)
+            let style = Win32.get_long(hwnd, GWL_STYLE)
+            let frame = NO_RECT
+            let _ = Win32.window_rect(hwnd, mut frame)
+            let m = monitor_rect(hwnd)
+            // Twice: the second is the opacity change, and must not capture the overlay's own frame.
+            for opacity in [0.35f32, 2.0] {
+                s.overlay_on(opacity)
+                assert s.overlaid()
+                assert Win32.get_long(hwnd, GWL_EXSTYLE) & EX_OVERLAY == EX_OVERLAY
+                assert Win32.get_long(hwnd, GWL_EXSTYLE) & EX_TOPMOST != 0
+                let key: u32 = 0
+                let alpha: u8 = 0
+                let flags: u32 = 0
+                assert Win32.get_alpha(hwnd, mut key, mut alpha, mut flags) != 0
+                assert alpha == alpha_of(opacity)
+                let now = NO_RECT
+                let _ = Win32.window_rect(hwnd, mut now)
+                assert now == Rect { left: m.left - 1, top: m.top - 1, right: m.right + 1, bottom: m.bottom + 1 }
+                assert Win32.get_long(hwnd, AT_GRAB) == -1
+            }
+            s.overlay_off()
+            let back = NO_RECT
+            let _ = Win32.window_rect(hwnd, mut back)
+            assert back == frame
+            assert Win32.get_long(hwnd, GWL_EXSTYLE) == ex
+            assert Win32.get_long(hwnd, GWL_STYLE) == style
+            assert Win32.get_long(hwnd, AT_GRAB) == 1
+            assert Win32.is_visible(hwnd) == 0
+            s.close()
+        }
+    } }
+}
+
+@target(os: "windows")
+test "hiding takes the overlay off" {
+    provide { std.Unsafe } { provide { Win32, WglCall, std.sys.Host } {
+        let s = hidden(.Windowed { width: 300, height: 200 })?
+        let w = Wanted { overlay: true }
+        assert s.reconcile(mut w).engaged
+        assert s.overlaid()
+        assert w.ask(.Safety) is .Nothing
+        assert s.reconcile(mut w).hid
+        assert !s.overlaid() && !w.overlay
+        s.close()
+    } }
+}
+
+@target(os: "windows")
+test "without vsync the presenter keeps the display's rate" {
+    provide { std.Unsafe } { provide { Win32, WglCall, std.sys.Host } {
+        let hz = refresh_hz()
+        let s = Screen.open(c"trance test", Options { mode: .Windowed { width: 64, height: 64 }, vsync: false })?
+        assert s.limit == hz
+        if hz > 0 {
+            s.present()
+            let start = std.sys.Clock.now()
+            for _ in 0..30u64 { s.present() }
+            let took = std.sys.Clock.now() - start
+            let want = 30u64 * 1_000_000_000 / hz.to_u64()
+            // Only a floor: a loaded machine may take longer, but no frame may come early.
+            assert took > want * 9 / 10
+        }
+        s.pace_externally(true)
+        assert s.limit == 0
+        assert s.present_due(false)
+        s.pace_externally(false)
+        assert s.limit == hz
+        s.close()
+    } }
+}
+
+test "deadlines hold a steady rate and never chase a late frame" {
+    assert next_due(0, 5000, 100) == 5000
+    assert next_due(5000, 5030, 100) == 5100
+    assert next_due(5100, 5350, 100) == 5350
+}
+
+test "a sleep is never longer than one period" (seed: u64, mut t: std.Tape) {
+    let period = 1 + t.pick(1000).to_i64()
+    let now: i64 = 0
+    let due: i64 = 0
+    for _ in 0..40u64 {
+        now += t.pick(3000).to_i64()
+        due = next_due(due, now, period)
+        assert due >= now && due - now <= period
+        now = std.num.max(now, due)
+    }
+}
+
+test "a refresh rate of 0 or 1 is unknown" {
+    assert named_hz(0) == 0 && named_hz(1) == 0
+    assert named_hz(60) == 60 && named_hz(144) == 144
+}
+
+test "opacity clamps before it becomes a byte" {
+    assert alpha_of(-1.0) == 0 && alpha_of(0.0) == 0
+    assert alpha_of(0.35) == 89 && alpha_of(1.0) == 255 && alpha_of(7.0) == 255
+}
+
+test "the event word survives any coordinates" (seed: u64, mut t: std.Tape) {
+    let x = t.pick(65536).to_i32() - 32768
+    let y = t.pick(65536).to_i32() - 32768
+    let low = (x.to_u64() & 0xFFFF) | ((y.to_u64() & 0xFFFF) << 16)
+    assert decode(word(EV_MOVED, 0, low)) == Option<Event>.Some(.MouseMoved { x, y })
+    let delta = t.pick(65536).to_i32() - 32768
+    assert decode(word(EV_WHEEL, delta.to_u64() & 0xFFFF, low)) is .Some(.MouseWheel { notches, .. }) && notches * 120.0 == delta.to_f32()
+    let ch = t.pick(0x11_0000).to_u32()
+    assert decode(word(EV_TEXT, 0, ch.to_u64())) == Option<Event>.Some(.Text { ch })
+    assert decode(0) is .None
+}
+
+test "virtual keys" {
+    assert key_of(0x1B) == .Escape
+    assert key_of(0x70) == .F(1) && key_of(0x71) == .F(2) && key_of(0x87) == .F(24)
+    assert key_of('M') == .Char('M') && key_of('0') == .Char('0')
+    assert key_of(0x88) == .Other(0x88)
+}
+
+// Tray.
+
+priv fn soon(c: SystemControl) -> Option<Request> needs { Win32, std.sys.Clock } {
+    let stop = std.sys.Clock.now() + 2_000_000_000
+    while std.sys.Clock.now() < stop {
+        if c.drain() is .Some(r) { return .Some(r) }
+    }
+    .None
+}
+
+@target(os: "windows")
+test "tray and hotkey messages become requests, in order" {
+    provide { Win32, std.sys.Host } {
+        let c = start_with(false, false)
+        assert c.hwnd != 0
+        assert c.drain() is .None
+        let _ = Win32.post_message(c.hwnd, 0x0312, 1, 0)
+        let _ = Win32.post_message(c.hwnd, 0x0312, 2, 0)
+        for id in [MENU_HIDE, MENU_SHOW, MENU_OVERLAY, MENU_OPACITY_UP, MENU_OPACITY_DOWN, MENU_PAUSE, MENU_PANEL, 77, MENU_QUIT] {
+            let _ = Win32.post_message(c.hwnd, 0x0111, id.to_u64(), 0)
+        }
+        // A double click on the icon.
+        let _ = Win32.post_message(c.hwnd, WM_TRAY, 1, 0x0203)
+        for want in [Request.Safety, .Hide, .Show, .OverlayToggle, .OverlayOpacityUp, .OverlayOpacityDown, .PauseToggle, .ShowPanel] {
+            assert soon(c) == Option.Some(want)
+        }
+        // An id that is on no menu carries no request.
+        assert soon(c) == Option<Request>.Some(.Quit)
+        assert soon(c) == Option<Request>.Some(.ShowPanel)
+        let hwnd = c.hwnd
+        c.stop()
+        assert Win32.is_window(hwnd) == 0
+    }
+}
+
+@target(os: "windows")
+test "the menu matches the C++ one and names the absolute action" {
+    provide { Win32, std.sys.Host } {
+        let visible = build_menu(status_bits(Status { overlay: true }))
+        let hidden = build_menu(status_bits(Status { paused: true, hidden: true }))
+        let labels = ["Hide everything\tShift+F11", "", "Overlay", "Overlay opacity +", "Overlay opacity -", "Paused", "Show control panel", "", "Quit"]
+        let ids = [MENU_HIDE, 0, MENU_OVERLAY, MENU_OPACITY_UP, MENU_OPACITY_DOWN, MENU_PAUSE, MENU_PANEL, 0, MENU_QUIT]
+        for i in 0..9u64 {
+            let text: [u8; 64] = [0; 64]
+            let n = Win32.menu_text(visible, i.to_u32(), mut text, 64, 0x400)
+            assert std.text.from_utf8_slice(text[0..n.to_u64()])? == labels[i]
+            assert Win32.menu_id(visible, i.to_i32()) == ids[i]
+            assert (Win32.menu_state(visible, i.to_u32(), 0x400) & 8 != 0) == (i == 2)
+            assert (Win32.menu_state(hidden, i.to_u32(), 0x400) & 8 != 0) == (i == 5)
+        }
+        let text: [u8; 64] = [0; 64]
+        let n = Win32.menu_text(hidden, 0, mut text, 64, 0x400)
+        assert std.text.from_utf8_slice(text[0..n.to_u64()])? == "Show\tShift+F11"
+        assert Win32.menu_id(hidden, 0) == MENU_SHOW
+        let _ = Win32.destroy_menu(visible)
+        let _ = Win32.destroy_menu(hidden)
+    }
+}
+
+@target(os: "windows")
+test "stopping gives the hotkey and the icon back" {
+    provide { Win32, std.sys.Host } {
+        let c = SystemControl.start()
+        let stop = std.sys.Clock.now() + 10_000_000_000
+        let up: Option<Startup> = .None
+        while up is .None && std.sys.Clock.now() < stop { up = c.startup() }
+        let .Some(got) = up else {
+            c.stop()
+            assert false
+            return
+        }
+        assert got.window
+        assert c.startup() is .None
+        c.set_status(Status { paused: true })
+        assert Win32.get_long(c.hwnd, AT_STATUS) == 2
+        let hwnd = c.hwnd
+        c.stop()
+        assert Win32.is_window(hwnd) == 0
+        // Another trance may hold the key for real; then ours never had it.
+        if got.hotkey {
+            assert Win32.register_hotkey(0, 1, 0x4004, VK_F11) != 0
+            let _ = Win32.unregister_hotkey(0, 1)
+        }
+        // NIM_MODIFY fails for an icon that is gone.
+        if got.icon { assert Win32.notify_icon(1, icon_data(hwnd)) == 0 }
+    }
+}
+
+test "startup lines read as the C++ ones" {
+    let ok = Startup { window: true, icon: true, hotkey: true }
+    assert ok.icon_line() == "system control: tray icon installed"
+    assert ok.hotkey_line() == "system control: global hide-everything hotkey Shift+F11 registered"
+    let bad = Startup { window: true, icon: false, hotkey: false }
+    assert bad.icon_line() == "system control: couldn't add tray icon"
+    assert bad.hotkey_line().starts_with("system control: couldn't register Shift+F11 -- another process already holds it")
+    assert Startup { window: false, icon: false, hotkey: false }.hotkey_line() == ""
+}
+
+// Intent.
+
+test "showing the panel leaves overlay and hiding and takes the focus" {
+    let w = Wanted { hidden: true }
+    let a = Applied { hidden: true }
+    assert w.ask(.ShowPanel) is .OpenPanel
+    let c = plan(mut w, mut a)
+    assert c.showed && c.focused && !c.hid
+    assert w == Wanted {}
+}
+
+test "restoring keeps the overlay off, and hiding wins over it" {
+    let w = Wanted { overlay: true }
+    let a = Applied {}
+    assert plan(mut w, mut a).engaged
+    let _ = w.ask(.Safety)
+    let c = plan(mut w, mut a)
+    assert c.hid && !c.assert_on && !c.assert_off && !c.focused
+    let _ = w.ask(.Safety)
+    let back = plan(mut w, mut a)
+    assert back.showed && back.focused && !back.assert_on
+}
+
+test "a double toggle in one frame still re-asserts once" {
+    let w = Wanted { overlay: true }
+    let a = Applied {}
+    let _ = plan(mut w, mut a)
+    let _ = w.ask(.OverlayToggle)
+    let _ = w.ask(.OverlayToggle)
+    let c = plan(mut w, mut a)
+    assert c.assert_on && !c.engaged
+    assert plan(mut w, mut a) == Change {}
+}
+
+test "opacity steps by a tenth and stays in range" {
+    let w = Wanted { overlay: true, opacity: 0.95 }
+    let _ = w.ask(.OverlayOpacityUp)
+    assert w.opacity == 1.0
+    for _ in 0..12u64 { let _ = w.ask(.OverlayOpacityDown) }
+    assert w.opacity == 0.0
+}
+
+/// Whatever arrives, in whatever batches, one reconcile settles it: the window matches the intent, a frame that
+/// hides leaves no overlay behind, and the next frame has nothing left to do.
+test "any run of requests settles in one frame" (seed: u64, mut t: std.Tape) {
+    let w = Wanted {}
+    let a = Applied {}
+    for _ in 0..30u64 {
+        for _ in 0..t.pick(4) {
+            let id = 1 + t.pick(9).to_u32()
+            if request_of(id) is .Some(r) { let _ = w.ask(r) }
+        }
+        let hidden = w.hidden
+        let c = plan(mut w, mut a)
+        assert w.hidden == hidden && a.hidden == hidden
+        assert a.overlay == w.overlay && !(c.hid && a.overlay)
+        assert !(c.assert_on && c.focused) && !(c.hid && c.focused)
+        assert !(w.focus && !w.hidden)
+        assert plan(mut w, mut a) == Change {}
+    }
+}
