@@ -1,5 +1,7 @@
-/// `themes`: theme bank.
+/// `themes`: the theme bank. Pure logic; decoding arrives through `themes.Decoder`.
 Package {
     name: "themes"
     deps: [Dep { name: "core" }]
+    caps: []
+    test_caps: [.Scheduler]
 }

@@ -1,2 +1,96 @@
-/// Theme bank.
+/// The theme bank: which pictures, animations, words, fonts and audio are on screen, and what is loading next.
+///
+/// `Bank` never decodes. It emits `Job`s and takes back `Done`s, so the same bank runs against a worker task
+/// (`work` and `Bank.exchange`), inline with a bounded number of jobs per call (`Bank.pump`), or in a test.
 namespace themes
+
+/// How long a frame shows when its file does not say.
+pub const DEFAULT_DELAY: f32 = 0.05
+
+/// One decoded picture: RGBA8, top row first, `width * height * 4` bytes. `delay` is in seconds and only read for
+/// animation frames.
+pub struct Frame { pub width: u32, pub height: u32, pub rgba: Vec<u8>, pub delay: f32 = DEFAULT_DELAY }
+
+fn Frame.valid(f: Frame) -> bool { f.width > 0 && f.height > 0 && f.rgba.len() == f.width.to_u64() * f.height.to_u64() * 4 }
+
+/// Streams a `Decoder` may be asked to hold open at once: two per lane.
+pub const STREAMS: u32 = 4
+
+/// Reads media. Paths are as the session wrote them, relative to its root, which the implementation adds.
+pub trait Decoder {
+    /// `.None` when the file cannot be read; it is not asked for again.
+    fn load_still(mut d: Self, path: str) -> Option<Frame>
+    /// Opens `path` as stream `slot`, below `STREAMS`. False when it is not a readable animation.
+    fn open_animation(mut d: Self, slot: u32, path: str) -> bool
+    /// The next frame, or `.None` at the end of the file, on an error, or when `slot` is not open.
+    fn next_frame(mut d: Self, slot: u32) -> Option<Frame>
+    /// Must accept a slot that is not open.
+    fn close_animation(mut d: Self, slot: u32)
+}
+
+/// One step of decoding. `epoch` tells a late answer for a reused slot from a current one.
+pub enum Job {
+    Still { theme: u32, image: u32, path: str }
+    Open { slot: u32, epoch: u32, path: str }
+    Next { slot: u32, epoch: u32 }
+    Close { slot: u32 }
+}
+
+pub enum Done {
+    Still { theme: u32, image: u32, frame: Option<Frame> }
+    Opened { slot: u32, epoch: u32, ok: bool }
+    Next { slot: u32, epoch: u32, frame: Option<Frame> }
+    Closed
+}
+
+pub fn run_job<D: Decoder>(mut d: D, move job: Job) -> Done {
+    match move job {
+        .Still { theme, image, path } => .Still { theme, image, frame: d.load_still(path) },
+        .Open { slot, epoch, path } => .Opened { slot, epoch, ok: d.open_animation(slot, path) },
+        .Next { slot, epoch } => .Next { slot, epoch, frame: d.next_frame(slot) },
+        .Close { slot } => {
+            d.close_animation(slot)
+            .Closed
+        },
+    }
+}
+
+/// The decode task's body: answers jobs in order until `jobs` is closed. Fork it beside the frame loop.
+pub fn work<D: Decoder>(mut d: D, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>) {
+    while (try jobs.recv()).ok() is .Some(job) {
+        if done.send(run_job(mut d, move job)).is_err() { return }
+    }
+}
+
+/// Why a pin was refused. `message` is the text the command channel sends back.
+pub enum PinError { NoneNamed, Unknown { name: str }, Undrawable { name: str } }
+
+pub fn PinError.message(e: PinError) -> str {
+    match e {
+        .NoneNamed => "no theme named",
+        .Unknown { name } => "no theme named '$name' (send `themes` for the list)",
+        .Undrawable { name } => "theme '$name' has nothing to draw (empty folder, or its media is missing)",
+    }
+}
+
+/// The font to use for themes that name none, or "" if there is none. `is_file` answers for the file system, which
+/// this package cannot see.
+pub fn system_font(is_file: str -> bool) -> str {
+    let windows: [str; 3] = ["arial.ttf", "segoeui.ttf", "calibri.ttf"]
+    for name in windows {
+        let path = "C:/Windows/Fonts/$name"
+        if is_file(path) { return path }
+    }
+    let dirs: [str; 6] = [
+        "/usr/share/fonts", "/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/truetype/liberation",
+        "/usr/share/fonts/truetype/ubuntu", "/usr/share/fonts/truetype/freefont", "/usr/local/share/fonts",
+    ]
+    let names: [str; 4] = ["DejaVuSans.ttf", "LiberationSans-Regular.ttf", "Ubuntu-R.ttf", "FreeSans.ttf"]
+    for dir in dirs {
+        for name in names {
+            let path = "$dir/$name"
+            if is_file(path) { return path }
+        }
+    }
+    ""
+}
