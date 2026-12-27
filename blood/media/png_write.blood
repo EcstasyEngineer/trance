@@ -36,37 +36,53 @@ priv fn crc_table() -> [u32; 256] {
     t
 }
 
-/// Rows of RGB less the pixel above or the pixel before, whichever leaves less of the row.
+/// Rows of RGB less the pixel before or the pixel above, whichever leaves less of the row.
 @overflow(wrap)
 priv fn filtered(w: u64, h: u64, rgba: [u8]) -> Vec<u8> {
-    let out: Vec<u8> = Vec.filled((w * 3 + 1) * h, 0)
-    let to: u64 = 0
+    let n = w * 3
+    // Room to work a vector at a time past the end of the last row.
+    let out: Vec<u8> = Vec.filled((n + 1) * h + 32, 0)
+    // A row starts at 3, after a black pixel.
+    let row: Vec<u8> = Vec.filled(n + 40, 0)
+    let above: Vec<u8> = Vec.filled(n + 40, 0)
+    let squeeze = std.simd.u8x16.from_array([0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 255, 255, 255, 255])
     for y in 0..h {
-        let row = y * w * 4
-        let best: u64 = std.u64.MAX
-        for kind in 1..3u64 {
-            if kind == 2 && y == 0 { continue }
-            // Try it in place; the second replaces the first if it does better.
-            let sum: u64 = 0
-            for pass in 0..2u64 {
-                if pass == 1 {
-                    if sum >= best { break }
-                    best = sum
-                    out[to] = kind.to_u8()
-                }
-                for x in 0..w {
-                    let here = row + x * 4
-                    for i in 0..3u64 {
-                        let near = if kind == 2 { rgba[here - w * 4 + i] } else if x == 0 { 0 } else { rgba[here - 4 + i] }
-                        let v = rgba[here + i] - near
-                        if pass == 0 { sum += (if v < 128 { v } else { 0 - v }).to_u64() } else { out[to + 1 + x * 3 + i] = v }
-                    }
-                }
-            }
+        let x: u64 = 0
+        let from = y * w * 4
+        while x + 4 <= w {
+            std.simd.u8x16.store(std.simd.u8x16.swizzle(std.simd.u8x16.load(rgba, from + x * 4), squeeze), mut row, 3 + x * 3)
+            x += 4
         }
-        to += w * 3 + 1
+        while x < w {
+            for i in 0..3u64 { row[3 + x * 3 + i] = rgba[from + x * 4 + i] }
+            x += 1
+        }
+        for i in 0..32u64 { row[3 + n + i] = 0 }
+        let to = y * (n + 1)
+        let left = filter_row(row, row, 0, mut out, to + 1, n)
+        out[to] = 1
+        // The one above replaces it only if it does better.
+        if y > 0 {
+            if filter_row(row, above, 3, mut out, to + 1, n) < left { out[to] = 2 } else { let _ = filter_row(row, row, 0, mut out, to + 1, n) }
+        }
+        std.mem.swap(mut row, mut above)
     }
+    out.truncate((n + 1) * h)
     out
+}
+
+/// Writes the row at 3 in `row` less what is at `at` in `near`; returns how much was left, as a sum of sizes.
+@overflow(wrap)
+priv fn filter_row(row: [u8], near: [u8], at: u64, mut out: [u8], to: u64, n: u64) -> u32 {
+    let sum = std.simd.u32x4.splat(0)
+    let i: u64 = 0
+    while i < n {
+        let v = std.simd.u8x16.load(row, 3 + i) - std.simd.u8x16.load(near, at + i)
+        std.simd.u8x16.store(v, mut out, to + i)
+        sum = std.simd.u8x16.udot(sum, std.simd.u8x16.min(v, std.simd.u8x16.splat(0) - v), std.simd.u8x16.splat(1))
+        i += 16
+    }
+    std.simd.u32x4.reduce_add(sum)
 }
 
 priv struct BitsOut { bytes: Vec<u8>, held: u64 = 0, count: u32 = 0 }
