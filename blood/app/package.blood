@@ -5,7 +5,12 @@ Package {
     caps: [.Fs, .Stdio, .Env, .Clock, .Net, .Scheduler, .Random, .Process]
     // `std.Unsafe` has to be provided around the services with `@indirect` ops.
     ffi: Ffi {
-        symbols: ["@indirect"]
+        symbols: [
+            "@indirect", "app_panel_thread", "CreateThread", "CreateEventA", "SetEvent", "WaitForSingleObject", "CloseHandle",
+            "MsgWaitForMultipleObjects", "GetProcessHeap", "HeapAlloc", "HeapFree", "AcquireSRWLockExclusive",
+            "ReleaseSRWLockExclusive", "RtlMoveMemory",
+        ]
+        windows: Link { libs: ["user32", "kernel32"] }
     }
     deps: [
         Dep { name: "core" },

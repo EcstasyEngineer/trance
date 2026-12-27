@@ -1,0 +1,155 @@
+namespace app
+
+/// Two folder themes with inheritance, one program, one custom pattern.
+fn sample() -> Player fails { BadPattern } {
+    let s = session.default_session()
+    s.theme_map.clear()
+    let words: Vec<str> = ["ONE TWO", "THREE"]
+    s.theme_map.insert("sea", core.Theme { image_path: ["sea/a.png", "sea/b.png"], animation_path: [], font_path: ["sea/f.ttf"], text_line: words.clone(), audio_path: [] })
+    s.theme_map.insert("sea/deep", core.Theme { image_path: ["sea/deep/c.png", "sea/a.png", "sea/b.png"], animation_path: [], font_path: [], text_line: move words, audio_path: ["sea/deep/x.wav"] })
+    let _ = edit_program(mut s, "default") { mut q =>
+        q.enabled_theme = [core.EnabledTheme { theme_name: "sea", random_weight: 3 }]
+        q.custom_visual_pattern.push(core.PatternSource { name: "mine", source_text: TINY, random_weight: 2, enabled: true })
+    }
+    let side = session.new_sidecar()
+    side.theme_scan.insert("sea", "sea")
+    side.theme_scan.insert("sea/deep", "sea/deep")
+    let _ = side.theme_inherit.insert("sea/deep")
+    side.theme_own_count.insert("sea", 2)
+    side.theme_own_count.insert("sea/deep", 1)
+    side.theme_tiers.insert("sea/deep", [core.Tier { source: "sea/deep", count: 1 }, core.Tier { source: "sea", count: 2 }])
+    side.theme_exclude.insert("sea/deep", ["sea/deep/bad.png"])
+    Player.new(move s, move side, "x.json", session.default_system(), "default", themes.Options { seed: 7 })?
+}
+
+fn saved(p: Player) -> core.Program { p.session.program_map.get_cloned("default") ?? empty_program() }
+
+test "a slider saves once it stops, and only then reaches the player" {
+    let p = sample()?
+    p.panel_msg(.Fps { value: 60, done: false })
+    assert !p.dirty && p.program.global_fps == 120 && saved(p).global_fps == 60
+    p.panel_msg(.Fps { value: 999, done: true })
+    assert p.dirty && p.program.global_fps == 240
+}
+
+test "visual rows: weights, solos and a built-in the program leaves out" {
+    let p = sample()?
+    p.panel_msg(.VisualWeight { id: .Custom { index: 0 }, weight: 0, done: true })
+    let c = saved(p).custom_visual_pattern[0]
+    assert !c.enabled && c.random_weight == 0
+    p.panel_msg(.VisualSolo { id: .Custom { index: 0 }, on: true })
+    assert !saved(p).custom_visual_pattern[0].pinned
+    let _ = p.edit { mut q => let _ = q.visual_type.try_remove(7) }
+    p.reload()
+    assert panel_state(p, 60).visuals.any({ v => v.id == .Unlisted { kind: .SuperFast } })
+    // A drag keeps naming the row as it was when it started.
+    p.panel_msg(.VisualWeight { id: .Unlisted { kind: .SuperFast }, weight: 4, done: false })
+    p.panel_msg(.VisualWeight { id: .Unlisted { kind: .SuperFast }, weight: 9, done: true })
+    let rows = saved(p).visual_type
+    assert rows.len() == 8 && rows[7].kind == .SuperFast && rows[7].random_weight == 9
+}
+
+test "a pattern edit is saved at once and played when applied" {
+    let p = sample()?
+    p.panel_msg(.EditPattern { program: "default", index: 0, name: "mine", source: "pattern broken {" })
+    assert p.dirty && p.program.custom_visual_pattern[0].source_text == TINY
+    p.panel_msg(.PlayVisual { id: .Custom { index: 0 } })
+    assert !p.pattern_problem.is_empty() && !p.director.is_forced()
+    p.panel_msg(.ApplyPatterns)
+    assert p.log.any({ l => l.starts_with("skipping custom pattern 'mine'") })
+    let state = panel_state(p, 60)
+    assert state.visuals[8].name == "mine" && !state.visuals[8].problem.is_empty()
+    p.panel_msg(.EditPattern { program: "gone", index: 0, name: "x", source: "" })
+    p.panel_msg(.RemovePattern { index: 5 })
+    p.panel_msg(.RemovePattern { index: 0 })
+    assert saved(p).custom_visual_pattern.is_empty()
+}
+
+test "theme rows follow inheritance, and a runtime solo never reaches the session" {
+    let p = sample()?
+    p.open_theme = "sea/deep"
+    let state = panel_state(p, 60)
+    assert state.themes.len() == 2 && state.themes[1].parent == "sea" && state.themes[1].own == 1 && state.themes[1].pool == 3
+    let .Some(files) = state.open_theme else { fail NotFound {} }
+    assert files.files.len() == 2 && files.files[0].excluded && files.inherited.len() == 2 && files.inherited[0].owner == "sea"
+    p.panel_msg(.Inherit { theme: "sea/deep", on: false })
+    assert panel_state(p, 60).themes[1].pool == 1
+    p.panel_msg(.Exclude { theme: "sea/deep", path: "sea/deep/bad.png", on: false })
+    assert (p.sidecar.theme_exclude.get_cloned("sea/deep") ?? ["?"]).is_empty()
+
+    p.dirty = false
+    assert net.Player.pin_themes(mut p, ["sea"]).is_ok()
+    p.panel_msg(.ThemeSolo { theme: "sea/deep", on: true })
+    assert p.host.bank.pins().len() == 2 && !p.dirty
+    net.Player.unpin_themes(mut p)
+    p.panel_msg(.ThemeSolo { theme: "sea/deep", on: true })
+    assert p.dirty && saved(p).enabled_theme.len() == 2 && saved(p).enabled_theme[1].pinned
+}
+
+test "bed edits reach the session, the beat and the sound" {
+    let p = sample()?
+    p.bed_due = false
+    p.panel_msg(.BedOff)
+    assert p.bed_due && bed_layers(p.program) == 0 && saved(p).entrainment.is_none()
+    p.panel_msg(.BedOn { restore: .None })
+    assert bed_layers(p.program) == 2
+    p.panel_msg(.RemoveLayer { index: 9 })
+    p.panel_msg(.RemoveLayer { index: 0 })
+    p.panel_msg(.MasterDb { value: -20.0, done: true })
+    assert p.program.entrainment is .Some(b) && b.layers.len() == 1 && b.master_db == -20.0
+}
+
+test "keys, and what opening the panel implies" {
+    let p = sample()?
+    p.key(.Char('M'))
+    p.key(.F(1))
+    assert p.muted && p.hud_on && p.hud().starts_with("== TRANCE DEBUG")
+    p.wanted.overlay = true
+    p.wanted.hidden = true
+    p.key(.F(2))
+    assert p.panel_on && !p.wanted.overlay && !p.wanted.hidden && p.wanted.focus
+    p.key(.F(2))
+    assert !p.panel_on
+    p.key(.Escape)
+    assert p.quit
+}
+
+test "the built-in default program cannot be edited" {
+    let s = session.default_session()
+    s.playlist.insert("empty", core.PlaylistItem { contents: .Unset, next_item: [], audio_event: [] })
+    let p = Player.new(move s, session.new_sidecar(), "x.json", session.default_system(), "empty", themes.Options { seed: 1 })?
+    assert p.program_name == "" && net.Player.bed(p) is .NoProgram
+    p.panel_msg(.Fps { value: 30, done: true })
+    assert !p.dirty && p.program.global_fps == 120
+    // Moving on to a real item brings its program with it.
+    p.enter("default")
+    assert p.program_name == "default" && p.log.contains("playlist: default")
+}
+
+test "text steps through its words, then draws again" {
+    let p = sample()?
+    p.host.words = []
+    p.host.bank.pin_text(["ALPHA BETA"])
+    p.host.change_text(.OnceOnly, false)
+    assert p.host.words.is_empty()
+    p.host.change_text(.Word, false)
+    assert p.host.words.len() == 2 && p.host.words[0] == "ALPHA"
+    let stamp = p.host.title_stamp
+    p.host.change_text(.Word, false)
+    assert p.host.words.len() == 1 && p.host.words[0] == "BETA" && p.host.title_stamp > stamp
+    p.host.change_text(.OnceOnly, false)
+    assert p.host.words.is_empty()
+    assert split_text(" a\tb\r\nc ", true).len() == 3 && split_text("a b\nc", false).len() == 2 && split_text("", true).len() == 1
+}
+
+test "the spiral turns the way the program says and stays in one turn" {
+    let p = sample()?
+    p.host.spiral = 0.5
+    p.host.rotate_spiral(10.0)
+    assert p.host.spiral < 0.5
+    p.host.reverse_spiral = true
+    p.host.rotate_spiral(1.0e6)
+    assert p.host.spiral >= 0.0 && p.host.spiral < 1.0
+    p.host.set_spiral(99, 0)
+    assert p.host.spiral_kind == 6
+}

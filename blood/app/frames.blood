@@ -16,7 +16,8 @@ priv linear struct Outside {
     signals: Vec<std.sys.SignalWatcher>
 }
 
-priv struct Desk { panel: Vec<panel.Panel>, out: Vec<panel.Msg>, shown: bool = false, live_ns: u64 = 0, refresh_hz: u32 = 0 }
+/// The panel's thread, started on the first request, and what it was last told.
+priv linear struct Desk { panel: Vec<PanelThread>, shown: bool = false, live_ns: u64 = 0, refresh_hz: u32 = 0 }
 
 /// What has been carried out so far, to compare with what `Player` wants.
 priv struct Applied { muted: bool = false, silenced: bool = false, muted_before_hide: bool = false, headset_paced: bool = false, save_after_ns: u64 = 0, export_until_ns: u64 = 0, system_until_ns: u64 = 0 }
@@ -127,7 +128,7 @@ priv fn watch_headset(mut p: Player, mut o: Outside, mut done: Applied, mut scre
 }
 
 /// Makes the sound follow the intent: bed, mute, and a pause that also covers a hide.
-priv fn settle_sound(mut p: Player, mut done: Applied, c: stage.Change, s: sound.Sound<Track, BedSource>) needs { std.sys.Clock } {
+priv fn settle_sound(mut p: Player, mut done: Applied, c: stage.Change, s: sound.Sound<Track, BedSource>, inaudible: bool) needs { std.sys.Clock } {
     if p.bed_due {
         p.bed_due = false
         let none = core.Entrainment { layers: [] }
@@ -153,7 +154,8 @@ priv fn settle_sound(mut p: Player, mut done: Applied, c: stage.Change, s: sound
     }
     if p.muted != done.muted {
         done.muted = p.muted
-        let on = p.muted
+        // A run without a window stays silent whatever it is told, and still reports what it was told.
+        let on = p.muted || inaudible
         s.with { mut m => m.set_muted(on) }
     }
 }
@@ -193,51 +195,57 @@ priv fn save_files(mut p: Player, mut done: Applied, system_path: str, now: u64,
     if now > done.export_until_ns && !p.export_note.text.is_empty() { p.export_note = panel.Note {} }
 }
 
-/// Opens, feeds and listens to the control panel. The window is made on the first request, because that takes over a
-/// second.
-priv fn step_panel(mut p: Player, mut d: Desk, lines: Lines, unmapped: bool, now: u64) needs { ui.WindowHost, stage.Win32 } {
-    if d.panel.is_empty() {
+/// Starts, feeds and listens to the control panel.
+priv fn step_panel(mut p: Player, mut d: Desk, lines: Lines, unmapped: bool, now: u64) needs { Booth, stage.Win32 } {
+    if d.panel.is_empty_linear() {
         if !p.panel_on || p.panel_failed { return }
         d.refresh_hz = stage.refresh_hz()
-        let opened = panel.open(panel_state(p, d.refresh_hz), 10.0, 10.0, !unmapped)
-        if !opened.is_open() {
-            p.panel_failed = true
-            p.panel_on = false
-            p.log.push("warning: the control panel needs Direct3D 12; F2 UI unavailable this run")
+        let .Some(t) = PanelThread.start() else {
+            panel_gone(mut p)
             return
         }
+        d.panel.push_linear(move t)
+        p.panel_stale = true
+    }
+    if p.panel_on && p.panel_stale {
         p.panel_stale = false
-        d.panel.push(move opened)
-        d.shown = true
+        d.live_ns = now + LIVE_NS
+        d.panel[0].send(.State(panel_state(p, d.refresh_hz)))
     }
     if p.panel_on != d.shown {
         d.shown = p.panel_on
-        d.panel[0].show(p.panel_on && !unmapped)
+        d.panel[0].send(.Show(p.panel_on && !unmapped))
     }
     if p.panel_on {
-        if p.panel_stale {
-            p.panel_stale = false
-            let held = std.mem.replace(mut d.panel[0].m.state.preview, .None)
-            d.panel[0].m.state = panel_state(p, d.refresh_hz)
-            d.panel[0].m.state.preview = move held
-            d.panel[0].touch()
-        } else if now >= d.live_ns {
+        if now >= d.live_ns {
             d.live_ns = now + LIVE_NS
-            d.panel[0].set_live(panel_live(p))
+            d.panel[0].send(.Live(panel_live(p)))
         }
-        if lines.previews.try_recv().ok() is .Some(picture) {
-            d.panel[0].m.state.preview = .Some(move picture)
-            d.panel[0].touch()
+        if lines.previews.try_recv().ok() is .Some(picture) { d.panel[0].send(.Picture(move picture)) }
+    }
+    while d.panel[0].next() is .Some(reply) {
+        match reply {
+            .Msg(msg) => p.panel_msg(msg)
+            .Opened(ok) => if !ok { panel_gone(mut p) }
+            .Hidden => {
+                p.panel_on = false
+                d.shown = false
+            }
         }
     }
-    d.panel[0].step(mut d.out)
-    for msg in d.out { p.panel_msg(msg) }
-    d.out.clear()
-    // It closes itself on its own F2 and Escape.
-    if p.panel_on && !unmapped && !d.panel[0].visible() {
-        p.panel_on = false
-        d.shown = false
-    }
+}
+
+priv fn panel_gone(mut p: Player) {
+    p.panel_failed = true
+    p.panel_on = false
+    p.log.push("warning: the control panel needs Direct3D 12; F2 UI unavailable this run")
+}
+
+/// Ends the panel's thread. Anything it still had to say was asked for by then, unless the run failed.
+priv fn close_desk(move d: Desk) needs { Booth } {
+    let Desk { panel, .. } = move d
+    let left: Vec<Reply> = []
+    panel.drain_with { move t => t.stop(mut left) }
 }
 
 /// Sends the frame's work to the tasks.
@@ -268,7 +276,7 @@ priv fn draw_desktop(mut p: Player, mut painter: Painter, target: render.Target,
 }
 
 fn play_frames(mut p: Player, move variables: std.OrderedMap<str, str>, setup: Setup, s: sound.Sound<Track, BedSource>, lines: Lines) needs {
-    stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, xr.Native, std.Unsafe, ui.WindowHost
+    stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, xr.Native, std.Unsafe, Booth
     std.tasks.Tasks, std.sys.Threads, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Signals
 } fails { Failed } {
     let f = setup.flags
@@ -306,7 +314,9 @@ fn play_frames(mut p: Player, move variables: std.OrderedMap<str, str>, setup: S
         if !f.hidden { let _ = screen.reconcile(mut p.wanted) }
     }
     let done = Applied {}
-    let desk = Desk { panel: [], out: [] }
+    if unmapped { s.with { mut m => m.set_muted(true) } }
+    let desk = Desk { panel: Vec.new_linear() }
+    defer close_desk(move desk)
     if p.session.playlist.get_view(first) is .Some(item) && !item.audio_event.is_empty() { p.orders.push(.Events(item.audio_event.clone())) }
     p.log.push("playlist: $first")
 
@@ -336,7 +346,7 @@ fn play_frames(mut p: Player, move variables: std.OrderedMap<str, str>, setup: S
         answer_tray(mut p, mut outside, f.mcp)
         let change = screen.reconcile(mut p.wanted)
         if change.hid { p.panel_on = false }
-        settle_sound(mut p, mut done, change, s)
+        settle_sound(mut p, mut done, change, s, unmapped)
         for i in 0..outside.tray.len_linear() { outside.tray[i].set_status(p.wanted.status()) }
 
         let elapsed = began - last
@@ -404,6 +414,9 @@ fn play_frames(mut p: Player, move variables: std.OrderedMap<str, str>, setup: S
             draw_desktop(mut p, mut painter, target, lines) catch { e => broken = .Some(e.id) }
             let busy = std.sys.Clock.now() - began
             screen.present()
+            // Otherwise the driver queues frames and waits for the display inside some later call, which would add
+            // latency and look like the cost of drawing. A headset paces itself and must not wait here.
+            if !done.headset_paced { stage.Gl11.finish() }
             if !mapped {
                 mapped = true
                 screen.show()
@@ -417,8 +430,10 @@ fn play_frames(mut p: Player, move variables: std.OrderedMap<str, str>, setup: S
     }
 
     // An edit still in the panel, and one that could not be saved before.
-    for x in mut desk.panel { x.close(mut desk.out) }
-    for msg in desk.out { p.panel_msg(msg) }
+    let left: Vec<Reply> = []
+    let panels = std.mem.replace(mut desk.panel, Vec.new_linear())
+    panels.drain_with { move t => t.stop(mut left) }
+    for reply in left { if reply is .Msg(msg) { p.panel_msg(msg) } }
     save_files(mut p, mut done, setup.system_path, std.sys.Clock.now(), true)
     if p.dirty { p.log.push("couldn't save the session: ${p.save_problem}") }
     flush_log(mut p)

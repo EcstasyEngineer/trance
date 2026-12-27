@@ -53,7 +53,7 @@ fn window_error(e: stage.Error) -> Failed {
 
 /// Starts the tasks, plays until something asks to quit, and stops them again, also after a failure.
 pub fn run(mut p: Player, move variables: std.OrderedMap<str, str>, setup: Setup) needs {
-    stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, webm.Vpx, decode.Win, sound.Wasapi, xr.Native, std.Unsafe, ui.WindowHost
+    stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, webm.Vpx, decode.Win, sound.Wasapi, xr.Native, std.Unsafe, Booth
     std.tasks.Tasks, std.sys.Threads, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Signals
 } fails { Failed } {
     let root = setup.root.clone()

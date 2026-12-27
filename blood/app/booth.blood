@@ -1,0 +1,220 @@
+/// The control panel on a thread of its own, so that neither starting Direct3D nor waiting for the panel's own
+/// present ever holds up a frame of the visuals.
+///
+/// Blood refuses to `fork` a task that uses `ui.WindowHost`, because a window belongs to one thread. A raw thread
+/// keeps to that rule: the host is only ever provided here. The two sides share nothing but a mailbox of bytes in a
+/// Win32 heap block behind a lock, so no Blood value is ever reachable from both.
+namespace app
+
+pub shareable extern service Booth {
+    @c_symbol("app_panel_thread")
+    priv fn thread_address() -> std.ffi.CFn<fn(u64) -> u32>
+    priv fn create_thread(attributes: u64, stack: u64, start: std.ffi.CFn<fn(u64) -> u32>, param: u64, flags: u32, id: u64) -> u64 = "CreateThread"
+    priv fn create_event(attributes: u64, manual: i32, set: i32, name: u64) -> u64 = "CreateEventA"
+    priv fn set_event(event: u64) -> i32 = "SetEvent"
+    priv fn wait(handle: u64, ms: u32) -> u32 = "WaitForSingleObject"
+    priv fn close_handle(handle: u64) -> i32 = "CloseHandle"
+    /// Returns when the event is set, a window message arrives or the time is up.
+    priv fn wait_input(count: u32, handle: u64, all: i32, ms: u32, mask: u32) -> u32 = "MsgWaitForMultipleObjects"
+    priv fn heap() -> u64 = "GetProcessHeap"
+    priv fn allocate(heap: u64, flags: u32, bytes: u64) -> u64 = "HeapAlloc"
+    priv fn free(heap: u64, flags: u32, at: u64) -> i32 = "HeapFree"
+    priv fn lock(at: u64) = "AcquireSRWLockExclusive"
+    priv fn unlock(at: u64) = "ReleaseSRWLockExclusive"
+    priv fn store(to: u64, @ptr from: [u8], bytes: u64) = "RtlMoveMemory"
+    priv fn load(@ptr mut to: [u8], from: u64, bytes: u64) = "RtlMoveMemory"
+}
+
+/// To the panel. `Show` carries whether it should be on screen.
+@derive(bind.Pack)
+pub enum Order { State(panel.State), Live(panel.Live), Picture(panel.Preview), Show(bool), Stop }
+
+/// From the panel.
+@derive(bind.Pack)
+pub enum Reply { Msg(panel.Msg), Opened(bool), Hidden }
+
+// The block: a lock, the event that wakes the thread, and two queues of a head and a tail address. A letter is the
+// next letter's address, its length, and its bytes.
+priv const AT_EVENT: u64 = 8
+priv const TO_PANEL: u64 = 16
+priv const FROM_PANEL: u64 = 32
+priv const MAILBOX: u64 = 48
+
+/// While the panel is up it turns at most this often, and less when nothing happens.
+priv const TURN_MS: u32 = 15
+priv const HIDDEN_MS: u32 = 500
+
+priv fn load_word(at: u64) -> u64 needs { Booth } {
+    let b: [u8; 8] = [0; 8]
+    Booth.load(mut b, at, 8)
+    let v: u64 = 0
+    for i in 0..8u64 { v |= b[i].to_u64() << (i * 8) }
+    v
+}
+
+priv fn store_word(at: u64, v: u64) needs { Booth } {
+    let b: [u8; 8] = [0; 8]
+    for i in 0..8u64 { b[i] = (v >> (i * 8)).to_u8() }
+    Booth.store(at, b, 8)
+}
+
+/// Adds a letter to the queue at `queue`. False when Windows has no memory for it.
+fn post(block: u64, queue: u64, bytes: [u8]) -> bool needs { Booth } {
+    let letter = Booth.allocate(Booth.heap(), 0, bytes.len() + 16)
+    if letter == 0 { return false }
+    store_word(letter, 0)
+    store_word(letter + 8, bytes.len())
+    Booth.store(letter + 16, bytes, bytes.len())
+    Booth.lock(block)
+    let tail = load_word(block + queue + 8)
+    store_word(if tail == 0 { block + queue } else { tail }, letter)
+    store_word(block + queue + 8, letter)
+    Booth.unlock(block)
+    true
+}
+
+/// Takes the oldest letter.
+fn collect_letter(block: u64, queue: u64) -> Option<Vec<u8>> needs { Booth } {
+    Booth.lock(block)
+    let letter = load_word(block + queue)
+    if letter != 0 {
+        let next = load_word(letter)
+        store_word(block + queue, next)
+        if next == 0 { store_word(block + queue + 8, 0) }
+    }
+    Booth.unlock(block)
+    if letter == 0 { return .None }
+    let bytes = Vec.zeroed_u8(load_word(letter + 8))
+    if !bytes.is_empty() {
+        let n = bytes.len()
+        Booth.load(mut bytes, letter + 16, n)
+    }
+    let _ = Booth.free(Booth.heap(), 0, letter)
+    .Some(move bytes)
+}
+
+fn new_block() -> u64 needs { Booth } {
+    // 8 asks for zeroes: an unlocked lock and two empty queues.
+    let block = Booth.allocate(Booth.heap(), 8, MAILBOX)
+    if block != 0 { store_word(block + AT_EVENT, Booth.create_event(0, 0, 0, 0)) }
+    block
+}
+
+fn free_block(block: u64) needs { Booth } {
+    while collect_letter(block, TO_PANEL) is .Some(_) {}
+    while collect_letter(block, FROM_PANEL) is .Some(_) {}
+    let _ = Booth.close_handle(load_word(block + AT_EVENT))
+    let _ = Booth.free(Booth.heap(), 0, block)
+}
+
+/// The frame loop's end. Linear, so the thread cannot be forgotten.
+pub linear struct PanelThread { priv block: u64, priv thread: u64 }
+
+/// Starts the thread, which opens the window as soon as it has a state. Returns at once.
+pub fn PanelThread.start() -> Option<PanelThread> needs { Booth } {
+    let block = new_block()
+    if block == 0 { return .None }
+    let thread = Booth.create_thread(0, 0, Booth.thread_address(), block, 0, 0)
+    if thread == 0 {
+        free_block(block)
+        return .None
+    }
+    .Some(PanelThread { block, thread })
+}
+
+pub fn PanelThread.send(t: PanelThread, order: Order) needs { Booth } {
+    let out: Vec<u8> = []
+    order.pack(mut out.items)
+    if post(t.block, TO_PANEL, out) { let _ = Booth.set_event(load_word(t.block + AT_EVENT)) }
+}
+
+pub fn PanelThread.next(t: PanelThread) -> Option<Reply> needs { Booth } {
+    let bytes = collect_letter(t.block, FROM_PANEL)?
+    decode_reply(bytes)
+}
+
+/// Closes the window and hands over what it still had to say.
+pub fn PanelThread.stop(move t: PanelThread, mut out: Vec<Reply>) needs { Booth } {
+    t.send(.Stop)
+    let _ = Booth.wait(t.thread, std.u32.MAX)
+    while t.next() is .Some(r) { out.push(move r) }
+    let PanelThread { block, thread } = move t
+    let _ = Booth.close_handle(thread)
+    free_block(block)
+}
+
+fn decode_order(bytes: [u8]) -> Option<Order> {
+    let .Ok(r) = try bind.reader(bytes) else { return .None }
+    (try Order.unpack(bytes, mut r)).ok()
+}
+
+fn decode_reply(bytes: [u8]) -> Option<Reply> {
+    let .Ok(r) = try bind.reader(bytes) else { return .None }
+    (try Reply.unpack(bytes, mut r)).ok()
+}
+
+priv fn say_back(block: u64, reply: Reply) needs { Booth } {
+    let out: Vec<u8> = []
+    reply.pack(mut out.items)
+    let _ = post(block, FROM_PANEL, out)
+}
+
+@c_fn("app_panel_thread")
+fn panel_thread(block: u64) -> u32 {
+    provide { Booth, ui.WindowHost, stage.Win32 } { serve_panel(block) }
+    0
+}
+
+priv fn serve_panel(block: u64) needs { Booth, ui.WindowHost, stage.Win32 } {
+    let event = load_word(block + AT_EVENT)
+    let window: Vec<panel.Panel> = []
+    let out: Vec<panel.Msg> = []
+    let wanted = false
+    let stop = false
+    while !stop {
+        while collect_letter(block, TO_PANEL) is .Some(bytes) {
+            let .Some(order) = decode_order(bytes) else { continue }
+            match move order {
+                .State(state) => {
+                    if window.is_empty() {
+                        let p = panel.open(move state, 10.0, 10.0, false)
+                        say_back(block, .Opened(p.is_open()))
+                        window.push(move p)
+                    } else {
+                        let held = std.mem.replace(mut window[0].m.state.preview, .None)
+                        window[0].m.state = move state
+                        window[0].m.state.preview = move held
+                        window[0].touch()
+                    }
+                }
+                .Live(live) => if window.len() > 0 { window[0].set_live(move live) }
+                .Picture(picture) => if window.len() > 0 {
+                    window[0].m.state.preview = .Some(move picture)
+                    window[0].touch()
+                }
+                .Show(on) => {
+                    wanted = on
+                    if window.len() > 0 { window[0].show(on) }
+                }
+                .Stop => stop = true
+            }
+        }
+        if stop { break }
+        if window.len() > 0 {
+            window[0].step(mut out)
+            for msg in move std.mem.take(mut out) { say_back(block, .Msg(move msg)) }
+            // It closes itself on its own F2 and Escape.
+            if wanted && !window[0].visible() {
+                wanted = false
+                say_back(block, .Hidden)
+            }
+        }
+        let up = window.len() > 0 && window[0].visible()
+        // 0x4FF is QS_ALLINPUT. A panel that is up may be animating, so it turns without input too.
+        let _ = Booth.wait_input(1, event, 0, if up { TURN_MS } else { HIDDEN_MS }, 0x4FF)
+        // A hidden window still has to answer the messages Windows sends to every window.
+        if !up { stage.pump() }
+    }
+    for p in mut window { p.close(mut out) }
+    for msg in move std.mem.take(mut out) { say_back(block, .Msg(move msg)) }
+}

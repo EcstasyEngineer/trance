@@ -29,7 +29,7 @@ pub fn main() -> u8 needs {
     }
     if f.lint { return lint(f) }
     provide { std.Unsafe } { provide {
-        std.tasks.PoolTasks, stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, webm.Vpx, decode.Win, sound.Wasapi, xr.Native, ui.WindowHost
+        std.tasks.PoolTasks, stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, webm.Vpx, decode.Win, sound.Wasapi, xr.Native, Booth
     } { start(f, started_ns) } }
 }
 
@@ -190,7 +190,7 @@ priv fn fresh_seed(fallback: u64) -> u64 needs { std.sys.Random } {
 }
 
 priv fn start(f: Flags, started_ns: u64) -> u8 needs {
-    stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, webm.Vpx, decode.Win, sound.Wasapi, xr.Native, std.Unsafe, ui.WindowHost
+    stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, webm.Vpx, decode.Win, sound.Wasapi, xr.Native, std.Unsafe, Booth
     std.tasks.Tasks, std.sys.Threads, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Signals, std.sys.Random
 } {
     let forced: u32 = 0

@@ -10,6 +10,7 @@ pub const DEFAULT_MASTER_DB: f32 = -28.0
 priv const NEW_LAYER: core.EntrainmentLayer = core.EntrainmentLayer { center_hz: 200.0, binaural_hz: 3.0, amplitude_db: -6.0 }
 
 /// Everything on screen. The app owns the truth: it fills this in and overwrites it whenever something changes.
+@derive(bind.Pack)
 pub struct State {
     pub live: Live = Live {}
     pub program: Program = Program {}
@@ -26,7 +27,7 @@ pub struct State {
 }
 
 /// The part that changes while playing. Small, so the app can refresh it often with `Panel.set_live`.
-@derive(Eq)
+@derive(Eq, bind.Pack)
 pub struct Live {
     pub playing: str = ""
     pub playing_id: Option<VisualId> = .None
@@ -51,14 +52,15 @@ pub struct Live {
     pub system_note: Note = Note {}
 }
 
-@derive(Eq)
+@derive(Eq, bind.Pack)
 pub struct Note { pub text: str = "", pub failed: bool = false }
 
 /// One of the two live themes. An empty name is an empty slot.
-@derive(Eq)
+@derive(Eq, bind.Pack)
 pub struct Lane { pub theme: str = "", pub loaded: u32 = 0, pub total: u32 = 0, pub animations: u32 = 0 }
 
 /// The active program. `editable` is false while the built-in default plays, which the session cannot store.
+@derive(bind.Pack)
 pub struct Program {
     pub name: str = ""
     pub editable: bool = true
@@ -74,13 +76,14 @@ pub struct Program {
 
 /// Names a row in the active program. `Row` and `Custom` are positions in `visual_type` and
 /// `custom_visual_pattern`; a built-in the program leaves out has no position yet.
-@derive(Copy, Eq)
+@derive(Copy, Eq, bind.Pack)
 pub enum VisualId {
     Row { index: u64 }
     Unlisted { kind: core.VisualType }
     Custom { index: u64 }
 }
 
+@derive(bind.Pack)
 pub struct Visual {
     pub id: VisualId
     pub name: str
@@ -94,6 +97,7 @@ pub struct Visual {
     pub problem: str = ""
 }
 
+@derive(bind.Pack)
 pub struct Theme {
     pub name: str
     /// Empty for a hand-written list, which the panel does not edit.
@@ -109,18 +113,23 @@ pub struct Theme {
     pub pool: u32 = 0
 }
 
+@derive(bind.Pack)
 pub struct ThemeFiles { pub theme: str, pub files: Vec<File> = [], pub inherited: Vec<Inherited> = [] }
+@derive(bind.Pack)
 pub struct File { pub path: str, pub excluded: bool = false }
+@derive(bind.Pack)
 pub struct Inherited { pub path: str, pub owner: str }
 
 /// RGBA8, top row first. An empty `rgba` shows `note` instead.
+@derive(bind.Pack)
 pub struct Preview { pub path: str, pub width: u32 = 0, pub height: u32 = 0, pub rgba: Vec<u8> = [], pub note: str = "" }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, bind.Pack)
 pub enum ColourSlot { MainText, ShadowText, SpiralA, SpiralB }
 
 /// What the user asked for. `done` is false while a slider is still moving: show the value, but save and reload
 /// the program only once it is true.
+@derive(bind.Pack)
 pub enum Msg {
     Pause { on: bool }
     Mute { on: bool }

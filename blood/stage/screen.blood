@@ -136,6 +136,15 @@ pub fn Screen.poll(s: Screen) -> Option<Event> needs { Win32 } {
     decode(w)
 }
 
+/// Delivers this thread's waiting window messages, for a thread with windows that nobody is using.
+pub fn pump() needs { Win32 } {
+    let m = NO_MSG
+    while Win32.peek_message(mut m, 0, 0, 0, 1) != 0 {
+        let _ = Win32.translate_message(m)
+        let _ = Win32.dispatch_message(m)
+    }
+}
+
 /// The primary display's size in pixels.
 pub fn desktop_size() -> (i32, i32) needs { Win32 } {
     // Before this the numbers would be scaled for a program that knows nothing of DPI.

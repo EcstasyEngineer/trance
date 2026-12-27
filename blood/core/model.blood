@@ -1,7 +1,7 @@
 /// The session model, mirroring `src/common/trance.proto`.
 namespace core
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, bind.Pack)
 pub struct Colour { pub r: f32 = 0.0, pub g: f32 = 0.0, pub b: f32 = 0.0, pub a: f32 = 0.0 }
 
 pub struct System {
@@ -16,15 +16,16 @@ pub struct System {
     pub last_session_map: std.OrderedMap<str, std.OrderedMap<str, str>>
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, bind.Pack)
 pub struct EntrainmentLayer { pub center_hz: f32 = 0.0, pub binaural_hz: f32 = 0.0, pub pulse_hz: f32 = 0.0, pub amplitude_db: f32 = 0.0 }
 
+@derive(bind.Pack)
 pub struct Entrainment { pub layers: Vec<EntrainmentLayer>, pub master_db: f32 = 0.0 }
 
 pub struct PatternSource { pub name: str, pub random_weight: u32 = 0, pub source_text: str = "", pub enabled: bool = false, pub pinned: bool = false }
 
 /// Tags match `Program.VisualType` in the C++ schema.
-@derive(Copy, Eq)
+@derive(Copy, Eq, bind.Pack)
 pub enum VisualType { None, Accelerate, SlowFlash, SubText, FlashText, Parallel, SuperParallel, Animation, SuperFast }
 
 pub struct EnabledTheme { pub theme_name: str, pub random_weight: u32 = 0, pub pinned: bool = false }
