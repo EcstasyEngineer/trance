@@ -1,0 +1,141 @@
+/// The JSON rules both files share: strict typed reads with the C++ loader's messages, and its writer byte for byte.
+namespace session
+
+/// The one JSON value in the file. Text after it is ignored and members come back sorted, both as in the C++ reader.
+priv fn read_document(path: str) -> std.json.Value needs { std.sys.Fs } fails { Error } {
+    let .Ok(bytes) = try std.sys.Fs.read(path) else { fail bad("couldn't open $path") }
+    let all: [u8] = bytes
+    let text: [u8] = if all.len >= 3 && all[0] == 0xef && all[1] == 0xbb && all[2] == 0xbf { all[3..] } else { all }
+    let parsed = try { std.json.Value.parse_bytes(std.json.Cursor.new(text).raw()?)? } catch {
+        e => {
+            let l = e.location(text)
+            fail bad("$path: JSON parse error: parse error at line ${l.line}, column ${l.column}: expected ${e.expected}, found ${e.found}")
+        }
+    }
+    let doc = canonical(parsed) catch { e => fail bad("$path: JSON parse error: ${e.message()}") }
+    if !doc.is_object() { fail bad("$path: expected a JSON object at top level") }
+    doc
+}
+
+/// Members sorted by key with the last duplicate winning, so errors and themes come in the C++ order.
+priv fn canonical(v: std.json.Value) -> std.json.Value fails { Error } {
+    match v {
+        .Object { keys, values } => {
+            let order: Vec<u64> = [i for i in 0..keys.len()]
+            order.sort_by { a, b => keys.get(a).cmp(keys.get(b)) }
+            let out = std.json.object()
+            for at in 0..order.len() {
+                let i = order[at]
+                if at + 1 < order.len() && keys.get(order[at + 1]) == keys.get(i) { continue }
+                out.push(keys.get(i), canonical(values.get(i))?)
+            }
+            out.finish()
+        }
+        .List { items } => {
+            let out: Vec<std.json.Value> = Vec.with_capacity(items.len())
+            for i in 0..items.len() { out.push(canonical(items.get(i))?) }
+            .List { items: move out.items }
+        }
+        .Number(n) => {
+            if v.as_f64().is_none() { fail bad("[json.exception.out_of_range.406] number overflow parsing '${n.text}'") }
+            v.clone()
+        }
+        _ => v.clone(),
+    }
+}
+
+priv fn type_name(v: std.json.Value) -> str {
+    match v { .Null => "null", .Bool { .. } => "boolean", .Number { .. } => "number", .Str { .. } => "string", .List { .. } => "array", .Object { .. } => "object" }
+}
+
+/// A string where the C++ asks its JSON library directly, so the message is the library's.
+priv fn expect_str(v: std.json.Value) -> str fails { Error } {
+    match v { .Str(s) => s.clone(), _ => fail bad("[json.exception.type_error.302] type must be string, but is ${type_name(v)}") }
+}
+
+/// Fails on a non-object, and on the first key that is neither in `allowed` nor a `_` comment.
+priv fn check_keys(v: std.json.Value, allowed: [str], at: str) fails { Error } {
+    let .Object { keys, .. } = v else { fail bad("$at: expected an object") }
+    for i in 0..keys.len() {
+        let key = keys.get(i)
+        if !key.starts_with("_") && !allowed.any({ k => k == key }) { fail bad("$at/$key: unknown key") }
+    }
+}
+
+priv fn require_format(doc: std.json.Value, expected: str) fails { Error } {
+    let format = get_str(doc, "format", "")?
+    if format != expected { fail bad("/format: expected \"$expected\", got \"$format\"") }
+    let version: i64 = match number(doc, "format_version") {
+        .Unsigned(n) => n.to_i64(),
+        .Negative(n) => n,
+        _ => fail bad("/format_version: expected an integer"),
+    }
+    if version > 1 { fail bad("/format_version: version $version is newer than supported version 1") }
+}
+
+/// Runs `f` on each member of the object at `key`, skipping comments. A missing object has none.
+priv fn each_member(v: std.json.Value, key: str, at: str, f: (str, std.json.Value, str) -> () fails E) fails { Error, E } {
+    let .Some(map) = v.get_view(key) else { return }
+    let .Object { keys, values } = map else { fail bad("$at/$key: expected an object") }
+    for i in 0..keys.len() {
+        let name = keys.get(i).clone()
+        if !name.starts_with("_") { f(name, values.get(i), "$at/$key/$name")? }
+    }
+}
+
+/// Runs `f` on each element of the array at `key` with its path. A missing array has none.
+priv fn each_element(v: std.json.Value, key: str, at: str, f: (std.json.Value, str) -> () fails E) fails { Error, E } {
+    let .Some(list) = v.get_view(key) else { return }
+    let .List { items } = list else { fail bad("$at/$key: expected an array") }
+    for i in 0..items.len() { f(items.get(i), "$at/$key[$i]")? }
+}
+
+/// The strings at `key`. `message` is what a non-string element fails with, or `""` for the C++ library's own text.
+priv fn strings(v: std.json.Value, key: str, at: str, message: str) -> Vec<str> fails { Error } {
+    let out: Vec<str> = []
+    let .Some(list) = v.get_view(key) else { return out }
+    let .List { items } = list else { fail bad("$at/$key: expected an array") }
+    for i in 0..items.len() {
+        if message != "" && !items.get(i).is_str() { fail bad("$at/$key: $message") }
+        out.push(expect_str(items.get(i))?)
+    }
+    out
+}
+
+priv fn get_str(v: std.json.Value, key: str, at: str) -> str fails { Error } {
+    match v.get_view(key) { .None => "", .Some(.Str(s)) => s.clone(), _ => fail bad("$at/$key: expected a string") }
+}
+
+priv fn get_bool(v: std.json.Value, key: str, at: str) -> bool fails { Error } {
+    match v.get_view(key) { .None => false, .Some(.Bool(b)) => b, _ => fail bad("$at/$key: expected a bool") }
+}
+
+@derive(Copy)
+priv enum Number { Missing, Unsigned { n: u64 }, Negative { n: i64 }, Real { x: f64 }, Other }
+
+/// Numbers split as the C++ reader splits them: `1.0` and `1e2` are not integers, and neither is one past 64 bits.
+priv fn number(v: std.json.Value, key: str) -> Number {
+    let .Some(member) = v.get_view(key) else { return .Missing }
+    if member.as_u64() is .Some(n) { return .Unsigned(n) }
+    if member.as_i64() is .Some(n) { return .Negative(n) }
+    if member.as_f64() is .Some(x) { .Real(x) } else { .Other }
+}
+
+priv fn get_uint(v: std.json.Value, key: str, at: str) -> u32 fails { Error } {
+    match number(v, key) {
+        .Missing => 0,
+        .Unsigned(n) => n.to_u32(),
+        .Negative(n) if n == 0 => 0,
+        _ => fail bad("$at/$key: expected a non-negative integer"),
+    }
+}
+
+priv fn get_float(v: std.json.Value, key: str, at: str) -> f32 fails { Error } {
+    match number(v, key) {
+        .Missing => 0.0,
+        .Unsigned(n) => n.to_f32(),
+        .Negative(n) => n.to_f32(),
+        .Real(x) => x.to_f32(),
+        .Other => fail bad("$at/$key: expected a number"),
+    }
+}

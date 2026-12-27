@@ -1,0 +1,571 @@
+/// Ported from `tests/session_json_test.cpp`, on an in-memory disk.
+namespace session
+
+const HEAD: str = "\"format\": \"trance-session\", \"format_version\": 1, \"first_playlist_item\": \"main\", \"playlist\": { \"main\": { \"standard\": { \"program\": \"p\" } } }"
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(parent(path))?
+    std.sys.write_text(path, text)?
+}
+
+priv fn put_session(rest: str) needs { std.sys.Fs } fails { std.sys.IoError } { put("r/s.session.json", "{ $HEAD, $rest }")? }
+
+/// Loads without validation, as the C++ tests of `load_session_json` do.
+priv fn raw() -> Loaded needs { std.sys.Fs } fails { Error } { load_session_json("r/s.session.json", "r")? }
+
+priv fn text(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text(path)?.replace("\r\n", "\n") }
+
+priv fn message(json: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    put("r/s.session.json", json)?
+    let result = try raw()
+    match result { .Ok(_) => "loaded", .Err(e) => e.message() }
+}
+
+priv fn message_of(rest: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { message("{ $HEAD, $rest }")? }
+
+priv fn theme(l: Loaded, name: str) -> core.Theme fails { NotFound } { l.session.theme_map.get(name)? }
+
+priv fn program(l: Loaded) -> core.Program fails { NotFound } { l.session.program_map.get("p")? }
+
+const MINIMAL: str = r##"{
+  "format": "trance-session",
+  "format_version": 1,
+  "_note": "keys starting with _ are comments",
+  "first_playlist_item": "main",
+  "playlist": { "main": { "standard": { "program": "default" } } },
+  "program_map": {
+    "default": {
+      "enabled_theme": [ { "theme_name": "all", "random_weight": 1 } ],
+      "visual_type": [ { "type": "slow_flash", "random_weight": 1 },
+                       { "type": "animation", "random_weight": 1 } ],
+      "custom_visual_pattern": [
+        { "name": "breathe", "file": "patterns/breathe.pattern",
+          "random_weight": 3, "enabled": true } ],
+      "global_fps": 120,
+      "zoom_intensity": 0.5,
+      "spiral_colour_a": "#FF96C832",
+      "spiral_colour_b": "#00000032",
+      "main_text_colour": "#FF96C8E0",
+      "shadow_text_colour": "#000000C0",
+      "entrainment": {
+        "master_db": -28.0,
+        "layer": [
+          { "center_hz": 312.0, "binaural_hz": 3.0, "pulse_hz": 5.0 },
+          { "center_hz": 60.0, "binaural_hz": 3.0, "pulse_hz": 3.25, "amplitude_db": -6.0 } ]
+      }
+    }
+  },
+  "theme_map": { "all": { "scan": "media" } }
+}"##
+
+test "minimal example loads, and saves in the C++ writer's layout" {
+    provide { std.sys.MemFs } {
+        put("r/s.session.json", MINIMAL)?
+        put("r/patterns/breathe.pattern", "# empty pattern\n")?
+        std.sys.Fs.make_dir_all("r/media")?
+        let l = raw()?
+        let p = l.session.program_map.get("default")?
+        assert l.session.first_playlist_item == "main"
+        assert l.session.playlist.get("main")?.contents is .Standard { program: "default", .. }
+        assert p.global_fps == 120 && p.zoom_intensity == 0.5
+        assert p.custom_visual_pattern.len() == 1 && p.custom_visual_pattern[0].name == "breathe"
+        assert p.custom_visual_pattern[0].source_text == "# empty pattern\n"
+        assert p.spiral_colour_a == colour(255.0, 150.0, 200.0, 50.0)
+        assert p.entrainment is .Some(bed) && bed.layers.len() == 2
+        assert l.sidecar.theme_scan.get("all")? == "media"
+        assert l.sidecar.pattern_file.get(("default", "breathe"))? == "patterns/breathe.pattern"
+
+        save_session(l.session, "r/out.json", mut l.sidecar)?
+        assert text("r/out.json")? == """
+            {
+              "first_playlist_item": "main",
+              "format": "trance-session",
+              "format_version": 1,
+              "playlist": {
+                "main": {
+                  "standard": {
+                    "program": "default"
+                  }
+                }
+              },
+              "program_map": {
+                "default": {
+                  "custom_visual_pattern": [
+                    {
+                      "enabled": true,
+                      "file": "patterns/breathe.pattern",
+                      "name": "breathe",
+                      "random_weight": 3
+                    }
+                  ],
+                  "enabled_theme": [
+                    {
+                      "random_weight": 1,
+                      "theme_name": "all"
+                    }
+                  ],
+                  "entrainment": {
+                    "layer": [
+                      {
+                        "binaural_hz": 3.0,
+                        "center_hz": 312.0,
+                        "pulse_hz": 5.0
+                      },
+                      {
+                        "amplitude_db": -6.0,
+                        "binaural_hz": 3.0,
+                        "center_hz": 60.0,
+                        "pulse_hz": 3.25
+                      }
+                    ],
+                    "master_db": -28.0
+                  },
+                  "global_fps": 120,
+                  "main_text_colour": "#FF96C8E0",
+                  "shadow_text_colour": "#000000C0",
+                  "spiral_colour_a": "#FF96C832",
+                  "spiral_colour_b": "#00000032",
+                  "visual_type": [
+                    {
+                      "random_weight": 1,
+                      "type": "slow_flash"
+                    },
+                    {
+                      "random_weight": 1,
+                      "type": "animation"
+                    }
+                  ],
+                  "zoom_intensity": 0.5
+                }
+              },
+              "theme_map": {
+                "all": {
+                  "scan": "media"
+                }
+              },
+              "theme_scan_root": "."
+            }
+            """.trim()
+        assert !std.sys.Fs.exists("r/out.json.tmp")?
+    }
+}
+
+test "lines end the way the host's text mode ends them" {
+    provide { std.sys.MemFs } {
+        save_session(default_session(), "s.json", mut new_sidecar())?
+        let saved = std.sys.Fs.read_text("s.json")?
+        assert saved.contains("\r\n") == on_windows()
+        assert saved.ends_with("}")
+    }
+}
+
+test "colour without alpha is opaque and saves without it" {
+    provide { std.sys.MemFs } {
+        put_session(r##""program_map": { "p": { "main_text_colour": "#123456" } }"##)?
+        let l = raw()?
+        assert program(l)?.main_text_colour.a == 1.0
+        save_session(l.session, "r/out.json", mut l.sidecar)?
+        assert text("r/out.json")?.contains("\"#123456\"")
+    }
+}
+
+test "every colour byte survives a round trip" {
+    let hex = "0123456789ABCDEF"
+    for i in 0..256 {
+        let byte = "${hex[i / 16..i / 16 + 1]}${hex[i % 16..i % 16 + 1]}"
+        let out = new_writer()
+        write_colour(mut out, "c", parse_colour("#$byte${byte}01$byte", "")?)
+        let want = if i == 255 { "\"#${byte}${byte}01\"" } else { "\"#$byte${byte}01$byte\"" }
+        assert out.out.to_str()?.ends_with(want)
+    }
+}
+
+test "strict errors name the JSON path" {
+    provide { std.sys.MemFs } {
+        let head = "\"format\": \"trance-session\", \"format_version\": 1"
+        assert message("{ $head, \"playlist\": { \"main\": { \"standard\": {}, \"totally_bogus_key\": 1 } } }")? == "/playlist/main/totally_bogus_key: unknown key"
+        assert message("{ $head, \"playlist\": { \"main\": { \"standard\": {}, \"subroutine\": [] } } }")? == "/playlist/main: exactly one of 'standard' or 'subroutine' must be present"
+        assert message("{ $head, \"playlist\": { \"main\": { \"next_item\": [] } } }")? == "/playlist/main: exactly one of 'standard' or 'subroutine' must be present"
+        assert message("{ $head, \"playlist\": { \"main\": { \"standard\": {}, \"next_item\": [{}, { \"condition_variable_name\": \"x\" }] } } }")? == "/playlist/main/next_item[1]: condition_variable_name and condition_variable_value must both be present or both absent"
+        assert message("{ $head, \"playlist\": { \"main\": { \"standard\": {}, \"audio_event\": [{}] } } }")? == "/playlist/main/audio_event[0]: unknown audio_event type ''"
+        assert message("{ $head, \"playlist\": { \"main\": { \"subroutine\": [1] } } }")? == "/playlist/main/subroutine: expected an array of strings"
+        assert message("{ $head, \"playlist\": { \"main\": { \"standard\": { \"play_time_seconds\": -1 } } } }")? == "/playlist/main/standard/play_time_seconds: expected a non-negative integer"
+        assert message("{ $head, \"playlist\": [] }")? == "/playlist: expected an object"
+        assert message("{ $head, \"z\": 1, \"a\": 1 }")? == "/a: unknown key"
+        assert message("[]")? == "r/s.session.json: expected a JSON object at top level"
+        assert message(r#"{ "format": "trance-system", "format_version": 1 }"#)? == "/format: expected \"trance-session\", got \"trance-system\""
+        assert message(r#"{ "format": "trance-session", "format_version": 2 }"#)? == "/format_version: version 2 is newer than supported version 1"
+        assert message(r#"{ "format": "trance-session", "format_version": 1.0 }"#)? == "/format_version: expected an integer"
+        assert message("{ \"a\": 1,\n  oops }")?.starts_with("r/s.session.json: JSON parse error: parse error at line 2, column 3: ")
+        assert message("{ $head, \"_n\": 1e400 }")? == "r/s.session.json: JSON parse error: [json.exception.out_of_range.406] number overflow parsing '1e400'"
+    }
+}
+
+test "strict errors inside programs, themes and variables" {
+    provide { std.sys.MemFs } {
+        put("r/patterns/a.pattern", "")?
+        assert message_of(r#""program_map": { "p": { "custom_visual_pattern": [ { "name": "x", "file": "patterns/a.pattern" }, { "name": "x", "file": "patterns/a.pattern" } ] } }"#)? == "/program_map/p/custom_visual_pattern[1]/name: duplicate custom_visual_pattern name 'x' in program 'p'"
+        assert message_of(r#""program_map": { "p": { "custom_visual_pattern": [ { "name": "x", "file": "patterns/no.pattern" } ] } }"#)? == "/program_map/p/custom_visual_pattern[0]/file: pattern file 'patterns/no.pattern' is missing or unreadable"
+        assert message_of(r#""program_map": { "p": { "visual_type": [ { "type": "simple" } ] } }"#)? == "/program_map/p/visual_type[0]: unknown visual_type 'simple'"
+        assert message_of(r#""program_map": { "p": { "zoom_intensity": "1" } }"#)? == "/program_map/p/zoom_intensity: expected a number"
+        assert message_of(r#""program_map": { "p": { "global_fps": 1e2 } }"#)? == "/program_map/p/global_fps: expected a non-negative integer"
+        assert message_of(r##""program_map": { "p": { "spiral_colour_a": "#12345G" } }"##)? == "/program_map/p/spiral_colour_a: invalid hex colour '#12345G'"
+        assert message_of(r#""program_map": { "p": { "spiral_colour_a": "red" } }"#)? == "/program_map/p/spiral_colour_a: colour must be \"#RRGGBB\" or \"#RRGGBBAA\", got 'red'"
+        assert message_of(r#""program_map": { "p": { "spiral_colour_a": 5 } }"#)? == "[json.exception.type_error.302] type must be string, but is number"
+        assert message_of(r#""theme_map": { "t": { "image_path": [ "../outside.png" ] } }"#)? == "/theme_map/t/image_path: path '../outside.png' must not contain '..' segments"
+        assert message_of(r#""theme_map": { "t": { "scan": { "dir": "m", "exclude": [ "a/.." ] } } }"#)? == "/theme_map/t/scan/exclude: path 'a/..' must not contain '..' segments"
+        assert message_of(r#""theme_map": { "t": { "scan": 1 } }"#)? == "/theme_map/t/scan: expected a string or an object"
+        assert message_of(r#""theme_map": { "t": { "scan": {} } }"#)? == "/theme_map/t/scan/dir: expected a string"
+        assert message_of(r#""theme_scan_root": { "dir": ".", "auto_rescan": 1 }"#)? == "/theme_scan_root/auto_rescan: expected a boolean"
+        assert message_of(r#""variable_map": { "v": { "value": {} } }"#)? == "/variable_map/v/value: expected an array"
+        let absolute = if on_windows() { "C:/x" } else { "/x" }
+        assert message_of("\"theme_scan_root\": \"$absolute\"")? == "/theme_scan_root: path '$absolute' must be root-relative, not absolute"
+        assert message_of(r#""theme_map": { "t": { "image_path": [ "a..b/..c/x.png" ] } }"#)? == "loaded"
+    }
+}
+
+test "pattern without a file saves under a slug" {
+    provide { std.sys.MemFs } {
+        let l = Loaded { session: default_session(), sidecar: new_sidecar(), path: "" }
+        l.sidecar.pattern_file.insert(("default", "old"), "patterns/a_b.pattern")
+        l.session.program_map.for_each_mut { _, mut p =>
+            for name in ["old", "Breathe Deep!", "a b", "A B", ""] {
+                p.custom_visual_pattern.push(core.PatternSource { name: name.clone(), source_text: "effect $name;\n", enabled: true })
+            }
+        }
+        save_session(l.session, "r/s.json", mut l.sidecar)?
+        assert text("r/patterns/breathe_deep_.pattern")? == "effect Breathe Deep!;\n"
+        assert text("r/patterns/a_b-2.pattern")? == "effect a b;\n"
+        assert text("r/patterns/a_b-3.pattern")? == "effect A B;\n"
+        assert text("r/patterns/pattern.pattern")? == "effect ;\n"
+        // The C++ writes `a b` over this one.
+        assert text("r/patterns/a_b.pattern")? == "effect old;\n"
+        // A second save reuses the names.
+        let first = text("r/s.json")?
+        save_session(l.session, "r/s.json", mut l.sidecar)?
+        assert text("r/s.json")? == first
+    }
+}
+
+test "pins round trip and are written only when true" {
+    provide { std.sys.MemFs } {
+        put("r/patterns/a.pattern", "# a\n")?
+        put("r/patterns/b.pattern", "# b\n")?
+        put_session(r#""program_map": { "p": {
+            "visual_type": [ { "type": "slow_flash", "random_weight": 3, "pinned": true }, { "type": "animation", "random_weight": 1 } ],
+            "custom_visual_pattern": [
+              { "name": "a", "file": "patterns/a.pattern", "random_weight": 2, "enabled": true },
+              { "name": "b", "file": "patterns/b.pattern", "random_weight": 5, "enabled": true, "pinned": true } ] } }"#)?
+        let l = raw()?
+        save_session(l.session, "r/s.session.json", mut l.sidecar)?
+        for l in [l, raw()?] {
+            let p = program(l)?
+            assert p.visual_type[0].pinned && !p.visual_type[1].pinned
+            assert !p.custom_visual_pattern[0].pinned && p.custom_visual_pattern[1].pinned
+        }
+        assert text("r/s.session.json")?.split("\"pinned\"").len() == 3
+    }
+}
+
+/// A validated program `p` with one enabled pattern `a` and a theme `all`.
+priv fn validated(visuals: str, pattern: str) -> core.Program needs { std.sys.Fs } fails { Error, std.sys.IoError, NotFound } {
+    put("r/patterns/a.pattern", "# a\n")?
+    std.sys.Fs.make_dir_all("r/media")?
+    put_session("\"theme_map\": { \"all\": { \"scan\": \"media\" } }, \"program_map\": { \"p\": { \"enabled_theme\": [ { \"theme_name\": \"all\", \"random_weight\": 1 } ], \"visual_type\": [ $visuals ], \"custom_visual_pattern\": [ { \"name\": \"a\", \"file\": \"patterns/a.pattern\", $pattern } ] } }")?
+    program(load_session("r/s.session.json")?)?
+}
+
+test "validation keeps every live pin and rescues only an unplayable pool" {
+    provide { std.sys.MemFs } {
+        let zero = r#"{ "type": "slow_flash", "random_weight": 0 }, { "type": "animation", "random_weight": 0 }"#
+        let both = validated(r#"{ "type": "slow_flash", "random_weight": 1, "pinned": true }, { "type": "animation", "random_weight": 1, "pinned": true }"#, r#""random_weight": 1, "enabled": true, "pinned": true"#)?
+        assert both.visual_type[0].pinned && both.visual_type[1].pinned && both.custom_visual_pattern[0].pinned
+        let disabled = validated(r#"{ "type": "slow_flash", "random_weight": 1 }"#, r#""random_weight": 4, "pinned": true"#)?
+        assert !disabled.custom_visual_pattern[0].pinned
+        assert validated(zero, r#""random_weight": 9, "enabled": true"#)?.visual_type.len() == 8
+        let solo = validated(zero, r#""random_weight": 1, "enabled": true, "pinned": true"#)?
+        assert solo.visual_type.len() == 2 && solo.visual_type[0].random_weight == 0 && solo.custom_visual_pattern[0].pinned
+        let muted = validated(r#"{ "type": "slow_flash", "random_weight": 0, "pinned": true }, { "type": "animation" }"#, r#""enabled": true"#)?
+        assert muted.visual_type.len() == 2 && muted.visual_type[0].pinned
+    }
+}
+
+test "a pin on the None visual is no pin" {
+    let s = default_session()
+    s.program_map.for_each_mut { _, mut p => p.visual_type = [core.VisualTypeConfig { kind: .None, pinned: true }] }
+    validate_session(mut s)
+    let p = s.program_map.get("default")?
+    assert p.visual_type.len() == 8 && !p.visual_type.any { v => v.pinned }
+}
+
+test "every theme pin is kept, unknown themes are muted" {
+    provide { std.sys.MemFs } {
+        put_session(r#""theme_map": { "a": {}, "b": {} }, "program_map": { "p": { "enabled_theme": [
+            { "theme_name": "a", "pinned": true }, { "theme_name": "b", "pinned": true }, { "theme_name": "gone", "random_weight": 5, "pinned": true } ] } }"#)?
+        let rows = program(load_session("r/s.session.json")?)?.enabled_theme
+        assert rows.len() == 3 && rows[0].pinned && rows[1].pinned
+        assert !rows[2].pinned && rows[2].random_weight == 0
+    }
+}
+
+test "validation repairs the playlist, variables and ranges" {
+    provide { std.sys.MemFs } {
+        put("r/s.json", r#"{ "format": "trance-session", "format_version": 1, "first_playlist_item": "nowhere",
+            "playlist": {
+              "a": { "standard": { "program": "new" }, "next_item": [
+                { "playlist_item_name": "b", "random_weight": 0 }, { "playlist_item_name": "gone", "random_weight": 1 },
+                { "playlist_item_name": "b", "random_weight": 1, "condition_variable_name": "mood", "condition_variable_value": "deep" },
+                { "playlist_item_name": "b", "random_weight": 1, "condition_variable_name": "mood", "condition_variable_value": "odd" } ] },
+              "b": { "subroutine": [ "a", "gone", "b" ] } },
+            "program_map": { "p": { "global_fps": 999, "zoom_intensity": 7 } },
+            "variable_map": { "mood": { "value": [ "light", "deep" ], "default_value": "x" }, "bare": {} } }"#)?
+        let s = load_session("r/s.json")?.session
+        assert s.first_playlist_item == "a"
+        let next = s.playlist.get("a")?.next_item
+        assert next.len() == 2 && next[0].condition_variable_value == "deep" && next[1].condition_variable_name == ""
+        assert s.playlist.get("b")?.contents is .Subroutine(names) && names.len() == 2
+        assert s.program_map.get("p")?.global_fps == 240 && s.program_map.get("p")?.zoom_intensity == 1.0
+        assert s.program_map.get("new")?.entrainment.is_some()
+        assert s.variable_map.get("mood")?.default_value == "light" && s.variable_map.get("bare")?.default_value == "Default"
+    }
+}
+
+priv fn put_scan() needs { std.sys.Fs } fails { std.sys.IoError } {
+    put_session(r#""program_map": { "p": { "enabled_theme": [ { "theme_name": "all" } ] } }, "theme_map": { "all": { "scan": "media" } }"#)?
+    put("r/media/a.png", "png")?
+    put("r/media/nested/b.png", "png")?
+}
+
+test "scan paths are root-relative and a nested folder is its own theme" {
+    provide { std.sys.MemFs } {
+        put_scan()?
+        let l = raw()?
+        assert theme(l, "all")?.image_path == ["media/a.png"]
+        assert theme(l, "media/nested")?.image_path == ["media/nested/b.png"]
+        // `media` is known only as `all`, so discovery adds it under its own name too.
+        assert program(l)?.enabled_theme.any { row => row.theme_name == "media/nested" && row.random_weight == 1 }
+        save_session(l.session, "r/out.json", mut l.sidecar)?
+        let saved = text("r/out.json")?
+        assert saved.contains("\"scan\": \"media\"") && !saved.contains("image_path")
+    }
+}
+
+test "scan reads text and audio" {
+    provide { std.sys.MemFs } {
+        put_scan()?
+        put("r/media/lines.txt", "sink deeper now\r\n\r\nobey\r\ncafé là")?
+        put("r/media/voice.wav", "x")?
+        put("r/media/voice.MP3", "x")?
+        put("r/media/loop.GIF", "x")?
+        put("r/media/face.ttf", "x")?
+        let t = theme(raw()?, "all")?
+        assert t.text_line == ["SINK\nDEEPER NOW", "OBEY", "CAFé\nLà"]
+        assert t.audio_path == ["media/voice.MP3", "media/voice.wav"]
+        assert t.animation_path == ["media/loop.GIF"] && t.font_path == ["media/face.ttf"]
+    }
+}
+
+test "scan skips junk but not unknown extensions" {
+    provide { std.sys.MemFs } {
+        put_scan()?
+        for name in [
+            "weird.tiff", "odd.xyz", "real.db", "no_extension_at_all", "other.session.json", "notes.pattern", ".hidden.png", ".git/config.png", "Thumbs.db",
+            "desktop.ini", "a.png~", "a.png.bak", "scratch.tmp", ".a.png.swp", "big.webm.part", "big.webm.crdownload", "README", "LICENSE", "output.mp4",
+            "output.MOV", "notes.md",
+        ] { put("r/media/$name", "junk")? }
+        let l = raw()?
+        assert theme(l, "all")?.image_path == ["media/a.png", "media/odd.xyz", "media/real.db", "media/weird.tiff"]
+        assert !l.session.theme_map.contains("media/.git")
+    }
+}
+
+test "a frozen list survives a folder that holds no media of its own" {
+    provide { std.sys.MemFs } {
+        put_session(r#""theme_map": { "hypno": { "image_path": ["pics\\x.png"] }, "pics": { "image_path": ["pics/old.png"] } }"#)?
+        put("r/pics/x.png", "png")?
+        put("r/hypno/sub/y.png", "png")?
+        let l = raw()?
+        assert theme(l, "hypno")?.image_path == ["pics\\x.png"] && !l.sidecar.theme_scan.contains("hypno")
+        assert theme(l, "pics")?.image_path == ["pics/x.png"] && l.sidecar.theme_scan.get("pics")? == "pics"
+        save_session(l.session, "r/out.json", mut l.sidecar)?
+        assert text("r/out.json")?.contains("\"pics/x.png\"")
+    }
+}
+
+test "exclusions are honoured and never pruned" {
+    provide { std.sys.MemFs } {
+        put_session(r#""theme_map": { "all": { "scan": { "dir": "media", "inherit": true, "exclude": ["media\\a.png", "media/not_synced_yet.png"] } } }"#)?
+        put("r/media/a.png", "png")?
+        put("r/media/b.png", "png")?
+        let l = raw()?
+        assert theme(l, "all")?.image_path == ["media/b.png"]
+        save_session(l.session, "r/out.json", mut l.sidecar)?
+        assert text("r/out.json")?.contains("""
+                  "scan": {
+                    "dir": "media",
+                    "exclude": [
+                      "media/a.png",
+                      "media/not_synced_yet.png"
+                    ],
+                    "inherit": true
+                  }
+            """.trim())
+    }
+}
+
+test "inheritance is transitive, skips containers and records tiers" {
+    provide { std.sys.MemFs } {
+        put_session(r#""theme_map": {
+            "h/box/leaf": { "scan": { "dir": "h/box/leaf", "inherit": true } }, "h": { "scan": { "dir": "h", "inherit": true } }, "solo": { "scan": "solo" } }"#)?
+        for name in ["loose.png", "h/1.png", "h/2.gif", "h/box/leaf/3.png", "solo/4.png"] { put("r/$name", "x")? }
+        let l = raw()?
+        assert theme(l, "h/box/leaf")?.image_path == ["h/box/leaf/3.png", "h/1.png", "loose.png"]
+        assert theme(l, "h/box/leaf")?.animation_path == ["h/2.gif"]
+        assert theme(l, "solo")?.image_path == ["solo/4.png"]
+        let tiers = l.sidecar.theme_tiers.get("h/box/leaf")?
+        assert tiers.len() == 3 && tiers[1].source == "h" && tiers[2].source == ROOT_THEME && tiers[2].count == 1
+        assert l.sidecar.theme_own_count.get("h")? == 2 && l.sidecar.theme_own_count.get("h/box/leaf")? == 1
+    }
+}
+
+test "a frozen theme set does not discover, and round trips" {
+    provide { std.sys.MemFs } {
+        put_session(r#""theme_scan_root": { "dir": "lib", "auto_rescan": false }, "theme_map": { "a": {} }"#)?
+        put("r/lib/a/1.png", "x")?
+        put("r/lib/b/2.png", "x")?
+        let l = raw()?
+        assert l.session.theme_map.len() == 1 && theme(l, "a")?.image_path == ["lib/a/1.png"]
+        save_session(l.session, "r/s.session.json", mut l.sidecar)?
+        assert text("r/s.session.json")?.contains("""
+              "theme_scan_root": {
+                "auto_rescan": false,
+                "dir": "lib"
+              }
+            """.trim())
+        assert theme(raw()?, "a")?.image_path == ["lib/a/1.png"]
+    }
+}
+
+test "a missing folder keeps its theme" {
+    provide { std.sys.MemFs } {
+        put_session(r#""theme_map": { "usb": { "scan": { "dir": "usb", "exclude": ["usb/x.png"] } } }"#)?
+        let l = raw()?
+        save_session(l.session, "r/s.session.json", mut l.sidecar)?
+        assert is_empty_theme(theme(l, "usb")?) && text("r/s.session.json")?.contains("usb/x.png")
+    }
+}
+
+test "first run makes one theme per folder and reloads the same" {
+    provide { std.sys.MemFs } {
+        for name in ["ocean/a.png", "fire/b.png", "loose.png", "Thumbs.db", "desktop.ini", "README", "notes.txt~"] { put("r/$name", "x")? }
+        put("r/ocean/lines.txt", "drift\n")?
+        let l = from_folder("r")?
+        assert l.path == "r/default.json" && l.sidecar.theme_scan.len() == 3
+        assert l.sidecar.theme_scan.get(ROOT_THEME)? == "." && theme(l, ROOT_THEME)?.image_path == ["loose.png"]
+        save_session(l.session, l.path, mut l.sidecar)?
+        let saved = text("r/default.json")?
+        assert saved.contains("\"scan\": \"ocean\"") && !saved.contains("image_path") && !saved.contains("text_line")
+        let again = load_session("r/default.json")?
+        assert theme(again, "ocean")?.image_path == ["ocean/a.png"] && theme(again, "ocean")?.text_line == ["DRIFT"]
+        assert again.session.program_map.get("default")?.enabled_theme.len() == 3
+        assert to_json(again.session, mut again.sidecar) == std.sys.Fs.read("r/default.json")?
+    }
+}
+
+test "a session in the working folder needs no root" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("a.png", "x")?
+        for path in ["default.json", "./default.json"] {
+            let l = from_folder(parent(path))?
+            save_session(l.session, path, mut l.sidecar)?
+            assert theme(load_session(path)?, ROOT_THEME)?.image_path == ["a.png"]
+        }
+    }
+}
+
+test "legacy sessions ask to be imported, or use the JSON beside them" {
+    provide { std.sys.MemFs } {
+        put("r/old.session", "first_playlist_item: \"main\"")?
+        for path in ["r/old.session", "r/old.json", "r/old.session.json"] {
+            let result = try load_session(path)
+            assert result is .Err(e) && e is .LegacyText { path: "r/old.session", .. }
+        }
+        let l = adopt_legacy(default_session(), "r/old.session", "r/old.json")?
+        assert l.notice == "auto-converted r/old.session -> r/old.json" && l.path == "r/old.json"
+        let again = load_session("r/old.session")?
+        assert again.path == "r/old.json" && again.notice == "using existing r/old.json for r/old.session"
+        for path in ["r/none.json", "r/none.txt"] {
+            let result = try load_session(path)
+            assert result is .Err(e) && e is .Invalid { .. }
+        }
+    }
+}
+
+test "a failed save reports it and keeps the old file" {
+    provide { std.sys.MemFs } {
+        // A folder where the temporary file goes.
+        std.sys.Fs.make_dir_all("r/s.json.tmp")?
+        put("r/s.json", "old")?
+        let result = try save_session(default_session(), "r/s.json", mut new_sidecar())
+        assert result is .Err(e) && e.message() == "couldn't open r/s.json.tmp for writing"
+        assert text("r/s.json")? == "old"
+        let l = adopt_legacy(default_session(), "r/s.session", "r/s.json")?
+        assert l.notice.starts_with("couldn't write r/s.json: ") && l.sidecar.theme_scan.is_empty()
+        std.sys.Fs.make_dir_all("r/d.json")?
+        let replaced = try save_session(default_session(), "r/d.json", mut new_sidecar())
+        assert replaced is .Err(e) && e.message().starts_with("couldn't replace r/d.json: ")
+        assert !std.sys.Fs.exists("r/d.json.tmp")?
+    }
+}
+
+test "text escapes as the C++ writer escapes it" {
+    let l = Loaded { session: default_session(), sidecar: new_sidecar(), path: "" }
+    l.session.first_playlist_item = "\"\\/\u{8}\u{c}\n\r\t\u{1}\u{1f}\u{7f}é"
+    assert session_json(l.session, l.sidecar).to_str()?.contains("\"\\\"\\\\/\\b\\f\\n\\r\\t\\u0001\\u001f\u{7f}é\"")
+}
+
+test "generated sessions survive a save and a load" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.MemFs } {
+        let s = default_session()
+        let names = ["a", "Ünï", "\"quoted\"", "x/y", "_z"]
+        for i in 0..t.pick(4) {
+            let p = default_program()
+            p.zoom_intensity = t.pick(1000).to_f32() / 999.0
+            p.main_text_colour = colour(t.pick(256).to_f32(), t.pick(256).to_f32(), t.pick(256).to_f32(), t.pick(256).to_f32())
+            p.reverse_spiral_direction = t.pick(2) == 1
+            p.custom_visual_pattern.push(core.PatternSource { name: names[t.pick(5)].clone(), source_text: "s$i", enabled: true, random_weight: t.pick(9).to_u32() })
+            s.program_map.insert(names[i].clone(), move p)
+        }
+        validate_session(mut s)
+        let sidecar = new_sidecar()
+        sidecar.theme_scan_root = "."
+        save_session(s, "s.json", mut sidecar)?
+        let l = load_session("s.json")?
+        assert session_json(l.session, l.sidecar).to_str()? == std.sys.Fs.read_text("s.json")?
+    }
+}
+
+test "a byte order mark, text after the value and a repeated key are read as the C++ reads them" {
+    provide { std.sys.MemFs } {
+        let json = r#"{ "format": "x", "format_version": -0, "first_playlist_item": "a", "format": "trance-session" } trailing"#
+        assert message("\u{feff}$json")? == "loaded"
+        assert raw()?.session.first_playlist_item == "a"
+    }
+}
+
+test "loads, saves and replaces on the real disk" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("trance-session")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path().clone()
+        for name in ["ocean/a.png", "ocean/deep/b.png", "loose.png"] { put("$root/$name", "x")? }
+        let l = from_folder(root)?
+        for _ in 0..2 { save_session(l.session, "$root/default.json", mut l.sidecar)? }
+        assert !std.sys.Fs.exists("$root/default.json.tmp")?
+        let native = if on_windows() { "$root/default.json".replace("/", "\\") } else { "$root/default.json" }
+        let again = load_session(native)?
+        assert theme(again, "ocean/deep")?.image_path == ["ocean/deep/b.png"]
+        assert theme(again, "ocean")?.image_path == ["ocean/a.png"] && theme(again, ROOT_THEME)?.image_path == ["loose.png"]
+        assert kind_of("$root/ocean") is .Some(.Dir)
+    }
+}

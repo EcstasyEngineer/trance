@@ -1,0 +1,106 @@
+/// system.json: machine settings, reference `src/common/session_json.cpp`.
+namespace session
+
+/// `core.System` with what the file format keeps that the player does not use.
+pub struct SystemFile {
+    pub system: core.System
+    /// False when the file has no such key, which differs from an explicit zero. True after `load_system`.
+    pub has_draw_depth: bool = false
+    pub has_eye_spacing: bool = false
+    pub last_export_settings: Option<ExportSettings> = .None
+}
+
+/// Settings of the removed video export. Every existing system.json has them, so they are read and written back.
+pub struct ExportSettings {
+    pub path: str = ""
+    pub export_3d: bool = false
+    pub width: u32 = 0
+    pub height: u32 = 0
+    pub fps: u32 = 0
+    pub length: u32 = 0
+    pub quality: u32 = 0
+    pub threads: u32 = 0
+}
+
+pub fn default_system() -> SystemFile {
+    SystemFile {
+        system: core.System { enable_vsync: true, draw_depth: 0.5, eye_spacing: 0.0625, image_cache_size: 64, animation_buffer_size: 32, font_cache_size: 8, last_session_map: std.OrderedMap.new() },
+        has_draw_depth: true,
+        has_eye_spacing: true,
+        last_export_settings: .Some(ExportSettings { width: 1280, height: 720, fps: 30, length: 60, quality: 2, threads: 4 }),
+    }
+}
+
+/// Loads and validates system.json.
+pub fn load_system(path: str) -> SystemFile needs { std.sys.Fs } fails { Error } {
+    if !has_extension(path, "json") { fail wrong_extension(path) }
+    let file = load_system_json(path)?
+    validate_system(mut file)
+    file
+}
+
+pub fn validate_system(mut file: SystemFile) {
+    file.system.draw_depth = if file.has_draw_depth { unit(file.system.draw_depth) } else { 0.5 }
+    file.system.eye_spacing = if file.has_eye_spacing { std.num.clamp(file.system.eye_spacing, -1.0, 1.0) } else { 0.0625 }
+    file.has_draw_depth = true
+    file.has_eye_spacing = true
+    file.system.image_cache_size = std.num.max(file.system.image_cache_size, 16)
+    file.system.animation_buffer_size = std.num.max(file.system.animation_buffer_size, 8)
+    file.system.font_cache_size = std.num.max(file.system.font_cache_size, 2)
+}
+
+pub fn save_system(file: SystemFile, path: str) needs { std.sys.Fs } fails { Error } {
+    write_atomically(path, system_json(file))?
+}
+
+priv fn load_system_json(path: str) -> SystemFile needs { std.sys.Fs } fails { Error } {
+    let doc = read_document(path)?
+    require_format(doc, "trance-system")?
+    // `renderer` is retired: accepted so an upgrade keeps the other settings, and dropped at the next save.
+    check_keys(doc, [
+        "format", "format_version", "enable_vsync", "renderer", "windowed", "draw_depth", "eye_spacing", "image_cache_size",
+        "animation_buffer_size", "font_cache_size", "last_root_directory", "last_export_settings", "last_session_map",
+    ], "")?
+    let file = SystemFile {
+        system: core.System {
+            enable_vsync: get_bool(doc, "enable_vsync", "")?,
+            windowed: get_bool(doc, "windowed", "")?,
+            draw_depth: get_float(doc, "draw_depth", "")?,
+            eye_spacing: get_float(doc, "eye_spacing", "")?,
+            image_cache_size: get_uint(doc, "image_cache_size", "")?,
+            animation_buffer_size: get_uint(doc, "animation_buffer_size", "")?,
+            font_cache_size: get_uint(doc, "font_cache_size", "")?,
+            last_root_directory: get_str(doc, "last_root_directory", "")?,
+            last_session_map: std.OrderedMap.new(),
+        },
+        has_draw_depth: doc.get_view("draw_depth").is_some(),
+        has_eye_spacing: doc.get_view("eye_spacing").is_some(),
+    }
+    if doc.get_view("last_export_settings") is .Some(v) { file.last_export_settings = .Some(read_export(v, "/last_export_settings")?) }
+    each_member(doc, "last_session_map", "", { name, v, at =>
+        let .Object { keys, values } = v else { fail bad("$at: expected an object") }
+        let variables: std.OrderedMap<str, str> = std.OrderedMap.new()
+        for i in 0..keys.len() {
+            let key = keys.get(i)
+            if key.starts_with("_") { continue }
+            let .Str(value) = values.get(i) else { fail bad("$at/$key: expected a string") }
+            variables.insert(key.clone(), value.clone())
+        }
+        file.system.last_session_map.insert(name.clone(), move variables)
+    })?
+    file
+}
+
+priv fn read_export(v: std.json.Value, at: str) -> ExportSettings fails { Error } {
+    check_keys(v, ["path", "export_3d", "width", "height", "fps", "length", "quality", "threads"], at)?
+    ExportSettings {
+        path: get_str(v, "path", at)?,
+        export_3d: get_bool(v, "export_3d", at)?,
+        width: get_uint(v, "width", at)?,
+        height: get_uint(v, "height", at)?,
+        fps: get_uint(v, "fps", at)?,
+        length: get_uint(v, "length", at)?,
+        quality: get_uint(v, "quality", at)?,
+        threads: get_uint(v, "threads", at)?,
+    }
+}
