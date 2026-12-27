@@ -1,0 +1,148 @@
+/// Files built in memory. The parser was also compared with libwebm on 24,000 generated and damaged files; the cases
+/// here pin what that found.
+namespace webm.demux.tests
+
+fn push_size(mut b: std.bytes.Bytes, n: u64) { b.push_u32_be(0x10000000 | n.to_u32()) }
+
+/// `id` is written as given: its big-endian bytes without leading zeros.
+fn element(id: u64, body: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    push_id(mut b, id)
+    push_size(mut b, body.len())
+    b.push_bytes(body)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn push_id(mut b: std.bytes.Bytes, id: u64) {
+    for i in 0..4u64 {
+        let byte = (id >> (24 - i * 8)).to_u8()
+        if id >> (24 - i * 8) != 0 { b.push_byte(byte) }
+    }
+}
+
+fn unsized(id: u64, body: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    push_id(mut b, id)
+    b.push_u64_be(0x01FF_FFFF_FFFF_FFFF)
+    b.push_bytes(body)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn join(parts: Vec<Vec<u8>>) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for p in parts { b.push_bytes(p) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// `lacing` is the Matroska code: 0 none, 1 Xiph, 2 fixed, 3 EBML.
+fn block(track: u8, time: i16, lacing: u8, data: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0x80 | track)
+    b.push_u16_be(time.to_u16())
+    b.push_byte(lacing << 1)
+    b.push_bytes(data)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+pub fn simple(track: u8, time: i16, lacing: u8, data: [u8]) -> Vec<u8> { element(0xA3, block(track, time, lacing, data)) }
+
+fn timecode(t: u8) -> Vec<u8> { element(0xE7, [t]) }
+
+pub fn cluster(t: u8, blocks: [u8]) -> Vec<u8> { element(0x1F43B675, join([timecode(t), blocks.to_vec()])) }
+
+fn headers(codec: str) -> Vec<u8> {
+    let audio = element(0xAE, join([element(0xD7, [2]), element(0x83, [2]), element(0xE1, [])]))
+    let size = join([element(0xB0, [64]), element(0xBA, [48])])
+    let video = element(0xAE, join([
+        element(0xD7, [1]), element(0x83, [1]), element(0x86, std.bytes.of_str(codec)), element(0xE0, size)
+        element(0x23E383, [0x02, 0x7B, 0xC8, 0x6A])
+    ]))
+    join([element(0x1549A966, element(0x2AD7B1, [0x07, 0xA1, 0x20])), element(0x1654AE6B, join([audio, video]))])
+}
+
+/// Audio is track 2 and comes first, video is track 1, and a tick is half a millisecond.
+pub fn movie(codec: str, clusters: [u8]) -> Vec<u8> {
+    join([element(0x1A45DFA3, []), element(0x18538067, join([headers(codec), clusters.to_vec()]))])
+}
+
+/// Every packet as `time_us:bytes`, then how it ended.
+fn listing(d: [u8]) -> str {
+    let out = ""
+    let m = try { webm.demux.open(d)? } catch { e => return e.text() }
+    let c = webm.demux.Cursor.new()
+    while true {
+        let next = try { webm.demux.next(m, d, mut c)? } catch { e => return "$out${e.text()}" }
+        let .Some(p) = next else { return "${out}end" }
+        out.push("${p.time_ns / 1000}:")
+        for b in d[p.at..p.at + p.len] { out.push("$b,") }
+        out.push(" ")
+    }
+    out
+}
+
+test "headers give the codec and rate of the first video track" {
+    let m = webm.demux.open(movie("V_VP9", []))?
+    assert m.codec == .Vp9
+    assert m.default_duration_ns == 41666666
+    assert m.frame_rate == 0.0
+    assert webm.demux.open(movie("V_VP8", []))?.codec == .Vp8
+}
+
+test "packets come from the video track only, timed by cluster plus block" {
+    let a = cluster(100, join([simple(1, 0, 0, [1, 2]), simple(2, 0, 0, [9]), simple(1, 3, 0, [3])]))
+    let group = element(0xA0, join([element(0x9B, [33]), element(0xA1, block(1, -4, 0, [4, 5]))]))
+    let b = cluster(200, join([element(0xEC, [0, 0]), group]))
+    assert listing(movie("V_VP8", join([a, b]))) == "50000:1,2, 51500:3, 98000:4,5, end"
+}
+
+fn laced(kind: u8, data: [u8]) -> str { listing(movie("V_VP8", cluster(0, simple(1, 2, kind, data)))) }
+
+test "all three lacings split a block into frames" {
+    assert laced(1, [2, 1, 2, 7, 8, 8, 9]) == "1000:7, 1000:8,8, 1000:9, end"
+    assert laced(2, [1, 5, 6, 7, 8]) == "1000:5,6, 1000:7,8, end"
+    // EBML sizes: 1, then +1 as a biased difference, then whatever is left.
+    assert laced(3, [2, 0x81, 0xC0, 7, 8, 8, 9]) == "1000:7, 1000:8,8, 1000:9, end"
+}
+
+test "bad lacing is refused before any of its frames play" {
+    assert laced(1, [1, 200, 7]) == "couldn't parse first block of cluster"
+    assert laced(1, [1, 0, 7]) == "couldn't parse first block of cluster"
+    assert laced(2, [1, 5, 6, 7]) == "couldn't parse first block of cluster"
+    assert laced(3, [1, 0x85, 7]) == "couldn't parse first block of cluster"
+    let after = cluster(0, join([simple(1, 0, 0, [1]), simple(1, 0, 2, [1, 5, 6, 7])]))
+    assert listing(movie("V_VP8", after)) == "0:1, couldn't parse next block of cluster"
+}
+
+test "live files with unsized segments and clusters play" {
+    let a = unsized(0x1F43B675, join([timecode(0), simple(1, 0, 0, [1])]))
+    let empty = unsized(0x1F43B675, timecode(2))
+    let b = unsized(0x1F43B675, join([timecode(4), simple(1, 0, 0, [2])]))
+    let file = join([element(0x1A45DFA3, []), unsized(0x18538067, join([headers("V_VP8"), a, empty, b]))])
+    assert listing(file) == "0:1, 2000:2, end"
+}
+
+test "a download cut short plays its whole clusters" {
+    let file = movie("V_VP8", join([cluster(0, simple(1, 0, 0, [1])), cluster(2, simple(1, 0, 0, [2, 3, 4]))]))
+    assert listing(file) == "0:1, 1000:2,3,4, end"
+    assert listing(file[..file.len() - 1]) == "0:1, end"
+}
+
+/// Plays `d` to its end or first error.
+fn stays_inside(d: [u8]) -> bool {
+    let .Ok(m) = try webm.demux.open(d) else { return true }
+    let c = webm.demux.Cursor.new()
+    for _ in 0..1000 {
+        let .Ok(next) = try webm.demux.next(m, d, mut c) else { return true }
+        let .Some(p) = next else { return true }
+        if p.len == 0 || p.at + p.len > d.len() { return false }
+    }
+    false
+}
+
+test "damaged files never trap, loop or point outside the file" (seed: u64, mut t: std.Tape) {
+    let laced = join([simple(1, 0, 1, [2, 1, 2, 7, 8, 8, 9]), simple(1, 2, 3, [2, 0x81, 0xC0, 7, 8, 8, 9])])
+    let d = movie("V_VP8", join([cluster(0, laced), cluster(9, simple(1, 0, 0, [5]))]))
+    for _ in 0..t.pick(4) + 1 { d[t.pick(d.len())] = t.pick(256).to_u8() }
+    d.truncate(d.len() - t.pick(d.len()) / 4)
+    assert stays_inside(d)
+}

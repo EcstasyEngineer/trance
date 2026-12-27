@@ -1,0 +1,37 @@
+namespace webm.convert.tests
+
+/// The C++ formula, one pixel at a time.
+fn reference(y: u8, u: u8, v: u8) -> [u8; 4] {
+    let l: f32 = 1.164 * (y.to_f32() - 16.0)
+    let cu: f32 = u.to_f32() - 128.0
+    let cv: f32 = v.to_f32() - 128.0
+    let r: f32 = l + 1.596 * cv
+    let g: f32 = l - 0.391 * cu - 0.813 * cv
+    let b: f32 = l + 2.017 * cu
+    [clip(r), clip(g), clip(b), 255]
+}
+
+fn clip(v: f32) -> u8 { std.num.clamp(v.to_i32(), 0, 255).to_u8() }
+
+fn plane(n: u64, noise: u64, k: u64) -> Vec<u8> { [((i + noise) * k % 257).to_u8() for i in 0..n] }
+
+test "every width and stride gives the C++ pixels" (seed: u64) {
+    for w in 1..70u64 {
+        let h = 1 + (w + seed) % 5
+        let y_stride = w + seed
+        let uv_stride = (w + 1) / 2 + seed * 3
+        let noise = seed * 7919 + w
+        let y = plane(y_stride * h, noise, 131)
+        let u = plane(uv_stride * h, noise, 57)
+        let v = plane(uv_stride * h, noise, 199)
+        let out: Vec<u8> = Vec.filled(w * h * 4, 0)
+        webm.convert.frame(y, u, v, mut out, w, h, y_stride, uv_stride, uv_stride)
+        for r in 0..h {
+            for x in 0..w {
+                let want = reference(y[r * y_stride + x], u[r / 2 * uv_stride + x / 2], v[r / 2 * uv_stride + x / 2])
+                let at = (r * w + x) * 4
+                assert out[at..at + 4] == want[..]
+            }
+        }
+    }
+}

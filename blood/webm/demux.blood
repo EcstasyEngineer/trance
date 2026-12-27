@@ -1,0 +1,499 @@
+/// The part of Matroska that playing a WebM needs: the track table, clusters, blocks and lacing. It accepts and
+/// refuses the same files as the libwebm calls the C++ made, works on borrowed bytes and allocates nothing per packet.
+namespace webm.demux
+
+@derive(Copy, Eq)
+pub enum Codec { Vp8, Vp9 }
+
+@derive(Copy, Eq)
+pub enum Error { SegmentCreate, SegmentLoad, NoVideoTrack, FirstBlock, NextBlock }
+
+/// The wording the C++ player prints after the file name.
+pub fn Error.text(e: Error) -> str {
+    match e {
+        .SegmentCreate => "segment create failed"
+        .SegmentLoad => "segment load failed"
+        .NoVideoTrack => "no video track found"
+        .FirstBlock => "couldn't parse first block of cluster"
+        .NextBlock => "couldn't parse next block of cluster"
+    }
+}
+
+/// A cluster whose size was not `sized` in the file ends at the next cluster or cue table.
+@derive(Copy)
+priv struct Cluster { start: u64, stop: u64, sized: bool }
+
+pub struct Movie {
+    pub codec: Codec
+    /// 0 when the file does not say.
+    pub default_duration_ns: u64
+    /// 0 when the file does not say.
+    pub frame_rate: f64
+    priv track: u64
+    priv tick_ns: i64
+    priv clusters: Vec<Cluster>
+}
+
+@derive(Copy, Eq, Show)
+pub struct Packet { pub at: u64, pub len: u64, pub time_ns: i64 }
+
+@derive(Copy, Eq)
+priv enum Lacing { None, Xiph, Fixed, Ebml }
+
+/// A playback position.
+pub struct Cursor {
+    priv cluster: u64 = 0
+    priv opened: bool = false
+    /// Whether the open cluster has produced a block, which decides between the two parse errors.
+    priv started: bool = false
+    priv at: u64 = 0
+    priv timecode: i64 = 0
+    priv block: Block = Block {}
+}
+
+/// The start of the file.
+pub fn Cursor.new() -> Cursor { Cursor {} }
+
+/// The undelivered frames of one block. `size_at` walks the lace sizes while `at` walks the data behind them.
+@derive(Copy)
+priv struct Block {
+    track: u64 = 0
+    time: i64 = 0
+    lacing: Lacing = .None
+    left: u64 = 0
+    size_at: u64 = 0
+    size: u64 = 0
+    first: bool = true
+    at: u64 = 0
+    stop: u64 = 0
+}
+
+priv const ID_EBML: u64 = 0x1A45DFA3
+priv const ID_SEGMENT: u64 = 0x18538067
+priv const ID_INFO: u64 = 0x1549A966
+priv const ID_TICK: u64 = 0x2AD7B1
+priv const ID_TRACKS: u64 = 0x1654AE6B
+priv const ID_TRACK: u64 = 0xAE
+priv const ID_NUMBER: u64 = 0xD7
+priv const ID_TYPE: u64 = 0x83
+priv const ID_CODEC: u64 = 0x86
+priv const ID_DEFAULT_DURATION: u64 = 0x23E383
+priv const ID_VIDEO: u64 = 0xE0
+priv const ID_AUDIO: u64 = 0xE1
+priv const ID_WIDTH: u64 = 0xB0
+priv const ID_HEIGHT: u64 = 0xBA
+priv const ID_FRAME_RATE: u64 = 0x2383E3
+priv const ID_CUES: u64 = 0x1C53BB6B
+priv const ID_CLUSTER: u64 = 0x1F43B675
+priv const ID_TIMECODE: u64 = 0xE7
+priv const ID_SIMPLE_BLOCK: u64 = 0xA3
+priv const ID_GROUP: u64 = 0xA0
+priv const ID_BLOCK: u64 = 0xA1
+
+@derive(Copy)
+priv struct Element { id: u64, at: u64, size: u64, unknown: bool }
+
+@derive(Copy)
+priv struct Varint { value: u64, len: u64 }
+
+/// `keep` leaves the length marker in the value, as element ids are written.
+priv fn varint(d: [u8], at: u64, stop: u64, keep: bool) -> Option<Varint> {
+    if at >= stop || d[at] == 0 { return .None }
+    let first = d[at]
+    let len = first.leading_zeros().to_u64() + 1
+    if len > stop - at { return .None }
+    let mask: u8 = if keep { 0xFF } else { (0xFF >> (len - 1).to_u32()).to_u8() >> 1 }
+    let value = (first & mask).to_u64()
+    for i in 1..len { value = value << 8 | d[at + i].to_u64() }
+    .Some(Varint { value, len })
+}
+
+/// The header at `at`. `stop` bounds the header only: callers differ in how they treat a payload that overruns.
+priv fn element(d: [u8], at: u64, stop: u64) -> Option<Element> {
+    let id = varint(d, at, stop, true)?
+    if id.len > 4 { return .None }
+    let size = varint(d, at + id.len, stop, false)?
+    .Some(Element { id: id.value, at: at + id.len + size.len, size: size.value, unknown: size.value == (1 << (7 * size.len)) - 1 })
+}
+
+priv fn uint(d: [u8], e: Element) -> Option<u64> {
+    if e.size == 0 || e.size > 8 { return .None }
+    let value: u64 = 0
+    for b in d[e.at..e.at + e.size] { value = value << 8 | b.to_u64() }
+    if value > std.i64.MAX.to_u64() { return .None }
+    .Some(value)
+}
+
+priv fn positive(d: [u8], e: Element) -> Option<u64> {
+    let v = uint(d, e)?
+    if v == 0 { .None } else { .Some(v) }
+}
+
+priv fn float(d: [u8], e: Element) -> Option<f64> {
+    let bits: u64 = 0
+    if e.size != 4 && e.size != 8 { return .None }
+    for b in d[e.at..e.at + e.size] { bits = bits << 8 | b.to_u64() }
+    .Some(if e.size == 4 { std.f32.from_bits(bits.to_u32()).to_f64() } else { std.f64.from_bits(bits) })
+}
+
+/// The child at `at`, wholly inside its parent.
+priv fn child(d: [u8], at: u64, stop: u64) -> Option<Element> {
+    let e = element(d, at, stop)?
+    if e.size > stop - e.at { .None } else { .Some(e) }
+}
+
+@derive(Copy)
+priv struct Track { number: u64, kind: u64, codec: Option<Codec>, default_duration_ns: u64, frame_rate: f64 }
+
+priv fn read_video(d: [u8], video: Element) -> Option<f64> {
+    let rate: f64 = 0.0
+    let at = video.at
+    let stop = video.at + video.size
+    while at < stop {
+        let e = child(d, at, stop)?
+        if e.id == ID_WIDTH || e.id == ID_HEIGHT { let _ = positive(d, e)? }
+        if e.id == ID_FRAME_RATE {
+            rate = float(d, e)?
+            if !(rate > 0.0) { return .None }
+        }
+        at = e.at + e.size
+    }
+    .Some(rate)
+}
+
+priv fn read_track(d: [u8], entry: Element) -> Option<Track> {
+    let t = Track { number: 0, kind: 0, codec: .None, default_duration_ns: 0, frame_rate: 0.0 }
+    let video: Option<Element> = .None
+    let audio = false
+    let at = entry.at
+    let stop = entry.at + entry.size
+    while at < stop {
+        let e = child(d, at, stop)?
+        if e.id == ID_NUMBER {
+            t.number = positive(d, e)?
+            if t.number > 127 { return .None }
+        } else if e.id == ID_TYPE {
+            t.kind = positive(d, e)?
+            if t.kind > 254 { return .None }
+        } else if e.id == ID_CODEC {
+            t.codec = codec_named(d[e.at..e.at + e.size])
+        } else if e.id == ID_DEFAULT_DURATION {
+            t.default_duration_ns = uint(d, e)?
+        } else if e.id == ID_VIDEO {
+            video = .Some(e)
+        } else if e.id == ID_AUDIO {
+            audio = true
+        }
+        at = e.at + e.size
+    }
+    if t.number == 0 || t.kind == 0 || audio != (t.kind == 2) || video.is_some() != (t.kind == 1) { return .None }
+    if video is .Some(e) { t.frame_rate = read_video(d, e)? }
+    .Some(t)
+}
+
+priv fn codec_named(id: [u8]) -> Option<Codec> {
+    // The id is a C string to the C++, so nothing after a NUL counts.
+    let end = id.find_byte(0, id.len(), 0)
+    if id.find(0, end, b"VP8") < end { return .Some(.Vp8) }
+    if id.find(0, end, b"VP9") < end { return .Some(.Vp9) }
+    .None
+}
+
+/// The first VP8 or VP9 video track. The outer `None` is a malformed table, the inner one a table without video.
+priv fn read_tracks(d: [u8], tracks: Element) -> Option<Option<Track>> {
+    let found: Option<Track> = .None
+    let seen: [u64; 2] = [0; 2]
+    let at = tracks.at
+    let stop = tracks.at + tracks.size
+    while at < stop {
+        let e = child(d, at, stop)?
+        if e.id == ID_TRACK && e.size > 0 {
+            let t = read_track(d, e)?
+            let bit: u64 = 1 << t.number % 64
+            if seen[t.number / 64] & bit != 0 { return .None }
+            seen[t.number / 64] |= bit
+            if found.is_none() && t.kind == 1 && t.codec.is_some() { found = .Some(t) }
+        }
+        at = e.at + e.size
+    }
+    .Some(found)
+}
+
+priv fn read_tick(d: [u8], info: Element) -> Option<i64> {
+    let tick: u64 = 1_000_000
+    let at = info.at
+    let stop = info.at + info.size
+    while at < stop {
+        let e = child(d, at, stop)?
+        if e.id == ID_TICK { tick = positive(d, e)? }
+        at = e.at + e.size
+    }
+    .Some(tick.to_i64())
+}
+
+/// Finds the segment. The EBML header may sit behind up to 1 KiB of junk, and what it says is ignored: the C++ never
+/// looked at whether it parsed.
+priv fn find_segment(d: [u8]) -> Option<Element> {
+    let at = d.find_byte(0, std.num.min(d.len(), 1024), 0x1A)
+    if element(d, at, d.len()) is .Some(e) && e.id == ID_EBML {
+        at = if e.size <= d.len() - e.at { e.at + e.size } else { e.at }
+    }
+    while at < d.len() {
+        let e = element(d, at, d.len())?
+        if e.id == ID_SEGMENT { return .Some(e) }
+        if e.unknown || e.size > d.len() - e.at { return .None }
+        at = e.at + e.size
+    }
+    .None
+}
+
+/// Where an unsized cluster ends. This walks its blocks, so a bad one refuses the file as it opens.
+priv fn unsized_end(d: [u8], start: u64) -> Option<u64> {
+    let cluster = Cluster { start, stop: d.len(), sized: false }
+    let c = Cursor { at: open_cluster(d, cluster)?.1 }
+    while next_block(d, cluster, mut c)? is .Block(_) {}
+    .Some(c.at)
+}
+
+priv fn has_blocks(d: [u8], cluster: Cluster) -> Option<bool> {
+    let at = cluster.start
+    let stop = cluster.stop
+    while at < stop {
+        let e = element(d, at, stop)?
+        if e.id == ID_CLUSTER || e.id == ID_CUES { return .Some(false) }
+        if e.size > 0 {
+            if e.unknown || cluster.sized && e.size > stop - e.at { return .None }
+            if e.id == ID_SIMPLE_BLOCK || e.id == ID_GROUP { return .Some(true) }
+            if e.size > stop - e.at { break }
+        }
+        at = e.at + e.size
+    }
+    .Some(false)
+}
+
+priv struct Layout { tick_ns: i64, track: Option<Track>, clusters: Vec<Cluster> }
+
+priv fn read_segment(d: [u8], segment: Element) -> Option<Layout> {
+    // A size that overruns the file is a truncated download: play what is there.
+    let bounded = !segment.unknown && segment.size <= d.len() - segment.at
+    let stop = if bounded { segment.at + segment.size } else { d.len() }
+    let tick: Option<i64> = .None
+    let tracks: Option<Option<Track>> = .None
+    let clusters: Vec<Cluster> = []
+    let in_header = true
+    let at = segment.at
+    while at < stop {
+        let e = element(d, at, stop)?
+        if e.id == ID_CLUSTER { in_header = false }
+        if e.size == 0 {
+            at = e.at
+            continue
+        }
+        if e.unknown {
+            let cluster = Cluster { start: e.at, stop: d.len(), sized: false }
+            if e.id != ID_CLUSTER { return .None }
+            let played = has_blocks(d, cluster)?
+            cluster.stop = unsized_end(d, e.at)?
+            if played { clusters.push(cluster) }
+            at = cluster.stop
+            continue
+        }
+        if e.size > stop - e.at {
+            if bounded || in_header { return .None }
+            // A cluster cut off by the end of the file is dropped whole.
+            break
+        }
+        at = e.at + e.size
+        if e.id == ID_CLUSTER {
+            let cluster = Cluster { start: e.at, stop: at, sized: true }
+            if has_blocks(d, cluster)? { clusters.push(cluster) }
+        } else if in_header && e.id == ID_INFO {
+            if tick.is_some() { return .None }
+            tick = .Some(read_tick(d, e)?)
+        } else if in_header && e.id == ID_TRACKS {
+            if tracks.is_some() { return .None }
+            tracks = .Some(read_tracks(d, e)?)
+        }
+    }
+    .Some(Layout { tick_ns: tick?, track: tracks?, clusters })
+}
+
+/// Reads the headers and finds every cluster.
+pub fn open(d: [u8]) -> Movie fails { Error } {
+    let .Some(segment) = find_segment(d) else { fail .SegmentCreate }
+    let .Some(layout) = read_segment(d, segment) else { fail .SegmentLoad }
+    let Layout { tick_ns, track, clusters } = move layout
+    let .Some(t) = track else { fail .NoVideoTrack }
+    Movie {
+        codec: t.codec ?? .Vp8
+        default_duration_ns: t.default_duration_ns
+        frame_rate: t.frame_rate
+        track: t.number
+        tick_ns
+        clusters
+    }
+}
+
+/// Reads a cluster up to its first block and returns its timecode, which must come first.
+priv fn open_cluster(d: [u8], c: Cluster) -> Option<(i64, u64)> {
+    let timecode: Option<u64> = .None
+    let at = c.start
+    let stop = c.stop
+    while at < stop {
+        let e = element(d, at, stop)?
+        if !c.sized && (e.id == ID_CLUSTER || e.id == ID_CUES) { break }
+        if e.unknown || c.sized && e.size > stop - e.at { return .None }
+        if e.id == ID_SIMPLE_BLOCK || e.id == ID_GROUP { return .Some((timecode?.to_i64(), at)) }
+        if e.id == ID_TIMECODE {
+            if e.size > stop - e.at { return .None }
+            timecode = .Some(uint(d, e)?)
+        }
+        at = e.at + e.size
+    }
+    .Some((timecode?.to_i64(), at))
+}
+
+/// Checks the whole block before any of it plays, so a bad lace is refused instead of half played.
+priv fn read_block(d: [u8], start: u64, stop: u64) -> Option<Block> {
+    let track = varint(d, start, stop, false)?
+    let at = start + track.len
+    if track.value == 0 || stop - at < 3 { return .None }
+    let time = (d[at].to_u16() << 8 | d[at + 1].to_u16()).to_i16().to_i64()
+    let flags = d[at + 2]
+    at += 3
+    let b = Block { track: track.value, time, left: 1, at, stop }
+    if flags & 0x06 == 0 { return if at < stop { .Some(b) } else { .None } }
+    if at >= stop { return .None }
+    b.left = d[at].to_u64() + 1
+    b.size_at = at + 1
+    if flags & 0x06 == 0x04 {
+        b.lacing = .Fixed
+        b.at = at + 1
+        b.size = (stop - b.at) / b.left
+        return if b.size > 0 && (stop - b.at) % b.left == 0 { .Some(b) } else { .None }
+    }
+    b.lacing = if flags & 0x06 == 0x02 { .Xiph } else { .Ebml }
+    let probe = b
+    if b.left == 1 && b.lacing is .Ebml {
+        next_size(d, mut probe)?
+        if probe.size != stop - probe.size_at { return .None }
+    }
+    let total: u64 = 0
+    for _ in 1..b.left {
+        next_size(d, mut probe)?
+        total += probe.size
+        // Also keeps the sum of 255 hostile sizes from overflowing.
+        if total >= stop - probe.size_at { return .None }
+    }
+    b.at = probe.size_at
+    if b.at >= stop { .None } else { .Some(b) }
+}
+
+/// Decodes the next explicit lace size into `b.size`.
+priv fn next_size(d: [u8], mut b: Block) -> Option<()> {
+    if b.lacing is .Xiph {
+        b.size = 0
+        while true {
+            if b.size_at >= b.stop { return .None }
+            let v = d[b.size_at]
+            b.size_at += 1
+            b.size += v.to_u64()
+            if v < 255 { break }
+        }
+        return if b.size == 0 { .None } else { .Some(()) }
+    }
+    let v = varint(d, b.size_at, b.stop, false)?
+    b.size_at += v.len
+    let size = v.value.to_i64()
+    if !b.first { size = b.size.to_i64() + size - ((1 << (7 * v.len.to_i64() - 1)) - 1) }
+    b.first = false
+    if size <= 0 { return .None }
+    b.size = size.to_u64()
+    .Some(())
+}
+
+priv fn read_group(d: [u8], group: Element) -> Option<Block> {
+    let found: Option<Block> = .None
+    let at = group.at
+    let stop = group.at + group.size
+    while at < stop {
+        let e = child(d, at, stop)?
+        if e.id == ID_BLOCK && e.size > 0 && found.is_none() { found = .Some(read_block(d, e.at, e.at + e.size)?) }
+        at = e.at + e.size
+    }
+    found
+}
+
+priv enum Step { Block(Block), End }
+
+/// Advances past metadata to the next block of the open cluster. `None` is a malformed cluster.
+priv fn next_block(d: [u8], cluster: Cluster, mut c: Cursor) -> Option<Step> {
+    let stop = cluster.stop
+    while c.at < stop {
+        let e = element(d, c.at, stop)?
+        if !cluster.sized && (e.id == ID_CLUSTER || e.id == ID_CUES) { break }
+        let is_block = e.id == ID_SIMPLE_BLOCK || e.id == ID_GROUP
+        if e.size == 0 {
+            c.at = e.at
+            continue
+        }
+        if e.unknown { return .None }
+        if e.size > stop - e.at {
+            if is_block && cluster.sized { return .None }
+            c.at = stop
+            break
+        }
+        c.at = e.at + e.size
+        if is_block {
+            let b = if e.id == ID_GROUP { read_group(d, e)? } else { read_block(d, e.at, c.at)? }
+            return .Some(.Block(b))
+        }
+    }
+    .Some(.End)
+}
+
+/// The next packet of the video track, or `None` at the end of the file. `d` must be the bytes `m` was opened from.
+pub fn next(m: Movie, d: [u8], mut c: Cursor) -> Option<Packet> fails { Error } {
+    while true {
+        if c.block.left > 0 {
+            let b = c.block
+            b.left -= 1
+            if b.left == 0 {
+                b.size = b.stop - b.at
+            } else if b.lacing is .Xiph | .Ebml {
+                let _ = next_size(d, mut b)
+            }
+            let p = Packet { at: b.at, len: b.size, time_ns: if b.time < 0 { -1 } else { b.time * m.tick_ns } }
+            b.at += b.size
+            c.block = b
+            return .Some(p)
+        }
+        if c.cluster >= m.clusters.len() { return .None }
+        let cluster = m.clusters[c.cluster]
+        if !c.opened {
+            let .Some((timecode, at)) = open_cluster(d, cluster) else { fail .FirstBlock }
+            c.opened = true
+            c.started = false
+            c.timecode = timecode
+            c.at = at
+        }
+        let .Some(step) = next_block(d, cluster, mut c) else {
+            if c.started { fail .NextBlock }
+            fail .FirstBlock
+        }
+        match step {
+            .End => {
+                c.cluster += 1
+                c.opened = false
+            }
+            .Block(b) => {
+                c.started = true
+                if b.track == m.track {
+                    c.block = b
+                    c.block.time = c.timecode + b.time
+                }
+            }
+        }
+    }
+    .None
+}

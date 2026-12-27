@@ -1,5 +1,18 @@
 /// `webm`: WebM animation.
+///
+/// Linking needs libvpx, which this repository does not carry. vcpkg builds it for the C++ preset. From the `blood` folder,
+/// copy it into the gitignored `webm/vendor/lib/`:
+///
+///     mkdir -p webm/vendor/lib
+///     cp ../build/windows-msvc/vcpkg_installed/x64-windows-static-md/lib/vpx.lib webm/vendor/lib/
+///
+/// `blood check` works without it. Without it, this package's tests and any program using it fail to link, naming
+/// `vpx.lib`.
 Package {
     name: "webm"
     deps: [Dep { name: "core" }]
+    ffi: Ffi {
+        symbols: ["vpx_codec_*", "memcpy", "trance_webm_convert"]
+        windows: Link { libs: ["vpx"], lib_dirs: ["vendor/lib"] }
+    }
 }
