@@ -7,6 +7,8 @@ priv struct Plane {
     h: u64
     v: u64
     quant: u64
+    /// Pixels across a decoded block.
+    edge: u64 = 8
     /// Blocks held, a whole number of groups.
     across: u64 = 0
     down: u64 = 0
@@ -25,7 +27,7 @@ priv struct Jpeg {
     planes: Vec<Plane> = []
     h_most: u64 = 1
     v_most: u64 = 1
-    /// Pixels across a decoded block: 8, or fewer when shrinking.
+    /// Pixels across a decoded block of the finest component: 8, or fewer when shrinking.
     edge: u64 = 8
     quants: [[i32; 64]; 4] = [[1; 64]; 4]
     tables: Vec<JpegCode>
@@ -121,12 +123,15 @@ priv fn jpeg_frame(b: [u8], mut j: Jpeg, progressive: bool, max_side: u32) fails
     for p in mut planes {
         p.across = across * p.h
         p.down = down * p.v
-        work += p.across * p.down * (j.edge * j.edge + (if progressive { 128 } else { 0 }))
+        // Shrunk, a coarser component may as well keep detail as have it made up again.
+        p.edge = j.edge
+        while p.edge < 8 && p.h * p.edge * 2 <= j.h_most * j.edge && p.v * p.edge * 2 <= j.v_most * j.edge { p.edge *= 2 }
+        work += p.across * p.down * (p.edge * p.edge + (if progressive { 128 } else { 0 }))
     }
     if work > MAX_WORK { fail .TooBig { width: j.w.to_u32(), height: j.h.to_u32() } }
     for p in mut planes {
         // Rows are read a vector at a time, past the end of the last.
-        p.pixels = Vec.filled(p.across * p.down * j.edge * j.edge + 32, 128)
+        p.pixels = Vec.filled(p.across * p.down * p.edge * p.edge + 32, 128)
         if progressive { p.coefs = Vec.filled(p.across * p.down * 64, 0) }
     }
     j.planes = move planes
@@ -311,8 +316,9 @@ priv fn jpeg_scan(d: [u8], head: [u8], start: u64, mut j: Jpeg) -> u64 {
                         if j.progressive { jpeg_refine(d, mut b, mut j, k, by * j.planes[k].across + bx, from, to, high, low) } else {
                             let last = jpeg_block(d, mut b, mut j, k, mut block)
                             if jpeg_starved(b) { break }
-                            let stride = j.planes[k].across * j.edge
-                            jpeg_inverse(mut block, last, j.quants[j.planes[k].quant], j.edge, mut j.planes[k].pixels, (by * stride + bx) * j.edge, stride)
+                            let edge = j.planes[k].edge
+                            let stride = j.planes[k].across * edge
+                            jpeg_inverse(mut block, last, j.quants[j.planes[k].quant], edge, mut j.planes[k].pixels, (by * stride + bx) * edge, stride)
                         }
                     }
                 }
@@ -446,15 +452,16 @@ priv fn jpeg_sharpen(d: [u8], mut b: JpegBits, mut coefs: Vec<i16>, z: u64, bit:
 priv fn jpeg_finish(mut j: Jpeg) {
     let block = [0i16; 64]
     for k in 0..j.planes.len() {
-        let stride = j.planes[k].across * j.edge
+        let edge = j.planes[k].edge
+        let stride = j.planes[k].across * edge
         for i in 0..j.planes[k].across * j.planes[k].down {
             let last: u32 = 0
             for c in 0..64u32 {
                 block[c] = j.planes[k].coefs[i * 64 + c.to_u64()]
                 if block[c] != 0 { last |= c }
             }
-            let to = i / j.planes[k].across * stride * j.edge + i % j.planes[k].across * j.edge
-            jpeg_inverse(mut block, last, j.quants[j.planes[k].quant], j.edge, mut j.planes[k].pixels, to, stride)
+            let to = i / j.planes[k].across * stride * edge + i % j.planes[k].across * edge
+            jpeg_inverse(mut block, last, j.quants[j.planes[k].quant], edge, mut j.planes[k].pixels, to, stride)
         }
     }
 }
@@ -618,13 +625,16 @@ priv fn jpeg_paint(j: Jpeg, max_side: u32) -> Still fails { Error } {
 /// the way the IJG decoder does; anything rarer is repeated.
 @overflow(wrap)
 priv fn jpeg_stretch(j: Jpeg, p: Plane, w: u64, h: u64, y: u64, mut line: [i16], mut out: [i16]) {
-    let stride = p.across * j.edge
-    let wide = jpeg_up(w * p.h, j.h_most)
-    let tall = jpeg_up(h * p.v, j.v_most)
-    let row = y * p.v / j.v_most
+    let stride = p.across * p.edge
+    // How much finer than its factors say the component was decoded.
+    let ph = p.h * p.edge / j.edge
+    let pv = p.v * p.edge / j.edge
+    let wide = jpeg_up(w * ph, j.h_most)
+    let tall = jpeg_up(h * pv, j.v_most)
+    let row = y * pv / j.v_most
     let near = p.pixels.view_of()[row * stride..]
-    let across = j.edge > 1 && p.h * 2 == j.h_most && wide > 2
-    let between = j.edge > 1 && p.v * 2 == j.v_most && (across || p.h == j.h_most)
+    let across = j.edge > 1 && ph * 2 == j.h_most && wide > 2
+    let between = j.edge > 1 && pv * 2 == j.v_most && (across || ph == j.h_most)
     if between {
         let other = if y & 1 == 0 { if row == 0 { 0 } else { row - 1 } } else { std.num.min(row + 1, tall - 1) }
         let far = p.pixels.view_of()[other * stride..]
@@ -641,7 +651,7 @@ priv fn jpeg_stretch(j: Jpeg, p: Plane, w: u64, h: u64, y: u64, mut line: [i16],
         }
     }
     if !across {
-        if p.h == j.h_most { out.copy_from(line[1..w + 1]) } else { for x in 0..w { out[x] = line[x * p.h / j.h_most + 1] } }
+        if ph == j.h_most { out.copy_from(line[1..w + 1]) } else { for x in 0..w { out[x] = line[x * ph / j.h_most + 1] } }
         return
     }
     if between { widen_row(wide, mut line, mut out, 8, 7, 4) } else { widen_row(wide, mut line, mut out, 1, 2, 2) }
