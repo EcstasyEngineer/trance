@@ -1,0 +1,272 @@
+namespace legacy.tests
+
+/// Deliberately upstream-flavoured: the flat playlist fields, Windows backslash media paths, and nothing newer.
+const UPSTREAM: str = r#"
+first_playlist_item: "main"
+playlist {
+  key: "main"
+  value {
+    standard {
+      program: "default"
+      play_time_seconds: 90
+    }
+    next_item {
+      playlist_item_name: "second"
+      random_weight: 4
+      condition_variable_name: "mood"
+      condition_variable_value: "deep"
+    }
+    audio_event {
+      type: AUDIO_PLAY
+      channel: 1
+      path: "audio\\loop.ogg"
+      loop: true
+      volume: 80
+    }
+  }
+}
+playlist {
+  key: "second"
+  value {
+    program: "default"
+    play_time_seconds: 30
+  }
+}
+program_map {
+  key: "default"
+  value {
+    enabled_theme { theme_name: "all" random_weight: 2 pinned: true }
+    enabled_theme_name: "old_style"
+    visual_type { type: SUPER_FAST random_weight: 3 }
+    global_fps: 120
+    zoom_intensity: 0.5
+    spiral_colour_a { r: 1.0 g: 0.5 b: 0.25 a: 1.0 }
+    reverse_spiral_direction: true
+  }
+}
+theme_map {
+  key: "all"
+  value {
+    image_path: ".\\hypno\\103827022_p4.png"
+    text_line: "line one"
+    font_path: "fonts\\a.ttf"
+  }
+}
+variable_map {
+  key: "mood"
+  value {
+    description: "how deep"
+    value: "light"
+    value: "deep"
+    default_value: "light"
+  }
+}
+"#
+
+priv fn session(text: str) -> core.Session fails { legacy.Error } { legacy.parse_session("a.session", text)?.value }
+
+/// The parse detail for text that must be refused; "accepted" if it was not.
+priv fn refusal(text: str) -> str {
+    try {
+        let _ = legacy.parse_session("a.session", text)?
+        "accepted"
+    } catch { e => e.detail.clone() }
+}
+
+priv fn first_line(text: str) -> str fails { legacy.Error, NotFound } {
+    session("theme_map { key: 't' value { text_line: $text } }")?.theme_map.get("t")?.text_line.get(0)?
+}
+
+test "an upstream-era session imports" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("old.session", UPSTREAM)?
+        let loaded = legacy.load_session("old.session")?
+        let s = loaded.value
+        assert loaded.warning == ""
+        assert s.first_playlist_item == "main"
+        let main = s.playlist.get("main")?
+        assert main.contents is .Standard { program, play_time_seconds } && program == "default" && play_time_seconds == 90
+        assert main.next_item.len() == 1
+        assert main.next_item[0].playlist_item_name == "second" && main.next_item[0].random_weight == 4
+        assert main.next_item[0].condition_variable_name == "mood" && main.next_item[0].condition_variable_value == "deep"
+        assert main.audio_event.len() == 1 && main.audio_event[0].kind == .Play && main.audio_event[0].loops
+        assert main.audio_event[0].channel == 1 && main.audio_event[0].volume == 80
+        assert main.audio_event[0].path == r"audio\loop.ogg"
+
+        let program = s.program_map.get("default")?
+        assert program.enabled_theme.len() == 2
+        assert program.enabled_theme[0].theme_name == "all" && program.enabled_theme[0].pinned
+        assert program.enabled_theme[0].random_weight == 2
+        assert program.visual_type.len() == 1 && program.visual_type[0].kind == .SuperFast
+        assert program.visual_type[0].random_weight == 3
+        assert program.global_fps == 120 && program.zoom_intensity == 0.5
+        assert program.spiral_colour_a == core.Colour { r: 1.0, g: 0.5, b: 0.25, a: 1.0 }
+        assert program.spiral_colour_b == core.Colour {}
+        assert program.reverse_spiral_direction && program.entrainment.is_none()
+
+        let theme = s.theme_map.get("all")?
+        assert theme.image_path.len() == 1 && theme.image_path[0] == r".\hypno\103827022_p4.png"
+        assert theme.text_line.len() == 1 && theme.font_path.len() == 1 && theme.audio_path.is_empty()
+
+        let mood = s.variable_map.get("mood")?
+        assert mood.description == "how deep" && mood.value.len() == 2 && mood.default_value == "light"
+    }
+}
+
+test "the deprecated flat fields are folded into the current model" {
+    let s = session(UPSTREAM)?
+    assert s.playlist.get("second")?.contents is .Standard { program, play_time_seconds } && program == "default" && play_time_seconds == 30
+    let old = s.program_map.get("default")?.enabled_theme.get(1)?
+    assert old.theme_name == "old_style" && old.random_weight == 1 && !old.pinned
+    let time_only = session("playlist { key: 'a' value { subroutine { playlist_item_name: 'b' } play_time_seconds: 5 } }")?
+    assert time_only.playlist.get("a")?.contents is .Standard { program, play_time_seconds } && program == "" && play_time_seconds == 5
+}
+
+test "fields this fork added are refused, and named" {
+    let hint = "a.session: failed to parse as legacy trance textproto (found 'audio_path', a field this fork added after the fork point -- the importer reads upstream-era files only, see docs/session-json-format.md sec 7)"
+    let failed = (try legacy.parse_session("a.session", "theme_map { key: \"t\" value { audio_path: \"a.ogg\" } }\n")).err()
+    assert failed is .Some(e) && e.message == hint
+    assert failed is .Some(e) && e.detail == "1:30: Message type \"trance_legacy_pb.Theme\" has no field named \"audio_path\"."
+    for text in [
+        "program_map { key: \"a\" value { entrainment { master_db: -28.0 } } }",
+        "program_map { key: \"a\" value { custom_visual_pattern { name: \"p\" } } }",
+        "program_map { key: \"a\" value { visual_type { type: ANIMATION pinned: true } } }",
+    ] {
+        assert refusal(text).contains("has no field named")
+    }
+}
+
+test "an upstream-era system.cfg imports" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("system.cfg", r#"enable_vsync: true
+renderer: OPENVR
+draw_depth { draw_depth: 0.25 }
+image_cache_size: 64
+last_root_directory: "C:\\media"
+last_export_settings { path: "a.webm" export_3d: true width: 1280 height: 720 fps: 30 length: 60 quality: 2 threads: 4 }
+last_session_map { key: "a.session" value { variable_map { key: "mood" value: "deep" } } }
+"#)?
+        let s = legacy.load_system("system.cfg")?.value
+        assert s.enable_vsync && s.draw_depth == 0.25 && s.image_cache_size == 64
+        assert s.last_root_directory == r"C:\media"
+        assert s.last_session_map.get("a.session")?.get("mood")? == "deep"
+    }
+}
+
+test "an absent depth takes the default but an explicit zero stays" {
+    let absent = legacy.parse_system("system.cfg", "")?.value
+    assert absent.draw_depth == 0.5 && absent.eye_spacing == 0.0625
+    let zero = legacy.parse_system("system.cfg", "draw_depth {} eye_spacing { eye_spacing: 0 }")?.value
+    assert zero.draw_depth == 0.0 && zero.eye_spacing == 0.0
+}
+
+test "a renderer newer than the fork point is refused" {
+    let failed = (try legacy.parse_system("openxr.cfg", "renderer: OPENXR\n")).err()
+    assert failed is .Some(e) && e.message == "openxr.cfg: failed to parse as legacy trance textproto"
+}
+
+test "a missing or unreadable file fails with the C++ message" {
+    provide { std.sys.MemFs } {
+        assert (try legacy.load_session("no.session")).err() is .Some(e) && e.message == "couldn't open no.session"
+        std.sys.Fs.write("bad.session", b"first_playlist_item: \"\xff\"")?
+        assert (try legacy.load_session("bad.session")).err() is .Some(e) && e.detail == "not valid UTF-8"
+    }
+}
+
+test "a backslash before a digit, x or u is a path separator" {
+    let loaded = legacy.parse_session("a.session", r#"theme_map { value { image_path: "a\103.png" image_path: "\x\u\X\U" image_path: "a\\1" } }"#)?
+    let paths = loaded.value.theme_map.get("")?.image_path
+    assert paths[0] == r"a\103.png" && paths[1] == r"\x\u\X\U" && paths[2] == r"a\1"
+    assert loaded.warning.starts_with("warning: a.session: normalized 5 ambiguous backslash-digit/hex/unicode sequences as literal Windows path separators before parsing")
+}
+
+test "string escapes, joining and quotes" {
+    assert first_line(r#""one\ntwo""#)? == "one\ntwo"
+    assert first_line(r#"'say "hi"' "\t\"\\\?\'" 'z'"#)? == "say \"hi\"\t\"\\?'z"
+    assert first_line("\"# not a comment\" # a comment\n")? == "# not a comment"
+    assert first_line("\"caf\u{e9}\"")? == "caf\u{e9}"
+    assert refusal(r#"first_playlist_item: "a\pics""#) == "1:22: Invalid escape sequence in string literal."
+    assert refusal("first_playlist_item: \"a\nb\"") == "1:22: String literals cannot cross line boundaries."
+    assert refusal("\n first_playlist_item: 'a") == "2:23: Unexpected end of string."
+    assert refusal(r#"first_playlist_item: "a\"#) != "accepted"
+}
+
+test "lists, angle brackets and separators" {
+    let s = session("theme_map: [ <key: 'a', value: {image_path: ['x', 'y'], font_path: []};>, {} ]; first_playlist_item: 'f',")?
+    let a = s.theme_map.get("a")?
+    assert s.theme_map.len() == 2 && a.image_path.len() == 2 && a.image_path[1] == "y" && a.font_path.is_empty()
+    assert s.first_playlist_item == "f"
+    assert refusal("theme_map: [ {}, ]") != "accepted"
+    assert refusal("theme_map: [ {} {} ]") != "accepted"
+    assert refusal("theme_map < }") != "accepted"
+    assert refusal("theme_map {") != "accepted"
+    assert refusal("theme_map { } }") != "accepted"
+    assert refusal("first_playlist_item: ['a']") != "accepted"
+    assert refusal("first_playlist_item: 'a',,") != "accepted"
+    assert refusal("first_playlist_item 'a'") != "accepted"
+}
+
+test "a singular field may be repeated only over its default" {
+    assert session("first_playlist_item: '' first_playlist_item: 'a'")?.first_playlist_item == "a"
+    for text in [
+        "first_playlist_item: 'a' first_playlist_item: 'a'",
+        "playlist { value {} value {} }",
+        "playlist { value { standard {} subroutine {} } }",
+        "program_map { value { global_fps: 1 global_fps: 1 } }",
+        "program_map { value { main_text_colour {} main_text_colour {} } }",
+    ] {
+        assert refusal(text).ends_with("Non-repeated field is specified multiple times.")
+    }
+}
+
+test "a repeated map key keeps its last value" {
+    let s = session("variable_map { key: 'a' value { value: 'x' } } variable_map { value { value: 'y' } key: 'a' }")?
+    assert s.variable_map.len() == 1 && s.variable_map.get("a")?.value[0] == "y"
+}
+
+priv fn fps(number: str) -> str {
+    try { "${session("program_map { value { global_fps: $number } }")?.program_map.get("")?.global_fps}" } catch {
+        legacy.Error { .. } => "refused",
+        NotFound { .. } => "missing",
+    }
+}
+
+priv fn zoom(number: str) -> str {
+    try { "${session("program_map { value { zoom_intensity: $number } }")?.program_map.get("")?.zoom_intensity}" } catch {
+        legacy.Error { .. } => "refused",
+        NotFound { .. } => "missing",
+    }
+}
+
+test "numbers follow the protobuf grammar" {
+    assert fps("4294967295") == "4294967295" && fps("0x1F") == "31" && fps("017") == "15" && fps("0") == "0"
+    for bad in ["4294967296", "99999999999999999999999", "-1", "1.0", "1x", "08", "0x", "'1'", "1f"] {
+        assert fps(bad) == "refused"
+    }
+    let half = zoom("0.5")
+    assert zoom(".5") == half && zoom("0.5f") == half && zoom("5e-1") == half && zoom("5E-1F") == half
+    assert zoom("1") == zoom("1.") && zoom("-2") == zoom("-2.0") && zoom("- 2") == zoom("-2") && zoom("2f") == zoom("2")
+    assert zoom("inf") == zoom("Infinity") && zoom("1e999") == zoom("inf") && zoom("-inf") != zoom("inf")
+    assert zoom("99999999999999999999999") == zoom("1e23")
+    for bad in ["0x1", "010", "1e", "1.2.3", "+1", "--1", "one", "'1'"] { assert zoom(bad) == "refused" }
+}
+
+test "bools and enums take their numeric forms" {
+    let types = session("program_map { value { visual_type { type: 7 } visual_type { type: 99 } visual_type { type: -1 } visual_type {} } }")?.program_map.get("")?.visual_type
+    assert types[0].kind == .Animation && types[1].kind == .None && types[2].kind == .None && types[3].kind == .None
+    let events = session("playlist { value { audio_event { loop: 1 } audio_event { loop: t } audio_event { loop: False } } }")?.playlist.get("")?.audio_event
+    assert events[0].loops && events[1].loops && !events[2].loops
+    assert refusal("playlist { value { audio_event { loop: 2 } } }") != "accepted"
+    assert refusal("playlist { value { audio_event { loop: TRUE } } }") != "accepted"
+    assert refusal("playlist { value { audio_event { type: play } } }") != "accepted"
+}
+
+test "damaged files are refused or read, never trapped" (seed: u64, mut t: std.Tape) {
+    let bytes = std.bytes.of_str(UPSTREAM)
+    let junk = "{}<>[]:;,\"'\\#-.0xe\n "
+    for _ in 0..1 + t.pick(4) {
+        let at = t.pick(bytes.len())
+        if t.pick(3) == 0 { bytes.truncate(at + 1) } else { bytes[at] = junk.byte(t.pick(junk.len())) }
+    }
+    assert refusal(std.text.from_utf8(bytes)?).len() > 0
+}

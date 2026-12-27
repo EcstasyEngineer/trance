@@ -1,5 +1,11 @@
-/// `archive`: session archive export.
+/// `archive`: exports a session and the media it names as a plain ZIP. Reads and writes through the caller's
+/// `std.sys.Fs`; holds no host access of its own.
 Package {
     name: "archive"
-    deps: [Dep { name: "core" }]
+    caps: []
+    test_caps: [.Env, .Fs]
+    deps: [
+        Dep { name: "core" }
+        Dep { name: "zip", source: .Blood, caps: [] }
+    ]
 }

@@ -1,5 +1,7 @@
-/// `legacy`: legacy .session import.
+/// `legacy`: import of upstream-era protobuf-text `.session` and `system.cfg` files. Reads through the caller's
+/// `std.sys.Fs`; holds no host access of its own.
 Package {
     name: "legacy"
+    caps: []
     deps: [Dep { name: "core" }]
 }
