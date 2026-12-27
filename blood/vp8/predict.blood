@@ -1,0 +1,363 @@
+/// Prediction from this frame's neighbours or another frame, and the residual added on top.
+namespace vp8
+
+@inline(always) @overflow(wrap)
+priv fn clip(v: i32) -> u8 { if v < 0 { 0 } else if v > 255 { 255 } else { v.to_u8() } }
+
+/// Clamps each lane to 0..=255 and hands on the bytes. Blood splices an `@inline` function that takes a closure into its
+/// caller even with `--opt z`, which ignores `@inline(always)`. Here, in `decide` and in the filters that halves the time.
+@inline
+priv fn narrow(v: simd<i16, 16>, then: simd<u8, 16> -> ()) {
+    let none = std.simd.i16x16.splat(0)
+    let most = std.simd.i16x16.splat(255)
+    let low = std.simd.i16x16.select(v < none, none, v)
+    squeeze(std.simd.i16x16.select(low > most, most, low)) { p => then(p) }
+}
+
+/// The low byte of each lane.
+@inline
+priv fn squeeze(v: simd<i16, 16>, then: simd<u8, 16> -> ()) {
+    let t = [0u8; 32]
+    v.store(mut t, 0)
+    let low = std.simd.u8x16.from_array([0, 2, 4, 6, 8, 10, 12, 14, 128, 128, 128, 128, 128, 128, 128, 128])
+    let high = std.simd.u8x16.from_array([128, 128, 128, 128, 128, 128, 128, 128, 0, 2, 4, 6, 8, 10, 12, 14])
+    then(std.simd.u8x16.load(t, 0).swizzle(low) | std.simd.u8x16.load(t, 16).swizzle(high))
+}
+
+priv fn narrowed(v: simd<i16, 16>) -> simd<u8, 16> {
+    let out = std.simd.u8x16.splat(0)
+    narrow(v) { p => out = p }
+    out
+}
+
+/// Writes the first `w` of 16 pixels: 4, 8 or 16.
+@inline(always)
+priv fn put(v: simd<u8, 16>, mut out: [u8], at: u64, w: u64) {
+    if w == 16 {
+        v.store(mut out, at)
+        return
+    }
+    let t = v.to_array()
+    if w == 8 {
+        std.bytes.store_u64_le_slice(mut out, at, std.bytes.load_u64_le(t, 0))
+    } else {
+        std.bytes.store_u32_le_slice(mut out, at, std.bytes.load_u32_le(t, 0))
+    }
+}
+
+/// Fills a `size` square from the row above it, `top[t..]`, whose corner is `top[t - 1]`, and the column to its left.
+@inline(never) @overflow(wrap)
+priv fn whole(mode: Mode, mut out: [u8], at: u64, stride: u64, size: u64, top: [u8], t: u64, first_col: bool, first_row: bool) {
+    let left = [129u8; 16]
+    if !first_col {
+        for i in 0..size { left[i] = out[at + i * stride - 1] }
+    }
+    let above = std.simd.u8x16.load(top, t)
+    let flat: u8 = 128
+    if mode == .Dc {
+        let sum: u32 = 0
+        let sides: u32 = 0
+        if !first_row {
+            for i in 0..size { sum += top[t + i].to_u32() }
+            sides += 1
+        }
+        if !first_col {
+            for i in 0..size { sum += left[i].to_u32() }
+            sides += 1
+        }
+        if sides > 0 {
+            let n = size.to_u32() * sides
+            flat = ((sum + n / 2) >> (31 - n.leading_zeros())).to_u8()
+        }
+    }
+    let slope = std.simd.i16x16.widen_u8(above) - std.simd.i16x16.splat(top[t - 1].to_i16())
+    for i in 0..size {
+        let row = match mode {
+            .Vertical => above
+            .Horizontal => std.simd.u8x16.splat(left[i])
+            .Gradient => narrowed(slope + std.simd.i16x16.splat(left[i].to_i16()))
+            _ => std.simd.u8x16.splat(flat)
+        }
+        put(row, mut out, at + i * stride, size)
+    }
+}
+
+/// How submodes from vertical on (vertical, horizontal, down-right, vertical-right, down-left, vertical-left,
+/// horizontal-down, horizontal-up) draw their 16 pixels: below 16, a lane of `smooth`; from 16, a lane of `middle`.
+priv const DIRECTIONS: [u8; 128] = [
+    5, 6, 7, 8, 5, 6, 7, 8, 5, 6, 7, 8, 5, 6, 7, 8,
+    3, 3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0,
+    4, 5, 6, 7, 3, 4, 5, 6, 2, 3, 4, 5, 1, 2, 3, 4,
+    21, 22, 23, 24, 4, 5, 6, 7, 3, 21, 22, 23, 2, 4, 5, 6,
+    6, 7, 8, 9, 7, 8, 9, 10, 8, 9, 10, 11, 9, 10, 11, 12,
+    22, 23, 24, 25, 6, 7, 8, 9, 23, 24, 25, 10, 7, 8, 9, 11,
+    20, 4, 5, 6, 19, 3, 20, 4, 18, 2, 19, 3, 17, 1, 18, 2,
+    19, 2, 18, 1, 18, 1, 17, 0, 17, 0, 16, 16, 16, 16, 16, 16,
+]
+
+/// Predicts one 4x4 block. `near` holds, from 1: the left column upwards, the corner, 8 pixels above.
+@inline(never) @overflow(wrap)
+priv fn submode(mode: u8, mut near: [u8], mut out: [u8], at: u64, stride: u64) {
+    near[0] = near[1]
+    near[14] = near[13]
+    let flat: u32 = 4
+    let v = if mode == 0 {
+        for i in 0..4 { flat += near[1 + i].to_u32() + near[6 + i].to_u32() }
+        std.simd.u8x16.splat((flat >> 3).to_u8())
+    } else if mode == 1 {
+        let a = std.simd.i16x16.widen_u8(std.simd.u8x16.swizzle(std.simd.u8x16.load(near, 0), std.simd.u8x16.from_array([6, 7, 8, 9, 6, 7, 8, 9, 6, 7, 8, 9, 6, 7, 8, 9])))
+        let l = std.simd.i16x16.widen_u8(std.simd.u8x16.swizzle(std.simd.u8x16.load(near, 0), std.simd.u8x16.from_array([4, 4, 4, 4, 3, 3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 1])))
+        narrowed(a + l - std.simd.i16x16.splat(near[5].to_i16()))
+    } else {
+        let a = std.simd.i16x16.widen_u8(std.simd.u8x16.load(near, 0))
+        let b = std.simd.i16x16.widen_u8(std.simd.u8x16.load(near, 1))
+        let c = std.simd.i16x16.widen_u8(std.simd.u8x16.load(near, 2))
+        let one = std.simd.i16x16.splat(1)
+        let two = std.simd.i16x16.splat(2)
+        let smooth = narrowed((a + b + b + c + two) >> two)
+        let middle = narrowed((a + b + one) >> one)
+        let pick = std.simd.u8x16.load(DIRECTIONS, ((mode - 2) & 7).to_u64() * 16)
+        let sixteen = std.simd.u8x16.splat(16)
+        std.simd.u8x16.swizzle(smooth, pick) | std.simd.u8x16.swizzle(middle, pick - sixteen)
+    }
+    put4(v, mut out, at, stride)
+}
+
+@inline(always) @overflow(wrap)
+priv fn put4(v: simd<u8, 16>, mut out: [u8], at: u64, stride: u64) {
+    let t = v.to_array()
+    for i in 0..4 { std.bytes.store_u32_le_slice(mut out, at + i * stride, std.bytes.load_u32_le(t, i * 4)) }
+}
+
+/// The inverse transform, in 16-bit steps that wrap as libvpx's do, of the 16 coefficients at `at` in `coef`, which are cleared, added to a 4x4 block.
+@inline(never) @overflow(wrap)
+priv fn add_block(mut coef: [i16], at: u64, mut out: [u8], to: u64, stride: u64) {
+    let r: [simd<i32, 4>; 4] = [four(coef, at), four(coef, at + 4), four(coef, at + 8), four(coef, at + 12)]
+    for i in 0..16 { coef[at + i] = 0 }
+    let s = r
+    half(r) { h => turn(h) { t => s = t } }
+    s[0] = s[0] + std.simd.i32x4.splat(4)
+    let rows = std.simd.i16x16.splat(0)
+    half(s) { h =>
+        let by = std.simd.i32x4.splat(3)
+        let a = (h[0] >> by).to_array()
+        let b = (h[1] >> by).to_array()
+        let c = (h[2] >> by).to_array()
+        let d = (h[3] >> by).to_array()
+        rows = std.simd.i16x16.from_array([
+            a[0].to_i16(), b[0].to_i16(), c[0].to_i16(), d[0].to_i16(), a[1].to_i16(), b[1].to_i16(), c[1].to_i16(), d[1].to_i16()
+            a[2].to_i16(), b[2].to_i16(), c[2].to_i16(), d[2].to_i16(), a[3].to_i16(), b[3].to_i16(), c[3].to_i16(), d[3].to_i16()
+        ])
+    }
+    add16(rows, mut out, to, stride)
+}
+
+@inline(always) @overflow(wrap)
+priv fn four(coef: [i16], at: u64) -> simd<i32, 4> {
+    let c = coef[at..at + 4]
+    std.simd.i32x4.from_array([c[0].to_i32(), c[1].to_i32(), c[2].to_i32(), c[3].to_i32()])
+}
+
+/// One direction of the transform.
+@inline @overflow(wrap)
+priv fn half(r: [simd<i32, 4>; 4], then: [simd<i32, 4>; 4] -> ()) {
+    let sixteen = std.simd.i32x4.splat(16)
+    let sine = std.simd.i32x4.splat(35468)
+    let cosine = std.simd.i32x4.splat(20091)
+    let a = r[0] + r[2]
+    let b = r[0] - r[2]
+    let c = ((r[1] * sine) >> sixteen) - r[3] - ((r[3] * cosine) >> sixteen)
+    let d = r[1] + ((r[1] * cosine) >> sixteen) + ((r[3] * sine) >> sixteen)
+    then([wrapped(a + d), wrapped(b + c), wrapped(b - c), wrapped(a - d)])
+}
+
+@inline(always) @overflow(wrap)
+priv fn wrapped(v: simd<i32, 4>) -> simd<i32, 4> {
+    let sixteen = std.simd.i32x4.splat(16)
+    (v << sixteen) >> sixteen
+}
+
+/// Rows to columns.
+@inline @overflow(wrap)
+priv fn turn(r: [simd<i32, 4>; 4], then: [simd<i32, 4>; 4] -> ()) {
+    let a = r[0].to_array()
+    let b = r[1].to_array()
+    let c = r[2].to_array()
+    let d = r[3].to_array()
+    then([
+        std.simd.i32x4.from_array([a[0], b[0], c[0], d[0]])
+        std.simd.i32x4.from_array([a[1], b[1], c[1], d[1]])
+        std.simd.i32x4.from_array([a[2], b[2], c[2], d[2]])
+        std.simd.i32x4.from_array([a[3], b[3], c[3], d[3]])
+    ])
+}
+
+/// The same for a block with only its average.
+@inline(never) @overflow(wrap)
+priv fn add_flat(dc: i16, mut out: [u8], to: u64, stride: u64) {
+    add16(std.simd.i16x16.splat((dc + 4) >> 3), mut out, to, stride)
+}
+
+@inline(never) @overflow(wrap)
+priv fn add16(v: simd<i16, 16>, mut out: [u8], to: u64, stride: u64) {
+    let t = [0u8; 16]
+    for i in 0..4 { std.bytes.store_u32_le_slice(mut t, i * 4, std.bytes.load_u32_le(out, to + i * stride)) }
+    narrow(v + std.simd.i16x16.widen_u8(std.simd.u8x16.load(t, 0))) { p =>
+        let t = p.to_array()
+        for i in 0..4 { std.bytes.store_u32_le_slice(mut out, to + i * stride, std.bytes.load_u32_le(t, i * 4)) }
+    }
+}
+
+/// Spreads the block of averages at 384 over the first coefficient of the 16 luma blocks.
+@inline(never) @overflow(wrap)
+priv fn spread(mut coef: [i16]) {
+    let t = [0i16; 16]
+    for i in 0..4 {
+        let a = coef[384 + i] + coef[396 + i]
+        let b = coef[388 + i] + coef[392 + i]
+        let c = coef[388 + i] - coef[392 + i]
+        let d = coef[384 + i] - coef[396 + i]
+        t[i] = a + b
+        t[4 + i] = c + d
+        t[8 + i] = a - b
+        t[12 + i] = d - c
+    }
+    for i in 0..4 {
+        let r = i * 4
+        let a = t[r] + t[r + 3]
+        let b = t[r + 1] + t[r + 2]
+        let c = t[r + 1] - t[r + 2]
+        let d = t[r] - t[r + 3]
+        coef[r * 16] = (a + b + 3) >> 3
+        coef[r * 16 + 16] = (c + d + 3) >> 3
+        coef[r * 16 + 32] = (a - b + 3) >> 3
+        coef[r * 16 + 48] = (d - c + 3) >> 3
+    }
+    for i in 384..400 { coef[i] = 0 }
+}
+
+/// 16 columns by 21 rows.
+priv const SCRATCH: u64 = 336
+
+/// One plane of a reference: `w` by `h` pixels from `start`. Beyond its edges the edge pixels repeat for ever.
+@derive(Copy)
+priv struct Plane { start: u64, w: i64, h: i64 }
+
+/// Copies a `w` by `h` block from `(x, y)` moved by `v` eighths of a pixel, interpolating with `taps`. `scratch` is
+/// `SCRATCH` bytes for the first direction's results.
+@inline(never) @overflow(wrap)
+priv fn fetch(
+    from: [u8], plane: Plane, stride: u64, x: i64, y: i64, vy: i32, vx: i32, taps: [i16], mut scratch: [u8]
+    mut out: [u8], to: u64, w: u64, h: u64
+) {
+    let fx = (vx & 7).to_u64() * 6
+    let fy = (vy & 7).to_u64() * 6
+    let left = x + (vx >> 3).to_i64()
+    let above = y + (vy >> 3).to_i64()
+    let src = plane.start + left.to_u64() + above.to_u64() * stride
+    if left < 2 || above < 2 || left + w.to_i64() + 3 > plane.w || above + h.to_i64() + 3 > plane.h {
+        let whole_inside = fx + fy == 0 && left >= 0 && above >= 0 && left + w.to_i64() <= plane.w && above + h.to_i64() <= plane.h
+        if !whole_inside {
+            fetch_edge(from, plane, stride, left - 2, above - 2, fx, fy, taps, mut scratch, mut out, to, w, h)
+            return
+        }
+    }
+    blend(from, src, stride, fx, fy, taps, mut scratch, mut out, to, stride, w, h)
+}
+
+/// `fetch` for a block that reaches past an edge, from a copy with the edge pixels repeated.
+@inline(never) @overflow(wrap)
+priv fn fetch_edge(
+    from: [u8], plane: Plane, stride: u64, x: i64, y: i64, fx: u64, fy: u64, taps: [i16], mut scratch: [u8]
+    mut out: [u8], to: u64, w: u64, h: u64
+) {
+    let patch = [0u8; 672]
+    for j in 0..h + 5 {
+        let row = plane.start + inside(y + j.to_i64(), plane.h) * stride
+        if x >= 0 && x + w.to_i64() + 5 <= plane.w {
+            std.simd.u8x32.load(from, row + x.to_u64()).store(mut patch, j * 32)
+        } else {
+            for i in 0..w + 5 { patch[j * 32 + i] = from[row + inside(x + i.to_i64(), plane.w)] }
+        }
+    }
+    blend(patch, 66, 32, fx, fy, taps, mut scratch, mut out, to, stride, w, h)
+}
+
+@inline(always) @overflow(wrap)
+priv fn inside(v: i64, size: i64) -> u64 { (if v < 0 { 0 } else if v >= size { size - 1 } else { v }).to_u64() }
+
+@inline(never) @overflow(wrap)
+priv fn blend(
+    from: [u8], at: u64, stride: u64, fx: u64, fy: u64, taps: [i16], mut scratch: [u8]
+    mut out: [u8], to: u64, pitch: u64, w: u64, h: u64
+) {
+    if fx + fy == 0 {
+        for j in 0..h {
+            let row = std.simd.u8x16.load(from, at + j * stride)
+            if w == 16 { row.store(mut out, to + j * pitch) } else { put(row, mut out, to + j * pitch, w) }
+        }
+    } else if fy == 0 {
+        pass(from, at, stride, false, taps[fx..fx + 6], mut out, to, pitch, w, h)
+    } else if fx == 0 {
+        pass(from, at, stride, true, taps[fy..fy + 6], mut out, to, pitch, w, h)
+    } else {
+        pass(from, at - 2 * stride, stride, false, taps[fx..fx + 6], mut scratch, 0, 16, 16, h + 5)
+        pass(scratch, 32, 16, true, taps[fy..fy + 6], mut out, to, pitch, w, h)
+    }
+}
+
+/// One direction of interpolation: along rows, or `down` columns.
+@inline(never) @overflow(wrap)
+priv fn pass(from: [u8], at: u64, stride: u64, down: bool, taps: [i16], mut out: [u8], to: u64, pitch: u64, w: u64, h: u64) {
+    let t0 = std.simd.i16x16.splat(taps[0])
+    let t1 = std.simd.i16x16.splat(taps[1])
+    let t2 = std.simd.i16x16.splat(taps[2])
+    let t3 = std.simd.i16x16.splat(taps[3])
+    let t4 = std.simd.i16x16.splat(taps[4])
+    let t5 = std.simd.i16x16.splat(taps[5])
+    let a = std.simd.i16x16.splat(0)
+    let b = a
+    let c = a
+    let d = a
+    let e = a
+    let f = a
+    if down {
+        a = std.simd.i16x16.widen_u8(std.simd.u8x16.load(from, at - 2 * stride))
+        b = std.simd.i16x16.widen_u8(std.simd.u8x16.load(from, at - stride))
+        c = std.simd.i16x16.widen_u8(std.simd.u8x16.load(from, at))
+        d = std.simd.i16x16.widen_u8(std.simd.u8x16.load(from, at + stride))
+        e = std.simd.i16x16.widen_u8(std.simd.u8x16.load(from, at + 2 * stride))
+    }
+    for j in 0..h {
+        if down {
+            f = std.simd.i16x16.widen_u8(std.simd.u8x16.load(from, at + (j + 3) * stride))
+        } else {
+            let first = std.simd.u8x16.load(from, at + j * stride - 2)
+            let second = std.simd.u8x16.load(from, at + j * stride + 14)
+            a = std.simd.i16x16.widen_u8(first)
+            b = std.simd.i16x16.widen_u8(std.simd.u8x16.alignr(first, second, 1))
+            c = std.simd.i16x16.widen_u8(std.simd.u8x16.alignr(first, second, 2))
+            d = std.simd.i16x16.widen_u8(std.simd.u8x16.alignr(first, second, 3))
+            e = std.simd.i16x16.widen_u8(std.simd.u8x16.alignr(first, second, 4))
+            f = std.simd.i16x16.widen_u8(std.simd.u8x16.alignr(first, second, 5))
+        }
+        // Sums run from -8160 to 40864: more than an i16 holds, but not once shifted down by 16384.
+        let sum = a * t0 + b * t1 + c * t2 + d * t3 + e * t4 + f * t5 + std.simd.i16x16.splat(64 - 16384)
+        narrow((sum >> std.simd.i16x16.splat(7)) + std.simd.i16x16.splat(128)) { row =>
+            let start = to + j * pitch
+            let bytes = row.to_array()
+            if w == 16 {
+                row.store(mut out, start)
+            } else if w == 8 {
+                std.bytes.store_u64_le_slice(mut out, start, std.bytes.load_u64_le(bytes, 0))
+            } else {
+                std.bytes.store_u32_le_slice(mut out, start, std.bytes.load_u32_le(bytes, 0))
+            }
+        }
+        a = b
+        b = c
+        c = d
+        d = e
+        e = f
+    }
+}

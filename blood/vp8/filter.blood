@@ -1,0 +1,189 @@
+/// The loop filters, which smooth the edges between blocks.
+namespace vp8
+
+@inline(always)
+priv fn apart(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { a.sat_sub(b) | b.sat_sub(a) }
+
+@inline(always)
+priv fn centred(v: simd<u8, 16>) -> simd<i8, 16> {
+    let t = [0u8; 16]
+    (v ^ std.simd.u8x16.splat(128)).store(mut t, 0)
+    std.simd.i8x16.load(t, 0)
+}
+
+@inline(always)
+priv fn uncentred(v: simd<i8, 16>) -> simd<u8, 16> {
+    let t = [0u8; 16]
+    v.store(mut t, 0)
+    std.simd.u8x16.load(t, 0) ^ std.simd.u8x16.splat(128)
+}
+
+/// `(v * by + 63) >> 7`, which always fits.
+@inline @overflow(wrap)
+priv fn scaled(v: simd<i16, 16>, by: i16, then: simd<i8, 16> -> ()) {
+    squeeze((v * std.simd.i16x16.splat(by) + std.simd.i16x16.splat(63)) >> std.simd.i16x16.splat(7)) { b =>
+        then(centred(b ^ std.simd.u8x16.splat(128)))
+    }
+}
+
+/// How strongly to filter one edge.
+@derive(Copy)
+priv struct Force {
+    /// Largest step across the edge that is still smoothed over.
+    edge: u8
+    /// Largest step between neighbours beside it.
+    inner: u8
+    /// A step beside the edge above this counts as detail, and is touched less.
+    detail: u8
+    simple: bool
+}
+
+/// Filters 16 places along an edge. `v` holds the 4 pixels before it and the 4 after; `wide` is for edges between
+/// macroblocks.
+@inline(always) @overflow(wrap)
+priv fn smooth(mut v: [simd<u8, 16>; 8], f: Force, wide: bool) -> bool {
+    let across = apart(v[3], v[4])
+    let half_outer = apart(v[2], v[5]) >> std.simd.u8x16.splat(1)
+    let ok = across.sat_add(across).sat_add(half_outer) <= std.simd.u8x16.splat(f.edge)
+    let near = std.simd.u8x16.max(apart(v[2], v[3]), apart(v[4], v[5]))
+    let detail = near > std.simd.u8x16.splat(f.detail)
+    if f.simple {
+        detail = std.simd.boolx16.splat(true)
+    } else {
+        let far = std.simd.u8x16.max(
+            std.simd.u8x16.max(apart(v[0], v[1]), apart(v[1], v[2])), std.simd.u8x16.max(apart(v[5], v[6]), apart(v[6], v[7]))
+        )
+        ok = ok & (std.simd.u8x16.max(near, far) <= std.simd.u8x16.splat(f.inner))
+    }
+    if ok.bitmask() == 0 { return false }
+    let none = std.simd.i8x16.splat(0)
+    let p1 = centred(v[2])
+    let p0 = centred(v[3])
+    let q0 = centred(v[4])
+    let q1 = centred(v[5])
+    let step = q0.sat_sub(p0)
+    let a = p1.sat_sub(q1)
+    if !wide { a = std.simd.i8x16.select(detail, a, none) }
+    a = std.simd.i8x16.select(ok, a.sat_add(step).sat_add(step).sat_add(step), none)
+    let sharp = if wide { std.simd.i8x16.select(detail, a, none) } else { a }
+    let three = std.simd.i8x16.splat(3)
+    let down = sharp.sat_add(std.simd.i8x16.splat(4)) >> three
+    q0 = q0.sat_sub(down)
+    p0 = p0.sat_add(sharp.sat_add(three) >> three)
+    if wide {
+        let rest = std.simd.i16x16.widen_i8(std.simd.i8x16.select(detail, none, a))
+        scaled(rest, 27) { by =>
+            q0 = q0.sat_sub(by)
+            p0 = p0.sat_add(by)
+        }
+        scaled(rest, 18) { by =>
+            q1 = q1.sat_sub(by)
+            p1 = p1.sat_add(by)
+        }
+        scaled(rest, 9) { by =>
+            v[1] = uncentred(centred(v[1]).sat_add(by))
+            v[6] = uncentred(centred(v[6]).sat_sub(by))
+        }
+    } else {
+        let one = std.simd.i8x16.splat(1)
+        let outer = std.simd.i8x16.select(detail, none, (down + one) >> one)
+        q1 = q1.sat_sub(outer)
+        p1 = p1.sat_add(outer)
+    }
+    v[2] = uncentred(p1)
+    v[3] = uncentred(p0)
+    v[4] = uncentred(q0)
+    v[5] = uncentred(q1)
+    true
+}
+
+/// Turns each address `vector * 16 + lane` left by one bit. Four of these take rows of 8 to columns of 16, and three
+/// more take them back. Never inlined: LLVM would merge the steps into something several times slower.
+@inline(never)
+priv fn deal(v: [simd<u8, 16>; 8], mut out: [simd<u8, 16>; 8]) {
+    for i in 0..4 {
+        let a = v[i].to_array()
+        let b = v[i + 4].to_array()
+        out[i * 2] = std.simd.u8x16.from_array([a[0], b[0], a[1], b[1], a[2], b[2], a[3], b[3], a[4], b[4], a[5], b[5], a[6], b[6], a[7], b[7]])
+        out[i * 2 + 1] = std.simd.u8x16.from_array([a[8], b[8], a[9], b[9], a[10], b[10], a[11], b[11], a[12], b[12], a[13], b[13], a[14], b[14], a[15], b[15]])
+    }
+}
+
+/// Two runs of 8 pixels.
+@inline
+priv fn pair(p: [u8], a: u64, b: u64, then: simd<u8, 16> -> ()) {
+    let t = [0u8; 16]
+    std.bytes.store_u64_le_slice(mut t, 0, std.bytes.load_u64_le(p, a))
+    std.bytes.store_u64_le_slice(mut t, 8, std.bytes.load_u64_le(p, b))
+    then(std.simd.u8x16.load(t, 0))
+}
+
+/// Filters across the horizontal edge above two runs of 8 pixels, at `a` and `b`.
+@inline(never) @overflow(wrap)
+priv fn level_edge(mut p: [u8], a: u64, b: u64, stride: u64, f: Force, wide: bool) {
+    let v = [std.simd.u8x16.splat(0); 8]
+    for i in 0..8 { pair(p, a + i * stride - 4 * stride, b + i * stride - 4 * stride) { x => v[i] = x } }
+    if !smooth(mut v, f, wide) { return }
+    for i in 1..7 {
+        let t = v[i].to_array()
+        std.bytes.store_u64_le_slice(mut p, a + i * stride - 4 * stride, std.bytes.load_u64_le(t, 0))
+        std.bytes.store_u64_le_slice(mut p, b + i * stride - 4 * stride, std.bytes.load_u64_le(t, 8))
+    }
+}
+
+/// The same for the vertical edge left of two columns of 8.
+@inline(never) @overflow(wrap)
+priv fn upright_edge(mut p: [u8], a: u64, b: u64, stride: u64, f: Force, wide: bool) {
+    let v = [std.simd.u8x16.splat(0); 8]
+    for i in 0..8 {
+        let at = (if i < 4 { a } else { b }) + (i & 3) * 2 * stride - 4
+        pair(p, at, at + stride) { x => v[i] = x }
+    }
+    let w = v
+    deal(v, mut w)
+    deal(w, mut v)
+    deal(v, mut w)
+    deal(w, mut v)
+    if !smooth(mut v, f, wide) { return }
+    deal(v, mut w)
+    deal(w, mut v)
+    deal(v, mut w)
+    for i in 0..8 {
+        let at = (if i < 4 { a } else { b }) + (i & 3) * 2 * stride - 4
+        let t = w[i].to_array()
+        std.bytes.store_u64_le_slice(mut p, at, std.bytes.load_u64_le(t, 0))
+        std.bytes.store_u64_le_slice(mut p, at + stride, std.bytes.load_u64_le(t, 8))
+    }
+}
+
+/// Filters one macroblock: its luma at `y`, its chroma at `u` and `v`. `level` is 1 to 63; `inside` adds the edges
+/// between its own blocks.
+@overflow(wrap)
+priv fn filter_block(
+    mut p: [u8], y: u64, u: u64, v: u64, stride: u64, first_col: bool, first_row: bool
+    level: u8, sharpness: u8, simple: bool, key: bool, inside: bool
+) {
+    let inner = level >> (if sharpness > 4 { 2u8 } else if sharpness > 0 { 1 } else { 0 })
+    if sharpness > 0 && inner > 9 - sharpness { inner = 9 - sharpness }
+    if inner < 1 { inner = 1 }
+    let detail: u8 = if level >= 40 { 2 } else if level >= 15 { 1 } else { 0 }
+    if !key && level >= 20 { detail += 1 }
+    let thin = Force { edge: level * 2 + inner, inner, detail, simple }
+    let thick = Force { edge: level * 2 + 4 + inner, inner, detail, simple }
+    if !first_col {
+        upright_edge(mut p, y, y + 8 * stride, stride, thick, !simple)
+        if !simple { upright_edge(mut p, u, v, stride, thick, true) }
+    }
+    if inside {
+        for i in [4u64, 8, 12] { upright_edge(mut p, y + i, y + i + 8 * stride, stride, thin, false) }
+        if !simple { upright_edge(mut p, u + 4, v + 4, stride, thin, false) }
+    }
+    if !first_row {
+        level_edge(mut p, y, y + 8, stride, thick, !simple)
+        if !simple { level_edge(mut p, u, v, stride, thick, true) }
+    }
+    if inside {
+        for i in [4u64, 8, 12] { level_edge(mut p, y + i * stride, y + i * stride + 8, stride, thin, false) }
+        if !simple { level_edge(mut p, u + 4 * stride, v + 4 * stride, stride, thin, false) }
+    }
+}
