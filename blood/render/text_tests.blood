@@ -4,10 +4,53 @@ fn no_ink(text: str, mut run: render.Run) {}
 
 test "the title fits its share of the view, less in the headset" {
     let v = render.View { width: 1600, height: 900 }
-    // 100 wide of 1600 is a sixteenth, so ten times fits five eighths; 9 high of 900 would allow 33.
-    assert near(render.title_scale(100.0, 9.0, v), 10.0)
-    assert near(render.title_scale(100.0, 9.0, render.View { eye: true, ..v }), 6.0)
-    assert near(render.title_scale(10.0, 90.0, v), 10.0 / 3.0)
+    // 100 wide of 1600 is a sixteenth, so 11.2 times fits seven tenths; 9 high of 900 would allow 33.
+    assert near(render.title_room(false).scale(100.0, 9.0, 9.0, v), 11.2)
+    assert near(render.title_room(true).scale(100.0, 9.0, 9.0, v), 6.0)
+    assert near(render.title_room(false).scale(10.0, 90.0, 90.0, v), 10.0 / 3.0)
+}
+
+/// Lays `text` out and answers the lines as (left, right, top) of their ink, scaled to the screen.
+fn wrapped(text: str, room: render.Room) -> Vec<(f32, f32, f32)> {
+    let v = render.View { width: 1920, height: 1080 }
+    let run = render.Run.new()
+    let line = render.Run.new()
+    let words: Vec<render.Word> = []
+    let flow = render.flow(text, room, v, mut run, mut line, mut words, render.scene.shape)
+    let out: Vec<(f32, f32, f32)> = []
+    if run.corners.len() == 0 { return out }
+    let scale = room.scale(run.width, run.height, flow.line, v)
+    assert run.width * scale <= room.width * 1920.01 && run.height * scale <= room.block * 1080.01
+    for q in 0..run.corners.len() / 4 {
+        let a = run.corners[q * 4]
+        let b = run.corners[q * 4 + 2]
+        let last = out.len()
+        if last > 0 && out[last - 1].2 == a.y * scale {
+            out[last - 1] = (std.f32.min(out[last - 1].0, a.x * scale), std.f32.max(out[last - 1].1, b.x * scale), a.y * scale)
+        } else { out.push((a.x * scale, b.x * scale, a.y * scale)) }
+    }
+    out
+}
+
+test "a long phrase is broken into centred lines that stay large, and a short one is not" {
+    let title = render.title_room(false)
+    assert wrapped("drift", title).len() == 1
+    assert wrapped("", title).len() == 0 && wrapped(" \n ", title).len() == 0
+    let long = wrapped("let every slow breath carry you a little further down than the last one did", title)
+    assert long.len() >= 3 && long.len() <= 8
+    // On one line it would be 25 pixels high.
+    let high = long[1].2 - long[0].2
+    assert high > 70.0
+    for l in long { assert (l.0 + l.1).abs() < 0.5 }
+    // A break in the file is only a space here.
+    assert wrapped("let\ngo", title).len() == wrapped("let go", title).len()
+}
+
+test "scripts without spaces break anywhere, but not before a full stop" {
+    let words: Vec<render.Word> = []
+    render.words("\u{6df1}\u{304f}\u{3002} ab cd", mut words)
+    assert words.len() == 4
+    assert words[1].to - words[1].from == 6 && !words[1].spaced && words[2].spaced && words[3].spaced
 }
 
 test "subtext fills the view with rows either side of a centre row" {

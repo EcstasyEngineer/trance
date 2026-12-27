@@ -1,62 +1,111 @@
-/// The least-recently-used font cache.
+/// The least-recently-used font cache, and where missing characters come from.
+///
+/// Nothing here reads a file: `wanted` lists what to read, on whatever thread may wait for a disk, with `read_font`;
+/// `deliver` takes the bytes. Drawing letters is cut into slices small enough for a frame by `ready` and `idle`.
 namespace glyphs
 
-priv const PRELOAD: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-!?():;,."
+priv const PRELOAD: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-!?():;,.'\u{2019}"
+/// Square pixels of letters drawn in one call: five letters at 180 pixels.
+priv const SLICE: u64 = 150_000
+/// Fonts of Windows' own kept open to borrow from. The largest is 20 MB.
+priv const LENDERS: u64 = 3
 
-/// `fonts` runs from most to least recently used, so after `load` the wanted font is `fonts[0]`.
+priv struct Lender { path: str, face: Option<Face> }
+
+/// `fonts` runs from most to least recently used, so after `choose` or `load` the wanted font is `fonts[0]`.
 pub struct FontCache {
     pub fonts: Vec<Font>
     /// Ids of fonts dropped since the renderer last emptied this; their textures can go too.
     pub evicted: Vec<u64>
-    /// Main text size, a third of the output height.
+    /// Font files to read and hand to `deliver`, as `choose` and `ready` were given them. The caller empties it.
+    pub wanted: Vec<str>
+    /// Main text size, a sixth of the output height up to 240. Short words are shown larger, and the renderer keeps
+    /// them sharp.
     pub large: u32
     /// Subtitle size, a twelfth of the output height.
     pub small: u32
     priv root: str
     priv limit: u64
     priv next_id: u64
+    /// Asked for and not delivered yet.
+    priv asked: Vec<str>
+    priv borrowing: Vec<str>
+    priv lenders: Vec<Lender>
+    /// How many lenders have been searched for a character in vain.
+    priv hunt: Vec<(u32, u64)>
 }
 
-/// Loads and draws the session's fonts up front, as far as the cache holds them. `height` is the largest output
-/// height, so a headset does not get an atlas sized for the desktop.
-pub fn FontCache.new(root: str, session: core.Session, height: u32, limit: u32) -> FontCache needs { std.sys.Fs } {
-    let c = FontCache {
+/// A cache with nothing in it. `height` is the largest output height, so a headset does not get an atlas sized for the
+/// desktop. `root` is the folder that font paths are relative to; it may be empty.
+pub fn FontCache.open(root: str, height: u32, limit: u32) -> FontCache {
+    FontCache {
         fonts: [],
         evicted: [],
-        large: height / 3,
-        small: height / 12,
+        wanted: [],
+        large: std.num.clamp(height / 6, 1, 240),
+        small: std.num.max(height / 12, 1),
         root: root.clone(),
-        // The C++ reads a freed list node when the limit is 0; one font is the least that can work.
         limit: std.num.max(limit, 1).to_u64(),
         next_id: 1,
+        asked: [],
+        borrowing: [],
+        lenders: [],
+        hunt: [],
     }
+}
+
+/// A cache with the session's fonts read, as far as it holds them. Their letters are drawn by `idle`.
+pub fn FontCache.new(root: str, session: core.Session, height: u32, limit: u32) -> FontCache needs { std.sys.Fs } {
+    let c = FontCache.open(root, height, limit)
     session.theme_map.for_each { _, theme =>
-        for path in theme.font_path {
-            let known = c.fonts.any { f => f.path == path }
-            if !known && c.fonts.len() < c.limit {
-                c.load(path)
-                prepare(mut c.fonts[0], PRELOAD, c.large)
-                prepare(mut c.fonts[0], PRELOAD, c.small)
-            }
-        }
+        for path in theme.font_path { if c.fonts.len() < c.limit { c.load(path) } }
     }
     c
 }
 
-/// Brings `path` to the front, reading the file the first time and dropping the oldest font past the limit.
-/// Paths are relative to the session root unless absolute, as system fallback fonts are.
-pub fn FontCache.load(mut c: FontCache, path: str) needs { std.sys.Fs } {
+/// The bytes of a font file, empty if it cannot be read. For a thread that may wait.
+pub fn read_font(root: str, path: str) -> Vec<u8> needs { std.sys.Fs } {
+    std.sys.Fs.read(if root.is_empty() || std.path.is_abs_in(std.path.host_flavor(), path) { path.clone() } else { "$root/$path" }) ?? []
+}
+
+/// Brings `path` to the front and answers true, or asks for its file and answers false: go on drawing what is there.
+pub fn FontCache.choose(mut c: FontCache, path: str) -> bool {
     for i in 0..c.fonts.len() {
         if c.fonts[i].path == path {
             while i > 0 {
                 c.fonts.swap(i, i - 1)
                 i -= 1
             }
-            return
+            return true
         }
     }
-    let full = if std.path.is_abs_in(std.path.host_flavor(), path) { path.clone() } else { "${c.root}/$path" }
-    let data = std.sys.Fs.read(full) ?? []
+    if !c.asked.contains(path) {
+        c.asked.push(path.clone())
+        c.wanted.push(path.clone())
+    }
+    false
+}
+
+/// `choose`, reading the file here and now.
+pub fn FontCache.load(mut c: FontCache, path: str) needs { std.sys.Fs } {
+    if c.choose(path) { return }
+    c.wanted.retain { w => w != path }
+    let data = read_font(c.root, path)
+    c.deliver(path, move data)
+}
+
+/// Takes the bytes of a file from `wanted`; none if it could not be read, which is not tried again. A font goes to the
+/// front, and the one unused for longest is dropped past the limit.
+pub fn FontCache.deliver(mut c: FontCache, path: str, move data: Vec<u8>) {
+    let own = c.asked.contains(path)
+    if c.borrowing.contains(path) {
+        c.borrowing.retain { b => b != path }
+        let copy = if own { data.clone() } else { std.mem.take(mut data) }
+        if c.lenders.len() >= LENDERS { c.lenders.drop_front(1) }
+        c.lenders.push(Lender { path: path.clone(), face: (try { open_face(move copy)? }).ok() })
+    }
+    if !own { return }
+    c.asked.retain { a => a != path }
     c.fonts.push(Font.from_bytes(path, c.next_id, move data))
     c.next_id += 1
     let i = c.fonts.len() - 1
@@ -68,4 +117,108 @@ pub fn FontCache.load(mut c: FontCache, path: str) needs { std.sys.Fs } {
         let old = c.fonts.pop() ?? return
         c.evicted.push(old.id)
     }
+}
+
+/// Draws a slice of what `text` needs at size `px` from the font in front, and asks for the fonts that its missing
+/// characters are in. True once the text can be laid out at no cost; until then keep showing what is there, and ask
+/// again next frame.
+pub fn FontCache.ready(mut c: FontCache, text: str, px: u32) -> bool {
+    if c.fonts.is_empty() || !c.borrow(text) { return false }
+    prepare(mut c.fonts[0], text, px, SLICE).1
+}
+
+/// Draws a slice of the alphabet in the fonts that are loaded, for frames with time to spare. True when it is done.
+pub fn FontCache.idle(mut c: FontCache) -> bool {
+    for i in 0..c.fonts.len() {
+        if c.fonts[i].error.is_some() { continue }
+        for px in [c.large, c.small] { if !prepare(mut c.fonts[i], PRELOAD, px, SLICE).1 { return false } }
+    }
+    true
+}
+
+priv const SYSTEM: str = "C:/Windows/Fonts/"
+
+/// Finds the characters of `text` that the font in front lacks. False while a font to look in is on its way.
+priv fn FontCache.borrow(mut c: FontCache, text: str) -> bool {
+    let kana = false
+    let complete = true
+    let at: u64 = 0
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        at += d.len
+        let code = plain(d.c)
+        if code >= 0x3040 && code < 0x3100 { kana = true }
+        if silent(code) || code == '\n' || code == '\t' || code == 11 || loan_at(c.fonts[0], code) is .Some(_) { continue }
+        if c.fonts[0].face is .Some(face) && (glyph_of(face, code) != 0 || code == ' ') { continue }
+        loop {
+            let at: u64 = 0
+            while at < c.hunt.len() && c.hunt[at].0 != code { at += 1 }
+            if at == c.hunt.len() { c.hunt.push((code, 0)) }
+            let i = c.hunt[at].1
+            let .Some(name) = lender_of(code, kana, i) else {
+                lend(mut c.fonts[0], Loan { char: code, segs: [], advance: 0, upem: 1, found: false })
+                break
+            }
+            let path = "$SYSTEM$name"
+            let open = false
+            let loan: Option<Loan> = .None
+            for l in c.lenders {
+                if l.path != path { continue }
+                open = true
+                if l.face is .Some(face) { loan = loan_of(face, code) }
+            }
+            if move loan is .Some(found) {
+                lend(mut c.fonts[0], move found)
+                break
+            }
+            if !open {
+                complete = false
+                if !c.borrowing.contains(path) {
+                    c.borrowing.push(path.clone())
+                    if !c.wanted.contains(path) { c.wanted.push(move path) }
+                }
+                break
+            }
+            c.hunt[at] = (code, i + 1)
+        }
+    }
+    complete
+}
+
+priv fn loan_of(face: Face, code: u32) -> Option<Loan> {
+    let glyph = glyph_of(face, code)
+    if glyph == 0 { return .None }
+    let segs: Vec<Seg> = []
+    let advance = try {
+        load_outline(face, glyph, mut segs)?
+        glyph_advance(face, glyph)?
+    } catch { _ => return .None }
+    .Some(Loan { char: code, segs: move segs, advance, upem: face.upem, found: true })
+}
+
+/// Windows' fonts to look for a character in, the likeliest first. Chinese and Japanese share characters and differ in
+/// how they draw them, so kana earlier in the text decide.
+priv fn lender_of(c: u32, kana: bool, i: u64) -> Option<str> {
+    let han = (c >= 0x2E80 && c < 0x3000) || (c >= 0x3400 && c < 0xA000) || (c >= 0xF900 && c < 0xFB00) || (c >= 0x20000 && c < 0x40000)
+    let japanese = (han && kana) || (c >= 0x3000 && c < 0x3100) || (c >= 0x31F0 && c < 0x3400) || (c >= 0xFF00 && c < 0xFFF0)
+    let first: [str; 4] = if japanese { ["YuGothM.ttc", "msgothic.ttc", "msyh.ttc", "simsun.ttc"] }
+        else if han { ["msyh.ttc", "simsun.ttc", "YuGothM.ttc", "SimsunExtG.ttf"] }
+        else if (c >= 0x1100 && c < 0x1200) || (c >= 0xA960 && c < 0xD800) { ["malgun.ttf", "gulim.ttc", "segoeui.ttf", "arial.ttf"] }
+        else if c >= 0x900 && c < 0xE00 { ["Nirmala.ttc", "Nirmala.ttf", "segoeui.ttf", "arial.ttf"] }
+        else if (c >= 0xE00 && c < 0xF00) || (c >= 0x1780 && c < 0x1800) { ["LeelawUI.ttf", "tahoma.ttf", "segoeui.ttf", "arial.ttf"] }
+        else if c >= 0xF00 && c < 0x10A0 { ["mmrtext.ttf", "himalaya.ttf", "segoeui.ttf", "arial.ttf"] }
+        else if c >= 0x1200 && c < 0x1700 { ["ebrima.ttf", "gadugi.ttf", "segoeui.ttf", "arial.ttf"] }
+        else if (c >= 0x2190 && c < 0x2E00) || c >= 0x1F000 { ["seguisym.ttf", "seguiemj.ttf", "segoeui.ttf", "arial.ttf"] }
+        else { ["segoeui.ttf", "arial.ttf", "seguisym.ttf", "sylfaen.ttf"] }
+    if i < 4 { .Some(first[i].clone()) } else { .None }
+}
+
+/// What will look wrong in `text`, in words for the person who wrote it.
+pub fn trouble(text: str) -> Option<str> {
+    for ch in text.chars() {
+        let c: u32 = ch
+        if (c >= 0x590 && c < 0x900) || (c >= 0xFB1D && c < 0xFE00) || (c >= 0xFE70 && c < 0xFEFF) { return .Some("right-to-left text comes out backwards, and Arabic letters unjoined") }
+        if (c >= 0x900 && c < 0xE00) || (c >= 0xF00 && c < 0x10A0) || (c >= 0x1780 && c < 0x1800) { return .Some("the letters of this script are not joined or reordered as they should be") }
+    }
+    .None
 }

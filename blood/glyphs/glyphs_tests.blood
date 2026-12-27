@@ -60,6 +60,8 @@ priv fn toy_font() -> Vec<u8> {
 
 priv fn toy() -> Font { Font.from_bytes("toy.ttf", 1, toy_font()) }
 
+priv fn box(s: Size) -> (f32, f32) { (s.x, s.y) }
+
 priv fn alpha(f: Font, v: Vertex, dx: u32, dy: u32) -> u8 {
     let .Some(a) = f.atlas(100) else { return 0 }
     let x = (v.u * a.size.to_f32()).to_u32() + dx
@@ -70,12 +72,12 @@ priv fn alpha(f: Font, v: Vertex, dx: u32, dy: u32) -> u8 {
 test "a glyph is measured by its box, not its advance" {
     let f = toy()
     assert f.error.is_none()
-    assert f.measure("A", 100) == Size { x: 50.0, y: 70.0 }
+    assert box(f.measure("A", 100)) == (50.0, 70.0)
     // Advance 70, kerning -10, then a 100 wide circle, from the square's left edge at 10.
-    assert f.measure("AB", 100) == Size { x: 150.0, y: 100.0 }
-    assert f.measure("A A", 100) == Size { x: 145.0, y: 70.0 }
-    assert f.measure("A\tA", 100) == Size { x: 220.0, y: 70.0 }
-    assert f.measure("A\nA", 100) == Size { x: 50.0, y: 170.0 }
+    assert box(f.measure("AB", 100)) == (150.0, 100.0)
+    assert box(f.measure("A A", 100)) == (145.0, 70.0)
+    assert box(f.measure("A\tA", 100)) == (220.0, 70.0)
+    assert box(f.measure("A\nA", 100)) == (50.0, 170.0)
     assert f.line_spacing(100) == 100.0
 }
 
@@ -105,31 +107,43 @@ test "curves are antialiased and filled" {
     assert std.f32.abs(sum.to_f32() / 255.0 / 10_000.0 - 5.0 / 6.0) < 0.002
 }
 
-test "text past ASCII shows one missing-glyph box per byte, as the C++ does" {
+test "a character is one glyph however many bytes it takes, and invisible ones are none" {
     let f = toy()
     let out: Vec<Vertex> = []
-    f.quads("\u{e9}", 100, mut out)
-    assert out.len() == 8
+    f.quads("\u{feff}A\u{e9}\u{4e00}\u{200d}\u{fe0f}\u{1f600}", 100, mut out)
+    // The toy font has none of these, so each is one missing-glyph box, and they share it.
+    assert out.len() == 4 * 4
+    assert box(f.measure("A\u{a0}A", 100)) == box(f.measure("A A", 100))
+}
+
+test "an accent of its own sits over the middle of its letter, and a second one over the first" {
+    let f = toy()
+    let out: Vec<Vertex> = []
+    f.quads("B\u{301}\u{302}\u{323}A", 100, mut out)
+    let middle = (out[0].x + out[1].x) / 2.0
+    assert std.f32.abs((out[4].x + out[5].x) / 2.0 - middle) <= 0.5
+    // Above, higher still, below; then the next letter where it would be without them.
+    assert out[6].y < out[0].y && out[10].y < out[4].y && out[12].y > out[2].y
+    let plain: Vec<Vertex> = []
+    f.quads("BA", 100, mut plain)
+    assert out[16].x - out[0].x == plain[4].x - plain[0].x
 }
 
 test "text with nothing to draw keeps the C++ sentinel size" {
     let f = toy()
-    assert f.measure(" ", 100) == Size { x: -512.0, y: -512.0 }
-    let view = View { width: 1920.0, height: 1080.0 }
+    assert box(f.measure(" ", 100)) == (-512.0, -512.0)
     let out: Vec<Vertex> = []
-    assert f.main_text("", 100, view, mut out).is_none()
+    f.quads("", 100, mut out)
+    assert out.is_empty()
 }
 
 test "a font that fails to load draws nothing and says why" {
     let f = Font.from_bytes("bad.ttf", 1, [1, 2, 3])
     assert f.error == .Some("Failed to load font (failed to create the font face)")
-    assert f.measure("hello", 100) == Size { x: 0.0, y: 0.0 }
+    assert box(f.measure("hello", 100)) == (0.0, 0.0)
     let out: Vec<Vertex> = []
-    let runs: Vec<Run> = []
-    let view = View { width: 1920.0, height: 1080.0 }
-    assert f.main_text("hello", 100, view, mut out).is_none()
-    f.subtext(["hello"], 100, view, mut out, mut runs)
-    assert runs.is_empty()
+    f.quads("hello", 100, mut out)
+    assert out.is_empty()
 }
 
 test "the atlas grows without losing glyphs and reports what to upload" {
@@ -141,72 +155,21 @@ test "the atlas grows without losing glyphs and reports what to upload" {
     if f.atlas(100) is .Some(a) {
         assert a.generation == first && a.dirty_from >= a.dirty_to
     }
-    f.measure("ABC", 100)
+    // At 20 pixels it starts at 128 across, and 80 letters do not fit that.
     let out: Vec<Vertex> = []
-    f.quads("A", 100, mut out)
-    assert alpha(f, out[0], 0, 0) == 255 && alpha(f, out[0], 49, 69) == 255
-    let .Some(a) = f.atlas(100) else { assert false }
-    assert a.size == 256 && a.generation > first && a.dirty_from == 0 && a.dirty_to == 256
-    assert a.alpha.len() == 256 * 256
-}
-
-test "main text fits the box, with a smaller one for a headset" {
-    let f = toy()
-    let out: Vec<Vertex> = []
-    let view = View { width: 1000.0, height: 500.0 }
-    let .Some(tall) = f.main_text("A", 100, view, mut out) else { assert false }
-    assert std.f32.abs(tall.scale - (1.0 / 3.0) / (70.0 / 500.0)) < 0.0001
-    let .Some(wide) = f.main_text("AAAAAAAA", 100, view, mut out) else { assert false }
-    assert std.f32.abs(wide.scale - 0.625 / 0.54) < 0.0001
-    assert wide.first == 4 && wide.count == 32
-    let .Some(vr) = f.main_text("AAAAAAAA", 100, View { vr: true, ..view }, mut out) else { assert false }
-    assert std.f32.abs(vr.scale - 0.375 / 0.54) < 0.0001
-}
-
-/// The C++ algorithm as written: measure a growing string from the start each time.
-priv fn slow_rows(mut f: Font, lines: Vec<str>, view: View, target: f32, rows: u64) -> Vec<str> {
-    let out: Vec<str> = []
-    let n: u64 = 0
-    for _ in 0..rows {
-        let text = ""
-        for _ in 0..64 {
-            text.push(" ")
-            text.push(lines[n])
-            n = (n + 1) % lines.len()
-            let size = f.measure(text, 100)
-            if !(size.x / view.width * target / (size.y / view.height) < 1.0) { break }
-        }
-        out.push(text)
+    f.quads("A", 20, mut out)
+    let text = "A"
+    for i in 0..80u32 {
+        let code = 0x5000 + i
+        if f.face is .Some(face) && loan_of(face, 'A') is .Some(loan) { lend(mut f, Loan { char: code, segs: loan.segs.clone(), advance: loan.advance, upem: loan.upem, found: true }) }
+        text.push(std.text.from_utf8([0xE5, (0x80 + i / 64).to_u8(), (0x80 + i % 64).to_u8()])?)
     }
-    out
-}
-
-test "subtext rows match the C++ string building exactly" {
-    let f = toy()
-    let lines: Vec<str> = ["AB", "C A", "BAB", " "]
-    let view = View { width: 1920.0, height: 1080.0 }
-    let out: Vec<Vertex> = []
-    let runs: Vec<Run> = []
-    f.subtext(lines, 100, view, mut out, mut runs)
-    assert runs.len() == 17
-    assert !runs[0].zoomed && runs[0].dy == 0.0
-    assert runs[1].dy == 0.126953125 && runs[2].dy == -0.126953125 && runs[16].dy == -8.0 * 0.126953125
-    let rows = slow_rows(mut f, lines, view, 1.0 / 16.0, 17)
-    for i in 0..rows.len() {
-        let want: Vec<Vertex> = []
-        f.quads(rows[i], 100, mut want)
-        assert out.view_of()[runs[i].first..runs[i].first + runs[i].count] == want.view_of()
-        assert runs[i].scale == runs[0].scale
-    }
-}
-
-test "small text sits at half its spot" {
-    let f = toy()
-    let out: Vec<Vertex> = []
-    let view = View { width: 1000.0, height: 500.0 }
-    let .Some(run) = f.small_subtext("A", 100, view, Spot { x: 0.5, y: -0.25 }, mut out) else { assert false }
-    assert run.dx == 0.25 && run.dy == -0.125
-    assert std.f32.abs(run.scale - 0.125 / 0.14) < 0.0001
+    f.quads(text, 20, mut out)
+    assert out.len() == 4 * 82
+    let .Some(a) = f.atlas(20) else { assert false }
+    assert a.size == 256 && a.alpha.len() == 256 * 256 && a.dirty_from == 0
+    // The first letter kept its place in texels, though not in shares of the atlas.
+    assert out[4].u == out[0].u / 2.0 && a.alpha[((out[4].v * 256.0).to_u64() * 256 + (out[4].u * 256.0).to_u64())] == 255
 }
 
 test "a new spot is on screen and clearly elsewhere" (seed: u64, mut t: std.Tape) {
@@ -220,22 +183,16 @@ test "a new spot is on screen and clearly elsewhere" (seed: u64, mut t: std.Tape
 }
 
 @budget(max_heap_allocs: 0)
-priv fn frame(mut f: Font, lines: Vec<str>, view: View, mut out: Vec<Vertex>, mut runs: Vec<Run>) {
-    f.subtext(lines, 100, view, mut out, mut runs)
-    let _ = f.main_text("ABC", 100, view, mut out)
-    let _ = f.small_subtext("CAB", 100, view, Spot {}, mut out)
-}
+priv fn again(mut f: Font, text: str, mut out: Vec<Vertex>) { for _ in 0..20u64 { f.quads(text, 100, mut out) } }
 
-test "a warm frame of text allocates nothing" {
+test "laying out text that has been drawn allocates nothing" {
     let f = toy()
     let out: Vec<Vertex> = []
-    let runs: Vec<Run> = []
-    let lines: Vec<str> = ["AB", "C A", "a line too long to sit inside its string value"]
-    let view = View { width: 1920.0, height: 1080.0 }
-    f.subtext(lines, 100, view, mut out, mut runs)
-    out.reserve(1000)
-    frame(mut f, lines, view, mut out, mut runs)
-    assert runs.len() == 17
+    let text = "AB C\u{301} A \u{e9} and more than fits inside a string value"
+    f.quads(text, 100, mut out)
+    out.reserve(out.len() * 21)
+    again(mut f, text, mut out)
+    assert out.len() > 21 * 20
 }
 
 test "a damaged font never traps" (seed: u64, mut t: std.Tape) {
@@ -305,14 +262,15 @@ priv fn session_with(fonts: Vec<str>) -> core.Session {
     s
 }
 
-test "the cache preloads, reuses and drops the least recently used font" {
+test "the cache reuses and drops the least recently used font" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/root")?
         for name in ["a.ttf", "b.ttf", "c.ttf"] { std.sys.Fs.write("/root/$name", toy_font())? }
-        let c = FontCache.new("/root", session_with(["a.ttf", "b.ttf", "a.ttf", "c.ttf"]), 300, 2)
-        assert c.large == 100 && c.small == 25
-        assert c.fonts.len() == 2 && c.fonts[0].path == "b.ttf" && c.evicted.is_empty()
-        assert c.fonts[0].error.is_none() && c.fonts[0].atlas(100).is_some() && c.fonts[0].atlas(25).is_some()
+        let c = FontCache.new("/root", session_with(["a.ttf", "b.ttf", "a.ttf", "c.ttf"]), 600, 2)
+        assert c.large == 100 && c.small == 50
+        assert c.fonts.len() == 2 && c.fonts[0].path == "b.ttf" && c.evicted.is_empty() && c.wanted.is_empty()
+        while !c.idle() {}
+        assert c.fonts[0].error.is_none() && c.fonts[1].atlas(100).is_some() && c.fonts[1].atlas(50).is_some()
 
         c.load("a.ttf")
         assert c.fonts[0].path == "a.ttf" && c.fonts.len() == 2
@@ -326,6 +284,69 @@ test "the cache preloads, reuses and drops the least recently used font" {
     }
 }
 
+test "with no root folder, a font's path is used as it is" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("fonts")?
+        std.sys.Fs.write("fonts/a.ttf", toy_font())?
+        assert !read_font("", "fonts/a.ttf").is_empty()
+        assert read_font("elsewhere", "fonts/a.ttf").is_empty()
+    }
+}
+
+test "a font is asked for once, and used when it is delivered" {
+    let c = FontCache.open("", 600, 2)
+    assert !c.choose("a.ttf") && !c.choose("a.ttf") && !c.ready("A", 100)
+    assert c.wanted == ["a.ttf"]
+    c.wanted.clear()
+    c.deliver("a.ttf", toy_font())
+    assert c.choose("a.ttf") && c.fonts[0].error.is_none() && c.wanted.is_empty()
+    // Nobody asked for this one.
+    c.deliver("b.ttf", toy_font())
+    assert c.fonts.len() == 1
+}
+
+test "a missing character is looked for in one system font after another, and only once" {
+    let c = FontCache.open("", 600, 2)
+    let _ = c.choose("broken.ttf")
+    c.deliver("broken.ttf", [])
+    c.wanted.clear()
+    assert !c.ready("AB\u{e9}", 100)
+    assert c.wanted == ["C:/Windows/Fonts/segoeui.ttf"]
+    let reads: u64 = 0
+    while !c.ready("AB\u{e9}", 100) {
+        for path in move std.mem.take(mut c.wanted) {
+            reads += 1
+            c.deliver(path, if reads == 1 { toy_font() } else { [] })
+        }
+    }
+    // The toy has A and B; no font has the third, which took all four to find out.
+    assert reads == 4
+    let out: Vec<Vertex> = []
+    let size = c.fonts[0].quads("AB", 100, mut out)
+    assert out.len() == 8 && size.x == 160.0
+    assert c.ready("BA\u{e9}", 100) && c.wanted.is_empty()
+}
+
+test "a long text is drawn over several calls" {
+    let c = FontCache.open("", 6000, 1)
+    let _ = c.choose("a.ttf")
+    c.deliver("a.ttf", toy_font())
+    let calls: u64 = 1
+    while !c.ready("ABC", 1000) { calls += 1 }
+    assert calls == 3
+}
+
+test "capitals beyond ASCII" {
+    assert upper("caf\u{e9} \u{fc}ber stra\u{df}e") == "CAF\u{c9} \u{dc}BER STRASSE"
+    assert upper("\u{3bc}\u{3ad}\u{3b3}\u{3b1}\u{3c2} \u{43c}\u{438}\u{440}\u{451}") == "\u{39c}\u{388}\u{393}\u{391}\u{3a3} \u{41c}\u{418}\u{420}\u{401}"
+    assert upper("\u{17c}\u{142}\u{151}\u{1ebf}\u{1b0}\u{1a1} \u{f7} \u{3042}") == "\u{17b}\u{141}\u{150}\u{1ebe}\u{1af}\u{1a0} \u{f7} \u{3042}"
+}
+
+test "text that will come out wrong is owned up to" {
+    assert trouble("\u{5e9}\u{5dc}\u{5d5}\u{5dd}").is_some() && trouble("\u{928}\u{92e}").is_some()
+    assert trouble("caf\u{e9} \u{6df1}\u{304f}").is_none()
+}
+
 /// Values from FreeType 2.6.1 without hinting. SFML's autohinter moves edges by up to a pixel from these.
 @target(os: "windows")
 test "Arial matches FreeType's metrics" {
@@ -334,11 +355,43 @@ test "Arial matches FreeType's metrics" {
         assert f.error.is_none()
         assert f.line_spacing(360) == 414.0
         // Boxes: A is -1..241 by 0..258, g is 11..177 by -76..191.
-        assert f.measure("A", 360) == Size { x: 242.0, y: 258.0 }
-        assert f.measure("g", 360) == Size { x: 166.0, y: 267.0 }
+        assert box(f.measure("A", 360)) == (242.0, 258.0)
+        assert box(f.measure("g", 360)) == (166.0, 267.0)
         // Advance 240, kerning -152 units: AV is tighter than A and V apart.
         let v = f.measure("V", 360).x
         let av = f.measure("AV", 360).x
         assert av < 240.0 + v && av > 200.0 + v
+    }
+}
+
+/// Every script here must find its letters, and none of them may be the missing-glyph box.
+@target(os: "windows")
+test "Windows' fonts fill in what Arial and Impact lack" {
+    provide { std.sys.Host } {
+        for (name, text) in [
+            ("arial.ttf", "\u{6df1}\u{304f}\u{3001}\u{843d}\u{3061}\u{3066}"), ("arial.ttf", "\u{304f}\u{c228}\u{c744} \u{c26c}\u{c138}\u{c694}"),
+            ("impact.ttf", "\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442} \u{39a}\u{3b1}\u{3bb}\u{3ae} \u{1ec7}"), ("arial.ttf", "\u{e19}\u{e2d}\u{e19} \u{2605} \u{1f642}"),
+        ] {
+            let c = FontCache.open("", 1080, 1)
+            let path = "C:/Windows/Fonts/$name"
+            c.load(path)
+            let rounds: u64 = 0
+            while !c.ready(text, c.large) && rounds < 40 {
+                for want in move std.mem.take(mut c.wanted) {
+                    let data = read_font("", want)
+                    c.deliver(want, move data)
+                }
+                rounds += 1
+            }
+            assert rounds < 40
+            assert !c.fonts[0].pages[0].glyphs.any({ g => g.index == 0 })
+        }
+        // The accent of a decomposed letter lands within three pixels of the ready-made one.
+        let f = Font.from_bytes("arial.ttf", 1, read_font("", "C:/Windows/Fonts/arial.ttf"))
+        for (one, two) in [("\u{e9}", "e\u{301}"), ("\u{c9}", "E\u{301}"), ("\u{fc}", "u\u{308}")] {
+            let a = f.measure(one, 180)
+            let b = f.measure(two, 180)
+            assert std.f32.abs(a.x - b.x) <= 3.0 && std.f32.abs(a.y - b.y) <= 14.0
+        }
     }
 }

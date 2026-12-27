@@ -1,0 +1,30 @@
+/// Capital letters beyond ASCII, for the alphabets that have them.
+namespace glyphs
+
+/// `text` in capitals: Latin with its accents, Greek, Cyrillic, Armenian and full-width letters. The German sharp s
+/// becomes SS. Letters without a capital, and rarer ones, stay as they are.
+pub fn upper(text: str) -> str {
+    let out = ""
+    for ch in text.chars() {
+        let c: u32 = ch
+        if c == 0xDF { out.push("SS") } else { std.text.push_char(mut out, std.text.Char(capital(c))) }
+    }
+    out
+}
+
+priv fn capital(c: u32) -> u32 {
+    if c < 0x80 { return if c >= 'a' && c <= 'z' { c - 32 } else { c } }
+    if (c >= 0xE0 && c <= 0xFE && c != 0xF7) || (c >= 0x3B1 && c <= 0x3CB && c != 0x3C2) || (c >= 0x430 && c <= 0x44F) || (c >= 0xFF41 && c <= 0xFF5A) { return c - 32 }
+    if c >= 0x450 && c <= 0x45F { return c - 80 }
+    if c >= 0x561 && c <= 0x586 { return c - 48 }
+    // Runs where each capital comes right before its small letter: at even places, then at odd ones.
+    if (c >= 0x100 && c <= 0x137 && c != 0x130 && c != 0x131) || (c >= 0x14A && c <= 0x177) || (c >= 0x1DE && c <= 0x1EF) || (c >= 0x1F8 && c <= 0x21F)
+        || (c >= 0x222 && c <= 0x233) || (c >= 0x460 && c <= 0x481) || (c >= 0x48A && c <= 0x4BF) || (c >= 0x4D0 && c <= 0x52F)
+        || (c >= 0x1E00 && c <= 0x1E95) || (c >= 0x1EA0 && c <= 0x1EFF) || c == 0x1A1 { return c - c % 2 }
+    if (c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E) || (c >= 0x1CD && c <= 0x1DC) || (c >= 0x4C1 && c <= 0x4CE) || c == 0x1B0 { return c - (c + 1) % 2 }
+    match c {
+        0xB5 => 0x39C, 0xFF => 0x178, 0x131 => 'I', 0x17F => 'S', 0x3AC => 0x386, 0x3AD => 0x388, 0x3AE => 0x389, 0x3AF => 0x38A
+        0x3C2 => 0x3A3, 0x3CC => 0x38C, 0x3CD => 0x38E, 0x3CE => 0x38F, 0x4CF => 0x4C0
+        _ => c
+    }
+}

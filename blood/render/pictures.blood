@@ -3,6 +3,8 @@ namespace render
 
 /// Bytes sent per frame while nothing is waiting for them: a 1080p picture takes two frames.
 const FRAME_BYTES: u64 = 4_194_304
+/// And while a picture that should be on screen is: about 2 ms of work, so twelve megapixels take three frames.
+const WANTED_BYTES: u64 = 16_777_216
 /// Bytes per pixel-buffer transfer.
 const CHUNK_BYTES: u64 = 2_097_152
 /// Dropped textures kept for the next picture of the same size, which is what an animation needs every frame.
@@ -19,10 +21,24 @@ fn Texture.bytes(t: Texture) -> u64 { t.width.to_u64() * t.height.to_u64() * 4 }
 
 struct Upload { id: u64, rgba: Vec<u8> }
 
-struct Pictures { live: Map<u64, Texture>, waiting: Vec<Upload>, spare: Vec<Texture>, staging: u32 }
+/// A dropped picture that is still on screen.
+struct Ghost { id: u64, texture: Texture }
+
+/// A picture that has been sent, and what the flash guard needs to know of it.
+struct Live { id: u64, texture: Texture, summary: Vec<f32> }
+
+struct Pictures {
+    live: Vec<Live>
+    waiting: Vec<Upload>
+    spare: Vec<Texture>
+    /// Pictures on screen, which must outlast being dropped while the frame that shows them is held.
+    shown: Vec<u64>
+    ghosts: Vec<Ghost>
+    staging: u32
+}
 
 fn Pictures.new(gl: stage.Gl) -> Pictures needs { stage.GlCall } {
-    Pictures { live: Map.new(), waiting: [], spare: [], staging: gl.buffer() }
+    Pictures { live: [], waiting: [], spare: [], shown: Vec.with_capacity(16), ghosts: [], staging: gl.buffer() }
 }
 
 fn Pictures.apply(mut p: Pictures, gl: stage.Gl, move op: core.TextureOp) needs { stage.Gl11 } fails { BadUpload } {
@@ -32,11 +48,16 @@ fn Pictures.apply(mut p: Pictures, gl: stage.Gl, move op: core.TextureOp) needs 
             if size == 0 || rgba.len() != size { fail BadUpload { id: picture.id } }
             p.drop(gl, picture.id)
             let t = p.storage(gl, picture.width, picture.height)
-            p.live.insert(picture.id, t)
+            p.live.push(Live { id: picture.id, texture: t, summary: summary(rgba, picture.width, picture.height) })
             p.waiting.push(Upload { id: picture.id, rgba })
         }
         .Drop { id } => p.drop(gl, id)
     }
+}
+
+fn Pictures.find(p: Pictures, id: u64) -> Option<u64> {
+    for i in 0..p.live.len() { if p.live[i].id == id { return .Some(i) } }
+    .None
 }
 
 fn Pictures.storage(mut p: Pictures, gl: stage.Gl, width: u32, height: u32) -> Texture needs { stage.Gl11 } {
@@ -51,8 +72,24 @@ fn Pictures.storage(mut p: Pictures, gl: stage.Gl, width: u32, height: u32) -> T
 }
 
 fn Pictures.drop(mut p: Pictures, gl: stage.Gl, id: u64) needs { stage.Gl11 } {
-    let .Some(t) = p.live.remove(id) else { return }
+    let .Some(at) = p.find(id) else { return }
+    let t = p.live[at].texture
+    p.live.retain { l => l.id != id }
     p.waiting.retain { u => u.id != id }
+    if p.shown.contains(id) && !p.ghosts.any({ g => g.id == id }) {
+        p.ghosts.push(Ghost { id, texture: t })
+    } else {
+        p.retire(gl, t)
+    }
+}
+
+/// A new frame is on screen, showing `shown`: what the old one kept alive can go.
+fn Pictures.release(mut p: Pictures, gl: stage.Gl) needs { stage.Gl11 } {
+    if p.ghosts.is_empty() { return }
+    for g in move std.mem.take(mut p.ghosts) { p.retire(gl, g.texture) }
+}
+
+fn Pictures.retire(mut p: Pictures, gl: stage.Gl, t: Texture) needs { stage.Gl11 } {
     p.spare.push(t)
     let held: u64 = 0
     for s in p.spare { held += s.bytes() }
@@ -73,10 +110,22 @@ fn Pictures.pump(mut p: Pictures, gl: stage.Gl, budget: u64) needs { stage.Gl11,
     }
 }
 
+/// Sends more of `id`, ahead of its turn, and answers whether it is complete. One that never arrived is not waited for.
+fn Pictures.hurry(mut p: Pictures, gl: stage.Gl, id: u64, mut budget: u64) -> bool needs { stage.Gl11, stage.GlCall } {
+    for i in 0..p.waiting.len() {
+        if p.waiting[i].id != id { continue }
+        if budget == 0 { return false }
+        let sent = p.send(gl, i, budget)
+        budget = if sent < budget { budget - sent } else { 0 }
+        return !p.waiting.any({ u => u.id == id })
+    }
+    true
+}
+
 /// Sends whole rows of `waiting[i]`, about `budget` bytes, and retires it when it is complete.
 fn Pictures.send(mut p: Pictures, gl: stage.Gl, i: u64, budget: u64) -> u64 needs { stage.Gl11, stage.GlCall } {
-    let at = p.live.index_of_opt(p.waiting[i].id) ?? std.u64.MAX
-    let t = p.live.values_view()[at]
+    let at = p.find(p.waiting[i].id) ?? std.u64.MAX
+    let t = p.live[at].texture
     gl.bind_texture(t.name)
     let row = t.width.to_u64() * 4
     let sent: u64 = 0
@@ -88,15 +137,16 @@ fn Pictures.send(mut p: Pictures, gl: stage.Gl, i: u64, budget: u64) -> u64 need
         sent += rows * row
     }
     let id = p.waiting[i].id
-    p.live.with_value_mut(at) { live => live = t }
+    p.live[at].texture = t
     if t.rows == t.height { p.waiting.retain { u => u.id != id } }
     sent
 }
 
 /// The texture to draw `id` with, complete: a picture wanted before its turn is finished now.
 fn Pictures.ready(mut p: Pictures, gl: stage.Gl, id: u64) -> Option<u32> needs { stage.Gl11, stage.GlCall } {
-    let .Some(at) = p.live.index_of_opt(id) else { return .None }
-    let t = p.live.values_view()[at]
+    for g in p.ghosts { if g.id == id { return .Some(g.texture.name) } }
+    let .Some(at) = p.find(id) else { return .None }
+    let t = p.live[at].texture
     if t.rows < t.height {
         for i in 0..p.waiting.len() {
             if p.waiting[i].id == id {
@@ -109,7 +159,8 @@ fn Pictures.ready(mut p: Pictures, gl: stage.Gl, id: u64) -> Option<u32> needs {
 }
 
 fn Pictures.close(p: Pictures, gl: stage.Gl) needs { stage.Gl11, stage.GlCall } {
-    for t in p.live.values_view() { gl.drop_texture(t.name) }
+    for l in p.live { gl.drop_texture(l.texture.name) }
     for t in p.spare { gl.drop_texture(t.name) }
+    for g in p.ghosts { gl.drop_texture(g.texture.name) }
     gl.drop_buffer(p.staging)
 }

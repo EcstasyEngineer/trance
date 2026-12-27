@@ -1,7 +1,8 @@
 /// Draws pictures, text and the spiral, ported from the `render_*` half of `src/trance/director.cpp`.
 ///
-/// Per frame: `apply` the texture traffic, `begin_frame`, then for each eye and the desktop `begin_pass`, draw, and
-/// `end_pass`. Everything here needs the OpenGL context that was current in `Renderer.new`.
+/// Per frame: `apply` the texture traffic, `begin_frame`, then for each eye and the desktop `begin_pass`, lay out the
+/// text, `play` the frame's commands, and `end_pass`. The flash guard works in `play`; the single `draw_*` calls are
+/// not guarded. Everything here needs the OpenGL context that was current in `Renderer.new`.
 ///
 /// It is fast because a draw is one or two uniforms and four vertices: locations are looked up once, vertices stay
 /// on the GPU until the text changes, and state the context already has is not sent again.
@@ -50,20 +51,26 @@ pub struct Target { pub framebuffer: u32 = 0, pub width: u32, pub height: u32, p
 pub struct Atlas { pub id: u64, pub width: u32, pub height: u32, pub alpha: bool, pub first: u32 = 0, pub rows: u32 }
 
 @derive(Copy)
-struct AtlasTexture { name: u32, width: u32, height: u32, alpha: bool }
+struct AtlasTexture { id: u64, name: u32, width: u32, height: u32, alpha: bool }
 
 @derive(Copy)
 struct ImageProgram { id: u32, place: i32, tiles: i32, alpha: i32, warp: i32 }
 
 @derive(Copy)
-struct TextProgram { id: u32, place: i32, texel: i32, colour: i32 }
+struct TextProgram { id: u32, place: i32, texel: i32, colour: i32, sharp: i32 }
 
 @derive(Copy)
 struct SpiralProgram { id: u32, far: i32, eye: i32, aspect: i32, width: i32, kind: i32, time: i32, a: i32, b: i32 }
 
 /// A string or a set of rows on the GPU, and the caller's stamp for what is in it.
 @derive(Copy)
-struct TextMesh { mesh: stage.Mesh, stamp: Option<u64>, view: View, atlas: u64, width: f32, height: f32, count: u64, rows: Rows }
+struct TextMesh { mesh: stage.Mesh, stamp: Option<u64>, view: View, atlas: u64, width: f32, height: f32, count: u64, rows: Rows, flow: Flow }
+
+/// One piece of text twice over: the newest, and what is on screen, which stays intact while a frame is held.
+@derive(Copy)
+struct Label { meshes: [TextMesh; 2], newest: u64 = 0, shown: u64 = 0 }
+
+fn Label.uses(l: Label, atlas: u64) -> bool { l.meshes[l.shown].atlas == atlas && l.meshes[l.shown].count > 0 }
 
 /// An offscreen target to draw into and read back.
 @derive(Copy)
@@ -75,20 +82,40 @@ pub struct Renderer {
     pub layers: Vec<Layer>
     /// Draws skipped because their texture or atlas never arrived. Anything but 0 is a bug in the caller.
     pub missing: u64 = 0
+    /// Whether frames that would flash too fast are held back. See `guard.blood`.
+    pub guarded: bool = true
+    /// Whether the present frame shows the last one's drawing, because of the guard or of a picture still on its way.
+    pub held: bool = false
     priv gl: stage.Gl
     priv image: ImageProgram
     priv text: TextProgram
     priv spiral: SpiralProgram
     priv shapes: stage.Mesh
     priv pictures: Pictures
-    priv atlases: Map<u64, AtlasTexture>
-    priv title: TextMesh
-    priv small: TextMesh
+    priv atlases: Vec<AtlasTexture>
+    priv title: Label
+    priv small: Label
     priv desktop_rows: TextMesh
     priv eye_rows: TextMesh
     priv overlay: TextMesh
     priv run: Run
+    priv line: Run
+    priv words: Vec<Word>
     priv corners: Vec<stage.Corner>
+    priv guard: Guard
+    /// What is on screen: the commands and the style of the last frame that was let through.
+    priv shown: Vec<Command>
+    priv shown_style: Style = Style {}
+    /// Atlases dropped while the text on screen still used them.
+    priv retired: Vec<u64>
+    priv chosen: bool = false
+    /// `title_reach` of the pass being played.
+    priv reach: f32 = 0.0
+    /// Real seconds this frame covers, and how long the screen has waited for a picture.
+    priv real: f64 = 0.0
+    priv starved: f64 = 0.0
+    /// The spiral's phase as asked for and as shown.
+    priv spin: Option<(f32, f32)> = .None
     priv replay: Replay
     priv target: Target = Target { width: 0, height: 0 }
     priv elapsed: f64 = 0.0
@@ -106,8 +133,10 @@ pub struct Renderer {
 }
 
 fn text_mesh(gl: stage.Gl) -> TextMesh needs { stage.GlCall } {
-    TextMesh { mesh: gl.mesh(4), stamp: .None, view: View { width: 0, height: 0 }, atlas: 0, width: 0.0, height: 0.0, count: 0, rows: Rows {} }
+    TextMesh { mesh: gl.mesh(4), stamp: .None, view: View { width: 0, height: 0 }, atlas: 0, width: 0.0, height: 0.0, count: 0, rows: Rows {}, flow: Flow {} }
 }
+
+fn label(gl: stage.Gl) -> Label needs { stage.GlCall } { Label { meshes: [text_mesh(gl), text_mesh(gl)] } }
 
 pub fn Renderer.new(gl: stage.Gl) -> Renderer needs { stage.Gl11, stage.GlCall } fails { stage.Error } {
     let i = gl.linked(stage.IMAGE_VERTEX, stage.IMAGE_FRAGMENT, c"corner")?
@@ -123,7 +152,7 @@ pub fn Renderer.new(gl: stage.Gl) -> Renderer needs { stage.Gl11, stage.GlCall }
         gl
         layers: Vec.with_capacity(16)
         image: ImageProgram { id: i, place: gl.uniform(i, c"place"), tiles: gl.uniform(i, c"tiles"), alpha: gl.uniform(i, c"alpha"), warp: gl.uniform(i, c"warp") }
-        text: TextProgram { id: t, place: gl.uniform(t, c"place"), texel: gl.uniform(t, c"texel"), colour: gl.uniform(t, c"colour") }
+        text: TextProgram { id: t, place: gl.uniform(t, c"place"), texel: gl.uniform(t, c"texel"), colour: gl.uniform(t, c"colour"), sharp: gl.uniform(t, c"sharp") }
         spiral: SpiralProgram {
             id: s, far: gl.uniform(s, c"far_plane"), eye: gl.uniform(s, c"eye_offset"), aspect: gl.uniform(s, c"aspect_ratio"),
             width: gl.uniform(s, c"width"), kind: gl.uniform(s, c"spiral_type"), time: gl.uniform(s, c"time"),
@@ -131,10 +160,15 @@ pub fn Renderer.new(gl: stage.Gl) -> Renderer needs { stage.Gl11, stage.GlCall }
         }
         shapes
         pictures: Pictures.new(gl)
-        atlases: Map.new()
-        title: text_mesh(gl), small: text_mesh(gl), desktop_rows: text_mesh(gl), eye_rows: text_mesh(gl), overlay: text_mesh(gl)
+        atlases: []
+        title: label(gl), small: label(gl), desktop_rows: text_mesh(gl), eye_rows: text_mesh(gl), overlay: text_mesh(gl)
         run: Run.new()
+        line: Run.new()
+        words: []
         corners: []
+        guard: Guard.new()
+        shown: Vec.with_capacity(64)
+        retired: []
         replay: Replay.new()
     }
     gl.use_mesh(0)
@@ -146,15 +180,23 @@ pub fn Renderer.new(gl: stage.Gl) -> Renderer needs { stage.Gl11, stage.GlCall }
 pub fn Renderer.close(move r: Renderer) needs { stage.Gl11, stage.GlCall } {
     let gl = r.gl
     r.pictures.close(gl)
-    for a in r.atlases.values_view() { gl.drop_texture(a.name) }
-    for m in [r.shapes, r.title.mesh, r.small.mesh, r.desktop_rows.mesh, r.eye_rows.mesh, r.overlay.mesh] { gl.drop_mesh(m) }
+    for a in r.atlases { gl.drop_texture(a.name) }
+    for m in [r.shapes, r.title.meshes[0].mesh, r.title.meshes[1].mesh, r.small.meshes[0].mesh, r.small.meshes[1].mesh, r.desktop_rows.mesh, r.eye_rows.mesh, r.overlay.mesh] { gl.drop_mesh(m) }
     for p in [r.image.id, r.text.id, r.spiral.id] { gl.drop_program(p) }
 }
 
-/// Queues or drops a picture. Pixels go to the GPU over the next frames, or at once if the picture is drawn first.
+/// Queues or drops a picture. Pixels go to the GPU over the next frames, so send a picture well before it is wanted.
+/// One that `play` meets too early is hurried, and the last frame stays up for the moment it takes.
 pub fn Renderer.apply(mut r: Renderer, move op: core.TextureOp) needs { stage.Gl11 } fails { BadUpload } {
     r.texture = 0
     r.pictures.apply(r.gl, move op)?
+}
+
+/// Whether `id` could be drawn now without waiting. False for a picture that was never sent.
+pub fn Renderer.arrived(r: Renderer, id: u64) -> bool {
+    let .Some(i) = r.pictures.find(id) else { return false }
+    let t = r.pictures.live[i].texture
+    t.rows == t.height
 }
 
 /// Pictures still on their way to the GPU.
@@ -167,14 +209,15 @@ pub fn Renderer.set_atlas(mut r: Renderer, a: Atlas, bytes: [u8]) needs { stage.
     }
     let first = a.first
     let rows = a.rows
-    let name = match r.atlases.lookup(a.id) {
+    let name = match r.atlas(a.id) {
         .Some(t) if t.width == a.width && t.height == a.height && t.alpha == a.alpha => t.name
         old => {
             if old is .Some(t) { r.gl.drop_texture(t.name) }
             first = 0
             rows = a.height
             let name = r.gl.texture(a.width, a.height, a.alpha)
-            r.atlases.insert(a.id, AtlasTexture { name, width: a.width, height: a.height, alpha: a.alpha })
+            r.atlases.retain { t => t.id != a.id }
+            r.atlases.push(AtlasTexture { id: a.id, name, width: a.width, height: a.height, alpha: a.alpha })
             name
         }
     }
@@ -186,14 +229,33 @@ pub fn Renderer.set_atlas(mut r: Renderer, a: Atlas, bytes: [u8]) needs { stage.
     r.gl.write_rows(r.pictures.staging, first, a.width, rows, format, bytes[first.to_u64() * row..(first + rows).to_u64() * row])
 }
 
+fn Renderer.atlas(r: Renderer, id: u64) -> Option<AtlasTexture> {
+    for t in r.atlases { if t.id == id { return .Some(t) } }
+    .None
+}
+
 pub fn Renderer.drop_atlas(mut r: Renderer, id: u64) needs { stage.Gl11 } {
-    if r.atlases.remove(id) is .Some(t) { r.gl.drop_texture(t.name) }
+    if r.title.uses(id) || r.small.uses(id) {
+        r.retired.push(id)
+        return
+    }
+    if r.atlas(id) is .Some(t) { r.gl.drop_texture(t.name) }
+    r.atlases.retain { t => t.id != id }
     r.texture = 0
 }
 
-/// Starts a frame covering `elapsed_seconds` of playback, 0 when paused.
+/// Starts a frame covering `elapsed_seconds` of playback, 0 when paused, when real time has moved on as much.
 pub fn Renderer.begin_frame(mut r: Renderer, elapsed_seconds: f64) needs { stage.Gl11, stage.GlCall } {
+    r.begin_frame_after(elapsed_seconds, elapsed_seconds)
+}
+
+/// `begin_frame` when `real_seconds` have passed since the last one, which is what flashes are measured by. Give it
+/// real time also while paused or after a hidden spell; too little only makes the guard hold a frame for longer.
+pub fn Renderer.begin_frame_after(mut r: Renderer, elapsed_seconds: f64, real_seconds: f64) needs { stage.Gl11, stage.GlCall } {
     r.elapsed = elapsed_seconds
+    r.real = if real_seconds > 0.0 { real_seconds } else { 0.0 }
+    r.guard.now += r.real
+    r.chosen = false
     r.passes = 0
     r.layers.clear()
     if r.pictures.waiting.len() > 0 {
@@ -287,16 +349,23 @@ pub fn Renderer.draw_animation_or_image(
     r.draw_picture(chosen, alpha, origin, zoom_intensity(origin, zoom, r.style.zoom_intensity))
 }
 
-/// Draws `picture` as given: no animation stands in for it, and `zoom` is not scaled by the program's intensity.
-pub fn Renderer.draw_picture(mut r: Renderer, picture: core.Picture, alpha: f32, origin: f32, zoom: f32) needs { stage.Gl11, stage.GlCall } {
+/// Where a picture's quad goes, and how many tiles it holds each way.
+fn Renderer.layout_picture(r: Renderer, picture: core.Picture, origin: f32, zoom: f32) -> Option<(Place, f32, f32)> {
     let v = r.view()
-    if !shown(picture) || !(alpha > 0.0) || v.width == 0 || v.height == 0 { return }
     let lens = r.lens()
     let (x, y) = tile_size(picture, v.width, v.height, v.eye)
     let c = cover(lens, origin, zoom)
     let across = 2.0 * tiles(c * x, 1.0 + r.style.eye_spacing.abs()) - 1.0
     let down = 2.0 * tiles(c * y, 1.0) - 1.0
-    let .Some(p) = lens.place(origin, zoom, x * across, y * down, 0.0, 0.0) else { return }
+    let .Some(p) = lens.place(origin, zoom, x * across, y * down, 0.0, 0.0) else { return .None }
+    .Some((p, across, down))
+}
+
+/// Draws `picture` as given: no animation stands in for it, and `zoom` is not scaled by the program's intensity.
+pub fn Renderer.draw_picture(mut r: Renderer, picture: core.Picture, alpha: f32, origin: f32, zoom: f32) needs { stage.Gl11, stage.GlCall } {
+    let v = r.view()
+    if !shown(picture) || !(alpha > 0.0) || v.width == 0 || v.height == 0 { return }
+    let .Some((p, across, down)) = r.layout_picture(picture, origin, zoom) else { return }
     // Finishing an upload binds its texture.
     if r.pictures.waiting.len() > 0 { r.texture = 0 }
     let .Some(name) = r.pictures.ready(r.gl, picture.id) else {
@@ -342,21 +411,29 @@ pub fn Renderer.draw_spiral(mut r: Renderer, phase: f32, width: u32, kind: u32) 
     stage.Gl11.draw_arrays(stage.TRIANGLES, 4, 3)
 }
 
-/// Lays out the title if `stamp` is new. Change the stamp whenever the text or the font does. `shape` may add glyphs
-/// to the atlas: send it with `set_atlas` before drawing.
+/// Lays out the title if `stamp` is new, broken into lines where that makes it larger. Change the stamp whenever the
+/// text or the font does. `shape` lays out one line, and may add glyphs to the atlas: send it with `set_atlas` before
+/// drawing.
 pub fn Renderer.layout_title(mut r: Renderer, stamp: u64, text: str, shape: (str, mut Run) -> () from { shape }) needs { stage.GlCall } {
-    if !(r.title.stamp is .Some(old) && old == stamp) { r.title = r.lay(r.title, stamp, text, shape) }
+    r.title = r.lay(r.title, stamp, text, title_room(r.view().eye), shape)
 }
 
+/// The small floating text, in at most three lines.
 pub fn Renderer.layout_small(mut r: Renderer, stamp: u64, text: str, shape: (str, mut Run) -> () from { shape }) needs { stage.GlCall } {
-    if !(r.small.stamp is .Some(old) && old == stamp) { r.small = r.lay(r.small, stamp, text, shape) }
+    r.small = r.lay(r.small, stamp, text, small_room(r.view().eye), shape)
 }
 
-fn Renderer.lay(mut r: Renderer, m: TextMesh, stamp: u64, text: str, shape: (str, mut Run) -> () from { shape }) -> TextMesh needs { stage.GlCall } {
-    r.run.reset()
-    if text.len() > 0 { shape(text, mut r.run) }
+fn Renderer.lay(mut r: Renderer, move l: Label, stamp: u64, text: str, room: Room, shape: (str, mut Run) -> () from { shape }) -> Label needs { stage.GlCall } {
+    for i in 0..2u64 {
+        if l.meshes[i].stamp is .Some(old) && old == stamp { return Label { newest: i, ..l } }
+    }
+    let i = 1 - l.shown
+    let flow = flow(text, room, r.view(), mut r.run, mut r.line, mut r.words, shape)
+    let m = l.meshes[i]
     r.gl.fill_corners(m.mesh, r.run.corners)
-    TextMesh { stamp: .Some(stamp), atlas: r.run.atlas, width: r.run.width, height: r.run.height, count: r.run.corners.len(), ..m }
+    l.meshes[i] = TextMesh { stamp: .Some(stamp), atlas: r.run.atlas, width: r.run.width, height: r.run.height, count: r.run.corners.len(), flow, ..m }
+    l.newest = i
+    l
 }
 
 /// Fills the view with rows of `lines`, if `stamp` or the size of this pass is new.
@@ -373,31 +450,101 @@ pub fn Renderer.layout_subtext(mut r: Renderer, stamp: u64, lines: [str], shape:
     if v.eye { r.eye_rows = m } else { r.desktop_rows = m }
 }
 
-/// The current title over its shadow.
+/// The text on screen when a frame is held, else the newest.
+fn Renderer.label(r: Renderer, l: Label) -> TextMesh { l.meshes[if r.held { l.shown } else { l.newest }] }
+
+/// The current title, edged and shadowed so that it reads over any picture. The shadow is the size of the words; in a
+/// headset `shadow_origin` and `shadow_zoom` still set how far behind them it floats.
 pub fn Renderer.draw_title(mut r: Renderer, origin: f32, zoom: f32, shadow_origin: f32, shadow_zoom: f32) needs { stage.Gl11, stage.GlCall } {
-    let m = r.title
-    if m.width == 0.0 || m.height == 0.0 { return }
-    let scale = title_scale(m.width, m.height, r.view())
+    let m = r.label(r.title)
+    if m.count == 0 { return }
+    let v = r.view()
+    let scale = title_room(v.eye).scale(m.width, m.height, m.flow.line, v)
     let strength = r.style.zoom_intensity
-    let shadow = zoom_intensity(shadow_origin, shadow_zoom, strength)
-    r.draw_corners(m, 0, m.count, quantise(r.style.shadow_text, 1.0), 1.2 * scale, 0.0, 0.0, shadow_origin, shadow)
-    r.draw_corners(m, 0, m.count, quantise(r.style.main_text, 1.0), scale, 0.0, 0.0, origin, zoom_intensity(origin, zoom, strength))
+    let near = zoom_intensity(origin, zoom, strength)
+    let back = zoom_intensity(shadow_origin, shadow_zoom, strength)
+    let lens = r.lens()
+    let apart: f32 = 0.0
+    if lens.place(origin, near, 1.0, 1.0, 0.0, 0.0) is .Some(words) && lens.place(shadow_origin, back, 1.0, 1.0, 0.0, 0.0) is .Some(shadow) { apart = shadow.x - words.x }
+    r.draw_legible(m, r.style.main_text, 1.0, scale, 0.0, 0.0, origin, near, apart)
 }
 
+/// How far the shadow falls, as a share of the view's height.
+const FALL: f32 = 0.01
+/// Twelve steps round a circle.
+const ROUND: [(f32, f32); 12] = [
+    (1.0, 0.0), (0.8660254, 0.5), (0.5, 0.8660254), (0.0, 1.0), (-0.5, 0.8660254), (-0.8660254, 0.5),
+    (-1.0, 0.0), (-0.8660254, -0.5), (-0.5, -0.8660254), (0.0, -1.0), (0.5, -0.8660254), (0.8660254, -0.5),
+]
+
+fn brightness(c: core.Colour) -> f32 { 0.2126 * c.r * c.r + 0.7152 * c.g * c.g + 0.0722 * c.b * c.b }
+
+/// The colour round the letters: the shadow's, unless the words would not stand out from it, then black or white.
+pub fn edge_of(words: core.Colour, shadow: core.Colour) -> core.Colour {
+    let a = brightness(words) + 0.05
+    let b = brightness(shadow) + 0.05
+    if std.f32.max(a, b) >= 4.5 * std.f32.min(a, b) { return core.Colour { a: 1.0, ..shadow } }
+    if a > 0.22 { core.Colour { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } } else { core.Colour { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }
+}
+
+/// Text with a dark edge that thins out over two rings, and a shadow below it to the right.
+fn Renderer.draw_legible(
+    mut r: Renderer, m: TextMesh, words: core.Colour, alpha: f32, scale: f32, x: f32, y: f32, origin: f32, zoom: f32, apart: f32,
+) needs { stage.Gl11, stage.GlCall } {
+    let v = r.view()
+    let edge = edge_of(words, r.style.shadow_text)
+    let high = v.height.to_f32()
+    let to_x = 2.0 / std.f32.max(1.0, v.width.to_f32())
+    let to_y = 2.0 / std.f32.max(1.0, high)
+    // A thirty-fifth of a line, and never so thin that it is lost between pixels.
+    let ring = std.f32.max(1.5, m.flow.line * scale / 35.0)
+    let drop = FALL * high * std.f32.min(1.0, m.flow.line * scale / (0.1 * high))
+    r.draw_corners(m, 0, m.count, quantise(r.style.shadow_text, alpha), scale, x, y, origin, zoom, apart + drop * to_x, - drop * to_y)
+    for (far, strength) in [(1.9f32, 0.09f32), (1.0, 0.45)] {
+        let colour = quantise(edge, alpha * strength)
+        for (dx, dy) in ROUND {
+            r.draw_corners(m, 0, m.count, colour, scale, x, y, origin, zoom, dx * far * ring * to_x, dy * far * ring * to_y)
+        }
+    }
+    r.draw_corners(m, 0, m.count, quantise(words, alpha), scale, x, y, origin, zoom, 0.0, 0.0)
+}
+
+/// Rows of faint text behind everything: a texture, not something to read.
 pub fn Renderer.draw_subtext(mut r: Renderer, alpha: f32, origin: f32) needs { stage.Gl11, stage.GlCall } {
     let m = if r.view().eye { r.eye_rows } else { r.desktop_rows }
     let colour = quantise(r.style.shadow_text, alpha)
-    r.draw_corners(m, 0, m.rows.centre, colour, m.rows.scale, 0.0, 0.0, 0.0, 0.0)
-    r.draw_corners(m, m.rows.centre, m.count - m.rows.centre, colour, m.rows.scale, 0.0, 0.0, origin, origin)
+    r.draw_corners(m, 0, m.rows.centre, colour, m.rows.scale, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    r.draw_corners(m, m.rows.centre, m.count - m.rows.centre, colour, m.rows.scale, 0.0, 0.0, origin, origin, 0.0, 0.0)
+}
+
+/// Patterns ask for captions at 0.1 to 0.2, which nobody could read. This keeps their fades and makes them visible.
+fn caption_alpha(alpha: f32) -> f32 { std.f32.min(1.0, alpha * 6.0) }
+
+/// Where a caption asked for at `x`, `y` goes, and its scale: moved to stay inside the view, and above or below a title
+/// that reaches `title` either way of the middle.
+fn caption(m: TextMesh, v: View, x: f32, y: f32, title: f32) -> (f32, f32, f32) {
+    let scale = small_room(v.eye).scale(m.width, m.height, m.flow.line, v)
+    let half = m.height * scale / v.height.to_f32()
+    let reach_x = std.f32.max(0.0, 0.96 - m.width * scale / v.width.to_f32())
+    let reach_y = std.f32.max(0.0, 0.96 - half)
+    let away = y / 2.0
+    if title > 0.0 && away.abs() < title + half + 0.04 { away = if away < 0.0 { - (title + half + 0.04) } else { title + half + 0.04 } }
+    (scale, std.f32.max(-reach_x, std.f32.min(x / 2.0, reach_x)), std.f32.max(-reach_y, std.f32.min(away, reach_y)))
+}
+
+/// How far up and down from the middle the title in `commands` reaches, 0 without one.
+fn Renderer.title_reach(r: Renderer, commands: [Command], m: TextMesh) -> f32 {
+    let v = r.view()
+    if m.count == 0 || v.height == 0 || !commands.any({ c => c is .Title { .. } }) { return 0.0 }
+    m.height * title_room(v.eye).scale(m.width, m.height, m.flow.line, v) / v.height.to_f32()
 }
 
 /// `x` and `y` are the position the visual picked, -1 to 1 across the view.
 pub fn Renderer.draw_small_subtext(mut r: Renderer, alpha: f32, origin: f32, x: f32, y: f32) needs { stage.Gl11, stage.GlCall } {
-    let m = r.small
-    if m.width == 0.0 || m.height == 0.0 { return }
-    let v = r.view()
-    let scale = small_height(v) / (m.height / v.height.to_f32())
-    r.draw_corners(m, 0, m.count, quantise(r.style.shadow_text, alpha), scale, x / 2.0, y / 2.0, origin, origin)
+    let m = r.label(r.small)
+    if m.count == 0 { return }
+    let (scale, x, y) = caption(m, r.view(), x, y, r.reach)
+    r.draw_legible(m, r.style.main_text, caption_alpha(alpha), scale, x, y, origin, origin, 0.0)
 }
 
 /// Draws `run` flat over the pass. Its corners are pixels from the top left of the view, y down, and nothing about it
@@ -407,29 +554,32 @@ pub fn Renderer.draw_overlay(mut r: Renderer, run: Run, colour: core.Colour) nee
     // The program may be the text program already, with another mesh.
     r.array = 0
     let m = TextMesh { atlas: run.atlas, count: run.corners.len(), ..r.overlay }
-    r.draw_corners(m, 0, m.count, colour, 1.0, -1.0, 1.0, 0.0, 0.0)
+    r.draw_corners(m, 0, m.count, colour, 1.0, -1.0, 1.0, 0.0, 0.0, 0.0, 0.0)
 }
 
 fn Renderer.draw_corners(
     mut r: Renderer, m: TextMesh, first: u64, count: u64, colour: core.Colour, scale: f32, x: f32, y: f32, origin: f32, zoom: f32,
+    dx: f32, dy: f32,
 ) needs { stage.Gl11, stage.GlCall } {
     let v = r.view()
     if count == 0 || !(colour.a > 0.0) || v.width == 0 || v.height == 0 { return }
     let .Some(p) = r.lens().place(origin, zoom, 2.0 * scale / v.width.to_f32(), -2.0 * scale / v.height.to_f32(), x, y) else { return }
-    let .Some(a) = r.atlases.lookup(m.atlas) else {
+    let .Some(a) = r.atlas(m.atlas) else {
         r.missing += 1
         return
     }
     let u = r.text
     r.use_program(u.id, m.mesh.array)
     r.use_texture(a.name)
-    r.gl.put4(u.place, p.sx, p.sy, p.x, p.y)
+    r.gl.put4(u.place, p.sx, p.sy, p.x + dx, p.y + dy)
+    // Enlarged glyphs get back the one-pixel edge they were drawn with.
+    r.gl.put1(u.sharp, std.f32.max(1.0, p.sx * v.width.to_f32() / 2.0))
     r.gl.put2(u.texel, 1.0 / a.width.to_f32(), 1.0 / a.height.to_f32())
     r.gl.put4(u.colour, colour.r, colour.g, colour.b, colour.a)
     stage.Gl11.draw_arrays(stage.QUADS, first.to_i32(), count.to_i32())
 }
 
-/// Reads the current pass back as RGBA8, top row first. In the desktop pass, call it before the buffer swap.
+/// Reads the current pass back as opaque RGBA8, top row first. In the desktop pass, call it before the buffer swap.
 pub fn Renderer.read_frame(r: Renderer, mut out: Vec<u8>) needs { stage.Gl11 } {
     let row = r.target.width.to_u64() * 4
     let high = r.target.height.to_u64()
@@ -445,6 +595,8 @@ pub fn Renderer.read_frame(r: Renderer, mut out: Vec<u8>) needs { stage.Gl11 } {
         out.copy_within(top, bottom, row)
         out.copy_from_slice(bottom, held, 0, row)
     }
+    // Blending leaves something else there, which would make a saved picture see-through.
+    for i in 0..out.len() / 4 { out[i * 4 + 3] = 255 }
 }
 
 /// An offscreen target for `begin_pass`. `.None` if the driver refuses it.

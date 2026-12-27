@@ -1,0 +1,361 @@
+/// The guard against its worst cases. Frames are drawn, read back and judged by code that shares nothing with the
+/// guard: real pixels, the sRGB curve, and the limits as WCAG 2.3.1 prints them.
+namespace render.tests
+
+/// Judged areas are 10 by 10 pixels. Ten degrees of view is a third of each side, and a quarter of that is 4 areas.
+const ACROSS: u64 = 16
+const DOWN: u64 = 10
+const WIDE_BOX: u64 = 5
+const HIGH_BOX: u64 = 3
+const QUARTER: u64 = 4
+
+@derive(Copy)
+struct Swing { low: f32, high: f32, way: i32 = 0 }
+
+struct Judge { curve: Vec<f32>, swings: Vec<Swing>, turns: Vec<Vec<f64>>, frames: u64 = 0, changes: u64 = 0, last: Vec<f32> }
+
+fn judge() -> Judge {
+    let curve: Vec<f32> = []
+    for i in 0..256u64 {
+        let v = i.to_f32() / 255.0
+        curve.push(if v <= 0.04045 { v / 12.92 } else { std.f32.pow((v + 0.055) / 1.055, 2.4) })
+    }
+    let turns: Vec<Vec<f64>> = []
+    for _ in 0..ACROSS * DOWN * 2 { turns.push([]) }
+    Judge { curve, swings: Vec.filled(ACROSS * DOWN * 2, Swing { low: 0.0, high: 0.0 }), turns, last: Vec.filled(ACROSS * DOWN, 0.0) }
+}
+
+fn light_of(j: Judge, rgba: Vec<u8>) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    for cy in 0..DOWN { for cx in 0..ACROSS {
+        let r: f32 = 0.0
+        let g: f32 = 0.0
+        let b: f32 = 0.0
+        for y in cy * 10..cy * 10 + 10 { for x in cx * 10..cx * 10 + 10 {
+            let at = (y * W.to_u64() + x) * 4
+            r += j.curve[rgba[at].to_u64()]
+            g += j.curve[rgba[at + 1].to_u64()]
+            b += j.curve[rgba[at + 2].to_u64()]
+        } }
+        r /= 100.0
+        g /= 100.0
+        b /= 100.0
+        out.push((0.2126 * r + 0.7152 * g + 0.0722 * b, if r + g + b > 0.0 && r / (r + g + b) >= 0.8 { std.f32.max(0.0, r - g - b) * 320.0 } else { 0.0 }))
+    } }
+    out
+}
+
+fn Judge.see(mut j: Judge, rgba: Vec<u8>, at: f64) {
+    let light = light_of(j, rgba)
+    let changed = false
+    for i in 0..light.len() {
+        if (light[i].0 - j.last[i]).abs() > 0.05 { changed = true }
+        j.last[i] = light[i].0
+        for (k, v, least, dark) in [(i, light[i].0, 0.1f32, 0.8f32), (light.len() + i, light[i].1, 20.0, 1000.0)] {
+            let s = j.swings[k]
+            let way: i32 = if s.way <= 0 && v - s.low >= least && s.low < dark { 1 } else if s.way >= 0 && s.high - v >= least && v < dark { -1 } else { 0 }
+            if way != 0 {
+                j.turns[k].push(at)
+                j.swings[k] = Swing { low: v, high: v, way }
+            } else { j.swings[k] = Swing { low: std.f32.min(s.low, v), high: std.f32.max(s.high, v), way: s.way } }
+        }
+    }
+    if changed { j.changes += 1 }
+    j.frames += 1
+}
+
+/// The most flashes in any second that a quarter of any box saw. Two opposite changes are one flash.
+fn Judge.worst(j: Judge) -> f32 {
+    let most: u64 = 0
+    for kind in 0..2u64 {
+        let starts: Vec<f64> = []
+        for i in 0..ACROSS * DOWN { for t in j.turns[kind * ACROSS * DOWN + i] { if !starts.contains(t) { starts.push(t) } } }
+        for from in starts {
+            let counts: Vec<u64> = []
+            for i in 0..ACROSS * DOWN {
+                let n: u64 = 0
+                for t in j.turns[kind * ACROSS * DOWN + i] { if t >= from && t <= from + 1.0 { n += 1 } }
+                counts.push(n)
+            }
+            for top in 0..DOWN - HIGH_BOX + 1 { for left in 0..ACROSS - WIDE_BOX + 1 {
+                let box: Vec<u64> = []
+                for y in top..top + HIGH_BOX { for x in left..left + WIDE_BOX { box.push(counts[y * ACROSS + x]) } }
+                box.sort()
+                most = std.num.max(most, box[box.len() - QUARTER])
+            } }
+        }
+    }
+    most.to_f32() / 2.0
+}
+
+fn flat(r: u8, g: u8, b: u8) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(64 * 40 * 4)
+    for _ in 0..64 * 40u64 { for v in [r, g, b, 255] { out.push_byte(v) } }
+    out
+}
+
+fn still(id: u64) -> core.Picture { core.Picture { id, width: 64, height: 40 } }
+
+fn layer(id: u64, alpha: f32, zoom: f32) -> render.Command { .Picture { picture: still(id), alpha, origin: 0.0, zoom, slot: .Primary } }
+
+/// Everything a worst case may use: 1 white, 2 black, 3 red and 4 a grey as bright as it, 5 white in the left third
+/// only, 6 a white middle on black.
+fn stock(mut s: Stage) needs { stage.Gl11, stage.GlCall } fails { render.BadUpload } {
+    let shades: [(u8, u8, u8); 4] = [(255, 255, 255), (0, 0, 0), (200, 0, 0), (93, 93, 93)]
+    for i in 0..4u64 { s.r.apply(.Upload { picture: still(i + 1), rgba: flat(shades[i].0, shades[i].1, shades[i].2) })? }
+    for id in 5..7u64 {
+        let rgba = flat(0, 0, 0)
+        for y in 0..40u64 { for x in 0..64u64 {
+            if if id == 5 { x < 21 } else { x > 20 && x < 44 && y > 12 && y < 28 } { for c in 0..3u64 { rgba[(y * 64 + x) * 4 + c] = 255 } }
+        } }
+        s.r.apply(.Upload { picture: still(id), rgba })?
+    }
+    atlas(mut s)?
+    s.r.style = render.Style {
+        zoom_intensity: 1.0
+        spiral_a: core.Colour { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, spiral_b: core.Colour { r: 0.6, g: 0.6, b: 0.6, a: 1.0 }
+        main_text: core.Colour { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, shadow_text: core.Colour { a: 1.0 }
+    }
+    s.r.begin_frame(0.0)
+}
+
+/// Black for long enough that earlier scenes do not count.
+fn rest(mut s: Stage) needs { stage.Gl11, stage.GlCall } {
+    for _ in 0..2u64 {
+        s.r.begin_frame_after(0.0, 5.0)
+        s.r.begin_pass(target(s, .Desktop))
+        s.r.play([layer(2, 1.0, 0.0)])
+        s.r.end_pass()
+    }
+}
+
+/// Plays two and a half seconds of `scene` and answers the worst second and how often the picture changed.
+fn watch(mut s: Stage, fps: f64, scene: (u64, f64, mut Vec<render.Command>) -> () from { scene }) -> (f32, u64) needs { stage.Gl11, stage.GlCall } {
+    rest(mut s)
+    let j = judge()
+    let commands: Vec<render.Command> = []
+    for i in 0..(fps * 2.5).to_u64() {
+        let t = i.to_f64() / fps
+        commands.clear()
+        scene(i, t, mut commands)
+        s.r.begin_frame(1.0 / fps)
+        s.r.begin_pass(target(s, .Desktop))
+        s.r.layout_title(1, "drift", render.scene.shape)
+        s.r.play(commands)
+        j.see(frame(s), t)
+        s.r.end_pass()
+    }
+    (j.worst(), j.changes)
+}
+
+fn every(t: f64, seconds: f64) -> bool { (t / seconds + 0.000001).to_u64() % 2 == 0 }
+
+test "no pattern of cuts, fades, words or spirals flashes more than three times in a second" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+        let s = open()?
+        stock(mut s)?
+        for guarded in [false, true] {
+            s.r.guarded = guarded
+            let seen: Vec<(str, f32)> = []
+            for fps in [60.0f64, 144.0] {
+                seen.push(("a cut every frame", watch(mut s, fps) { i, _, mut c => c.push(layer(1 + i % 2, 1.0, 0.0)) }.0))
+                seen.push(("a cut every 50 ms", watch(mut s, fps) { _, t, mut c => c.push(layer(if every(t, 0.05) { 1 } else { 2 }, 1.0, 0.0)) }.0))
+                seen.push(("a cut every 120 ms", watch(mut s, fps) { _, t, mut c => c.push(layer(if every(t, 0.12) { 1 } else { 2 }, 1.0, 0.0)) }.0))
+                seen.push(("fades at 6 Hz", watch(mut s, fps) { _, t, mut c =>
+                    c.push(layer(2, 1.0, 0.0))
+                    c.push(layer(1, (0.5 + 0.5 * std.f64.sin(t * 37.7)).to_f32(), 0.0))
+                }.0))
+                seen.push(("weak fades at 9 Hz", watch(mut s, fps) { _, t, mut c =>
+                    c.push(layer(2, 1.0, 0.0))
+                    c.push(layer(1, (0.4 + 0.2 * std.f64.sin(t * 56.5)).to_f32(), 0.0))
+                }.0))
+                seen.push(("red against grey", watch(mut s, fps) { _, t, mut c => c.push(layer(if every(t, 0.05) { 3 } else { 4 }, 1.0, 0.0)) }.0))
+                seen.push(("a third of the screen", watch(mut s, fps) { _, t, mut c => c.push(layer(if every(t, 0.05) { 5 } else { 2 }, 1.0, 0.0)) }.0))
+                seen.push(("a jumping zoom", watch(mut s, fps) { _, t, mut c => c.push(layer(6, 1.0, if every(t, 0.05) { 0.0 } else { 0.6 })) }.0))
+                seen.push(("words on black", watch(mut s, fps) { _, t, mut c =>
+                    c.push(layer(2, 1.0, 0.0))
+                    if every(t, 0.05) { c.push(.Title { origin: 0.0, zoom: 0.0, shadow_origin: 0.0, shadow_zoom: 0.0 }) }
+                }.0))
+                seen.push(("a spiral on and off", watch(mut s, fps) { _, t, mut c =>
+                    c.push(layer(2, 1.0, 0.0))
+                    if every(t, 0.05) { c.push(.Spiral { phase: 0.0, width: 60, kind: 2 }) }
+                }.0))
+            }
+            s.r.style.spiral_b = core.Colour { a: 1.0 }
+            seen.push(("a racing spiral", watch(mut s, 60.0) { i, _, mut c => c.push(.Spiral { phase: (i % 2).to_f32() / 2.0, width: 360, kind: 2 }) }.0))
+            s.r.style.spiral_b = core.Colour { r: 0.6, g: 0.6, b: 0.6, a: 1.0 }
+            let wrong = ""
+            for x in seen { if (x.1 <= 3.0) != guarded { wrong.push("${x.0}: ${x.1}; ") } }
+            assert wrong == ""
+        }
+        close(move s)
+    } }
+}
+
+/// Bright and dark blocks in no order, about as uneven as a photograph.
+fn blocks(seed: u64) -> Vec<u8> {
+    let rng = std.rand.seeded(seed)
+    let base = rng.below(160)
+    let shades: Vec<u8> = []
+    for _ in 0..40u64 * 3 { shades.push((base + rng.below(96)).to_u8()) }
+    let out: Vec<u8> = Vec.with_capacity(64 * 40 * 4)
+    for y in 0..40u64 { for x in 0..64u64 {
+        for c in 0..3u64 { out.push_byte(shades[(y / 8 * 8 + x / 8) * 3 + c]) }
+        out.push_byte(255)
+    } }
+    out
+}
+
+test "nor does any mixture of them at random" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+        let s = open()?
+        stock(mut s)?
+        for id in 10..30u64 { s.r.apply(.Upload { picture: still(id), rgba: blocks(id) })? }
+        let worst: [f32; 2] = [0.0, 0.0]
+        for seed in 0..12u64 { for guarded in [false, true] {
+            s.r.guarded = guarded
+            let rng = std.rand.seeded(seed)
+            let most = 1 + rng.below(12)
+            let a: u64 = 10
+            let b: u64 = 11
+            let mix: f32 = 0.0
+            let words = false
+            let arms = false
+            let left: u64 = 0
+            let (flashes, _) = watch(mut s, 60.0) { _, t, mut c =>
+                if left == 0 {
+                    left = rng.below(most)
+                    a = b
+                    b = 10 + rng.below(20)
+                    mix = rng.below(100).to_f32() / 100.0
+                    words = rng.below(3) == 0
+                    arms = rng.below(3) == 0
+                } else { left -= 1 }
+                c.push(layer(a, 1.0, (t * 0.2).to_f32()))
+                c.push(layer(b, mix, 0.0))
+                if arms { c.push(.Spiral { phase: 0.0, width: 60, kind: 2 }) }
+                if words { c.push(.Title { origin: 0.0, zoom: 0.0, shadow_origin: 0.0, shadow_zoom: 0.0 }) }
+            }
+            let i: u64 = if guarded { 1 } else { 0 }
+            worst[i] = std.f32.max(worst[i], flashes)
+        } }
+        assert worst[0] > 10.0 && worst[1] <= 3.0
+        close(move s)
+    } }
+}
+
+test "an animation that flashes is held, and its dropped frames stay drawable" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+        let s = open()?
+        stock(mut s)?
+        for guarded in [false, true] {
+            s.r.guarded = guarded
+            rest(mut s)
+            let j = judge()
+            for i in 0..150u64 {
+                let id = 100 + i
+                let v: u8 = if i % 2 == 0 { 240 } else { 20 }
+                s.r.apply(.Upload { picture: still(id), rgba: flat(v, v, v) })?
+                if i > 0 { s.r.apply(.Drop { id: id - 1 })? }
+                s.r.begin_frame(1.0 / 60.0)
+                s.r.begin_pass(target(s, .Desktop))
+                s.r.play([layer(id, 1.0, 0.0)])
+                j.see(frame(s), i.to_f64() / 60.0)
+                s.r.end_pass()
+            }
+            s.r.apply(.Drop { id: 249 })?
+            assert if guarded { j.worst() <= 3.0 && j.changes > 10 } else { j.worst() > 20.0 }
+        }
+        assert s.r.missing == 0
+        close(move s)
+    } }
+}
+
+test "a calm show is never held, and a held one catches up within a fifth of a second" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+        let s = open()?
+        stock(mut s)?
+        let held: u64 = 0
+        s.r.begin_frame_after(0.0, 5.0)
+        for i in 0..480u64 {
+            let t = i.to_f32() / 120.0
+            s.r.begin_frame(1.0 / 120.0)
+            s.r.begin_pass(target(s, .Desktop))
+            // Cuts between black and white every 200 ms, a slow zoom and a turning spiral.
+            s.r.play([layer(1 + i / 24 % 2, 1.0, t / 8.0), .Spiral { phase: t * 1.9 - std.f32.floor(t * 1.9), width: 60, kind: 2 }])
+            if s.r.held { held += 1 }
+            s.r.end_pass()
+        }
+        assert held == 0
+        rest(mut s)
+        let waited: u64 = 0
+        for i in 0..60u64 {
+            s.r.begin_frame(1.0 / 120.0)
+            s.r.begin_pass(target(s, .Desktop))
+            s.r.play([layer(if i == 0 { 1 } else { 2 }, 1.0, 0.0)])
+            if s.r.held { waited += 1 }
+            s.r.end_pass()
+        }
+        assert waited >= 20 && waited <= 22
+        close(move s)
+    } }
+}
+
+test "the prediction is close to what is drawn, whatever the zoom, tiling and blending" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+        let s = open()?
+        s.r.style.zoom_intensity = 1.0
+        let j = judge()
+        let shapes = [(320u32, 200u32), (200, 300), (900, 200), (40, 40)]
+        for i in 0..shapes.len() { send(mut s, core.Picture { id: i + 1, width: shapes[i].0, height: shapes[i].1 }, (i % 2).to_u32() * 3)? }
+        let worst: f32 = 0.0
+        for i in 0..shapes.len() { for zoom in [0.0f32, 0.3, 0.8] { for alpha in [1.0f32, 0.5] { for eye in [render.Eye.Desktop, render.Eye.Left] {
+            let a = core.Picture { id: i + 1, width: shapes[i].0, height: shapes[i].1 }
+            let b = core.Picture { id: 4 - i, width: shapes[3 - i].0, height: shapes[3 - i].1 }
+            s.r.begin_frame_after(0.0, 1.0)
+            s.r.begin_pass(target(s, eye))
+            s.r.play([.Picture { picture: a, alpha: 1.0, origin: 0.0, zoom, slot: .Primary }, .Picture { picture: b, alpha: 1.0 - alpha, origin: 0.0, zoom: 0.1, slot: .Primary }, .Spiral { phase: 0.2, width: 30, kind: 3 }])
+            let real = light_of(j, frame(s))
+            // Compared over the middle ninth, where the two grids share their edges closely enough.
+            let mine: f32 = 0.0
+            for r in 6..12u64 { for c in 8..16u64 { mine += s.r.guard.next[r * 24 + c] / 48.0 } }
+            let drawn: f32 = 0.0
+            let n: f32 = 0.0
+            for y in 3..7u64 { for x in 5..11u64 {
+                drawn += real[y * ACROSS + x].0
+                n += 1.0
+            } }
+            worst = std.f32.max(worst, (mine - drawn / n).abs())
+            s.r.end_pass()
+        } } } }
+        assert worst < 0.05
+        close(move s)
+    } }
+}
+
+test "a picture that comes late is waited for without a stall, and the last one stays up" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+        let s = open()?
+        stock(mut s)?
+        s.r.guarded = false
+        let big = core.Picture { id: 50, width: 4000, height: 3000 }
+        let late: render.Command = .Picture { picture: big, alpha: 1.0, origin: 0.0, zoom: 0.0, slot: .Primary }
+        s.r.begin_frame_after(0.0, 1.0)
+        s.r.begin_pass(target(s, .Desktop))
+        s.r.play([layer(1, 1.0, 0.0)])
+        assert !s.r.held && !s.r.arrived(50)
+        send(mut s, big, 0)?
+        let frames: u64 = 0
+        loop {
+            s.r.begin_frame_after(0.2, 0.0166)
+            s.r.begin_pass(target(s, .Desktop))
+            s.r.play([late])
+            frames += 1
+            if !s.r.held { break }
+            assert pixel(frame(s), 80, 50) == (255, 255, 255)
+        }
+        assert frames >= 2 && frames <= 4 && s.r.arrived(50)
+        assert pixel(frame(s), 80, 50).0 < 140
+        close(move s)
+    } }
+}

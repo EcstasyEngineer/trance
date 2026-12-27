@@ -54,7 +54,7 @@ priv const BLOCK_NS: i64 = 10_000_000
 @derive(Copy)
 priv struct Lost { code: i32 }
 
-priv struct Device { client: u64, render: u64, event: u64, frames: u32, rate: u32, id: Vec<u64> }
+priv struct Device { enumerator: u64, client: u64, render: u64, event: u64, frames: u32, rate: u32, id: Vec<u64> }
 
 /// Function pointer `slot` of COM object `this`.
 priv fn slot(this: u64, at: u64) -> u64 needs { Wasapi } { peek(peek(this) + at * 8) }
@@ -101,7 +101,10 @@ priv fn default_moved(enumerator: u64, id: Vec<u64>, mut scratch: Vec<u64>) -> b
     r is .Err(_) || scratch != id
 }
 
-priv fn open_device(enumerator: u64) -> Device needs { Wasapi } fails { Lost } {
+priv fn open_device() -> Device needs { Wasapi } fails { Lost } {
+    let enumerator: u64 = 0
+    check(Wasapi.co_create(CLSID_ENUMERATOR, 0, CLSCTX_ALL, IID_ENUMERATOR, mut enumerator))?
+    errdefer drop_com(enumerator)
     let dev = default_endpoint(enumerator)?
     defer drop_com(dev)
     let id: Vec<u64> = []
@@ -124,7 +127,7 @@ priv fn open_device(enumerator: u64) -> Device needs { Wasapi } fails { Lost } {
     check(Wasapi.get_u32(slot(client, 4), client, mut frames))?
     let render: u64 = 0
     check(Wasapi.service_of(slot(client, 14), client, IID_RENDER, mut render))?
-    Device { client, render, event, frames, rate, id }
+    Device { enumerator, client, render, event, frames, rate, id }
 }
 
 priv fn close_event(event: u64) needs { Wasapi } { let _ = Wasapi.close_handle(event) }
@@ -133,7 +136,47 @@ priv fn close_device(d: Device) needs { Wasapi } {
     let _ = Wasapi.method(slot(d.client, 11), d.client)
     drop_com(d.render)
     drop_com(d.client)
+    drop_com(d.enumerator)
     close_event(d.event)
+}
+
+/// What the audio thread asks of an output device. Kept apart from WASAPI so that tests can take a device away.
+@derive(Copy, Eq)
+priv enum Ask {
+    /// Sets the device up. Unless this fails, `Close` follows in the end.
+    Open
+    Start
+    /// Waits until the device wants more. Answers 0 when it has not for a second.
+    Wait
+    /// Answers the frames still to be played.
+    Queued
+    /// Hands over so many frames.
+    Put(u32)
+    /// Answers 1 when another device is the default now.
+    Moved
+    Close
+}
+
+priv fn ask_wasapi(ask: Ask, mut d: Device, block: [f32]) -> u32 needs { Wasapi } fails { Lost } {
+    let answer: u32 = 0
+    match ask {
+        .Open => d = open_device()?
+        .Start => check(Wasapi.method(slot(d.client, 10), d.client))?
+        .Wait => if Wasapi.wait(d.event, 1000) == 0 { answer = 1 }
+        .Queued => check(Wasapi.get_u32(slot(d.client, 6), d.client, mut answer))?
+        .Put(frames) => {
+            let to: Option<Raw> = .None
+            check(Wasapi.get_buffer(slot(d.render, 3), d.render, frames, mut to))?
+            let _ = Wasapi.copy_out(to, block, std.ffi.CSize.from_u64(frames.to_u64() * 8))
+            check(Wasapi.release_buffer(slot(d.render, 4), d.render, frames, 0))?
+        }
+        .Moved => {
+            let scratch: Vec<u64> = []
+            if default_moved(d.enumerator, d.id, mut scratch) { answer = 1 }
+        }
+        .Close => close_device(d)
+    }
+    answer
 }
 
 /// The audio thread: plays on the default device, follows it when it changes, and keeps sounds advancing in
@@ -145,11 +188,24 @@ pub fn feed<S: Source + std.Portable + std.Storable, B: Source + std.Portable + 
     let index: u32 = 0
     let boost = Wasapi.boost(c"Pro Audio", mut index)
     defer leave_boost(boost)
+    keep_playing(mix, line) { ask, mut d, block => try { ask_wasapi(ask, mut d, block)? } }
+}
+
+priv fn leave_com(owned: bool) needs { Wasapi } { if owned { Wasapi.co_uninitialize() } }
+
+priv fn leave_boost(handle: u64) needs { Wasapi } { if handle != 0 { let _ = Wasapi.unboost(handle) } }
+
+/// Until `line` is closing. A device that is gone or busy is tried again shortly; a new default one is opened at once.
+priv fn keep_playing<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(mix: Mutex<Mixer<S, B>>, line: Line, output: (Ask, mut Device, [f32]) -> Result<u32, Lost> from { output }) needs { std.sys.Clock } {
     let block: Vec<f32> = []
     while !line.closing.load(.Acquire) {
-        let end = try { play_on_default(mix, line, mut block)? }
+        let d = Device { enumerator: 0, client: 0, render: 0, event: 0, frames: 0, rate: 0, id: [] }
+        let end = output(.Open, mut d, block)
+        if end is .Ok(_) {
+            end = play(mix, line, mut d, mut block, output)
+            let _ = output(.Close, mut d, block)
+        }
         line.rate.store(0, .Relaxed)
-        // A device that is gone or busy is tried again shortly; a new default device is opened at once.
         if end is .Err(lost) {
             line.error.store(lost.code, .Relaxed)
             run_silent(mix, line, mut block)
@@ -157,11 +213,8 @@ pub fn feed<S: Source + std.Portable + std.Storable, B: Source + std.Portable + 
     }
 }
 
-priv fn leave_com(owned: bool) needs { Wasapi } { if owned { Wasapi.co_uninitialize() } }
-
-priv fn leave_boost(handle: u64) needs { Wasapi } { if handle != 0 { let _ = Wasapi.unboost(handle) } }
-
-/// Mixes the next block into the first `frames` of `out`, one lock per block so a command never waits for more than 10 ms of audio to be mixed.
+/// Mixes the next block into the first `frames` of `out`, one lock per block so a command never waits for more than
+/// 10 ms of audio to be mixed.
 priv fn next_block<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(mix: Mutex<Mixer<S, B>>, line: Line, mut out: Vec<f32>, frames: u64) needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     mix.with { mut m =>
@@ -171,49 +224,55 @@ priv fn next_block<S: Source + std.Portable + std.Storable, B: Source + std.Port
     let _ = line.blocks.fetch_add(1, .Relaxed)
 }
 
-/// Returns when closing, or fails when the device is lost or no longer the default.
-priv fn play_on_default<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(mix: Mutex<Mixer<S, B>>, line: Line, mut block: Vec<f32>) needs { Wasapi, std.sys.Clock } fails { Lost } {
-    let enumerator: u64 = 0
-    check(Wasapi.co_create(CLSID_ENUMERATOR, 0, CLSCTX_ALL, IID_ENUMERATOR, mut enumerator))?
-    defer drop_com(enumerator)
-    let d = open_device(enumerator)?
-    defer close_device(d)
-    mix.with { mut m => if m.rate() != d.rate { m.set_rate(d.rate) } }
-    let per_block = std.num.max(d.rate / 100, 1).to_u64()
-    silence(mut block, per_block * 2)
-    let scratch_id: Vec<u64> = []
-    let padding_fn = slot(d.client, 6)
-    top_up(mix, line, d, d.frames, mut block)?
-    check(Wasapi.method(slot(d.client, 10), d.client))?
+/// Plays on `d` until closing or until another device is the default; an error when this one is lost.
+priv fn play<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(mix: Mutex<Mixer<S, B>>, line: Line, mut d: Device, mut block: Vec<f32>, output: (Ask, mut Device, [f32]) -> Result<u32, Lost> from { output }) -> Result<u32, Lost> needs { std.sys.Clock } {
+    mix.with { mut m =>
+        if m.rate() != d.rate { m.set_rate(d.rate) }
+        m.enter()
+    }
+    silence(mut block, std.num.max(d.rate / 100, 1).to_u64() * 2)
+    let _ = top_up(mix, line, mut d, d.frames, mut block, output)?
+    let _ = output(.Start, mut d, block)?
     line.rate.store(d.rate, .Relaxed)
     let looked = std.sys.Clock.now()
     while !line.closing.load(.Acquire) {
         // The device signals every period; a second of silence means it is gone without saying so.
-        if Wasapi.wait(d.event, 1000) != 0 { fail Lost { code: -2 } }
-        let queued: u32 = 0
-        check(Wasapi.get_u32(padding_fn, d.client, mut queued))?
+        if output(.Wait, mut d, block)? == 0 { return .Err(Lost { code: -2 }) }
+        let queued = output(.Queued, mut d, block)?
         if queued == 0 { let _ = line.underruns.fetch_add(1, .Relaxed) }
-        top_up(mix, line, d, d.frames - queued, mut block)?
+        let _ = top_up(mix, line, mut d, d.frames.saturating_sub(queued), mut block, output)?
         let now = std.sys.Clock.now()
         if now - looked >= SECOND {
             looked = now
-            if default_moved(enumerator, d.id, mut scratch_id) { return }
+            if output(.Moved, mut d, block)? != 0 { break }
         }
     }
+    // Fade out before letting go, rather than cutting the device off in mid-wave: silence at the end of its buffer,
+    // then as long as that takes to play.
+    mix.with { mut m => m.leave() }
+    let fading = true
+    for _ in 0..12u64 {
+        if output(.Wait, mut d, block)? == 0 { break }
+        let queued = output(.Queued, mut d, block)?
+        if fading && queued < d.frames {
+            let _ = top_up(mix, line, mut d, d.frames - queued, mut block, output)?
+            fading = mix.with { mut m => !m.silent() }
+        } else if queued == 0 { break }
+    }
+    .Ok(0)
 }
 
-priv fn top_up<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(mix: Mutex<Mixer<S, B>>, line: Line, d: Device, free: u32, mut block: Vec<f32>) needs { Wasapi, std.sys.Clock } fails { Lost } {
-    let per_block = block.len() / 2
-    let left = free.to_u64()
+/// Mixes and hands over `free` frames.
+priv fn top_up<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(mix: Mutex<Mixer<S, B>>, line: Line, mut d: Device, free: u32, mut block: Vec<f32>, output: (Ask, mut Device, [f32]) -> Result<u32, Lost> from { output }) -> Result<u32, Lost> needs { std.sys.Clock } {
+    let per_block = (block.len() / 2).to_u32()
+    let left = free
     while left > 0 {
         let n = std.num.min(left, per_block)
-        next_block(mix, line, mut block, n)
-        let to: Option<Raw> = .None
-        check(Wasapi.get_buffer(slot(d.render, 3), d.render, n.to_u32(), mut to))?
-        let _ = Wasapi.copy_out(to, block, std.ffi.CSize.from_u64(n * 8))
-        check(Wasapi.release_buffer(slot(d.render, 4), d.render, n.to_u32(), 0))?
+        next_block(mix, line, mut block, n.to_u64())
+        let _ = output(.Put(n), mut d, block)?
         left -= n
     }
+    .Ok(free)
 }
 
 /// Plays into nothing at real speed for 200 ms.

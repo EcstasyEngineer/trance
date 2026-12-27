@@ -45,8 +45,7 @@ priv struct Face {
     metrics: u32
     hmtx: u64
     shapes: Shapes
-    /// Glyph index for each ASCII code.
-    ascii: Vec<u32>
+    map: CharMap
     kern: Vec<KernPair>
 }
 
@@ -110,15 +109,10 @@ priv fn open_face(move data: Vec<u8>) -> Face fails { BadFont } {
         })
     }
     let map = CharMap.choose(d, need_table(d, dir, TAG_CMAP)?.at)?
-    let ascii: Vec<u32> = Vec.with_capacity(128)
-    for code in 0..128 {
-        let glyph = map.lookup(d, code.to_u32()) ?? 0
-        ascii.push(if glyph < glyphs { glyph } else { 0 })
-    }
-    let kern = read_kern(d, find_table(d, dir, TAG_KERN)?, ascii) ?? []
+    let kern = read_kern(d, find_table(d, dir, TAG_KERN)?) ?? []
     let line = line_height(d, hhea.at, find_table(d, dir, TAG_OS2)?.at)?
     let hmtx = need_table(d, dir, TAG_HMTX)?.at
-    Face { data: move data, upem, line, glyphs, metrics, hmtx, shapes: move shapes, ascii: move ascii, kern: move kern }
+    Face { data: move data, upem, line, glyphs, metrics, hmtx, shapes: move shapes, map, kern: move kern }
 }
 
 /// FreeType's choice of line metrics: typographic if the font asks for it, then `hhea`, then the OS/2 fallbacks.
@@ -168,9 +162,17 @@ priv fn CharMap.choose(d: [u8], cmap: u64) -> CharMap fails { BadFont } {
     found
 }
 
-priv fn CharMap.lookup(m: CharMap, d: [u8], ascii: u32) -> u32 fails { BadFont } {
-    let code = if m.symbol { 0xf000 + ascii } else { ascii }
-    match u16_at(d, m.at)? {
+/// The glyph for a character, or 0, which is every font's missing-glyph box.
+priv fn glyph_of(f: Face, code: u32) -> u32 {
+    let glyph = f.map.lookup(f.data, code) ?? 0
+    if glyph < f.glyphs { glyph } else { 0 }
+}
+
+priv fn CharMap.lookup(m: CharMap, d: [u8], char: u32) -> u32 fails { BadFont } {
+    let code = if m.symbol && char < 0x100 { 0xf000 + char } else { char }
+    let format = u16_at(d, m.at)?
+    if format != 12 && code > 0xffff { return 0 }
+    match format {
         4 => {
             let segs2 = u16_at(d, m.at + 6)?.to_u64()
             let ends = m.at + 14
@@ -203,8 +205,8 @@ priv fn CharMap.lookup(m: CharMap, d: [u8], ascii: u32) -> u32 fails { BadFont }
     }
 }
 
-/// Horizontal format 0 pairs between glyphs that ASCII can reach, sorted by key. A pair in two subtables adds up.
-priv fn read_kern(d: [u8], t: Table, ascii: Vec<u32>) -> Vec<KernPair> fails { BadFont } {
+/// Horizontal format 0 pairs, sorted by key. A pair in two subtables adds up.
+priv fn read_kern(d: [u8], t: Table) -> Vec<KernPair> fails { BadFont } {
     let out: Vec<KernPair> = []
     if t.at == 0 || u16_at(d, t.at)? != 0 { return out }
     let at = t.at + 4
@@ -213,11 +215,7 @@ priv fn read_kern(d: [u8], t: Table, ascii: Vec<u32>) -> Vec<KernPair> fails { B
         if coverage & ~0x8 == 1 {
             for i in 0..u16_at(d, at + 6)?.to_u64() {
                 let pair = at + 14 + i * 6
-                let left = u16_at(d, pair)?
-                let right = u16_at(d, pair + 2)?
-                if ascii.contains(left) && ascii.contains(right) {
-                    out.push(KernPair { key: (left << 16) | right, value: i16_at(d, pair + 4)? })
-                }
+                out.push(KernPair { key: u32_at(d, pair)?, value: i16_at(d, pair + 4)? })
             }
         }
         at += u16_at(d, at + 2)?.to_u64()

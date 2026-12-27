@@ -31,6 +31,8 @@ struct Voice<S> {
     /// Applied gain, and where the next block ramps it to.
     gain: f32
     target: f32
+    /// 0 to 1: how far open the sound is. It follows `status`, so that nothing starts, pauses or stops with a click.
+    open: f32 = 1.0
     /// Source frames per output frame, as the exact fraction `num / den`.
     num: u64 = 1
     den: u64 = 1
@@ -69,6 +71,9 @@ fn Voice.unload<S>(mut v: Voice<S>) -> Option<S> {
     v.status = .Stopped
     (try { v.source.pop()? }).ok()
 }
+
+/// Whether anything can still be heard of it.
+fn Voice.audible<S>(v: Voice<S>) -> bool { v.source.len() > 0 && v.status != .Stopped && (v.status == .Playing || v.open > 0.0) }
 
 /// Matches the output rate, for a new source or a new device. The playing position is kept.
 fn Voice.set_rate<S: Source>(mut v: Voice<S>, out_rate: u32) {
@@ -155,13 +160,16 @@ fn Voice.refill<S: Source>(mut v: Voice<S>) {
     v.filled = RING
 }
 
-/// Adds this voice to `out` when it is playing. Gain changes ramp across the block, so a fade or a volume
-/// curve stepped once per block does not click.
-fn Voice.mix<S: Source>(mut v: Voice<S>, mut out: [f32]) {
-    if v.status != .Playing { return }
+/// Adds this voice to `out` when it is playing or on its way out. `ramp` is the frames a start or an end takes. Gain
+/// changes ramp across the block, or a part of that when the block is shorter, so a fade or a volume curve stepped once
+/// per block does not click.
+fn Voice.mix<S: Source>(mut v: Voice<S>, mut out: [f32], ramp: u64) {
+    if !v.audible() { return }
     let frames = out.len() / 2
     if frames == 0 { return }
-    let step = (v.target - v.gain) / frames.to_f32()
+    let step = (v.target - v.gain) / std.num.max(frames, ramp).to_f32()
+    let slew = 1.0 / ramp.to_f32()
+    let steady = v.status == .Playing && v.open == 1.0
     let whole = v.num / v.den
     let part = v.num % v.den
     let direct = v.num == v.den
@@ -179,8 +187,18 @@ fn Voice.mix<S: Source>(mut v: Voice<S>, mut out: [f32]) {
             convolve(v.ring[v.pos * 2..(v.pos + TAPS) * 2], v.weights[row * TAPS * 2..(row + 1) * TAPS * 2])
         }
         v.gain += step
-        out[i * 2] += l * v.gain
-        out[i * 2 + 1] += r * v.gain
+        let level = v.gain
+        if !steady {
+            v.open = if v.status == .Playing { std.f32.min(1.0, v.open + slew) } else { v.open - slew }
+            // Paused where it is; the next frame is the first one after the pause.
+            if v.open < slew / 2.0 {
+                v.open = 0.0
+                break
+            }
+            level *= v.open
+        }
+        out[i * 2] += l * level
+        out[i * 2 + 1] += r * level
         v.pos += whole
         v.rem += part
         if v.rem >= v.den {
@@ -188,7 +206,7 @@ fn Voice.mix<S: Source>(mut v: Voice<S>, mut out: [f32]) {
             v.pos += 1
         }
     }
-    v.gain = v.target
+    if frames >= ramp { v.gain = v.target }
 }
 
 @inline

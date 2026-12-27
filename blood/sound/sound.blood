@@ -49,8 +49,8 @@ pub fn Sound.with<S: Source + std.Portable + std.Storable, B: Source + std.Porta
 /// The mixer's lock, for a task that opens and feeds files: a linear `Sound` cannot be lent to a `fork`, this can.
 pub fn Sound.mixer<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(s: Sound<S, B>) -> view Mutex<Mixer<S, B>> { s.mix }
 
-/// Runs a playlist item's events. `open` decodes the file at a full path, or answers `.None` after which the
-/// channel stays stopped and the rest of the events still run.
+/// Runs a playlist item's events. `open` decodes the file at a full path, or answers `.None`, after which the
+/// channel stays stopped, `failures` has the file, and the rest of the events still run.
 pub fn Sound.trigger<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(s: Sound<S, B>, events: [core.AudioEvent], open: str -> Option<S> from { open }) needs { std.sys.Clock, std.sys.Stdio } {
     trigger(s.mix, s.root, events, open)
 }
@@ -62,7 +62,7 @@ pub fn trigger<S: Source + std.Portable + std.Storable, B: Source + std.Portable
             .None => {}
             .Play => {
                 let id = mix.with { mut m => m.pick(e) }
-                let _ = if open_or_warn(root, e.path, open) is .Some(src) {
+                let _ = if open_or_report(mix, root, e.path, .Some(id), open) is .Some(src) {
                     mix.with { mut m => m.play(id, move src, e.loops, e.volume) }
                 } else {
                     mix.with { mut m => m.stop(id) }
@@ -89,7 +89,7 @@ pub fn apply<S: Source + std.Portable + std.Storable, B: Source + std.Portable +
     for cue in cues {
         match cue {
             .Play { path, loops } => {
-                let _ = if open_or_warn(root, path, open) is .Some(src) {
+                let _ = if open_or_report(mix, root, path, .None, open) is .Some(src) {
                     mix.with { mut m => m.play_theme(move src, loops) }
                 } else {
                     mix.with { mut m => m.stop_theme() }
@@ -104,9 +104,13 @@ pub fn apply<S: Source + std.Portable + std.Storable, B: Source + std.Portable +
     cues.clear()
 }
 
-priv fn open_or_warn<S>(root: str, path: str, open: str -> Option<S> from { open }) -> Option<S> needs { std.sys.Stdio } {
+priv fn open_or_report<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(mix: Mutex<Mixer<S, B>>, root: str, path: str, channel: Option<u32>, open: str -> Option<S> from { open }) -> Option<S> needs { std.sys.Stdio } {
     let src = open(if root.is_empty() { path.clone() } else { "$root/$path" })
-    if src is .None { std.sys.Stdio.eprintln("\ncouldn't load $path") }
+    if src is .None {
+        std.sys.Stdio.eprintln("\ncouldn't load $path")
+        let failed = path.clone()
+        mix.with { mut m => m.report(Failure { path: failed.clone(), channel }) }
+    }
     move src
 }
 
@@ -126,6 +130,11 @@ pub fn Sound.toggle_mute<S: Source + std.Portable + std.Storable, B: Source + st
 
 pub fn Sound.muted<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(s: Sound<S, B>) -> bool {
     s.mix.with { mut m => m.muted() }
+}
+
+/// The files that would not open since the last call. Until another is played, what they were meant for is silent.
+pub fn Sound.failures<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(s: Sound<S, B>) -> Vec<Failure> {
+    s.mix.with { mut m => m.failures() }
 }
 
 pub fn Sound.stats<S, B>(s: Sound<S, B>) -> Stats {
