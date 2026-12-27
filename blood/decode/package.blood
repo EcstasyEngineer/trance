@@ -1,5 +1,16 @@
 /// `decode`: audio file decoding.
 Package {
     name: "decode"
-    deps: [Dep { name: "core" }]
+    caps: []
+    deps: [Dep { name: "flac", source: .Blood }]
+    test_deps: [Dep { name: "audio", source: .Blood, caps: [.Fs] }]
+    test_caps: [.Fs]
+    ffi: Ffi {
+        symbols: [
+            "@indirect", "RtlMoveMemory", "CoIncrementMTAUsage", "CoDecrementMTAUsage", "SHCreateMemStream",
+            "MFStartup", "MFShutdown", "MFCreateMFByteStreamOnStream", "MFCreateMediaType",
+            "MFCreateSourceReaderFromByteStream",
+        ]
+        windows: Link { libs: ["ole32", "shlwapi", "mfplat", "mfreadwrite"] }
+    }
 }
