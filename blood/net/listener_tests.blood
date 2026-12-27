@@ -52,6 +52,18 @@ test "one reply per line, in order, across partial and malformed lines" {
     }
 }
 
+test "a web page cannot post commands" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let l = Listener.open(0)?
+        let a = dial(l)
+        say(a, b"POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\nvisual one\n")
+        assert frame(mut l) == 0 && heard(a) == ""
+        assert frame(mut l) == 0 && l.clients.is_empty_linear()
+        std.sys.Net.close_quiet(move a)
+        l.close()
+    }
+}
+
 test "a reply cannot span lines" {
     provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
         let l = Listener.open(0)?

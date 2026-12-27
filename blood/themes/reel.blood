@@ -8,7 +8,7 @@ priv const MAX_STEPS: u64 = 8
 priv const MIN_DELAY: f32 = 0.004166667
 
 /// Everything the bank has asked of the outside world and not yet handed over.
-struct Outbox { jobs: std.VecDeque<Job>, ops: Vec<core.TextureOp>, retired: Vec<u64>, last_id: u64 = 0 }
+struct Outbox { jobs: std.VecDeque<Job>, ops: Vec<core.TextureOp>, retired: Vec<u64>, unseen: Vec<Vec<u8>>, last_id: u64 = 0 }
 
 /// A picture and, until it is first drawn, its pixels.
 struct Cell { picture: core.Picture = core.Picture {}, rgba: Vec<u8>, delay: f32 = DEFAULT_DELAY }
@@ -28,7 +28,7 @@ fn Cell.draw(mut c: Cell, mut out: Outbox) -> core.Picture {
 /// Empties the cell. A picture never drawn has no texture and nobody holding it, so it just goes.
 fn Cell.release(mut c: Cell, mut out: Outbox) {
     if c.picture.id != 0 && c.rgba.is_empty() { out.retired.push(c.picture.id) }
-    c.rgba = []
+    if !c.rgba.is_empty() { out.unseen.push(std.mem.take(mut c.rgba)) }
     c.picture = core.Picture {}
 }
 

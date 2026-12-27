@@ -45,6 +45,7 @@ pub fn load_media(root: str, jobs: std.sync.Channel<themes.Job>, done: std.sync.
                 close_slot(slot, mut gifs, mut clips)
                 .Closed
             }
+            .Free { .. } => .Closed
         }
         if done.send(move answer).is_err() { break }
     }

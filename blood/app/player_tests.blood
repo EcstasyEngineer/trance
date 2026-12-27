@@ -32,6 +32,15 @@ test "a slider saves once it stops, and only then reaches the player" {
     assert p.dirty && p.program.global_fps == 240
 }
 
+test "a colour shows while it is dragged, and is saved once it is let go" {
+    let p = sample()?
+    let red = core.Colour { r: 1.0, a: 1.0 }
+    p.panel_msg(.SetColour { slot: .SpiralA, value: red, done: false })
+    assert p.program.spiral_colour_a == red && !p.dirty
+    p.panel_msg(.SetColour { slot: .SpiralA, value: red, done: true })
+    assert p.dirty && saved(p).spiral_colour_a == red
+}
+
 test "visual rows: weights, solos and a built-in the program leaves out" {
     let p = sample()?
     p.panel_msg(.VisualWeight { id: .Custom { index: 0 }, weight: 0, done: true })
@@ -152,4 +161,36 @@ test "the spiral turns the way the program says and stays in one turn" {
     assert p.host.spiral >= 0.0 && p.host.spiral < 1.0
     p.host.set_spiral(99, 0)
     assert p.host.spiral_kind == 6
+}
+
+test "hiding mutes and pauses, and showing gives back the mute and the pause as they are wanted now" {
+    provide { std.sys.Host } {
+        let p = sample()?
+        // A mixer with no device: nothing here can be heard.
+        let s: sound.Sound<Track, BedSource> = sound.Sound.new("", BedSource { bed: entrain.Bed.new() })
+        defer sound.Sound.close(move s)
+        let done = Applied {}
+        settle_sound(mut p, mut done, false, false, s, false)
+        assert s.with({ mut m => m.bed_status() }) == .Playing && !s.muted()
+
+        p.wanted.hidden = true
+        settle_sound(mut p, mut done, true, false, s, false)
+        assert p.muted && s.muted() && s.with({ mut m => m.bed_status() }) == .Paused
+        // Asked for while hidden: remembered, and nothing to hear yet.
+        p.wanted.paused = true
+        settle_sound(mut p, mut done, false, false, s, false)
+        p.wanted.hidden = false
+        settle_sound(mut p, mut done, false, true, s, false)
+        assert !p.muted && !s.muted() && s.with({ mut m => m.bed_status() }) == .Paused
+        p.wanted.paused = false
+        settle_sound(mut p, mut done, false, false, s, false)
+        assert s.with({ mut m => m.bed_status() }) == .Playing
+
+        // A run without a window reports what it was told and stays silent.
+        p.muted = true
+        settle_sound(mut p, mut done, false, false, s, true)
+        p.muted = false
+        settle_sound(mut p, mut done, false, false, s, true)
+        assert s.muted()
+    }
 }

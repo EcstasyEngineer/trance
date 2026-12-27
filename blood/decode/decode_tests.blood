@@ -209,3 +209,29 @@ test "open_path reads through the file service" {
         }
     } }
 }
+
+/// Plays a file from the shelf to its end and puts it back. Gives the Media Foundation object and the sound.
+priv fn visit(mut s: Shelf, path: str) -> Option<(u64, Vec<f32>)> needs { Win, std.sys.Fs } {
+    let found: Option<Reader> = try s.open(path)
+    let .Some(r) = move found else { return .None }
+    let object = r.mp3[0].reader
+    let all = drain(mut r, 1000)
+    s.put(path, move r)
+    .Some((object, move all))
+}
+
+@target(os: "windows")
+test "a shelf hands back the same mp3 reader at its start, and forgets the longest unused" {
+    provide { std.Unsafe } { provide { Win, std.sys.MemFs } {
+        for i in 0..10u32 { std.sys.Fs.write("$i.mp3", hex(MP3_HEX))? }
+        let s = Shelf.new()
+        defer Shelf.close(move s)
+        let (object, fresh) = visit(mut s, "0.mp3") ?? { fail NotFound {} }
+        // The file is not read again, so losing it does not matter.
+        std.sys.Fs.remove("0.mp3")?
+        let (again, replayed) = visit(mut s, "0.mp3") ?? { fail NotFound {} }
+        assert object == again && fresh.len() > 0 && fresh.view_of().eq(replayed)
+        for i in 1..10u32 { assert visit(mut s, "$i.mp3") is .Some(_) }
+        assert s.kept.len_linear() == ROOM && visit(mut s, "0.mp3") is .None
+    } }
+}

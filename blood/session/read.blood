@@ -154,6 +154,7 @@ priv fn read_program(v: std.json.Value, name: str, at: str, root: str, mut sidec
         pattern.random_weight = get_uint(e, "random_weight", ep)?
         pattern.enabled = get_bool(e, "enabled", ep)?
         pattern.pinned = get_bool(e, "pinned", ep)?
+        sidecar.pattern_on_disk.insert(disk_key(at_root(root, file), name, pattern.name), pattern.source_text.clone())
         sidecar.pattern_file.insert((name.clone(), pattern.name.clone()), move file)
         p.custom_visual_pattern.push(move pattern)
     })?

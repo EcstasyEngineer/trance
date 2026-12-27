@@ -28,3 +28,8 @@ blood build app.main -o ../build/blood/trance.exe
 - Traits cannot use services, so drawing and theme audio are recorded as commands and carried out by the loop.
 - To try it without touching the desktop: `trance --offscreen=1280x720 --muted --command_port=9191 session.json`, then
   `visual NAME` and `screenshot FILE.png` over TCP. `--frames=N --stats` prints frame times as JSON.
+- Memory is mostly decoded animation: up to `animation_buffer_size` frames for each of four clips, so 32 frames of 1080p
+  are 265 MB a clip. The graphics driver adds some hundred megabytes that come and go with the load on the GPU. To look
+  for a leak, use a session in a folder of its own with small clips: other folders beside it join as themes.
+- `taskkill` closes a visible window, or else the process's topmost hidden one. Drivers make hidden windows too, so ours
+  is kept above them, and the tray and panel windows pass a close request on.

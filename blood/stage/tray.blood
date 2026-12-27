@@ -35,6 +35,8 @@ pub linear struct SystemControl { priv hwnd: u64, priv thread: u64, priv status:
 
 const WM_TRAY: u32 = 0x8001
 const WM_TRAY_READY: u32 = 0x8002
+/// `stop`. Not `WM_CLOSE`, which others send: `taskkill` to the first window it finds.
+const WM_TRAY_STOP: u32 = 0x8003
 const VK_F11: u32 = 0x7A
 
 const MENU_HIDE: u32 = 1
@@ -88,7 +90,7 @@ const NO_WINDOW: u64 = std.u64.MAX
 pub fn SystemControl.stop(move c: SystemControl) needs { Win32 } {
     let SystemControl { hwnd, thread, .. } = move c
     if thread == 0 { return }
-    if hwnd != 0 { let _ = Win32.post_message(hwnd, 0x0010, 0, 0) }
+    if hwnd != 0 { let _ = Win32.post_message(hwnd, WM_TRAY_STOP, 0, 0) }
     let _ = Win32.wait(thread, std.u32.MAX)
     let _ = Win32.close_handle(thread)
 }
@@ -184,6 +186,10 @@ fn tray_wndproc(hwnd: u64, msg: u32, w: u64, l: i64) -> i64 {
                 0x0203 => push(hwnd, MENU_PANEL.to_u64())
                 _ => {}
             }
+            WM_TRAY_STOP => { let _ = Win32.destroy_window(hwnd) }
+            // WM_CLOSE, which can only come from outside. Taking it as the end of this window alone would leave a
+            // hidden player running with no icon and no key to bring it back.
+            0x0010 => push(hwnd, MENU_QUIT.to_u64())
             0x0312 => if w == 1 { push(hwnd, PRESSED_SAFETY.to_u64()) }
             0x0111 => push(hwnd, w & 0xFFFF)
             // WM_DESTROY: while the window still exists, so both calls can name it.

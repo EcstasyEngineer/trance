@@ -94,4 +94,6 @@ pub struct Sidecar {
     pub theme_scan_root_auto: bool = true
     pub theme_tiers: std.OrderedMap<str, Vec<Tier>>
     pub theme_own_count: std.OrderedMap<str, u32>
+    /// Each pattern's text as its file last had it, by file and pattern, so that a save leaves other files alone.
+    pub pattern_on_disk: std.OrderedMap<str, str>
 }

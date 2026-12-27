@@ -185,6 +185,15 @@ priv fn theme_row(mut q: core.Program, name: str) -> u64 {
     q.enabled_theme.len() - 1
 }
 
+priv fn set_colour(mut q: core.Program, slot: panel.ColourSlot, value: core.Colour) {
+    match slot {
+        .MainText => q.main_text_colour = value
+        .ShadowText => q.shadow_text_colour = value
+        .SpiralA => q.spiral_colour_a = value
+        .SpiralB => q.spiral_colour_b = value
+    }
+}
+
 /// Does what the panel asked. The panel has already shown the change to itself; `panel_stale` corrects it.
 pub fn Player.panel_msg(mut p: Player, msg: panel.Msg) {
     match msg {
@@ -303,14 +312,9 @@ pub fn Player.panel_msg(mut p: Player, msg: panel.Msg) {
             p.commit(edited, done)
         }
         .SetColour { slot, value, done } => {
-            let edited = p.edit { mut q =>
-                match slot {
-                    .MainText => q.main_text_colour = value
-                    .ShadowText => q.shadow_text_colour = value
-                    .SpiralA => q.spiral_colour_a = value
-                    .SpiralB => q.spiral_colour_b = value
-                }
-            }
+            let edited = p.edit { mut q => set_colour(mut q, slot, value) }
+            // Shown while it is still being dragged: nobody can pick a colour blind.
+            if edited { set_colour(mut p.program, slot, value) }
             p.commit(edited, done)
         }
         .BedOn { restore } => {

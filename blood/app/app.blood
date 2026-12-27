@@ -148,6 +148,12 @@ priv fn choose_system(f: Flags) -> (session.SystemFile, str) needs { std.sys.Fs,
         .Ok(file) => return (move file, move path)
         .Err(e) => e.message()
     }
+    // One that is there but does not read may be a slip in a hand edit, or locked for a moment. The C++ writes the
+    // defaults over it.
+    if std.sys.Fs.exists(path) ?? true {
+        std.sys.Stdio.eprintln("$problem; using default settings and leaving the file as it is")
+        return (session.default_system(), move path)
+    }
     let old = std.path.join(folder(path), "system.cfg")
     let file = match move (try { legacy.load_system(old)? }) {
         .Ok(imported) => {
