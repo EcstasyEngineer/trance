@@ -1,0 +1,120 @@
+/// What a frame is decoded with. Positions are in blocks of 8x8 pixels unless a name says otherwise.
+namespace vp9
+
+/// A motion vector in eighths of a pixel.
+@derive(Copy, Eq)
+struct Mv { row: i16 = 0, col: i16 = 0 }
+
+/// One coded block. Four modes and vector pairs, for the quarters of an 8x8 block; larger blocks repeat theirs, so that
+/// neighbours need not ask.
+@derive(Copy)
+struct Block {
+    size: u32 = 0
+    /// The last quarter's: 0 to 9 are within the frame, 10 to 13 are nearest, near, zero and new.
+    mode: u8 = 0
+    uv_mode: u8 = 0
+    tx: u8 = 0
+    skip: bool = false
+    segment: u8 = 0
+    filter: u8 = 3
+    /// 0 is this frame, 1 to 3 last, golden and alternate, -1 none.
+    refs: [i8; 2] = [0, -1]
+    modes: [u8; 4] = [0; 4]
+    mvs: [[Mv; 2]; 4] = [[Mv {}; 2]; 4]
+}
+
+fn Block.inter(b: Block) -> bool { b.refs[0] > 0 }
+
+fn Block.paired(b: Block) -> bool { b.refs[1] > 0 }
+
+/// Block sizes 4x4, 4x8, 8x4, 8x8 and so on to 64x64, as log2 of 4-pixel units.
+priv const WIDE: [u8; 13] = [0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4]
+priv const HIGH: [u8; 13] = [0, 1, 0, 1, 2, 1, 2, 3, 2, 3, 4, 3, 4]
+/// The largest transform that fits.
+priv const LARGEST_TX: [u8; 13] = [0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3]
+
+/// Where a block is, and the tile it may look at.
+@derive(Copy)
+struct Place {
+    row: i32
+    col: i32
+    size: u32
+    /// Extent, at least 1.
+    wide: i32
+    high: i32
+    left: i32
+    right: i32
+}
+
+/// Every coded block of a frame, and which one covers each position.
+struct Map {
+    grid: Vec<u32> = []
+    blocks: Vec<Block> = []
+    count: u32 = 0
+}
+
+/// The edges to filter in one superblock; see `edges.blood`.
+@derive(Copy)
+struct Edges {
+    left: [u64; 4] = [0; 4]
+    above: [u64; 4] = [0; 4]
+    inner: u64 = 0
+    uv_left: [u32; 4] = [0; 4]
+    uv_above: [u32; 4] = [0; 4]
+    uv_inner: u32 = 0
+    level: [u8; 64] = [0; 64]
+}
+
+/// How a frame maps onto one of the frames it predicts from.
+@derive(Copy)
+struct Link {
+    /// Which stored frame, and whether its size allows prediction.
+    slot: u32 = 0
+    usable: bool = false
+    /// Ratio of sizes in 1/16384, and the step between samples in 1/16.
+    x_scale: i32 = 0
+    y_scale: i32 = 0
+    x_step: i32 = 16
+    y_step: i32 = 16
+}
+
+/// Everything but the pictures.
+struct State {
+    h: Header = Header {}
+    lasting: Lasting = Lasting {}
+    probs: Probs = Probs {}
+    counts: Counts = Counts {}
+    saved: [Probs; 4] = [Probs {}; 4]
+    rows: i32 = 0
+    cols: i32 = 0
+    now: Map = Map {}
+    before: Map = Map {}
+    /// Vectors of the frame before may be used.
+    look_back: bool = false
+    links: [Link; 4] = [Link {}; 4]
+    /// The reference common to all pairs, and the two it is paired with.
+    fixed: i8 = 0
+    pair: [i8; 2] = [0; 2]
+    segments: Vec<u8> = []
+    segments_before: Vec<u8> = []
+    edges: Vec<Edges> = []
+    /// Filter level by segment, reference and whether the vector is not zero.
+    levels: [u8; 64] = [0; 64]
+    /// Quantiser steps by segment: luma first and other, chroma first and other.
+    steps: [[i32; 4]; 8] = [[0; 4]; 8]
+    above_split: Vec<u8> = []
+    left_split: [u8; 8] = [0; 8]
+    /// Whether 4-pixel columns ended with coefficients, for each plane.
+    above_full: [Vec<u8>; 3] = [[], [], []]
+    left_full: [[u8; 16]; 3] = [[0; 16]; 3]
+    coef: [i16; 1024] = [0; 1024]
+    cache: [u8; 1024] = [0; 1024]
+}
+
+/// One picture. Rows are `stride` bytes apart; there is spare room past the right and bottom edges.
+struct Frame {
+    width: u32 = 0
+    height: u32 = 0
+    strides: [u64; 3] = [0; 3]
+    planes: [Vec<u8>; 3] = [[], [], []]
+}

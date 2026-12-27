@@ -1,0 +1,108 @@
+/// The two bit readers of VP9: plain bits for the frame header, and the arithmetic decoder for everything else.
+namespace vp9
+
+/// Plain bits, most significant first. Reading past the end gives zeros and sets `over`.
+@derive(Copy)
+struct Bits { data: [u8], at: u64 = 0, over: bool = false }
+
+@overflow(wrap)
+fn Bits.bit(mut b: Bits) -> u32 {
+    let i = b.at >> 3
+    if i >= b.data.len() {
+        b.over = true
+        return 0
+    }
+    let v = (b.data[i].to_u32() >> (7 - (b.at & 7)).to_u32()) & 1
+    b.at += 1
+    v
+}
+
+fn Bits.flag(mut b: Bits) -> bool { b.bit() != 0 }
+
+@overflow(wrap)
+fn Bits.uint(mut b: Bits, count: u32) -> u32 {
+    let v: u32 = 0
+    for _i in 0..count { v = (v << 1) | b.bit() }
+    v
+}
+
+/// A magnitude, then its sign.
+@overflow(wrap)
+fn Bits.signed(mut b: Bits, count: u32) -> i32 {
+    let v = b.uint(count).to_i32()
+    if b.flag() { -v } else { v }
+}
+
+/// Added to `have` when the data runs out, so reading goes on with zeros.
+priv const PADDING: i32 = 0x4000_0000
+
+/// The arithmetic decoder. It holds positions, not the bytes, so that one can be kept for every tile column.
+@derive(Copy)
+struct Arith {
+    /// The next `have` bits, from the top. The bits under them may already be filled in.
+    value: u64 = 0
+    range: u32 = 255
+    have: i32 = 0
+    at: u64 = 0
+    end: u64 = 0
+    padded: bool = false
+}
+
+/// Starts on `data[at..end]`. `None` when the part is empty or its first bit, always 0, is not.
+fn Arith.start(data: [u8], at: u64, end: u64) -> Option<Arith> {
+    if at >= end || end > data.len() { return .None }
+    let r = Arith { at, end }
+    if r.bit(data, 128) != 0 { return .None }
+    .Some(r)
+}
+
+@inline(never) @overflow(wrap)
+fn Arith.refill(mut r: Arith, data: [u8]) {
+    if r.end <= data.len() && r.at + 8 <= r.end {
+        r.value |= std.bytes.load_u64_be(data, r.at) >> r.have.to_u32()
+        let bytes = (64 - r.have) >> 3
+        r.at += bytes.to_u64()
+        r.have += bytes << 3
+        return
+    }
+    while r.have <= 56 {
+        if r.at >= r.end || r.at >= data.len() {
+            r.have += PADDING
+            r.padded = true
+            return
+        }
+        r.value |= data[r.at].to_u64() << (56 - r.have).to_u32()
+        r.at += 1
+        r.have += 8
+    }
+}
+
+/// Whether more was read than there was.
+@overflow(wrap)
+fn Arith.overran(r: Arith) -> bool { r.padded && r.have < PADDING + 8 }
+
+/// One bit, 0 with a chance of `p` in 256.
+@inline(always) @overflow(wrap)
+fn Arith.bit(mut r: Arith, data: [u8], p: u32) -> u32 {
+    if r.have < 8 { r.refill(data) }
+    let split = 1 + (((r.range - 1) * p) >> 8)
+    let top = split.to_u64() << 56
+    let one = r.value >= top
+    let range = if one { r.range - split } else { split }
+    let value = if one { r.value - top } else { r.value }
+    let shift = (range | 1).leading_zeros() - 24
+    r.range = range << shift
+    r.value = value << shift
+    r.have -= shift.to_i32()
+    if one { 1 } else { 0 }
+}
+
+@inline
+fn Arith.flag(mut r: Arith, data: [u8], p: u8) -> bool { r.bit(data, p.to_u32()) != 0 }
+
+@overflow(wrap)
+fn Arith.uint(mut r: Arith, data: [u8], count: u32) -> u32 {
+    let v: u32 = 0
+    for _i in 0..count { v = (v << 1) | r.bit(data, 128) }
+    v
+}

@@ -1,0 +1,235 @@
+/// The probabilities a frame is coded with, how the frame header changes them, and how they drift towards what was
+/// actually seen.
+namespace vp9
+
+@derive(Copy)
+struct Probs {
+    coef: [u8; 1728] = COEF_PROBS
+    skip: [u8; 3] = [192, 128, 64]
+    inter_mode: [u8; 21] = INTER_MODE_PROBS
+    filter: [u8; 8] = [235, 162, 36, 255, 34, 3, 149, 144]
+    is_inter: [u8; 4] = [9, 102, 187, 225]
+    compound: [u8; 5] = [239, 183, 119, 96, 41]
+    single_ref: [u8; 10] = [33, 16, 77, 74, 142, 142, 172, 170, 238, 247]
+    pair_ref: [u8; 5] = [50, 126, 123, 221, 226]
+    y_mode: [u8; 36] = Y_PROBS
+    uv_mode: [u8; 90] = UV_PROBS
+    partition: [u8; 48] = PARTITION_PROBS
+    mv: [u8; 69] = MV_PROBS
+    tx8: [u8; 2] = [100, 66]
+    tx16: [u8; 4] = [20, 152, 15, 101]
+    tx32: [u8; 6] = [3, 136, 37, 5, 52, 13]
+}
+
+/// How often each choice was made in the frame, in the order of the probabilities above.
+@derive(Copy)
+struct Counts {
+    /// Zero, one, more, end; by the same indices as `Probs.coef`.
+    coef: [u32; 2304] = [0; 2304]
+    /// How often the end was asked about.
+    ends: [u32; 576] = [0; 576]
+    skip: [u32; 6] = [0; 6]
+    inter_mode: [u32; 28] = [0; 28]
+    filter: [u32; 12] = [0; 12]
+    is_inter: [u32; 8] = [0; 8]
+    compound: [u32; 10] = [0; 10]
+    single_ref: [u32; 20] = [0; 20]
+    pair_ref: [u32; 10] = [0; 10]
+    y_mode: [u32; 40] = [0; 40]
+    uv_mode: [u32; 100] = [0; 100]
+    partition: [u32; 64] = [0; 64]
+    joints: [u32; 4] = [0; 4]
+    /// Rows, then columns: sign (2), classes (11), class0 (2), bits (20), class0 fractions (8), fractions (4), last
+    /// bits (4).
+    mv: [u32; 102] = [0; 102]
+    tx8: [u32; 4] = [0; 4]
+    tx16: [u32; 6] = [0; 6]
+    tx32: [u32; 8] = [0; 8]
+}
+
+/// Whether a block predicts from one frame, two, or says which.
+@derive(Copy, Eq)
+enum Reference { Single, Pair, Either }
+
+/// Changes a probability if the header says so.
+@overflow(wrap)
+priv fn update(mut r: Arith, data: [u8], mut p: u8) {
+    if r.bit(data, 252) == 0 { return }
+    let delta: u32 = 0
+    if r.bit(data, 128) == 0 { delta = r.uint(data, 4) }
+    else if r.bit(data, 128) == 0 { delta = r.uint(data, 4) + 16 }
+    else if r.bit(data, 128) == 0 { delta = r.uint(data, 5) + 32 }
+    else {
+        let v = r.uint(data, 7)
+        delta = if v < 65 { v + 64 } else { (v << 1) - 1 + r.bit(data, 128) }
+    }
+    let v = if delta < 255 { INV_MAP[delta].to_u32() } else { 253 }
+    let m = p.to_u32() - 1
+    p = (if m << 1 <= 255 { 1 + recenter(v, m) } else { 255 - recenter(v, 254 - m) }).to_u8()
+}
+
+@overflow(wrap)
+priv fn recenter(v: u32, m: u32) -> u32 {
+    if v > 2 * m { v } else if v & 1 != 0 { m - ((v + 1) >> 1) } else { m + (v >> 1) }
+}
+
+priv fn update_all(mut r: Arith, data: [u8], mut p: [u8]) {
+    for i in 0..p.len() { update(mut r, data, mut p[i]) }
+}
+
+@overflow(wrap)
+priv fn update_mv(mut r: Arith, data: [u8], mut p: [u8], at: u64, count: u64) {
+    for i in at..at + count {
+        if r.bit(data, 252) != 0 { p[i] = ((r.uint(data, 7) << 1) | 1).to_u8() }
+    }
+}
+
+/// The compressed part of the frame header. False when it is damaged.
+@overflow(wrap)
+fn read_probs(data: [u8], at: u64, end: u64, mut h: Header, mut p: Probs) -> bool {
+    let .Some(r) = Arith.start(data, at, end) else { return false }
+    h.tx_mode = if h.lossless { 0 } else { r.uint(data, 2) }
+    if h.tx_mode == 3 { h.tx_mode += r.bit(data, 128) }
+    if h.tx_mode == 4 {
+        update_all(mut r, data, mut p.tx8)
+        update_all(mut r, data, mut p.tx16)
+        update_all(mut r, data, mut p.tx32)
+    }
+    let largest: u32 = if h.tx_mode > 3 { 3 } else { h.tx_mode }
+    for tx in 0..largest + 1 {
+        if r.bit(data, 128) == 0 { continue }
+        for i in 0..144u32 {
+            // The first band has only 3 contexts.
+            if i % 36 >= 3 && i % 36 < 6 { continue }
+            for k in 0..3u32 { update(mut r, data, mut p.coef[tx * 432 + i * 3 + k]) }
+        }
+    }
+    update_all(mut r, data, mut p.skip)
+    if !h.intra {
+        update_all(mut r, data, mut p.inter_mode)
+        if h.filter == 4 { update_all(mut r, data, mut p.filter) }
+        update_all(mut r, data, mut p.is_inter)
+        h.reference = .Single
+        if h.sign[1] != h.sign[2] || h.sign[1] != h.sign[3] {
+            if r.bit(data, 128) != 0 { h.reference = if r.bit(data, 128) != 0 { .Either } else { .Pair } }
+        }
+        if h.reference == .Either { update_all(mut r, data, mut p.compound) }
+        if h.reference != .Pair { update_all(mut r, data, mut p.single_ref) }
+        if h.reference != .Single { update_all(mut r, data, mut p.pair_ref) }
+        update_all(mut r, data, mut p.y_mode)
+        update_all(mut r, data, mut p.partition)
+        update_mv(mut r, data, mut p.mv, 0, 3)
+        update_mv(mut r, data, mut p.mv, 3, 22)
+        update_mv(mut r, data, mut p.mv, 36, 22)
+        update_mv(mut r, data, mut p.mv, 25, 9)
+        update_mv(mut r, data, mut p.mv, 58, 9)
+        if h.high_precision {
+            update_mv(mut r, data, mut p.mv, 34, 2)
+            update_mv(mut r, data, mut p.mv, 67, 2)
+        }
+    }
+    !r.overran()
+}
+
+/// `p` moved towards the share of zeros seen, further the more was seen.
+@overflow(wrap)
+priv fn merge(p: u8, zeros: u32, ones: u32, enough: u32, most: u32) -> u8 {
+    let n = zeros + ones
+    if n == 0 { return p }
+    let seen = (((zeros.to_u64() << 8) + (n >> 1).to_u64()) / n.to_u64()).to_u32()
+    let clipped: u32 = if seen > 255 { 255 } else if seen < 1 { 1 } else { seen }
+    let weight = most * (if n < enough { n } else { enough }) / enough
+    ((p.to_u32() * (256 - weight) + clipped * weight + 128) >> 8).to_u8()
+}
+
+priv fn drift(p: u8, zeros: u32, ones: u32) -> u8 { merge(p, zeros, ones, 20, 128) }
+
+/// Pairs of counts, one pair for each probability.
+@overflow(wrap)
+priv fn drift_pairs(mut p: [u8], old: [u8], n: [u32]) {
+    for i in 0..p.len() { p[i] = drift(old[i], n[2 * i], n[2 * i + 1]) }
+}
+
+/// Choices made by asking "is it the first? the second?" and so on, in the order `order` gives: `width` counts and
+/// `width - 1` probabilities a row.
+@overflow(wrap)
+priv fn drift_chain(mut p: [u8], old: [u8], n: [u32], at: u64, count_at: u64, rows: u64, order: [u8]) {
+    let width = order.len()
+    for row in 0..rows {
+        let rest: u32 = 0
+        for i in 0..width { rest += n[count_at + row * width + i] }
+        for i in 0..width - 1 {
+            let zeros = n[count_at + row * width + order[i].to_u64()]
+            rest -= zeros
+            let j = at + row * (width - 1) + i
+            p[j] = drift(old[j], zeros, rest)
+        }
+    }
+}
+
+/// The two trees that branch: each entry is the probability asked and the choices on its 0 and 1 sides, as bit sets.
+priv const MODE_TREE: [(u8, u32, u32); 9] = [
+    (0, 0x001, 0x3fe), (1, 0x200, 0x1fe), (2, 0x002, 0x1fc), (3, 0x034, 0x1c8), (4, 0x004, 0x030)
+    (5, 0x010, 0x020), (6, 0x008, 0x1c0), (7, 0x100, 0x0c0), (8, 0x040, 0x080)
+]
+priv const CLASS_TREE: [(u8, u32, u32); 10] = [
+    (0, 0x001, 0x7fe), (1, 0x002, 0x7fc), (2, 0x00c, 0x7f0), (3, 0x004, 0x008), (4, 0x030, 0x7c0)
+    (5, 0x010, 0x020), (6, 0x040, 0x780), (7, 0x180, 0x600), (8, 0x080, 0x100), (9, 0x200, 0x400)
+]
+
+@overflow(wrap)
+priv fn drift_tree(mut p: [u8], old: [u8], n: [u32], at: u64, count_at: u64, tree: [(u8, u32, u32)]) {
+    for node in tree {
+        let zeros: u32 = 0
+        let ones: u32 = 0
+        for i in 0..tree.len() + 1 {
+            if (node.1 >> i.to_u32()) & 1 != 0 { zeros += n[count_at + i] }
+            if (node.2 >> i.to_u32()) & 1 != 0 { ones += n[count_at + i] }
+        }
+        let j = at + node.0.to_u64()
+        p[j] = drift(old[j], zeros, ones)
+    }
+}
+
+/// Moves `p`, in use for this frame, to `old` nudged by what the frame did.
+@overflow(wrap)
+fn adapt(mut p: Probs, old: Probs, n: Counts, h: Header, after_key: bool) {
+    let most: u32 = if after_key && !h.intra { 128 } else { 112 }
+    for i in 0..576u32 {
+        let zero = n.coef[i * 4]
+        let one = n.coef[i * 4 + 1]
+        let more = n.coef[i * 4 + 2]
+        let stop = n.coef[i * 4 + 3]
+        p.coef[i * 3] = merge(old.coef[i * 3], stop, n.ends[i] - stop, 24, most)
+        p.coef[i * 3 + 1] = merge(old.coef[i * 3 + 1], zero, one + more, 24, most)
+        p.coef[i * 3 + 2] = merge(old.coef[i * 3 + 2], one, more, 24, most)
+    }
+    if h.intra { return }
+    drift_pairs(mut p.is_inter, old.is_inter, n.is_inter)
+    drift_pairs(mut p.compound, old.compound, n.compound)
+    drift_pairs(mut p.pair_ref, old.pair_ref, n.pair_ref)
+    drift_pairs(mut p.single_ref, old.single_ref, n.single_ref)
+    drift_chain(mut p.inter_mode, old.inter_mode, n.inter_mode, 0, 0, 7, b"\x02\x00\x01\x03")
+    for i in 0..4u64 { drift_tree(mut p.y_mode, old.y_mode, n.y_mode, i * 9, i * 10, MODE_TREE) }
+    for i in 0..10u64 { drift_tree(mut p.uv_mode, old.uv_mode, n.uv_mode, i * 9, i * 10, MODE_TREE) }
+    drift_chain(mut p.partition, old.partition, n.partition, 0, 0, 16, b"\x00\x01\x02\x03")
+    if h.filter == 4 { drift_chain(mut p.filter, old.filter, n.filter, 0, 0, 4, b"\x00\x01\x02") }
+    if h.tx_mode == 4 {
+        drift_chain(mut p.tx8, old.tx8, n.tx8, 0, 0, 2, b"\x00\x01")
+        drift_chain(mut p.tx16, old.tx16, n.tx16, 0, 0, 2, b"\x00\x01\x02")
+        drift_chain(mut p.tx32, old.tx32, n.tx32, 0, 0, 2, b"\x00\x01\x02\x03")
+    }
+    drift_pairs(mut p.skip, old.skip, n.skip)
+    drift_chain(mut p.mv, old.mv, n.joints, 0, 0, 1, b"\x00\x01\x02\x03")
+    for i in 0..2u64 {
+        let at = 3 + i * 33
+        let c = i * 51
+        p.mv[at] = drift(old.mv[at], n.mv[c], n.mv[c + 1])
+        drift_tree(mut p.mv, old.mv, n.mv, at + 1, c + 2, CLASS_TREE)
+        for j in 0..11u64 { p.mv[at + 11 + j] = drift(old.mv[at + 11 + j], n.mv[c + 13 + 2 * j], n.mv[c + 14 + 2 * j]) }
+        drift_chain(mut p.mv, old.mv, n.mv, at + 22, c + 35, 3, b"\x00\x01\x02\x03")
+        if h.high_precision {
+            for j in 0..2u64 { p.mv[at + 31 + j] = drift(old.mv[at + 31 + j], n.mv[c + 47 + 2 * j], n.mv[c + 48 + 2 * j]) }
+        }
+    }
+}

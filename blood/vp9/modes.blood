@@ -1,0 +1,495 @@
+/// How each block says what it is: segment, transform size, prediction modes, references and motion vectors.
+namespace vp9
+
+/// The block above or to the left, as far as contexts care.
+@derive(Copy)
+priv struct Near { there: bool = false, skip: bool = false, tx: u32 = 0, a: i8 = 0, b: i8 = -1, filter: u32 = 3 }
+
+priv fn Near.intra(n: Near) -> bool { n.a <= 0 }
+priv fn Near.pair(n: Near) -> bool { n.b > 0 }
+priv fn Near.has(n: Near, r: i8) -> bool { n.a == r || n.b == r }
+
+@overflow(wrap)
+fn State.index(s: State, row: i32, col: i32) -> u64 { (row * s.cols + col).to_u64() }
+
+priv fn near(s: State, there: bool, at: u64) -> Near {
+    if !there { return Near {} }
+    let b: view Block = s.now.blocks[s.now.grid[at]]
+    Near { there, skip: b.skip, tx: b.tx.to_u32(), a: b.refs[0], b: b.refs[1], filter: b.filter.to_u32() }
+}
+
+/// Bumps a count.
+@inline(always) @overflow(wrap)
+fn bump(mut n: [u32], at: u64) { if at < n.len() { n[at] += 1 } }
+
+priv fn n1(b: bool) -> u32 { if b { 1 } else { 0 } }
+
+/// Reads everything about the block at `p` but its coefficients, and stores it. The answer is its number.
+@overflow(wrap)
+fn read_block(mut s: State, data: [u8], mut r: Arith, p: Place) -> u32 fails { Error } {
+    let at = s.index(p.row, p.col)
+    let above = near(s, p.row > 0, if p.row > 0 { at - s.cols.to_u64() } else { 0 })
+    let left = near(s, p.col > p.left, if p.col > p.left { at - 1 } else { 0 })
+    let b = Block { size: p.size }
+    let intra = s.h.intra
+    if s.lasting.segmented { b.segment = read_segment(mut s, data, mut r, p, intra).to_u8() }
+    let used = if s.lasting.segmented { s.lasting.segments[b.segment].used } else { 0 }
+    if used & 8 != 0 { b.skip = true } else {
+        let c = n1(above.there && above.skip) + n1(left.there && left.skip)
+        b.skip = r.flag(data, s.probs.skip[c])
+        bump(mut s.counts.skip, (c * 2 + n1(b.skip)).to_u64())
+    }
+    let inter = false
+    if !intra {
+        if used & 4 != 0 { inter = s.lasting.segments[b.segment].reference != 0 } else {
+            let c = if above.there && left.there {
+                if above.intra() && left.intra() { 3 } else { n1(above.intra() || left.intra()) }
+            } else if above.there || left.there { 2 * n1((if above.there { above } else { left }).intra()) } else { 0 }
+            inter = r.flag(data, s.probs.is_inter[c])
+            bump(mut s.counts.is_inter, (c * 2 + n1(inter)).to_u64())
+        }
+    }
+    b.tx = read_tx(mut s, data, mut r, p.size, !b.skip || !inter, above, left)
+    if inter {
+        read_inter(mut s, data, mut r, p, mut b, used, above, left)?
+    } else if intra {
+        read_key_modes(s, data, mut r, p, mut b, at)
+    } else {
+        read_modes(mut s, data, mut r, mut b)
+    }
+    let number = s.now.count
+    if number >= s.now.blocks.len() { fail .Damaged }
+    s.now.blocks[number] = b
+    s.now.count = number + 1
+    let wide = if p.col + p.wide > s.cols { s.cols - p.col } else { p.wide }
+    let high = if p.row + p.high > s.rows { s.rows - p.row } else { p.high }
+    for y in 0..high {
+        let from = at + (y * s.cols).to_u64()
+        for x in from..from + wide.to_u64() { s.now.grid[x] = number }
+    }
+    number
+}
+
+@overflow(wrap)
+priv fn segment_tree(tree: [u8; 7], data: [u8], mut r: Arith) -> u32 {
+    let hi = r.bit(data, tree[0].to_u32())
+    let mid = r.bit(data, tree[1 + hi].to_u32())
+    let low = r.bit(data, tree[3 + 2 * hi + mid].to_u32())
+    hi * 4 + mid * 2 + low
+}
+
+@overflow(wrap)
+priv fn read_segment(mut s: State, data: [u8], mut r: Arith, p: Place, intra: bool) -> u32 {
+    let at = s.index(p.row, p.col)
+    let wide = if p.col + p.wide > s.cols { s.cols - p.col } else { p.wide }
+    let high = if p.row + p.high > s.rows { s.rows - p.row } else { p.high }
+    if !s.h.update_map || !intra {
+        let guess: u32 = 7
+        for y in 0..high {
+            for x in 0..wide {
+                let i = at + (y * s.cols + x).to_u64()
+                let v = s.segments_before[i]
+                if v.to_u32() < guess { guess = v.to_u32() }
+                s.segments[i] = v
+            }
+        }
+        if !s.h.update_map { return if intra { 0 } else { guess } }
+        if s.h.guess_map {
+            // The guesses beside this one, kept in the split contexts' upper bits.
+            let c = (s.above_split[p.col.to_u64()] >> 4 & 1) + (s.left_split[(p.row & 7).to_u64()] >> 4 & 1)
+            let hit = r.flag(data, s.lasting.guess[c])
+            note_guess(mut s, p, wide, hit)
+            if hit {
+                fill_segment(mut s, at, wide, high, guess.to_u8())
+                return guess
+            }
+        }
+    }
+    let v = segment_tree(s.lasting.tree, data, mut r)
+    fill_segment(mut s, at, wide, high, v.to_u8())
+    v
+}
+
+@overflow(wrap)
+priv fn note_guess(mut s: State, p: Place, wide: i32, hit: bool) {
+    let bit: u8 = if hit { 16 } else { 0 }
+    for i in 0..wide {
+        let x = (p.col + i).to_u64()
+        s.above_split[x] = (s.above_split[x] & 15) | bit
+    }
+    for i in 0..p.high {
+        let y = ((p.row + i) & 7).to_u64()
+        s.left_split[y] = (s.left_split[y] & 15) | bit
+    }
+}
+
+@overflow(wrap)
+priv fn fill_segment(mut s: State, at: u64, wide: i32, high: i32, v: u8) {
+    for y in 0..high {
+        for x in 0..wide { s.segments[at + (y * s.cols + x).to_u64()] = v }
+    }
+}
+
+@overflow(wrap)
+priv fn read_tx(mut s: State, data: [u8], mut r: Arith, size: u32, choose: bool, above: Near, left: Near) -> u8 {
+    let largest = LARGEST_TX[size].to_u32()
+    if !choose || s.h.tx_mode != 4 || size < 3 {
+        let most: u32 = if s.h.tx_mode > 3 { 3 } else { s.h.tx_mode }
+        return (if most < largest { most } else { largest }).to_u8()
+    }
+    let a = if above.there && !above.skip { above.tx } else { largest }
+    let l = if left.there && !left.skip { left.tx } else { largest }
+    if !left.there { l = a }
+    if !above.there { a = l }
+    let c: u32 = if a + l > largest { 1 } else { 0 }
+    let base = c * largest
+    let tx: u32 = 0
+    while tx < largest {
+        let p = match largest { 1 => s.probs.tx8[base + tx], 2 => s.probs.tx16[base + tx], _ => s.probs.tx32[base + tx] }
+        if !r.flag(data, p) { break }
+        tx += 1
+    }
+    let at = (c * (largest + 1) + tx).to_u64()
+    match largest {
+        1 => bump(mut s.counts.tx8, at)
+        2 => bump(mut s.counts.tx16, at)
+        _ => bump(mut s.counts.tx32, at)
+    }
+    tx.to_u8()
+}
+
+/// The tree of the ten modes within a frame.
+@overflow(wrap)
+priv fn read_mode(data: [u8], mut r: Arith, p: [u8], at: u64) -> u8 {
+    if at + 9 > p.len() { return 0 }
+    if !r.flag(data, p[at]) { return 0 }
+    if !r.flag(data, p[at + 1]) { return 9 }
+    if !r.flag(data, p[at + 2]) { return 1 }
+    if !r.flag(data, p[at + 3]) {
+        if !r.flag(data, p[at + 4]) { return 2 }
+        return if r.flag(data, p[at + 5]) { 5 } else { 4 }
+    }
+    if !r.flag(data, p[at + 6]) { return 3 }
+    if !r.flag(data, p[at + 7]) { return 8 }
+    if r.flag(data, p[at + 8]) { 7 } else { 6 }
+}
+
+/// Visits the quarters a block smaller than 8x8 codes, in order: calls `one` with each and copies its answer over.
+@overflow(wrap)
+priv fn read_key_modes(s: State, data: [u8], mut r: Arith, p: Place, mut b: Block, at: u64) {
+    let above = [0u8; 2]
+    let left = [0u8; 2]
+    if p.row > 0 {
+        let n: view Block = s.now.blocks[s.now.grid[at - s.cols.to_u64()]]
+        above = [n.modes[2], n.modes[3]]
+    }
+    if p.col > p.left {
+        let n: view Block = s.now.blocks[s.now.grid[at - 1]]
+        left = [n.modes[1], n.modes[3]]
+    }
+    let wide: u32 = if p.size < 3 { WIDE[p.size].to_u32() + 1 } else { 2 }
+    let high: u32 = if p.size < 3 { HIGH[p.size].to_u32() + 1 } else { 2 }
+    let y: u32 = 0
+    while y < 2 {
+        let x: u32 = 0
+        while x < 2 {
+            let m = read_mode(data, mut r, KEY_Y_PROBS, above[x].to_u64() * 90 + left[y].to_u64() * 9)
+            for i in x..x + wide { above[i] = m }
+            for i in y..y + high {
+                left[i] = m
+                for j in x..x + wide { b.modes[i * 2 + j] = m }
+            }
+            x += wide
+        }
+        y += high
+    }
+    b.mode = b.modes[3]
+    b.uv_mode = read_mode(data, mut r, KEY_UV_PROBS, b.mode.to_u64() * 9)
+}
+
+@overflow(wrap)
+priv fn read_modes(mut s: State, data: [u8], mut r: Arith, mut b: Block) {
+    let wide: u32 = if b.size < 3 { WIDE[b.size].to_u32() + 1 } else { 2 }
+    let high: u32 = if b.size < 3 { HIGH[b.size].to_u32() + 1 } else { 2 }
+    let group = SIZE_GROUP[b.size].to_u64()
+    let y: u32 = 0
+    while y < 2 {
+        let x: u32 = 0
+        while x < 2 {
+            let m = read_mode(data, mut r, s.probs.y_mode, group * 9)
+            bump(mut s.counts.y_mode, group * 10 + m.to_u64())
+            for i in y..y + high { for j in x..x + wide { b.modes[i * 2 + j] = m } }
+            x += wide
+        }
+        y += high
+    }
+    b.mode = b.modes[3]
+    b.uv_mode = read_mode(data, mut r, s.probs.uv_mode, b.mode.to_u64() * 9)
+    bump(mut s.counts.uv_mode, b.mode.to_u64() * 10 + b.uv_mode.to_u64())
+}
+
+priv const SIZE_GROUP: [u8; 13] = [0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3]
+
+/// Whether the block predicts from two frames.
+priv fn pair_context(a: Near, l: Near, fixed: i8) -> u32 {
+    if a.there && l.there {
+        if !a.pair() && !l.pair() { return n1((a.a == fixed) != (l.a == fixed)) }
+        if !a.pair() { return 2 + n1(a.a == fixed || a.intra()) }
+        if !l.pair() { return 2 + n1(l.a == fixed || l.intra()) }
+        return 4
+    }
+    if !a.there && !l.there { return 1 }
+    let e = if a.there { a } else { l }
+    if e.pair() { 3 } else { n1(e.a == fixed) }
+}
+
+/// Which of the two varying frames a pair uses.
+priv fn pair_ref_context(a: Near, l: Near, fixed: i8, pair: [i8; 2], other: u64) -> u32 {
+    if a.there && l.there {
+        if a.intra() && l.intra() { return 2 }
+        if a.intra() || l.intra() {
+            let e = if a.intra() { l } else { a }
+            return 1 + 2 * n1((if e.pair() { varying(e, other) } else { e.a }) != pair[1])
+        }
+        let va = if a.pair() { varying(a, other) } else { a.a }
+        let vl = if l.pair() { varying(l, other) } else { l.a }
+        if va == vl && pair[1] == va { return 0 }
+        if !l.pair() && !a.pair() {
+            if (va == fixed && vl == pair[0]) || (vl == fixed && va == pair[0]) { return 4 }
+            return if va == vl { 3 } else { 1 }
+        }
+        if !l.pair() || !a.pair() {
+            let both = if l.pair() { vl } else { va }
+            let single = if a.pair() { vl } else { va }
+            if both == pair[1] && single != pair[1] { return 1 }
+            if single == pair[1] && both != pair[1] { return 2 }
+            return 4
+        }
+        return if va == vl { 4 } else { 2 }
+    }
+    if !a.there && !l.there { return 2 }
+    let e = if a.there { a } else { l }
+    if e.intra() { 2 } else if e.pair() { 4 * n1(varying(e, other) != pair[1]) } else { 3 * n1(e.a != pair[1]) }
+}
+
+priv fn varying(n: Near, other: u64) -> i8 { if other == 0 { n.a } else { n.b } }
+
+/// Whether a single reference is not the last frame.
+priv fn last_context(a: Near, l: Near) -> u32 {
+    if a.there && l.there {
+        if a.intra() && l.intra() { return 2 }
+        if a.intra() || l.intra() {
+            let e = if a.intra() { l } else { a }
+            return if e.pair() { 1 + n1(e.has(1)) } else { 4 * n1(e.a == 1) }
+        }
+        if !a.pair() && !l.pair() { return 2 * n1(a.a == 1) + 2 * n1(l.a == 1) }
+        if a.pair() && l.pair() { return 1 + n1(a.has(1) || l.has(1)) }
+        let single = if a.pair() { l } else { a }
+        let both = if a.pair() { a } else { l }
+        return (if single.a == 1 { 3 } else { 0 }) + n1(both.has(1))
+    }
+    if !a.there && !l.there { return 2 }
+    let e = if a.there { a } else { l }
+    if e.intra() { 2 } else if e.pair() { 1 + n1(e.has(1)) } else { 4 * n1(e.a == 1) }
+}
+
+/// Whether it is the alternate frame rather than the golden one.
+priv fn golden_context(a: Near, l: Near) -> u32 {
+    if a.there && l.there {
+        if a.intra() && l.intra() { return 2 }
+        if a.intra() || l.intra() {
+            let e = if a.intra() { l } else { a }
+            if e.pair() { return 1 + 2 * n1(e.has(2)) }
+            return if e.a == 1 { 3 } else { 4 * n1(e.a == 2) }
+        }
+        if a.pair() && l.pair() {
+            return if a.a == l.a && a.b == l.b { 3 * n1(a.has(2) || l.has(2)) } else { 2 }
+        }
+        if !a.pair() && !l.pair() {
+            if a.a == 1 && l.a == 1 { return 3 }
+            if a.a == 1 || l.a == 1 { return 4 * n1((if a.a == 1 { l.a } else { a.a }) == 2) }
+            return 2 * n1(a.a == 2) + 2 * n1(l.a == 2)
+        }
+        let single = if a.pair() { l.a } else { a.a }
+        let golden = n1((if a.pair() { a } else { l }).has(2))
+        return if single == 2 { 3 + golden } else if single == 3 { golden } else { 1 + 2 * golden }
+    }
+    if !a.there && !l.there { return 2 }
+    let e = if a.there { a } else { l }
+    if e.intra() || (e.a == 1 && !e.pair()) { 2 } else if e.pair() { 3 * n1(e.has(2)) } else { 4 * n1(e.a == 2) }
+}
+
+@overflow(wrap)
+priv fn read_refs(mut s: State, data: [u8], mut r: Arith, segment: u8, used: u32, a: Near, l: Near) -> [i8; 2] {
+    if used & 4 != 0 { return [s.lasting.segments[segment].reference.to_i8(), -1] }
+    let pair = s.h.reference == .Pair
+    if s.h.reference == .Either {
+        let c = pair_context(a, l, s.fixed)
+        pair = r.flag(data, s.probs.compound[c])
+        bump(mut s.counts.compound, (c * 2 + n1(pair)).to_u64())
+    }
+    if pair {
+        let first = s.h.sign[s.fixed.to_u64()]
+        let c = pair_ref_context(a, l, s.fixed, s.pair, if first { 0 } else { 1 })
+        let bit = r.flag(data, s.probs.pair_ref[c])
+        bump(mut s.counts.pair_ref, (c * 2 + n1(bit)).to_u64())
+        let v = if bit { s.pair[1] } else { s.pair[0] }
+        return if first { [v, s.fixed] } else { [s.fixed, v] }
+    }
+    let c = last_context(a, l)
+    let bit = r.flag(data, s.probs.single_ref[c * 2])
+    bump(mut s.counts.single_ref, (c * 4 + n1(bit)).to_u64())
+    if !bit { return [1, -1] }
+    c = golden_context(a, l)
+    bit = r.flag(data, s.probs.single_ref[c * 2 + 1])
+    bump(mut s.counts.single_ref, (c * 4 + 2 + n1(bit)).to_u64())
+    [if bit { 3 } else { 2 }, -1]
+}
+
+@overflow(wrap)
+priv fn read_inter(
+    mut s: State, data: [u8], mut r: Arith, p: Place, mut b: Block, used: u32, above: Near, left: Near
+) fails { Error } {
+    b.refs = read_refs(mut s, data, mut r, b.segment, used, above, left)
+    let count: u64 = if b.paired() { 2 } else { 1 }
+    for i in 0..count { if !s.links[b.refs[i].to_u64()].usable { fail .Damaged } }
+    // The best guesses for each reference: nearest and near.
+    let best = [[Mv {}; 2]; 2]
+    let context: u32 = 0
+    for i in 0..count {
+        let found = find_mvs(s, p, b.refs[i], .None)
+        best[i] = [settle(found.0[0], s.h.high_precision), settle(found.0[1], s.h.high_precision)]
+        if i == 0 { context = found.1 }
+    }
+    if used & 8 != 0 {
+        if p.size < 3 { fail .Damaged }
+        b.mode = 12
+    } else if p.size >= 3 {
+        b.mode = read_inter_mode(mut s, data, mut r, context)
+    }
+    b.filter = s.h.filter.to_u8()
+    if s.h.filter == 4 {
+        let c = if left.filter == above.filter || above.filter == 3 { left.filter }
+            else if left.filter == 3 { above.filter } else { 3 }
+        let bit = r.flag(data, s.probs.filter[c * 2])
+        b.filter = if !bit { 0 } else if r.flag(data, s.probs.filter[c * 2 + 1]) { 2 } else { 1 }
+        bump(mut s.counts.filter, (c * 3).to_u64() + b.filter.to_u64())
+    }
+    if p.size >= 3 {
+        let mv = [Mv {}; 2]
+        for i in 0..count {
+            if b.mode == 10 { mv[i] = best[i][0] }
+            if b.mode == 11 { mv[i] = best[i][1] }
+            if b.mode == 13 { mv[i] = read_mv(mut s, data, mut r, best[i][0])? }
+        }
+        b.mvs = [mv; 4]
+        b.modes = [0; 4]
+        return
+    }
+    let wide = WIDE[p.size].to_u64() + 1
+    let high = HIGH[p.size].to_u64() + 1
+    let y: u64 = 0
+    while y < 2 {
+        let x: u64 = 0
+        while x < 2 {
+            let q = y * 2 + x
+            b.mode = read_inter_mode(mut s, data, mut r, context)
+            let mv = [Mv {}; 2]
+            for i in 0..count {
+                if b.mode == 10 || b.mode == 11 {
+                    let two = quarter_mvs(s, p, b, i, q)
+                    mv[i] = if b.mode == 10 { two[0] } else { two[1] }
+                }
+                if b.mode == 13 { mv[i] = read_mv(mut s, data, mut r, best[i][0])? }
+            }
+            for i in y..y + high { for j in x..x + wide { b.mvs[i * 2 + j] = mv } }
+            x += wide
+        }
+        y += high
+    }
+}
+
+@overflow(wrap)
+priv fn read_inter_mode(mut s: State, data: [u8], mut r: Arith, context: u32) -> u8 {
+    let at = context * 3
+    let m: u8 = if !r.flag(data, s.probs.inter_mode[at]) { 2 }
+        else if !r.flag(data, s.probs.inter_mode[at + 1]) { 0 }
+        else if !r.flag(data, s.probs.inter_mode[at + 2]) { 1 } else { 3 }
+    bump(mut s.counts.inter_mode, (context * 4).to_u64() + m.to_u64())
+    m + 10
+}
+
+/// Small enough for the last bit to matter.
+@overflow(wrap)
+priv fn fine(v: Mv) -> bool {
+    v.row > -64 && v.row < 64 && v.col > -64 && v.col < 64
+}
+
+@overflow(wrap)
+priv fn even(v: i16) -> i16 { if v & 1 == 0 { v } else if v > 0 { v - 1 } else { v + 1 } }
+
+priv fn settle(v: Mv, high_precision: bool) -> Mv {
+    if high_precision && fine(v) { v } else { Mv { row: even(v.row), col: even(v.col) } }
+}
+
+@overflow(wrap)
+priv fn read_mv(mut s: State, data: [u8], mut r: Arith, guess: Mv) -> Mv fails { Error } {
+    let last = s.h.high_precision && fine(guess)
+    let joint: u32 = if !r.flag(data, s.probs.mv[0]) { 0 }
+        else if !r.flag(data, s.probs.mv[1]) { 1 }
+        else if !r.flag(data, s.probs.mv[2]) { 2 } else { 3 }
+    bump(mut s.counts.joints, joint.to_u64())
+    let row = guess.row.to_i32()
+    let col = guess.col.to_i32()
+    if joint & 2 != 0 { row += read_part(mut s, data, mut r, 0, last) }
+    if joint & 1 != 0 { col += read_part(mut s, data, mut r, 1, last) }
+    if row <= -16384 || row >= 16384 || col <= -16384 || col >= 16384 { fail .Damaged }
+    Mv { row: row.to_i16(), col: col.to_i16() }
+}
+
+/// One part of a vector: 0 rows, 1 columns.
+@overflow(wrap)
+priv fn read_part(mut s: State, data: [u8], mut r: Arith, part: u64, last: bool) -> i32 {
+    let at = 3 + part * 33
+    let c = part * 51
+    let negative = r.flag(data, s.probs.mv[at])
+    bump(mut s.counts.mv, c + n1(negative).to_u64())
+    let class: u64 = 0
+    // A chain with three forks of two in it.
+    let p = at + 1
+    if r.flag(data, s.probs.mv[p]) {
+        if !r.flag(data, s.probs.mv[p + 1]) { class = 1 }
+        else if !r.flag(data, s.probs.mv[p + 2]) { class = 2 + n1(r.flag(data, s.probs.mv[p + 3])).to_u64() }
+        else if !r.flag(data, s.probs.mv[p + 4]) { class = 4 + n1(r.flag(data, s.probs.mv[p + 5])).to_u64() }
+        else if !r.flag(data, s.probs.mv[p + 6]) { class = 6 }
+        else if !r.flag(data, s.probs.mv[p + 7]) { class = 7 + n1(r.flag(data, s.probs.mv[p + 8])).to_u64() }
+        else { class = 9 + n1(r.flag(data, s.probs.mv[p + 9])).to_u64() }
+    }
+    bump(mut s.counts.mv, c + 2 + class)
+    let whole: u32 = 0
+    let fractions = at + 28
+    let fraction_counts = c + 43
+    if class == 0 {
+        whole = r.bit(data, s.probs.mv[at + 11].to_u32())
+        bump(mut s.counts.mv, c + 13 + whole.to_u64())
+        fractions = at + 22 + whole.to_u64() * 3
+        fraction_counts = c + 35 + whole.to_u64() * 4
+    } else {
+        for i in 0..class {
+            let bit = r.bit(data, s.probs.mv[at + 12 + i].to_u32())
+            bump(mut s.counts.mv, c + 15 + 2 * i + bit.to_u64())
+            whole |= bit << i.to_u32()
+        }
+    }
+    let f: u32 = if !r.flag(data, s.probs.mv[fractions]) { 0 }
+        else if !r.flag(data, s.probs.mv[fractions + 1]) { 1 }
+        else if !r.flag(data, s.probs.mv[fractions + 2]) { 2 } else { 3 }
+    bump(mut s.counts.mv, fraction_counts + f.to_u64())
+    let zero: u64 = if class == 0 { 0 } else { 1 }
+    let eighth: u32 = if last { r.bit(data, s.probs.mv[at + 31 + zero].to_u32()) } else { 1 }
+    // Counted even when it was not read.
+    bump(mut s.counts.mv, c + 47 + zero * 2 + eighth.to_u64())
+    let v = (whole << 3 | f << 1 | eighth).to_i32() + 1
+    if class > 0 { v += 2 << (class.to_i32() + 2) }
+    if negative { -v } else { v }
+}

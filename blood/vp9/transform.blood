@@ -1,0 +1,357 @@
+/// The inverse transforms. Eight lines go through at once, one in each lane.
+///
+/// Coefficients arrive with rows and columns swapped, so that the first pass, along the rows, can load eight rows without
+/// turning them. Its output is turned once and goes through the second pass. A legal stream stays within 16 bits between
+/// passes; a damaged one wraps, which spoils its picture and nothing else.
+namespace vp9
+
+priv const COS: [i32; 32] = [
+    16384, 16364, 16305, 16207, 16069, 15893, 15679, 15426,
+    15137, 14811, 14449, 14053, 13623, 13160, 12665, 12140,
+    11585, 11003, 10394, 9760, 9102, 8423, 7723, 7005,
+    6270, 5520, 4756, 3981, 3196, 2404, 1606, 804,
+]
+@inline(always)
+priv fn v(x: i32) -> simd<i32, 8> { std.simd.i32x8.splat(x) }
+
+/// Eight lanes scaled by 2^-14, to the nearest.
+@inline(always) @overflow(wrap)
+priv fn round14(x: simd<i32, 8>) -> simd<i32, 8> { (x + v(8192)) >> v(14) }
+
+/// `(a * cos(k) - b * sin(k), a * sin(k) + b * cos(k))`, angles in 64ths of a half turn.
+@inline(always) @overflow(wrap)
+priv fn turn(a: simd<i32, 8>, b: simd<i32, 8>, k: u32) -> (simd<i32, 8>, simd<i32, 8>) {
+    let c = v(COS[k & 31])
+    let d = v(COS[(32 - k) & 31])
+    (round14(a * c - b * d), round14(a * d + b * c))
+}
+
+/// `(a * cos(k) + b * sin(k), a * sin(k) - b * cos(k))`, not yet rounded.
+@inline(always) @overflow(wrap)
+priv fn mirror(a: simd<i32, 8>, b: simd<i32, 8>, k: u32) -> (simd<i32, 8>, simd<i32, 8>) {
+    let c = v(COS[k & 31])
+    let d = v(COS[(32 - k) & 31])
+    (a * c + b * d, a * d - b * c)
+}
+
+@inline(always) @overflow(wrap)
+priv fn minus(a: simd<i32, 8>) -> simd<i32, 8> { v(0) - a }
+
+@inline(always) @overflow(wrap)
+priv fn dct4(a: simd<i32, 8>, b: simd<i32, 8>, c: simd<i32, 8>, d: simd<i32, 8>) -> [simd<i32, 8>; 4] {
+    let (e, f) = turn(a, minus(c), 16)
+    let (g, h) = turn(b, d, 24)
+    [e + h, f + g, f - g, e - h]
+}
+
+@inline(always) @overflow(wrap)
+priv fn dct8(x: [simd<i32, 8>; 8]) -> [simd<i32, 8>; 8] {
+    let e = dct4(x[0], x[2], x[4], x[6])
+    let (a4, a7) = turn(x[1], x[7], 28)
+    let (a5, a6) = turn(x[5], x[3], 12)
+    let b4 = a4 + a5
+    let b7 = a7 + a6
+    let (b5, b6) = turn(a7 - a6, a4 - a5, 16)
+    [e[0] + b7, e[1] + b6, e[2] + b5, e[3] + b4, e[3] - b4, e[2] - b5, e[1] - b6, e[0] - b7]
+}
+
+@inline(always) @overflow(wrap)
+priv fn dct16(x: [simd<i32, 8>; 16]) -> [simd<i32, 8>; 16] {
+    let e = dct8([x[0], x[2], x[4], x[6], x[8], x[10], x[12], x[14]])
+    let (a8, a15) = turn(x[1], x[15], 30)
+    let (a9, a14) = turn(x[9], x[7], 14)
+    let (a10, a13) = turn(x[5], x[11], 22)
+    let (a11, a12) = turn(x[13], x[3], 6)
+    let b8 = a8 + a9
+    let b11 = a10 + a11
+    let b12 = a12 + a13
+    let b15 = a14 + a15
+    let (c9, c14) = turn(a15 - a14, a8 - a9, 24)
+    let (c10, c13) = turn(a10 - a11, a12 - a13, 24)
+    let o0 = b8 + b11
+    let o1 = c9 + c10
+    let o6 = c13 + c14
+    let o7 = b12 + b15
+    let (o2, o5) = turn(c14 - c13, c9 - c10, 16)
+    let (o3, o4) = turn(b15 - b12, b8 - b11, 16)
+    [
+        e[0] + o7, e[1] + o6, e[2] + o5, e[3] + o4, e[4] + o3, e[5] + o2, e[6] + o1, e[7] + o0
+        e[7] - o0, e[6] - o1, e[5] - o2, e[4] - o3, e[3] - o4, e[2] - o5, e[1] - o6, e[0] - o7
+    ]
+}
+
+@inline(never) @overflow(wrap)
+priv fn dct32(mut x: [simd<i32, 8>; 32]) {
+    let e = dct16([
+        x[0], x[2], x[4], x[6], x[8], x[10], x[12], x[14], x[16], x[18], x[20], x[22], x[24], x[26], x[28], x[30]
+    ])
+    let (a16, a31) = turn(x[1], x[31], 31)
+    let (a17, a30) = turn(x[17], x[15], 15)
+    let (a18, a29) = turn(x[9], x[23], 23)
+    let (a19, a28) = turn(x[25], x[7], 7)
+    let (a20, a27) = turn(x[5], x[27], 27)
+    let (a21, a26) = turn(x[21], x[11], 11)
+    let (a22, a25) = turn(x[13], x[19], 19)
+    let (a23, a24) = turn(x[29], x[3], 3)
+    let b16 = a16 + a17
+    let b19 = a18 + a19
+    let b20 = a20 + a21
+    let b23 = a22 + a23
+    let b24 = a24 + a25
+    let b27 = a26 + a27
+    let b28 = a28 + a29
+    let b31 = a30 + a31
+    let (b17, b30) = turn(a31 - a30, a16 - a17, 28)
+    let (b18, b29) = turn(a18 - a19, a28 - a29, 28)
+    let (b21, b26) = turn(a27 - a26, a20 - a21, 12)
+    let (b22, b25) = turn(a22 - a23, a24 - a25, 12)
+    let c16 = b16 + b19
+    let c17 = b17 + b18
+    let c22 = b21 + b22
+    let c23 = b20 + b23
+    let c24 = b24 + b27
+    let c25 = b25 + b26
+    let c30 = b29 + b30
+    let c31 = b28 + b31
+    let (c18, c29) = turn(b30 - b29, b17 - b18, 24)
+    let (c19, c28) = turn(b31 - b28, b16 - b19, 24)
+    let (c20, c27) = turn(b20 - b23, b24 - b27, 24)
+    let (c21, c26) = turn(b21 - b22, b25 - b26, 24)
+    let (d20, d27) = turn(c28 - c27, c19 - c20, 16)
+    let (d21, d26) = turn(c29 - c26, c18 - c21, 16)
+    let (d22, d25) = turn(c30 - c25, c17 - c22, 16)
+    let (d23, d24) = turn(c31 - c24, c16 - c23, 16)
+    let o = [
+        c16 + c23, c17 + c22, c18 + c21, c19 + c20, d20, d21, d22, d23, d24, d25, d26, d27
+        c27 + c28, c26 + c29, c25 + c30, c24 + c31
+    ]
+    for i in 0..16u64 {
+        x[i] = e[i] + o[15 - i]
+        x[31 - i] = e[i] - o[15 - i]
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn sine4(a: simd<i32, 8>, b: simd<i32, 8>, c: simd<i32, 8>, d: simd<i32, 8>) -> [simd<i32, 8>; 4] {
+    let e = a * v(5283) + c * v(15212) + d * v(9929)
+    let f = a * v(9929) - c * v(5283) - d * v(15212)
+    let g = b * v(13377)
+    [round14(e + g), round14(f + g), round14((a - c + d) * v(13377)), round14(e + f - g)]
+}
+
+@inline(always) @overflow(wrap)
+priv fn sine8(x: [simd<i32, 8>; 8]) -> [simd<i32, 8>; 8] {
+    let (s0, s1) = mirror(x[7], x[0], 2)
+    let (s2, s3) = mirror(x[5], x[2], 10)
+    let (s4, s5) = mirror(x[3], x[4], 18)
+    let (s6, s7) = mirror(x[1], x[6], 26)
+    let a0 = round14(s0 + s4)
+    let a1 = round14(s1 + s5)
+    let a2 = round14(s2 + s6)
+    let a3 = round14(s3 + s7)
+    let (t4, t5) = mirror(round14(s0 - s4), round14(s1 - s5), 8)
+    let (t7, t6) = mirror(round14(s2 - s6), round14(s3 - s7), 8)
+    let b4 = round14(t4 - t6)
+    let b5 = round14(t5 + t7)
+    let (c2, c3) = turn(a0 - a2, a3 - a1, 16)
+    let (c6, c7) = turn(round14(t4 + t6), minus(round14(t5 - t7)), 16)
+    [a0 + a2, minus(b4), c6, minus(c2), c3, minus(c7), b5, minus(a1 + a3)]
+}
+
+@inline(always) @overflow(wrap)
+priv fn sine16(x: [simd<i32, 8>; 16]) -> [simd<i32, 8>; 16] {
+    let (s0, s1) = mirror(x[15], x[0], 1)
+    let (s2, s3) = mirror(x[13], x[2], 5)
+    let (s4, s5) = mirror(x[11], x[4], 9)
+    let (s6, s7) = mirror(x[9], x[6], 13)
+    let (s8, s9) = mirror(x[7], x[8], 17)
+    let (s10, s11) = mirror(x[5], x[10], 21)
+    let (s12, s13) = mirror(x[3], x[12], 25)
+    let (s14, s15) = mirror(x[1], x[14], 29)
+    let a0 = round14(s0 + s8)
+    let a1 = round14(s1 + s9)
+    let a2 = round14(s2 + s10)
+    let a3 = round14(s3 + s11)
+    let a4 = round14(s4 + s12)
+    let a5 = round14(s5 + s13)
+    let a6 = round14(s6 + s14)
+    let a7 = round14(s7 + s15)
+    let (t8, t9) = mirror(round14(s0 - s8), round14(s1 - s9), 4)
+    let (t10, t11) = mirror(round14(s2 - s10), round14(s3 - s11), 20)
+    let (t12, t13) = spin(round14(s5 - s13), round14(s4 - s12), 4)
+    let (t14, t15) = spin(round14(s7 - s15), round14(s6 - s14), 20)
+    let b0 = a0 + a4
+    let b1 = a1 + a5
+    let b2 = a2 + a6
+    let b3 = a3 + a7
+    let b8 = round14(t8 + t12)
+    let b9 = round14(t9 + t13)
+    let b10 = round14(t10 + t14)
+    let b11 = round14(t11 + t15)
+    let (u4, u5) = mirror(a0 - a4, a1 - a5, 8)
+    let (u6, u7) = spin(a3 - a7, a2 - a6, 8)
+    let (u12, u13) = mirror(round14(t8 - t12), round14(t9 - t13), 8)
+    let (u14, u15) = spin(round14(t11 - t15), round14(t10 - t14), 8)
+    let half = v(COS[16])
+    let c2 = b0 - b2
+    let c3 = b1 - b3
+    let c6 = round14(u4 - u6)
+    let c7 = round14(u5 - u7)
+    let c10 = b8 - b10
+    let c11 = b9 - b11
+    let c14 = round14(u12 - u14)
+    let c15 = round14(u13 - u15)
+    [
+        b0 + b2, minus(b8 + b10), round14(u12 + u14), minus(round14(u4 + u6))
+        round14((c6 + c7) * half), round14(minus(c14 + c15) * half), round14((c10 + c11) * half)
+        round14(minus(c2 + c3) * half), round14((c2 - c3) * half), round14((c11 - c10) * half)
+        round14((c14 - c15) * half), round14((c7 - c6) * half), round14(u5 + u7)
+        minus(round14(u13 + u15)), b9 + b11, minus(b1 + b3)
+    ]
+}
+
+/// `turn` before rounding.
+@inline(always) @overflow(wrap)
+priv fn spin(a: simd<i32, 8>, b: simd<i32, 8>, k: u32) -> (simd<i32, 8>, simd<i32, 8>) {
+    let c = v(COS[k & 31])
+    let d = v(COS[(32 - k) & 31])
+    (a * c - b * d, a * d + b * c)
+}
+
+/// One pass of `4 << tx` points, cosine or sine.
+@inline(never) @overflow(wrap)
+priv fn pass(mut x: [simd<i32, 8>; 32], tx: u32, sine: bool) {
+    if tx == 3 {
+        dct32(mut x)
+    } else if tx == 2 {
+        let a = [x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[9], x[10], x[11], x[12], x[13], x[14], x[15]]
+        let y = if sine { sine16(a) } else { dct16(a) }
+        for i in 0..16u64 { x[i] = y[i] }
+    } else if tx == 1 {
+        let a = [x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]]
+        let y = if sine { sine8(a) } else { dct8(a) }
+        for i in 0..8u64 { x[i] = y[i] }
+    } else {
+        let y = if sine { sine4(x[0], x[1], x[2], x[3]) } else { dct4(x[0], x[1], x[2], x[3]) }
+        for i in 0..4u64 { x[i] = y[i] }
+    }
+}
+
+/// The lossless transform; `shift` is 2 on the first pass.
+@inline(always) @overflow(wrap)
+priv fn whole4(mut x: [simd<i32, 8>; 32], shift: i32) {
+    let a = x[0] >> v(shift)
+    let c = x[1] >> v(shift)
+    let d = x[2] >> v(shift)
+    let b = x[3] >> v(shift)
+    a = a + c
+    d = d - b
+    let e = (a - d) >> v(1)
+    b = e - b
+    c = e - c
+    x[0] = a - b
+    x[1] = b
+    x[2] = c
+    x[3] = d + c
+}
+
+/// Turns eight lines of eight.
+@inline(always)
+priv fn turn8(x: [simd<i32, 8>; 32], at: u64) -> [simd<i32, 8>; 8] {
+    let a = low(x[at], x[at + 1])
+    let b = high(x[at], x[at + 1])
+    let c = low(x[at + 2], x[at + 3])
+    let d = high(x[at + 2], x[at + 3])
+    let e = low(x[at + 4], x[at + 5])
+    let f = high(x[at + 4], x[at + 5])
+    let g = low(x[at + 6], x[at + 7])
+    let h = high(x[at + 6], x[at + 7])
+    let (p0, p1) = pairs(a, c)
+    let (p2, p3) = pairs(b, d)
+    let (q0, q1) = pairs(e, g)
+    let (q2, q3) = pairs(f, h)
+    [
+        halves(p0, q0, 0), halves(p1, q1, 0), halves(p2, q2, 0), halves(p3, q3, 0)
+        halves(p0, q0, 4), halves(p1, q1, 4), halves(p2, q2, 4), halves(p3, q3, 4)
+    ]
+}
+
+@inline(always)
+priv fn low(x: simd<i32, 8>, y: simd<i32, 8>) -> simd<i32, 8> {
+    let a = x.to_array()
+    let b = y.to_array()
+    std.simd.i32x8.from_array([a[0], b[0], a[1], b[1], a[4], b[4], a[5], b[5]])
+}
+
+@inline(always)
+priv fn high(x: simd<i32, 8>, y: simd<i32, 8>) -> simd<i32, 8> {
+    let a = x.to_array()
+    let b = y.to_array()
+    std.simd.i32x8.from_array([a[2], b[2], a[3], b[3], a[6], b[6], a[7], b[7]])
+}
+
+@inline(always)
+priv fn pairs(x: simd<i32, 8>, y: simd<i32, 8>) -> (simd<i32, 8>, simd<i32, 8>) {
+    let a = x.to_array()
+    let b = y.to_array()
+    (
+        std.simd.i32x8.from_array([a[0], a[1], b[0], b[1], a[4], a[5], b[4], b[5]]),
+        std.simd.i32x8.from_array([a[2], a[3], b[2], b[3], a[6], a[7], b[6], b[7]])
+    )
+}
+
+@inline(always)
+priv fn halves(x: simd<i32, 8>, y: simd<i32, 8>, k: u64) -> simd<i32, 8> {
+    let a = x.to_array()
+    let b = y.to_array()
+    if k == 0 { std.simd.i32x8.from_array([a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]]) }
+    else { std.simd.i32x8.from_array([a[4], a[5], a[6], a[7], b[4], b[5], b[6], b[7]]) }
+}
+
+/// Adds the picture the coefficients stand for to `out`, and clears them. `seen` has every bit that was set in the place of
+/// any coefficient, which bounds the part that can be other than 0. `kind` is 1 for sines down the columns, 2 along the
+/// rows, 3 for both, 4 for the lossless transform.
+@overflow(wrap)
+fn add_residual(mut coef: [i16; 1024], tx: u32, kind: u32, seen: u32, mut out: [u8], at: u64, stride: u64) {
+    let n = 4u64 << tx
+    let bits = 2 + tx
+    let rows = span(seen & (n.to_u32() - 1))
+    let cols = span(seen >> bits & (n.to_u32() - 1))
+    let x: [simd<i32, 8>; 32] = [v(0); 32]
+    let half = [0i32; 1024]
+    let g: u64 = 0
+    while g < rows {
+        for k in 0..n {
+            x[k] = if k < cols { std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coef, k * n + g)) } else { v(0) }
+        }
+        for k in 0..cols { std.simd.i16x8.store_slice(std.simd.i16x8.splat(0), mut coef, k * n + g) }
+        if kind == 4 { whole4(mut x, 2) } else { pass(mut x, tx, kind & 2 != 0) }
+        let j: u64 = 0
+        while j < n {
+            let t = turn8(x, j)
+            for l in 0..(if n < 8 { 4u64 } else { 8 }) { std.simd.i32x8.store_slice(t[l], mut half, (g + l) * n + j) }
+            j += 8
+        }
+        g += 8
+    }
+    let shift: i32 = if kind == 4 { 0 } else if tx == 0 { 4 } else if tx == 1 { 5 } else { 6 }
+    let bias = (1i32 << shift) >> 1
+    let j: u64 = 0
+    while j < n {
+        for r in 0..n { x[r] = if r < rows { std.simd.i32x8.load_slice(half, r * n + j) } else { v(0) } }
+        if kind == 4 { whole4(mut x, 0) } else { pass(mut x, tx, kind & 1 != 0) }
+        for r in 0..n {
+            let d = ((x[r] + v(bias)) >> v(shift)).to_array()
+            let o = at + r * stride + j
+            for i in 0..(if n < 8 { 4u64 } else { 8 }) { out[o + i] = clip(out[o + i].to_i32() + d[i]) }
+        }
+        j += 8
+    }
+}
+
+/// One more than the largest number made of these bits.
+@overflow(wrap)
+priv fn span(bits: u32) -> u64 { if bits == 0 { 1 } else { 1u64 << (32 - bits.leading_zeros()) } }
+
+@inline(always)
+fn clip(x: i32) -> u8 { if x < 0 { 0 } else if x > 255 { 255 } else { x.to_u8() } }

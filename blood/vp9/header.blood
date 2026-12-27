@@ -1,0 +1,210 @@
+/// The uncompressed frame header, and what of it lasts from frame to frame.
+namespace vp9
+
+/// What one of 8 segments changes. `used` says which: quantiser, filter level, reference, skip (bits 0 to 3).
+@derive(Copy)
+struct Segment { used: u32 = 0, quant: i32 = 0, level: i32 = 0, reference: i32 = 0 }
+
+/// Settings that stay until a header changes them.
+@derive(Copy)
+struct Lasting {
+    segmented: bool = false
+    /// Segment values replace the frame's instead of adding to them.
+    absolute: bool = false
+    segments: [Segment; 8] = [Segment {}; 8]
+    tree: [u8; 7] = [255; 7]
+    guess: [u8; 3] = [255; 3]
+    deltas: bool = false
+    ref_delta: [i32; 4] = [1, 0, -1, -1]
+    mode_delta: [i32; 2] = [0, 0]
+}
+
+@derive(Copy)
+struct Header {
+    /// Show this stored frame and do nothing else.
+    existing: Option<u32> = .None
+    key: bool = false
+    shown: bool = false
+    resilient: bool = false
+    /// Uses no other frame.
+    intra: bool = false
+    width: u32 = 0
+    height: u32 = 0
+    /// Which of the 8 stored frames this one replaces.
+    refresh: u32 = 0
+    /// The stored frames used as last, golden and alternate, at 1 to 3.
+    refs: [u32; 4] = [0; 4]
+    /// Whether each lies on the other side in time.
+    sign: [bool; 4] = [false; 4]
+    high_precision: bool = false
+    /// Regular, smooth, sharp, bilinear, or 4: each block says.
+    filter: u32 = 0
+    reset: u32 = 0
+    keep_probs: bool = false
+    parallel: bool = false
+    context: u32 = 0
+    level: i32 = 0
+    sharpness: i32 = 0
+    quant: i32 = 0
+    y_dc: i32 = 0
+    uv_dc: i32 = 0
+    uv_ac: i32 = 0
+    lossless: bool = false
+    update_map: bool = false
+    guess_map: bool = false
+    column_bits: u32 = 0
+    row_bits: u32 = 0
+    /// Bytes of the compressed header, and where it starts.
+    probs_bytes: u64 = 0
+    probs_at: u64 = 0
+    // From the compressed header.
+    tx_mode: u32 = 0
+    reference: Reference = .Single
+}
+
+priv fn sync(mut b: Bits) fails { Error } {
+    if b.uint(24) != 0x498342 { fail .Damaged }
+}
+
+/// Only 8-bit 4:2:0 is decoded, which is all that profile 0 allows.
+priv fn colours(mut b: Bits) fails { Error } {
+    if b.uint(3) == 7 { fail .Unsupported }
+    let _ = b.bit()
+}
+
+@overflow(wrap)
+priv fn size(mut b: Bits, mut h: Header) {
+    h.width = b.uint(16) + 1
+    h.height = b.uint(16) + 1
+}
+
+/// The size to show the picture at. It does not affect decoding, and libvpx only passes it on too.
+priv fn display_size(mut b: Bits) {
+    if b.flag() { let _ = b.uint(32) }
+}
+
+/// `sizes` holds the width and height of each stored frame, 0 for none.
+@overflow(wrap)
+fn read_header(data: [u8], sizes: [(u32, u32); 8], mut l: Lasting) -> Header fails { Error } {
+    let b = Bits { data }
+    let h = Header {}
+    if b.uint(2) != 2 { fail .Damaged }
+    let low = b.bit()
+    if low + 2 * b.bit() != 0 { fail .Unsupported }
+    if b.flag() {
+        h.existing = .Some(b.uint(3))
+        if b.over { fail .Damaged }
+        return h
+    }
+    h.key = !b.flag()
+    h.shown = b.flag()
+    h.resilient = b.flag()
+    if h.key {
+        sync(mut b)?
+        colours(mut b)?
+        h.intra = true
+        h.refresh = 255
+        size(mut b, mut h)
+        display_size(mut b)
+    } else {
+        h.intra = !h.shown && b.flag()
+        h.reset = if h.resilient { 0 } else { b.uint(2) }
+        if h.intra {
+            sync(mut b)?
+            h.refresh = b.uint(8)
+            size(mut b, mut h)
+            display_size(mut b)
+        } else {
+            h.refresh = b.uint(8)
+            for i in 1..4u32 {
+                h.refs[i] = b.uint(3)
+                h.sign[i] = b.flag()
+            }
+            for i in 1..4u32 {
+                if !b.flag() { continue }
+                let from = sizes[h.refs[i]]
+                h.width = from.0
+                h.height = from.1
+                if h.width == 0 { fail .NeedsKeyFrame }
+                break
+            }
+            if h.width == 0 { size(mut b, mut h) }
+            display_size(mut b)
+            h.high_precision = b.flag()
+            h.filter = if b.flag() { 4 } else { FILTER_CODES[b.uint(2)].to_u32() }
+        }
+    }
+    h.parallel = true
+    if !h.resilient {
+        h.keep_probs = b.flag()
+        h.parallel = b.flag()
+    }
+    h.context = b.uint(2)
+    if h.intra || h.resilient { l = Lasting {} }
+    h.level = b.uint(6).to_i32()
+    h.sharpness = b.uint(3).to_i32()
+    l.deltas = b.flag()
+    if l.deltas && b.flag() {
+        for i in 0..4u64 { if b.flag() { l.ref_delta[i] = b.signed(6) } }
+        for i in 0..2u64 { if b.flag() { l.mode_delta[i] = b.signed(6) } }
+    }
+    h.quant = b.uint(8).to_i32()
+    if b.flag() { h.y_dc = b.signed(4) }
+    if b.flag() { h.uv_dc = b.signed(4) }
+    if b.flag() { h.uv_ac = b.signed(4) }
+    h.lossless = h.quant == 0 && h.y_dc == 0 && h.uv_dc == 0 && h.uv_ac == 0
+    segments(mut b, mut h, mut l)
+    // Tiles are 4 to 64 superblocks wide.
+    let blocks = (h.width + 63) >> 6
+    while 64 << h.column_bits < blocks { h.column_bits += 1 }
+    while blocks >> (h.column_bits + 1) >= 4 && b.flag() { h.column_bits += 1 }
+    if b.flag() { h.row_bits = 1 + b.bit() }
+    h.probs_bytes = b.uint(16).to_u64()
+    h.probs_at = (b.at + 7) >> 3
+    if b.over || h.probs_bytes == 0 || h.probs_at + h.probs_bytes > data.len() { fail .Damaged }
+    h
+}
+
+priv const FILTER_CODES: [u8; 4] = [1, 0, 2, 3]
+
+@overflow(wrap)
+priv fn segments(mut b: Bits, mut h: Header, mut l: Lasting) {
+    l.segmented = b.flag()
+    if !l.segmented { return }
+    h.update_map = b.flag()
+    if h.update_map {
+        for i in 0..7u64 { l.tree[i] = if b.flag() { b.uint(8).to_u8() } else { 255 } }
+        h.guess_map = b.flag()
+        for i in 0..3u64 { l.guess[i] = if h.guess_map && b.flag() { b.uint(8).to_u8() } else { 255 } }
+    }
+    if !b.flag() { return }
+    l.absolute = b.flag()
+    for i in 0..8u64 {
+        let s = Segment {}
+        if b.flag() {
+            s.used |= 1
+            s.quant = b.signed(8)
+        }
+        if b.flag() {
+            s.used |= 2
+            s.level = b.signed(6)
+        }
+        if b.flag() {
+            s.used |= 4
+            s.reference = b.uint(2).to_i32()
+        }
+        if b.flag() { s.used |= 8 }
+        l.segments[i] = s
+    }
+}
+
+/// The quantiser index of a segment.
+@overflow(wrap)
+fn quant_of(h: Header, l: Lasting, segment: u64) -> i32 {
+    let s = l.segments[segment]
+    if !l.segmented || s.used & 1 == 0 { return h.quant }
+    clamp(if l.absolute { s.quant } else { h.quant + s.quant }, 0, 255)
+}
+
+@inline(always)
+fn clamp(v: i32, low: i32, high: i32) -> i32 { if v < low { low } else if v > high { high } else { v } }
