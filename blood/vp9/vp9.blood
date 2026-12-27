@@ -154,9 +154,8 @@ priv fn decode_frame(mut d: Decoder, data: [u8]) fails { Error } {
     let current = spare(d)
     let frame = std.mem.replace(mut d.frames[current], Frame {})
     resize_frame(mut frame, h.width, h.height)
-    let same = d.last_size == (h.width, h.height)
-    let look_back = !h.resilient && same && d.last_shown && !d.last_intra
-    let result = try { decode_into(mut d.state[0], mut frame, d.frames, d.slots, data, h, lasting, same, look_back, d.last_key)? }
+    let look_back = !h.resilient && d.last_size == (h.width, h.height) && d.last_shown && !d.last_intra
+    let result = try { decode_into(mut d.state[0], mut frame, d.frames, d.slots, data, h, lasting, look_back, d.last_key)? }
     d.frames[current] = move frame
     if result is .Err(e) { fail e }
     d.wants_key = false
@@ -182,7 +181,7 @@ priv fn resize_frame(mut f: Frame, width: u32, height: u32) {
 
 @overflow(wrap)
 priv fn decode_into(
-    mut s: State, mut frame: Frame, frames: [Frame], slots: [u8; 8], data: [u8], h: Header, lasting: Lasting, same: bool
+    mut s: State, mut frame: Frame, frames: [Frame], slots: [u8; 8], data: [u8], h: Header, lasting: Lasting
     look_back: bool, last_key: bool
 ) fails { Error } {
     s.lasting = lasting
@@ -193,7 +192,7 @@ priv fn decode_into(
         header.context = 0
     }
     s.h = header
-    set_size(mut s, h, same)
+    set_size(mut s, h)
     if h.intra || h.resilient { for i in 0..s.segments_before.len() { s.segments_before[i] = 0 } }
     s.look_back = look_back
     if !h.intra { link_frames(mut s, frames, slots)? }
@@ -222,8 +221,10 @@ priv fn decode_into(
 
 /// Makes room for a frame of this size. Segments do not survive a change of size.
 @overflow(wrap)
-priv fn set_size(mut s: State, h: Header, same: bool) {
-    if same { return }
+priv fn set_size(mut s: State, h: Header) {
+    if s.width == h.width && s.height == h.height { return }
+    s.width = h.width
+    s.height = h.height
     s.rows = ((h.height + 7) >> 3).to_i32()
     s.cols = ((h.width + 7) >> 3).to_i32()
     let n = (s.rows * s.cols).to_u64()

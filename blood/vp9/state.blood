@@ -85,6 +85,9 @@ struct State {
     probs: Probs = Probs {}
     counts: Counts = Counts {}
     saved: [Probs; 4] = [Probs {}; 4]
+    /// The frame size everything below has room for.
+    width: u32 = 0
+    height: u32 = 0
     rows: i32 = 0
     cols: i32 = 0
     now: Map = Map {}
