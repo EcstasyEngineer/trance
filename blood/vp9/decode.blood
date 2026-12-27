@@ -119,7 +119,7 @@ priv fn decode_block(
     let number = read_block(mut s, data, mut r, p)?
     let b = s.now.blocks[number]
     let inter = b.inter()
-    if inter { predict_block(s, mut out, frames, b, p) }
+    if inter { predict_block(s.links, s.rows, s.cols, mut out, frames, b, p, mut s.mid, mut s.patch) }
     if b.skip {
         for plane in 0..3u64 {
             let sub: i32 = if plane == 0 { 0 } else { 1 }
