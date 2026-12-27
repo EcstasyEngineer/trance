@@ -112,6 +112,7 @@ struct State {
     left_full: [[u8; 16]; 3] = [[0; 16]; 3]
     coef: [i16; 1024] = [0; 1024]
     cache: [u8; 1024] = [0; 1024]
+    half: [i32; 1024] = [0; 1024]
 }
 
 /// One picture. Rows are `stride` bytes apart; there is spare room past the right and bottom edges.

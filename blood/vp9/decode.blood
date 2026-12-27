@@ -170,7 +170,10 @@ priv fn decode_block(
                         note(mut s.left_full[plane], down, step.to_u64(), (rows - y).to_u64(), count > 0)
                         if count > 0 {
                             any_coefs = true
-                            add_residual(mut s.coef, tx, if s.h.lossless { 4 } else { sines }, seen, mut out.planes[plane], at, stride)
+                            add_residual(
+                                mut s.coef, mut s.half, tx, if s.h.lossless { 4 } else { sines }, seen, mut out.planes[plane], at
+                                stride
+                            )
                         }
                     }
                     x += step

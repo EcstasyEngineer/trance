@@ -228,46 +228,34 @@ priv fn spin(a: simd<i32, 8>, b: simd<i32, 8>, k: u32) -> (simd<i32, 8>, simd<i3
     (a * c - b * d, a * d + b * c)
 }
 
-/// One pass of `4 << tx` points, cosine or sine; those from `filled` on are 0.
-@inline(never) @overflow(wrap)
+/// One pass of 16 or 32 points, cosine or sine; those from `filled` on are 0.
+@overflow(wrap)
 priv fn pass(mut x: [simd<i32, 8>; 32], tx: u32, sine: bool, filled: u64) {
     if tx == 3 {
         if filled <= 8 { dct32_low(mut x) } else { dct32(mut x) }
-    } else if tx == 2 {
+    } else {
         let a = [x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[9], x[10], x[11], x[12], x[13], x[14], x[15]]
         let y = if sine { sine16(a) } else { dct16(a) }
         for i in 0..16u64 { x[i] = y[i] }
-    } else if tx == 1 {
-        let a = [x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]]
-        let y = if sine { sine8(a) } else { dct8(a) }
-        for i in 0..8u64 { x[i] = y[i] }
-    } else {
-        let y = if sine { sine4(x[0], x[1], x[2], x[3]) } else { dct4(x[0], x[1], x[2], x[3]) }
-        for i in 0..4u64 { x[i] = y[i] }
     }
 }
 
 /// The lossless transform; `shift` is 2 on the first pass.
 @inline(always) @overflow(wrap)
-priv fn whole4(mut x: [simd<i32, 8>; 32], shift: i32) {
-    let a = x[0] >> v(shift)
-    let c = x[1] >> v(shift)
-    let d = x[2] >> v(shift)
-    let b = x[3] >> v(shift)
-    a = a + c
-    d = d - b
+priv fn whole4(a0: simd<i32, 8>, c0: simd<i32, 8>, d0: simd<i32, 8>, b0: simd<i32, 8>, shift: i32) -> [simd<i32, 8>; 4] {
+    let c = c0 >> v(shift)
+    let b = b0 >> v(shift)
+    let a = (a0 >> v(shift)) + c
+    let d = (d0 >> v(shift)) - b
     let e = (a - d) >> v(1)
     b = e - b
     c = e - c
-    x[0] = a - b
-    x[1] = b
-    x[2] = c
-    x[3] = d + c
+    [a - b, b, c, d + c]
 }
 
 /// Turns eight lines of eight.
 @inline(always)
-priv fn turn8(x: [simd<i32, 8>; 32], at: u64) -> [simd<i32, 8>; 8] {
+priv fn turn8(x: [simd<i32, 8>], at: u64) -> [simd<i32, 8>; 8] {
     let a = low(x[at], x[at + 1])
     let b = high(x[at], x[at + 1])
     let c = low(x[at + 2], x[at + 3])
@@ -320,9 +308,11 @@ priv fn halves(x: simd<i32, 8>, y: simd<i32, 8>, k: u64) -> simd<i32, 8> {
 
 /// Adds the picture the coefficients stand for to `out`, and clears them. `seen` has every bit that was set in the place of
 /// any coefficient, which bounds the part that can be other than 0. `kind` is 1 for sines down the columns, 2 along the
-/// rows, 3 for both, 4 for the lossless transform.
+/// rows, 3 for both, 4 for the lossless transform. `half` is working space.
 @overflow(wrap)
-fn add_residual(mut coef: [i16; 1024], tx: u32, kind: u32, seen: u32, mut out: [u8], at: u64, stride: u64) {
+fn add_residual(
+    mut coef: [i16; 1024], mut half: [i32; 1024], tx: u32, kind: u32, seen: u32, mut out: [u8], at: u64, stride: u64
+) {
     let n = 4u64 << tx
     if seen == 0 && kind == 0 {
         // Only the first coefficient: the same change everywhere.
@@ -339,41 +329,75 @@ fn add_residual(mut coef: [i16; 1024], tx: u32, kind: u32, seen: u32, mut out: [
         }
         return
     }
+    if tx < 2 {
+        add_small(mut coef, tx, kind, mut out, at, stride)
+        return
+    }
     let bits = 2 + tx
     let rows = span(seen & (n.to_u32() - 1))
     let cols = span(seen >> bits & (n.to_u32() - 1))
     let x: [simd<i32, 8>; 32] = [v(0); 32]
-    let half = [0i32; 1024]
     let g: u64 = 0
     while g < rows {
-        for k in 0..n {
-            x[k] = if k < cols { std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coef, k * n + g)) } else { v(0) }
-        }
-        for k in 0..cols { std.simd.i16x8.store_slice(std.simd.i16x8.splat(0), mut coef, k * n + g) }
-        if kind == 4 { whole4(mut x, 2) } else { pass(mut x, tx, kind & 2 != 0, cols) }
+        for k in 0..n { x[k] = if k < cols { take(mut coef, k * n + g) } else { v(0) } }
+        pass(mut x, tx, kind & 2 != 0, cols)
         let j: u64 = 0
         while j < n {
             let t = turn8(x, j)
-            for l in 0..(if n < 8 { 4u64 } else { 8 }) { std.simd.i32x8.store_slice(t[l], mut half, (g + l) * n + j) }
+            for l in 0..8u64 { std.simd.i32x8.store_slice(t[l], mut half, (g + l) * n + j) }
             j += 8
         }
         g += 8
     }
-    let shift: i32 = if kind == 4 { 0 } else if tx == 0 { 4 } else if tx == 1 { 5 } else { 6 }
-    let bias = (1i32 << shift) >> 1
     let j: u64 = 0
     while j < n {
         for r in 0..n { x[r] = if r < rows { std.simd.i32x8.load_slice(half, r * n + j) } else { v(0) } }
-        if kind == 4 { whole4(mut x, 0) } else { pass(mut x, tx, kind & 1 != 0, rows) }
-        for r in 0..n {
-            let d = ((x[r] + v(bias)) >> v(shift)).to_array()
-            add_eight(mut out, at + r * stride + j, n < 8, std.simd.i16x16.from_array([
-                d[0].to_i16(), d[1].to_i16(), d[2].to_i16(), d[3].to_i16(), d[4].to_i16(), d[5].to_i16(), d[6].to_i16()
-                d[7].to_i16(), 0, 0, 0, 0, 0, 0, 0, 0
-            ]))
-        }
+        pass(mut x, tx, kind & 1 != 0, rows)
+        for r in 0..n { add_eight(mut out, at + r * stride + j, false, narrow16((x[r] + v(32)) >> v(6))) }
         j += 8
     }
+}
+
+/// Loads eight coefficients and clears them.
+@inline(always)
+priv fn take(mut coef: [i16; 1024], at: u64) -> simd<i32, 8> {
+    let c = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coef, at))
+    std.simd.i16x8.store_slice(std.simd.i16x8.splat(0), mut coef, at)
+    c
+}
+
+/// 4x4 and 8x8, which need no more than one vector a line.
+@inline(never) @overflow(wrap)
+priv fn add_small(mut coef: [i16; 1024], tx: u32, kind: u32, mut out: [u8], at: u64, stride: u64) {
+    if tx == 0 {
+        // Two lines a load: the upper lanes hold the next line and are ignored.
+        let c0 = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coef, 0))
+        let c1 = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coef, 4))
+        let c2 = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coef, 8))
+        let c3 = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coef, 12))
+        std.simd.i16x16.store_slice(std.simd.i16x16.splat(0), mut coef, 0)
+        let x = if kind == 4 { whole4(c0, c1, c2, c3, 2) } else if kind & 2 != 0 { sine4(c0, c1, c2, c3) } else { dct4(c0, c1, c2, c3) }
+        let t = turn8([x[0], x[1], x[2], x[3], v(0), v(0), v(0), v(0)], 0)
+        let y = if kind == 4 { whole4(t[0], t[1], t[2], t[3], 0) }
+            else if kind & 1 != 0 { sine4(t[0], t[1], t[2], t[3]) } else { dct4(t[0], t[1], t[2], t[3]) }
+        for r in 0..4u64 { add_eight(mut out, at + r * stride, true, narrow16(if kind == 4 { y[r] } else { (y[r] + v(8)) >> v(4) })) }
+        return
+    }
+    let c = [v(0); 8]
+    for k in 0..8u64 { c[k] = take(mut coef, k * 8) }
+    let t = turn8(if kind & 2 != 0 { sine8(c) } else { dct8(c) }, 0)
+    let y = if kind & 1 != 0 { sine8(t) } else { dct8(t) }
+    for r in 0..8u64 { add_eight(mut out, at + r * stride, false, narrow16((y[r] + v(16)) >> v(5))) }
+}
+
+/// Eight lanes as 16 bits, with eight zeros after them.
+@inline(always)
+priv fn narrow16(x: simd<i32, 8>) -> simd<i16, 16> {
+    let d = x.to_array()
+    std.simd.i16x16.from_array([
+        d[0].to_i16(), d[1].to_i16(), d[2].to_i16(), d[3].to_i16(), d[4].to_i16(), d[5].to_i16(), d[6].to_i16()
+        d[7].to_i16(), 0, 0, 0, 0, 0, 0, 0, 0
+    ])
 }
 
 /// Adds to eight pixels, or to four.
