@@ -1,0 +1,16 @@
+namespace app
+
+test "a system file that does not read is left alone, and a missing one is made" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null } {
+        let f = parse_flags(["s.json", "cfg/system.json"])?
+        std.sys.Fs.make_dir_all("cfg")?
+        let (made, path) = choose_system(f)
+        assert path == "cfg/system.json" && made.system.image_cache_size == 64
+        let good = std.sys.Fs.read_text(path)?
+        let broken = good.replace("\"enable_vsync\"", "enable_vsync")
+        std.sys.write_text(path, broken)?
+        let (used, again) = choose_system(f)
+        assert again == path && used.system.image_cache_size == 64
+        assert std.sys.Fs.read_text(path)? == broken
+    }
+}
