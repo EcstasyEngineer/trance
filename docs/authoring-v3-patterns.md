@@ -16,6 +16,21 @@ This selects a primary-theme image every 64 schedule frames and zooms it through
 that cut. Words change every 128 frames. Both schedules run together. `primary`
 and `secondary` are the two live theme sides; `runtime` chooses at effect firing.
 
+## Keep it safe and readable
+
+At the default 120 frames per second:
+
+- **Full-screen cuts: 21 frames (175 ms) or longer.** Faster ones can exceed three flashes a
+  second, the limit for photosensitive epilepsy. Counts scale with `global_fps`, so a program
+  at 240 needs 42. A last cut that its owner cuts short counts too: make the span a multiple
+  of the cadence.
+- **Fast passages: under 5 seconds,** then something held for a second or more.
+- **Pictures: 48 frames or more** to be understood and kept, 15 to be understood at all.
+- **Words: about 24 frames each** when a phrase is spelled out in order, 60 or more alone.
+- Default `caption` and `subtext` are too faint to read. Treat them as texture.
+
+Reasons and sources: [pattern design](pattern-design.md).
+
 ## Try a pattern
 
 ```powershell
@@ -41,7 +56,7 @@ child's schedule:
 
 ```text
 pattern scene for 512f {
-  every 16f -> cut {
+  every 32f -> cut {
     image primary zoom (curve 0 -> 0.4) alpha (curve 0 -> 1 over scene)
   }
   spiral speed (curve 1 -> 4)
@@ -69,7 +84,7 @@ pattern slow_then_fast for 768f seq {
     spiral speed 2
   }
   pattern fast for 256f {
-    every 8f { image secondary zoom (curve 0 -> 0.5 over fast) }
+    every 32f { image secondary zoom (curve 0 -> 0.5 over fast) }
     spiral speed 4
   }
 }
@@ -84,30 +99,32 @@ For accelerating cuts:
 
 ```text
 pattern accelerate for 512f {
-  every ramp 32f -> 8f steps 32 ease early {
+  every ramp 64f -> 24f steps 12 ease early {
     image runtime zoom (curve 0 -> 0.4)
   }
 }
 ```
 
-The 32 cuts are scaled to fill 512 frames. Endpoints set relative duration shape;
-total duration divided by steps sets average cut length.
+The 12 cuts are scaled to fill 512 frames, so the shortest here is about 30 frames, not 24.
+Endpoints set relative duration shape; total duration divided by steps sets average cut
+length. Each cut has its own registers and counters: inside a ramp, `anim every 4th` means
+every fourth pass of the ramp, and `alternate` keeps separate state for each cut.
 
 ## Interrupt rapid cuts with a moving hold
 
 ```text
-pattern cuts_and_holds for 2048f {
-  burst period 8f chance 1/12 cooldown 64f duration 64f..128f {
+pattern cuts_and_holds for 1920f {
+  burst period 24f chance 1/6 cooldown 72f duration 96f..192f {
     base {
-      every 8f { image runtime zoom (curve 0.0625 -> 0.1875) }
+      every 24f { image runtime zoom (curve 0.0625 -> 0.1875) }
     }
     burst { image runtime zoom (curve 0.1 -> 0.7) anim }
   }
 }
 ```
 
-The base cuts every eight frames. The burst selects one animation and moves it
-over its sampled 64–128-frame lifetime. An unavailable animation falls back to a
+The base cuts every 24 frames. The burst selects one animation and moves it
+over its sampled 96–192-frame lifetime. An unavailable animation falls back to a
 still with the same motion. Returning to a branch restarts its child schedules;
 inactive branches do not select images or consume burst rolls.
 
@@ -117,10 +134,10 @@ For repeated cuts with one long burst envelope, name the branch:
 
 ```text
 pattern burst_envelope for 1024f {
-  burst period 8f chance 1/4 cooldown 32f duration 64f..128f {
-    base { every 8f { image primary } }
+  burst period 32f chance 1/4 cooldown 32f duration 64f..128f {
+    base { every 32f { image primary } }
     burst -> held {
-      every 8f { image secondary zoom (curve 0.1 -> 0.7 over held) }
+      every 32f { image secondary zoom (curve 0.1 -> 0.7 over held) }
     }
   }
 }
@@ -157,7 +174,7 @@ pattern accents for 512f {
   every 64f {
     image primary anim
     image secondary -> still env in 8f hold 16f out 8f
-    word primary show 0f..8f
+    word primary show 0f..32f
   }
 }
 ```
@@ -166,6 +183,8 @@ The still rises, holds, falls, then stays transparent for half the cut. `fade
 inout` instead spans the whole cut. `show` gates visibility without delaying
 selection; use `show 0.5..1` for fractions or `show [this.frame < 8]` for raw math.
 Main word/line text supports visibility windows and zoom/origin, not alpha envelopes.
+`line` shows one half of a phrase at a time when the phrase came from a text file, because
+the loader breaks each line in two and `line` advances by those halves.
 
 `image alternate` flips sides each selection. `image alternate chance 0.25`
 selects every time but flips only on a chance hit. Statements have independent
@@ -186,7 +205,8 @@ pattern mantra_pulse for beats 16 {
 `beats N` and `locked` require a pulsed entrainment layer. They use a frame period
 computed when the program is parsed, not a live audio phase signal. At 60 schedule
 frames/s, an 8 Hz bed becomes an 8-frame cadence (7.5 events/s), so exact sync is
-not promised. Plain frame counts work without a bed.
+not promised. A bed above about 5.7 Hz makes `every beats 1 { image … }` cut faster than
+the flash limit below. Plain frame counts work without a bed.
 
 `audio` selects from the theme's audio pool. One dedicated slot plays grammar
 audio; the next selection replaces it. `loop` continues until replacement or

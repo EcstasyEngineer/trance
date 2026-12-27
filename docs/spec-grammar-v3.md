@@ -20,7 +20,8 @@ ancestor's clock does not change that ownership.
 | Hidden selection state | Per compiled visual: alternation, chance results, animation counters |
 
 Resetting a schedule does not erase image registers or reset hidden selection
-state. `anim every Nth` counts selections, not frames.
+state. `anim every Nth` counts selections, not frames. Inside `every ramp` each
+segment has its own counter, so it counts passes of the ramp.
 
 Render values use the nearest timed occurrence's clock unless explicitly redirected:
 
@@ -145,7 +146,7 @@ source order: later image layers composite over earlier ones.
 | `draw REG PARAMS [anim]` | Draw existing image; no selection |
 | `copy SOURCE -> DEST` | Snapshot image register before subsequent effects |
 | `word CONTENT PARAMS [chance P]` | Select/render word |
-| `line CONTENT PARAMS [chance P]` | Select/render complete phrase |
+| `line CONTENT PARAMS [chance P]` | Select/render a phrase, one text line at a time. Phrases from text files are stored as two lines, so each selection shows half |
 | `caption CONTENT PARAMS [chance P]` | Select/render small caption |
 | `subtext CONTENT PARAMS [chance P]` | Select/render subtext |
 | `anim CONTENT` | Select animation without drawing or pulling image |

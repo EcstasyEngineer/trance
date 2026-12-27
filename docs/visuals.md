@@ -9,14 +9,21 @@ beat period. See [authoring](authoring-v3-patterns.md), the
 
 | CLI name | JSON type | Behavior |
 |---|---|---|
-| `accelerate` | `accelerate` | Increasing image cadence through a sampled ramp. |
-| `slow_flash` | `slow_flash` | Slow and fast flashing phases. |
-| `sub_text` | `sub_text` | Image with scrolling subtext. |
-| `flash_text` | `flash_text` | Image crossfade with text. |
-| `simple` | `parallel` | Single-image visual. |
-| `super_parallel` | `super_parallel` | Three staggered image layers. |
-| `animation` | `animation` | Animation and a crossfading image layer. |
-| `super_fast` | `super_fast` | Rapid base cuts, bounded bursts, randomized word/animation accents. |
+| `accelerate` | `accelerate` | Cuts that speed up from 292 to 58 ms over 17 s, with brief words. |
+| `slow_flash` | `slow_flash` | 8.5 s of 533 ms pictures, then 4.3 s of 67 ms cuts with words. |
+| `sub_text` | `sub_text` | One picture under a screenful of faint text, refilled every 267 ms. |
+| `flash_text` | `flash_text` | Pictures dissolving into one another, with words and captions. |
+| `simple` | `parallel` | One picture every 533 ms with faint captions. |
+| `super_parallel` | `super_parallel` | Three staggered, translucent picture layers with words. |
+| `animation` | `animation` | An animation with a still visiting on the offbeat. |
+| `super_fast` | `super_fast` | 67 ms cuts interrupted at random by moving holds of about 0.5 to 1.1 s. |
+
+Times assume the default `global_fps` of 120; patterns count frames, so they scale with it.
+
+**Flash warning.** `accelerate`, `slow_flash` and `super_fast` cut faster than the published limit for
+photosensitive epilepsy allows whenever neighbouring pictures differ in brightness. Nothing in the player
+prevents it. [Pattern design](pattern-design.md) has the numbers, what each pattern is for, and safer
+replacements.
 
 Sources: [builtin_patterns_v3.cpp](../src/trance/visual/builtin_patterns_v3.cpp).
 These express current intended effects; their frame sequences are not a

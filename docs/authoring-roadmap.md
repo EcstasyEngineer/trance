@@ -7,6 +7,9 @@ and behavior live in [the grammar reference](spec-grammar-v3.md) and
 
 Follow-up is tracked in [issue #66](https://github.com/EcstasyEngineer/trance/issues/66).
 
+Which patterns and selection rules to change, and why, is in
+[pattern design](pattern-design.md). This page covers only the tools for authors.
+
 The aim is a reliable loop: describe an idea, produce a pattern, validate it,
 preview it, and revise it. Both people and automation should use the same
 compiler and receive the same useful diagnostics.
@@ -19,7 +22,8 @@ compiler and receive the same useful diagnostics.
    zero or pass through an argument. Preserve source spans through lowering;
    return structured diagnostics with locations, explanations and examples.
    Share these between `--lint`, F2 and MCP. Track existing expression and
-   arithmetic work in issues #64 and #63.
+   arithmetic work in issues #64 and #63. Add a warning for full-screen cuts
+   shorter than 175 ms at the program's frame rate, truncated last cuts included.
 2. **Bounded, repeatable preview.** Run a specified number of frames with a seed,
    pinned media and isolated random streams. A seed alone is insufficient while
    media selection and scheduling share randomness. Record active pattern paths,

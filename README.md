@@ -76,6 +76,7 @@ checks. Attachment, pacing, colors, and recovery are not hardware-verified.
 | Media and playlist flow | [Sessions and playlists](docs/sessions-and-playlists.md) |
 | JSON fields | [Session JSON](docs/session-json-format.md) |
 | Built-ins and selection | [Visuals](docs/visuals.md) |
+| What each pattern is for, evidence and proposed changes | [Pattern design](docs/pattern-design.md) |
 | Music, theme audio, synthesis | [Audio](docs/audio.md) |
 | Write patterns | [Authoring](docs/authoring-v3-patterns.md), [grammar](docs/spec-grammar-v3.md) |
 | Planned authoring improvements | [Roadmap](docs/authoring-roadmap.md), [tracking issue #66](https://github.com/EcstasyEngineer/trance/issues/66) |
