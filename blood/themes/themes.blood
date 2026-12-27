@@ -34,6 +34,8 @@ pub enum Job {
     Open { slot: u32, epoch: u32, path: str }
     Next { slot: u32, epoch: u32 }
     Close { slot: u32 }
+    /// Pixels nobody saw. Giving back a whole animation of them takes milliseconds, so a frame should not.
+    Free { pixels: Vec<Vec<u8>> }
 }
 
 pub enum Done {
@@ -52,6 +54,7 @@ pub fn run_job<D: Decoder>(mut d: D, move job: Job) -> Done {
             d.close_animation(slot)
             .Closed
         },
+        .Free { .. } => .Closed,
     }
 }
 

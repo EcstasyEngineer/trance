@@ -166,7 +166,7 @@ pub fn Bank.new(session: core.Session, tiers: std.OrderedMap<str, Vec<core.Tier>
     let b = Bank {
         stills: [], animations: [], lines: [], themes: [], names: Map.new(),
         lanes: [Lane { reel: Reel.new(0, room) }, Lane { reel: Reel.new(2, room) }],
-        out: Outbox { jobs: std.VecDeque.new(), ops: [], retired: [] },
+        out: Outbox { jobs: std.VecDeque.new(), ops: [], retired: [], unseen: [] },
         rng: std.rand.seeded(seed), rotation: [], pinned: [], overlay: [], words: [],
         recent: Vec.with_capacity(RECENT + 1), system_font: move system_font, image_cache_size,
     }
@@ -755,7 +755,10 @@ priv fn Bank.mark_dead(mut b: Bank, animation: Option<u32>) {
 }
 
 /// The next decoding step, for a caller that runs jobs its own way.
-pub fn Bank.next_job(mut b: Bank) -> Option<Job> { b.out.jobs.pop_front() }
+pub fn Bank.next_job(mut b: Bank) -> Option<Job> {
+    if !b.out.unseen.is_empty() { b.out.jobs.push_back(.Free { pixels: std.mem.take(mut b.out.unseen) }) }
+    b.out.jobs.pop_front()
+}
 
 /// Takes the answer to a job. Answers must come back in the order the jobs were given.
 pub fn Bank.deliver(mut b: Bank, move done: Done) {
@@ -816,7 +819,7 @@ pub fn Bank.preload<D: Decoder>(mut b: Bank, mut d: D) {
 
 /// Trades with the task running `work`: sends what is queued, takes what is finished, and never waits.
 pub fn Bank.exchange(mut b: Bank, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>) {
-    while b.out.jobs.pop_front() is .Some(job) {
+    while b.next_job() is .Some(job) {
         if jobs.try_send(move job) is .Err(.Full { item }) {
             b.out.jobs.push_front(move item)
             break

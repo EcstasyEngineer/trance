@@ -501,3 +501,26 @@ pub fn bench_pick(mut b: std.perf.Bencher) -> u64 {
     while b.step() { sum = sum.wrapping_add(bank.get_image(false).picture.id + bank.get_image(true).picture.id) }
     sum
 }
+
+test "frames nobody saw go to the worker to be freed" {
+    let (b, d) = bank([("one", theme([], ["1a", "1b"])), ("two", theme([], ["2a", "2b"]))], [row("one", 1), row("two", 1)], 16, 5)
+    d.frames = 100
+    let given: u64 = 0
+    let largest: u64 = 0
+    for i in 0..4000u64 {
+        // An `anim` effect asks for the next animation; what the ring of the last one still held was never drawn.
+        if i % 400 == 0 { b.change_animation(false) }
+        b.advance_frames()
+        b.update(PASS)
+        while b.next_job() is .Some(job) {
+            if job is .Free(pixels) {
+                given += 1
+                largest = std.num.max(largest, pixels.len())
+            }
+            b.deliver(run_job(mut d, move job))
+            assert b.out.unseen.len() <= 32
+        }
+        let _ = b.change_themes()
+    }
+    assert given > 0 && largest > 16
+}
