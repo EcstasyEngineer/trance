@@ -1,0 +1,55 @@
+/// One frame, several passes: both eyes and the desktop must show the same pictures.
+namespace render
+
+/// Pulling a picture from an animation lane can advance the lane's shuffle, so the first pass of a frame records what
+/// it got and the later passes replay it in call order.
+pub struct Replay { priv seen: Vec<core.Picture>, priv at: u64 = 0, priv first: bool = true }
+
+pub fn Replay.new() -> Replay { Replay { seen: Vec.with_capacity(16) } }
+
+pub fn Replay.begin(mut p: Replay, first: bool) {
+    p.at = 0
+    p.first = first
+    if first { p.seen.clear() }
+}
+
+pub fn Replay.next(mut p: Replay, alternate: bool, pull: bool -> core.Picture from { pull }) -> core.Picture {
+    if p.first {
+        let got = pull(alternate)
+        p.seen.push(got)
+        return got
+    }
+    if p.at < p.seen.len() {
+        p.at += 1
+        return p.seen[p.at - 1]
+    }
+    // A pass that draws more than the first did: a live pull beats drawing nothing.
+    pull(alternate)
+}
+
+/// What the overlay lists for one drawn picture.
+@derive(Copy, Eq)
+pub struct Layer { pub alpha: f32, pub slot: core.Slot }
+
+/// The picture to draw for an `anim`-or-image statement, and the slot it came from.
+pub fn Replay.choose(
+    mut p: Replay, anim: core.Anim, picture: core.Picture, slot: core.Slot,
+    animation_only: bool -> bool from { animation_only }, pull: bool -> core.Picture from { pull },
+) -> (core.Picture, core.Slot) {
+    if !(anim is .None) {
+        let alternate = anim is .Alternate
+        let live = p.next(alternate, pull)
+        if shown(live) { return (live, if alternate { core.Slot.Secondary } else { core.Slot.Primary }) }
+    }
+    // A theme of nothing but animations captured one frame of one; draw the lane's live frame, or it looks frozen.
+    if slot is .Primary | .Secondary {
+        let alternate = slot is .Secondary
+        if animation_only(alternate) {
+            let live = p.next(alternate, pull)
+            if shown(live) { return (live, slot) }
+        }
+    }
+    (picture, slot)
+}
+
+fn shown(p: core.Picture) -> bool { p.width != 0 && p.height != 0 }

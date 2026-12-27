@@ -1,0 +1,380 @@
+/// Pixels from framebuffer objects in a window that is never shown.
+namespace render.tests
+
+const W: u32 = 160
+const H: u32 = 100
+
+struct Stage { window: stage.Window, gl: stage.Gl, r: render.Renderer, canvas: render.Canvas }
+
+fn open() -> Stage needs { stage.Win32, stage.Gl11, stage.GlCall } fails { stage.Error } {
+    let window = stage.open_window(c"trance render test", 64, 64)?
+    let gl = stage.load_gl()?
+    let r = render.Renderer.new(gl)?
+    r.style = render.scene.style()
+    let .Some(canvas) = r.canvas(W, H) else { fail .Context }
+    Stage { window, gl, r, canvas }
+}
+
+fn close(move s: Stage) needs { stage.Win32, stage.Gl11, stage.GlCall } {
+    let window = s.window
+    s.r.drop_canvas(s.canvas)
+    s.r.close()
+    assert stage.Gl11.get_error() == 0
+    stage.close_window(window)
+}
+
+fn target(s: Stage, eye: render.Eye) -> render.Target {
+    render.Target { framebuffer: s.canvas.framebuffer, width: W, height: H, eye, eye_multiplier: 3.0 }
+}
+
+fn send(mut s: Stage, picture: core.Picture, seed: u32) needs { stage.Gl11 } fails { render.BadUpload } {
+    s.r.apply(.Upload { picture, rgba: render.scene.pixels(picture.width, picture.height, seed) })?
+}
+
+/// A finished texture that belongs to the caller, for the reference.
+fn raw(s: Stage, picture: core.Picture, seed: u32) -> u32 needs { stage.Gl11, stage.GlCall } {
+    let name = s.gl.texture(picture.width, picture.height, false)
+    let staging = s.gl.buffer()
+    s.gl.write_rows(staging, 0, picture.width, picture.height, stage.RGBA, render.scene.pixels(picture.width, picture.height, seed))
+    s.gl.drop_buffer(staging)
+    name
+}
+
+fn frame(s: Stage) -> Vec<u8> needs { stage.Gl11 } {
+    let out: Vec<u8> = []
+    s.r.read_frame(mut out)
+    out
+}
+
+/// The largest difference in any byte, and how many bytes differ by more than 2.
+fn differ(a: Vec<u8>, b: Vec<u8>) -> (u64, u64) {
+    assert a.len() == b.len() && a.len() > 0
+    let most: u64 = 0
+    let count: u64 = 0
+    for i in 0..a.len() {
+        let d = if a[i] > b[i] { a[i] - b[i] } else { b[i] - a[i] }
+        most = std.num.max(most, d.to_u64())
+        if d > 2 { count += 1 }
+    }
+    (most, count)
+}
+
+fn lit(a: Vec<u8>) -> bool {
+    for i in 0..a.len() / 4 { if a[i * 4] > 0 || a[i * 4 + 1] > 0 || a[i * 4 + 2] > 0 { return true } }
+    false
+}
+
+fn pixel(a: Vec<u8>, x: u64, y: u64) -> (u8, u8, u8) {
+    let at = (y * W.to_u64() + x) * 4
+    (a[at], a[at + 1], a[at + 2])
+}
+
+/// Draws the same pictures both ways and answers how far apart they are.
+fn against_cpp(mut s: Stage, picture: core.Picture, seed: u32, eye: render.Eye, draws: [(f32, f32, f32)], warp: (f32, f32, f32, f32)) -> (u64, u64) needs { stage.Gl11, stage.GlCall } fails { stage.Error, render.BadUpload } {
+    send(mut s, picture, seed)?
+    let texture = raw(s, picture, seed)
+    s.r.begin_frame(warp.3.to_f64())
+    s.r.begin_pass(target(s, eye))
+    s.r.set_warp(warp.0, warp.1, warp.2)
+    for d in draws { s.r.draw_picture(picture, d.0, d.1, d.2) }
+    let mine = frame(s)
+    s.r.end_pass()
+    let cpp = render.reference.Cpp.new(s.gl, s.r.style, target(s, eye))?
+    render.reference.begin(cpp)
+    for d in draws { render.reference.image(cpp, texture, picture, d.0, d.1, d.2, warp) }
+    let theirs = frame(s)
+    s.gl.drop_texture(texture)
+    differ(mine, theirs)
+}
+
+const STILL: (f32, f32, f32, f32) = (0.0, 1.0, 0.0, 0.0)
+
+test "pictures match the C++ in every shape, zoom and eye" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+        let s = open()?
+        // Smooth and at least 256 across: the C++ snaps every tile's corners to 1/256 of a pixel, which shows where the
+        // colour jumps, and `GL_CLAMP` fades the edges of anything smaller.
+        let shapes = [(320u32, 200u32), (256, 256), (1280, 256), (256, 1152)]
+        let zooms = [(0.0f32, 0.0f32), (0.0, 0.5), (0.5, 0.2), (1.0, 0.3), (0.3, 0.9), (0.4, 0.4)]
+        for i in 0..shapes.len() {
+            let picture = core.Picture { id: i + 1, width: shapes[i].0, height: shapes[i].1 }
+            for eye in [render.Eye.Desktop, render.Eye.Left, render.Eye.Right] {
+                for z in zooms {
+                    // The strips' tiles would be a third of a pixel across: both alias, each in its own way.
+                    if i >= 2 && z.0 == 1.0 { continue }
+                    let (_, count) = against_cpp(mut s, picture, 0, eye, [(1.0, z.0, z.1)], STILL)?
+                    assert count == 0
+                }
+            }
+        }
+        assert s.r.missing == 0
+        close(move s)
+    } }
+}
+
+test "crossfades and the warp match the C++" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+        let s = open()?
+        let picture = core.Picture { id: 1, width: 96, height: 64 }
+        let fade = against_cpp(mut s, picture, 3, .Desktop, [(1.0, 0.0, 0.2), (0.5, 0.0, 0.6), (0.25, 0.5, 0.1)], STILL)?
+        assert fade.1 == 0
+        let wave = against_cpp(mut s, picture, 3, .Desktop, [(1.0, 0.0, 0.2)], (0.03, 0.1, 2.0, 0.7))?
+        assert wave.1 == 0
+        close(move s)
+    } }
+}
+
+test "zoom beyond either plane is clipped as in the C++" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+        let s = open()?
+        let picture = core.Picture { id: 1, width: 96, height: 64 }
+        for zoom in [1.2f32, -0.3] {
+            assert against_cpp(mut s, picture, 3, .Desktop, [(1.0, 0.0, zoom)], STILL)? == (0, 0)
+        }
+        close(move s)
+    } }
+}
+
+test "a picture is upright, and a frame reads back top row first" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+        let s = open()?
+        let picture = core.Picture { id: 1, width: W, height: H }
+        let rgba: Vec<u8> = []
+        for y in 0..H { for x in 0..W {
+            rgba.push_byte(if y < H / 2 { 255 } else { 0 })
+            rgba.push_byte(if x < W / 2 { 255 } else { 0 })
+            rgba.push_byte(0)
+            rgba.push_byte(255)
+        } }
+        s.r.apply(.Upload { picture, rgba })?
+        s.r.begin_frame(0.0)
+        s.r.begin_pass(target(s, .Desktop))
+        s.r.draw_picture(picture, 1.0, 0.0, 0.0)
+        let got = frame(s)
+        assert pixel(got, 20, 20) == (255, 255, 0) && pixel(got, 140, 20) == (255, 0, 0)
+        assert pixel(got, 20, 80) == (0, 255, 0) && pixel(got, 140, 80) == (0, 0, 0)
+        close(move s)
+    } }
+}
+
+test "every spiral matches the C++ in every eye" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+        let s = open()?
+        for eye in [render.Eye.Desktop, render.Eye.Left, render.Eye.Right] {
+            let cpp = render.reference.Cpp.new(s.gl, s.r.style, target(s, eye))?
+            for kind in 0..7u32 {
+                s.r.begin_frame(0.0)
+                s.r.begin_pass(target(s, eye))
+                s.r.draw_spiral(0.3, 360 / (1 + kind % 6), kind)
+                let mine = frame(s)
+                s.r.end_pass()
+                render.reference.begin(cpp)
+                render.reference.spiral(cpp, 0.3, 360 / (1 + kind % 6), kind)
+                let (_, count) = differ(mine, frame(s))
+                assert lit(mine) && count == 0
+            }
+        }
+        close(move s)
+    } }
+}
+
+fn atlas(mut s: Stage) needs { stage.Gl11, stage.GlCall } fails { render.BadUpload } {
+    s.r.set_atlas(render.Atlas { id: 1, width: 256, height: 256, alpha: true, rows: 256 }, render.scene.atlas())?
+}
+
+test "title, subtext and small text match the C++ in every eye" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+        let s = open()?
+        atlas(mut s)?
+        let texture = s.gl.texture(256, 256, false)
+        s.gl.write_rows(s.gl.buffer(), 0, 256, 256, stage.RGBA, render.scene.atlas_rgba())
+        let size = (256u32, 256u32)
+        let run = render.Run.new()
+        render.scene.shape("drift down", mut run)
+        let small = render.Run.new()
+        render.scene.shape("softly", mut small)
+        for eye in [render.Eye.Desktop, render.Eye.Left, render.Eye.Right] {
+            let cpp = render.reference.Cpp.new(s.gl, s.r.style, target(s, eye))?
+            let shadow = render.quantise(s.r.style.shadow_text, 1.0)
+            let main = render.quantise(s.r.style.main_text, 1.0)
+            let faint = render.quantise(s.r.style.shadow_text, 0.7)
+            s.r.begin_frame(0.0)
+            s.r.begin_pass(target(s, eye))
+            let v = s.r.view()
+            s.r.layout_title(1, "drift down", render.scene.shape)
+            s.r.draw_title(0.2, 0.6, 0.5, 0.1)
+            let mine = frame(s)
+            let scale = render.title_scale(run.width, run.height, v)
+            render.reference.begin(cpp)
+            render.reference.text(cpp, texture, size, run, shadow, 1.2 * scale, 0.0, 0.0, 0.5, 0.3)
+            render.reference.text(cpp, texture, size, run, main, scale, 0.0, 0.0, 0.2, 0.4)
+            assert lit(mine) && differ(mine, frame(s)).1 == 0
+
+            s.r.begin_pass(target(s, eye))
+            s.r.layout_subtext(1, render.scene.lines(), render.scene.shape)
+            s.r.draw_subtext(0.7, 0.4)
+            let rows = frame(s)
+            render.reference.begin(cpp)
+            render.reference.subtext(cpp, texture, size, render.scene.lines(), v, faint, 0.4, 0.4, render.scene.shape)
+            let (_, count) = differ(rows, frame(s))
+            assert lit(rows) && count == 0
+
+            s.r.begin_pass(target(s, eye))
+            s.r.layout_small(1, "softly", render.scene.shape)
+            s.r.draw_small_subtext(0.7, 0.4, 0.25, -0.5)
+            let one = frame(s)
+            render.reference.begin(cpp)
+            render.reference.text(cpp, texture, size, small, faint, render.small_height(v) / (small.height / v.height.to_f32()), 0.125, -0.25, 0.4, 0.4)
+            assert lit(one) && differ(one, frame(s)).1 == 0
+        }
+        assert s.r.missing == 0
+        close(move s)
+    } }
+}
+
+test "an alpha atlas and a white RGBA atlas draw alike, and one can grow under laid-out text" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+        let s = open()?
+        atlas(mut s)?
+        s.r.begin_frame(0.0)
+        s.r.begin_pass(target(s, .Desktop))
+        s.r.layout_title(1, "drift", render.scene.shape)
+        s.r.draw_title(0.0, 0.0, 0.0, 0.0)
+        let alpha = frame(s)
+        s.r.set_atlas(render.Atlas { id: 1, width: 256, height: 256, alpha: false, rows: 0 }, render.scene.atlas_rgba())?
+        s.r.begin_pass(target(s, .Desktop))
+        s.r.draw_title(0.0, 0.0, 0.0, 0.0)
+        assert lit(alpha) && differ(alpha, frame(s)).1 == 0
+        let taller = render.scene.atlas()
+        taller.resize_u8(256 * 512, 0)
+        s.r.set_atlas(render.Atlas { id: 1, width: 256, height: 512, alpha: true, rows: 0 }, taller)?
+        s.r.begin_pass(target(s, .Desktop))
+        s.r.draw_title(0.0, 0.0, 0.0, 0.0)
+        assert differ(alpha, frame(s)).1 == 0
+        close(move s)
+    } }
+}
+
+test "large pictures trickle in, and one that is drawn first is finished at once" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+        let s = open()?
+        let big = core.Picture { id: 1, width: 1600, height: 1500 }
+        let next = core.Picture { id: 2, width: 1600, height: 1500 }
+        send(mut s, big, 0)?
+        send(mut s, next, 1)?
+        s.r.begin_frame(0.0)
+        assert s.r.uploads_waiting() == 2
+        s.r.begin_pass(target(s, .Desktop))
+        s.r.draw_picture(next, 1.0, 0.0, 0.0)
+        assert s.r.uploads_waiting() == 1
+        let hurried = frame(s)
+        // The bottom of the picture is there, though its turn had not come.
+        assert pixel(hurried, 80, 98).1 > 230
+        for _ in 0..3u64 { s.r.begin_frame(0.0) }
+        assert s.r.uploads_waiting() == 0
+        s.r.begin_pass(target(s, .Desktop))
+        s.r.draw_picture(next, 1.0, 0.0, 0.0)
+        assert differ(hurried, frame(s)) == (0, 0)
+        s.r.begin_pass(target(s, .Desktop))
+        s.r.draw_picture(big, 1.0, 0.0, 0.0)
+        assert pixel(frame(s), 80, 98).1 > 230
+        close(move s)
+    } }
+}
+
+test "a new picture reuses a dropped texture of its size without keeping its pixels" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+        let s = open()?
+        let shown: Vec<Vec<u8>> = []
+        for id in 1..5u64 {
+            let p = core.Picture { id, width: W, height: H }
+            let rgba: Vec<u8> = Vec.filled(W.to_u64() * H.to_u64() * 4, (id * 50).to_u8())
+            for i in 0..W.to_u64() * H.to_u64() { rgba[i * 4 + 3] = 255 }
+            s.r.apply(.Upload { picture: p, rgba })?
+            s.r.begin_frame(0.0)
+            s.r.begin_pass(target(s, .Desktop))
+            s.r.draw_picture(p, 1.0, 0.0, 0.0)
+            shown.push(frame(s))
+            s.r.apply(.Drop { id })?
+        }
+        for i in 0..4u64 { assert pixel(shown[i], 50, 50).0.to_u64() == (i + 1) * 50 }
+        assert s.r.pictures.spare.len() == 1
+        s.r.begin_pass(target(s, .Desktop))
+        s.r.draw_picture(core.Picture { id: 4, width: W, height: H }, 1.0, 0.0, 0.0)
+        assert s.r.missing == 1
+        close(move s)
+    } }
+}
+
+test "pixels that do not match their size are refused" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+        let s = open()?
+        let p = core.Picture { id: 7, width: 10, height: 10 }
+        let r = try { s.r.apply(.Upload { picture: p, rgba: [1, 2, 3] })? }
+        assert r is .Err(e) && e.id == 7
+        let a = try { s.r.set_atlas(render.Atlas { id: 3, width: 4, height: 4, alpha: true, first: 3, rows: 2 }, Vec.zeroed_u8(16))? }
+        assert a is .Err(e) && e.id == 3
+        close(move s)
+    } }
+}
+
+test "only the first pass of a frame advances the wave and counts layers" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+        let s = open()?
+        let p = core.Picture { id: 1, width: 8, height: 8 }
+        send(mut s, p, 0)?
+        s.r.begin_frame(0.5)
+        for eye in [render.Eye.Left, render.Eye.Right, render.Eye.Desktop] {
+            s.r.begin_pass(target(s, eye))
+            assert s.r.mutations_enabled() == (eye == .Left)
+            assert s.r.mutation_frames() == (if eye == .Left { 30.0 } else { 0.0 })
+            s.r.set_warp(0.1, 1.0, 1.0)
+            s.r.draw_animation_or_image(.None, p, 0.5, 0.0, 0.0, .Primary, { _ => false }, { _ => core.Picture {} })
+            s.r.end_pass()
+        }
+        assert s.r.warp_time == 0.5
+        assert s.r.layers.len() == 1 && s.r.layers[0] == render.Layer { alpha: 0.5, slot: .Primary }
+        close(move s)
+    } }
+}
+
+@budget(max_heap_allocs: 0)
+fn whole_frame(mut r: render.Renderer, p: core.Picture, canvas: render.Canvas, lines: [str]) needs { stage.Gl11, stage.GlCall } {
+    r.begin_frame(0.016)
+    for eye in [render.Eye.Left, render.Eye.Right, render.Eye.Desktop] {
+        r.begin_pass(render.Target { framebuffer: canvas.framebuffer, width: canvas.width, height: canvas.height, eye })
+        r.set_warp(0.01, 1.0, 1.0)
+        r.draw_animation_or_image(.Primary, p, 1.0, 0.0, 0.3, .Primary, { _ => false }, { _ => p })
+        r.draw_spiral(0.1, 60, 3)
+        r.layout_subtext(4, lines, render.scene.shape)
+        r.draw_subtext(0.5, 0.2)
+        r.layout_title(4, "drift", render.scene.shape)
+        r.draw_title(0.0, 0.2, 0.0, 0.1)
+        r.end_pass()
+    }
+}
+
+fn warm(mut r: render.Renderer, p: core.Picture, canvas: render.Canvas, lines: [str]) needs { stage.Gl11, stage.GlCall } {
+    r.begin_frame(0.016)
+    for eye in [render.Eye.Left, render.Eye.Desktop] {
+        r.begin_pass(render.Target { framebuffer: canvas.framebuffer, width: canvas.width, height: canvas.height, eye })
+        r.draw_picture(p, 1.0, 0.0, 0.0)
+        r.layout_subtext(4, lines, render.scene.shape)
+        r.layout_title(4, "drift", render.scene.shape)
+        r.end_pass()
+    }
+}
+
+test "a settled frame allocates nothing" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+        let s = open()?
+        atlas(mut s)?
+        let p = core.Picture { id: 1, width: 64, height: 64 }
+        send(mut s, p, 0)?
+        let lines = render.scene.lines()
+        warm(mut s.r, p, s.canvas, lines)
+        whole_frame(mut s.r, p, s.canvas, lines)
+        assert s.r.missing == 0 && stage.Gl11.get_error() == 0
+        close(move s)
+    } }
+}

@@ -1,0 +1,159 @@
+/// CPU time to draw a frame the C++'s way and this package's way, and what a large new picture costs. Hidden window.
+///
+///     blood build render.bench.main -o render-bench.exe
+namespace render.bench
+
+const FRAMES: u64 = 400
+const WIDE: u32 = 1920
+const HIGH: u32 = 1080
+
+fn middle(mut v: Vec<u64>) -> u64 {
+    v.sort()
+    v[v.len() / 2]
+}
+
+fn say(name: str, mut cpu: Vec<u64>, mut all: Vec<u64>) needs { std.sys.Stdio } {
+    let worst: u64 = 0
+    for x in cpu { worst = std.num.max(worst, x) }
+    let us = middle(mut cpu).to_f64() / 1000.0
+    std.sys.Stdio.eprintln("$name: cpu $us us median, ${worst.to_f64() / 1000.0} us worst; to finished pixels ${middle(mut all).to_f64() / 1000.0} us median")
+}
+
+@derive(Copy)
+struct Parts { pictures: bool, spiral: bool, text: bool }
+
+fn ours(mut r: render.Renderer, t: render.Target, p: core.Picture, parts: Parts, lines: [str]) needs { stage.Gl11, stage.GlCall } {
+    r.begin_frame(0.016)
+    r.begin_pass(t)
+    if parts.pictures { for i in 0..3u64 { r.draw_picture(p, 1.0 / (i + 1).to_f32(), 0.0, 0.1 * i.to_f32()) } }
+    if parts.spiral { r.draw_spiral(0.3, 60, 3) }
+    if parts.text {
+        r.layout_subtext(1, lines, render.scene.shape)
+        r.draw_subtext(0.5, 0.2)
+        r.layout_title(1, "drift", render.scene.shape)
+        r.draw_title(0.0, 0.2, 0.0, 0.1)
+    }
+    r.end_pass()
+}
+
+fn theirs(c: render.reference.Cpp, t: render.Target, texture: u32, atlas: u32, p: core.Picture, parts: Parts, lines: [str]) needs { stage.Gl11, stage.GlCall } {
+    let size = (256u32, 256u32)
+    render.reference.begin(c)
+    if parts.pictures { for i in 0..3u64 { render.reference.image(c, texture, p, 1.0 / (i + 1).to_f32(), 0.0, 0.1 * i.to_f32(), (0.0, 1.0, 0.0, 0.0)) } }
+    if parts.spiral { render.reference.spiral(c, 0.3, 60, 3) }
+    if parts.text {
+        let v = render.View { width: t.width, height: t.height }
+        let white = core.Colour { r: 1.0, g: 1.0, b: 1.0, a: 0.5 }
+        render.reference.subtext(c, atlas, size, lines, v, white, 0.2, 0.2, render.scene.shape)
+        for scale in [1.2f32, 1.0] {
+            let run = render.Run.new()
+            render.scene.shape("drift", mut run)
+            let fit = render.title_scale(run.width, run.height, v)
+            render.scene.shape("drift", mut run)
+            render.reference.text(c, atlas, size, run, white, scale * fit, 0.0, 0.0, 0.0, 0.1)
+        }
+    }
+}
+
+fn run() needs { stage.Win32, stage.Gl11, stage.GlCall, std.sys.Stdio } fails { stage.Error, render.BadUpload } {
+    let window = stage.open_window(c"trance render bench", 64, 64)?
+    let gl = stage.load_gl()?
+    let r = render.Renderer.new(gl)?
+    r.style = render.scene.style()
+    let .Some(canvas) = r.canvas(WIDE, HIGH) else { fail .Context }
+    let t = render.Target { framebuffer: canvas.framebuffer, width: WIDE, height: HIGH }
+    let p = core.Picture { id: 1, width: 1024, height: 1024 }
+    let staging = gl.buffer()
+    let texture = gl.texture(p.width, p.height, false)
+    gl.write_rows(staging, 0, p.width, p.height, stage.RGBA, render.scene.pixels(p.width, p.height, 1))
+    let atlas = gl.texture(256, 256, false)
+    gl.write_rows(staging, 0, 256, 256, stage.RGBA, render.scene.atlas_rgba())
+    r.apply(.Upload { picture: p, rgba: render.scene.pixels(p.width, p.height, 1) })?
+    r.set_atlas(render.Atlas { id: 1, width: 256, height: 256, alpha: true, rows: 256 }, render.scene.atlas())?
+    let c = render.reference.Cpp.new(gl, r.style, t)?
+    let lines = render.scene.lines()
+    let scenes = [
+        ("3 pictures", Parts { pictures: true, spiral: false, text: false }),
+        ("spiral", Parts { pictures: false, spiral: true, text: false }),
+        ("title and subtext", Parts { pictures: false, spiral: false, text: true }),
+        ("everything", Parts { pictures: true, spiral: true, text: true }),
+    ]
+    for scene in scenes {
+        let before: Vec<u64> = []
+        let before_all: Vec<u64> = []
+        let after: Vec<u64> = []
+        let after_all: Vec<u64> = []
+        // Interleaved, so both meet the same clocks. The first quarter warms up.
+        for i in 0..FRAMES {
+            stage.Gl11.finish()
+            let a = std.perf.now_ns()
+            theirs(c, t, texture, atlas, p, scene.1, lines)
+            let b = std.perf.now_ns()
+            stage.Gl11.finish()
+            let d = std.perf.now_ns()
+            ours(mut r, t, p, scene.1, lines)
+            let e = std.perf.now_ns()
+            stage.Gl11.finish()
+            let f = std.perf.now_ns()
+            if i >= FRAMES / 4 {
+                before.push(b - a)
+                before_all.push(d - a)
+                after.push(e - d)
+                after_all.push(f - d)
+            }
+        }
+        say("${scene.0}, C++ way", mut before, mut before_all)
+        say("${scene.0}, ours   ", mut after, mut after_all)
+    }
+
+    // A 4K picture arrives while the same scene plays.
+    let big = core.Picture { id: 2, width: 3840, height: 2160 }
+    let pixels = render.scene.pixels(big.width, big.height, 1)
+    let before: Vec<u64> = []
+    let after: Vec<u64> = []
+    let arrive: Vec<u64> = []
+    for i in 0..12u64 {
+        stage.Gl11.finish()
+        let a = std.perf.now_ns()
+        let whole = gl.texture(1, 1, false)
+        stage.Gl11.tex_image(0x0DE1, 0, stage.RGBA.to_i32(), 3840, 2160, 0, stage.RGBA, stage.UNSIGNED_BYTE, .Some(pixels))
+        theirs(c, t, texture, atlas, p, scenes[3].1, lines)
+        before.push(std.perf.now_ns() - a)
+        gl.drop_texture(whole)
+        let copy = pixels.clone()
+        stage.Gl11.finish()
+        let start = std.perf.now_ns()
+        r.apply(.Upload { picture: big, rgba: copy })?
+        ours(mut r, t, p, scenes[3].1, lines)
+        arrive.push(std.perf.now_ns() - start)
+        while r.uploads_waiting() > 0 {
+            stage.Gl11.finish()
+            let b = std.perf.now_ns()
+            ours(mut r, t, p, scenes[3].1, lines)
+            after.push(std.perf.now_ns() - b)
+        }
+        r.apply(.Drop { id: 2 })?
+    }
+    for (name, v) in [("4K picture arriving, C++ way", before), ("4K picture arriving, ours, first frame", arrive), ("4K picture arriving, ours, later frames", after)] {
+        let worst: u64 = 0
+        for x in v { worst = std.num.max(worst, x) }
+        let sorted = v.clone()
+        std.sys.Stdio.eprintln("$name: ${middle(mut sorted).to_f64() / 1000.0} us median, ${worst.to_f64() / 1000.0} us worst of ${v.len()}")
+    }
+    r.drop_canvas(canvas)
+    r.close()
+    stage.close_window(window)
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+        try {
+            run()?
+            0
+        } catch {
+            stage.Error.MissingGl { name } => { std.sys.Stdio.eprintln("missing $name"); 1 }
+            stage.Error.Shader { log } => { std.sys.Stdio.eprintln("shader: $log"); 1 }
+            _ => { std.sys.Stdio.eprintln("no OpenGL window"); 1 }
+        }
+    } }
+}

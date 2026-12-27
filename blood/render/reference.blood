@@ -1,0 +1,186 @@
+/// `Director::render_*` as the C++ does it: every draw searches for its uniforms by name, builds its vertices and
+/// uploads them to new buffers. Only the tests and the benchmark use this, to compare the renderer against.
+namespace render.reference
+
+/// Program names, and the pass being drawn.
+@derive(Copy)
+pub struct Cpp { gl: stage.Gl, main: u32, spiral: u32, style: render.Style, target: render.Target }
+
+pub fn Cpp.new(gl: stage.Gl, style: render.Style, target: render.Target) -> Cpp needs { stage.GlCall } fails { stage.Error } {
+    let shortcut = "eye_offset == 0. ? screen : cone_intersection(screen)"
+    assert stage.SPIRAL_FRAGMENT.contains(shortcut)
+    let spiral = stage.SPIRAL_FRAGMENT.replace(shortcut, "cone_intersection(screen)")
+    Cpp { gl, main: gl.program(stage.NEW_VERTEX, stage.NEW_FRAGMENT)?, spiral: gl.program(stage.SPIRAL_VERTEX, spiral)?, style, target }
+}
+
+fn Cpp.eye(c: Cpp) -> f32 {
+    let offset = c.target.eye_multiplier * c.style.eye_spacing
+    match c.target.eye { .Desktop => 0.0, .Left => -offset, .Right => offset }
+}
+
+fn Cpp.far(c: Cpp) -> f32 { 1.0 + c.style.draw_depth * 256.0 }
+
+pub fn begin(c: Cpp) needs { stage.Gl11, stage.GlCall } {
+    c.gl.use_mesh(0)
+    c.gl.use_framebuffer(c.target.framebuffer)
+    stage.Gl11.viewport(0, 0, c.target.width.to_i32(), c.target.height.to_i32())
+    stage.Gl11.clear_color(0.0, 0.0, 0.0, 0.0)
+    stage.Gl11.clear(stage.COLOR_BUFFER_BIT)
+}
+
+fn state() needs { stage.Gl11 } {
+    stage.Gl11.enable(0x0BE2)
+    stage.Gl11.disable(0x0DE1)
+    stage.Gl11.blend_func(0x0302, 0x0303)
+    stage.Gl11.disable(0x0B71)
+    stage.Gl11.disable(0x0B44)
+}
+
+/// Amplitude, wavelength, speed, time.
+pub fn image(c: Cpp, texture: u32, picture: core.Picture, alpha: f32, origin: f32, zoom: f32, warp: (f32, f32, f32, f32)) needs { stage.Gl11, stage.GlCall } {
+    let w = c.target.width.to_f32()
+    let h = c.target.height.to_f32()
+    let x_scale = picture.width.to_f32() / w
+    let y_scale = picture.height.to_f32() / h
+    let x_size = std.f32.min(1.0, x_scale / y_scale)
+    let y_size = std.f32.min(1.0, y_scale / x_scale)
+    if !(c.target.eye is .Desktop) {
+        x_size /= 2.5
+        y_size /= 2.5
+    }
+    let far = c.far()
+    let k = ((1.0 - origin) * far + origin) / (far - zoom * (far - 1.0))
+    k = std.f32.max(1.0 / 16.0, std.f32.min(1.0, k))
+    let at: Vec<f32> = []
+    let uv: Vec<f32> = []
+    let x: f32 = 0.0
+    while k * x_size * (2.0 * x - 1.0) < 1.0 + c.style.eye_spacing.abs() {
+        let y: f32 = 0.0
+        while k * y_size * (2.0 * y - 1.0) < 1.0 {
+            quad(mut at, mut uv, x, y, x, y, x_size, y_size, zoom, origin)
+            if x > 0.0 { quad(mut at, mut uv, -x, y, x, y, x_size, y_size, zoom, origin) }
+            if y > 0.0 { quad(mut at, mut uv, x, -y, x, y, x_size, y_size, zoom, origin) }
+            if x > 0.0 && y > 0.0 { quad(mut at, mut uv, -x, -y, x, y, x_size, y_size, zoom, origin) }
+            y += 1.0
+        }
+        x += 1.0
+    }
+    for i in 0..uv.len() { uv[i] = uv[i] * (255.0 / 256.0) + 1.0 / 512.0 }
+    state()
+    c.gl.bind(c.main)
+    c.gl.unit0()
+    c.gl.bind_texture(texture)
+    c.shared(origin, 1.0, 1.0, 1.0, alpha)
+    c.gl.set1(c.main, c"warp_amp", warp.0)
+    c.gl.set1(c.main, c"warp_wavelength", warp.1)
+    c.gl.set1(c.main, c"warp_speed", warp.2)
+    c.gl.set1(c.main, c"warp_time", warp.3)
+    c.draw(at, uv, stage.TRIANGLES)
+}
+
+fn Cpp.shared(c: Cpp, origin: f32, r: f32, g: f32, b: f32, a: f32) needs { stage.GlCall } {
+    // The C++ sends 0, which it already is; the search is the cost.
+    let _ = c.gl.uniform(c.main, c"texture")
+    c.gl.set1(c.main, c"near_plane", 1.0)
+    c.gl.set1(c.main, c"far_plane", c.far())
+    c.gl.set1(c.main, c"eye_offset", c.eye())
+    c.gl.set4(c.main, c"colour", r, g, b, a)
+}
+
+fn Cpp.draw(c: Cpp, at: [f32], uv: [f32], mode: u32) needs { stage.Gl11, stage.GlCall } {
+    let first = c.gl.buffer()
+    let second = c.gl.buffer()
+    c.gl.stream(first, c.main, c"virtual_position", 4, at)
+    c.gl.stream(second, c.main, c"texture_coord", 2, uv)
+    stage.Gl11.draw_arrays(mode, 0, (uv.len() / 2).to_i32())
+    c.gl.unstream(first, c.main, c"virtual_position")
+    c.gl.unstream(second, c.main, c"texture_coord")
+}
+
+fn quad(mut at: Vec<f32>, mut uv: Vec<f32>, x: f32, y: f32, tx: f32, ty: f32, w: f32, h: f32, zoom: f32, origin: f32) {
+    let cx = 2.0 * x * w
+    let cy = 2.0 * y * h
+    let left: f32 = if tx % 2.0 == 1.0 { 1.0 } else { 0.0 }
+    let low: f32 = if ty % 2.0 == 1.0 { 0.0 } else { 1.0 }
+    for corner in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        for f in [cx + corner.0 * w, cy + corner.1 * h, zoom, origin] { at.push(f) }
+        uv.push(if corner.0 < 0.0 { left } else { 1.0 - left })
+        uv.push(if corner.1 < 0.0 { low } else { 1.0 - low })
+    }
+}
+
+pub fn text(c: Cpp, texture: u32, size: (u32, u32), run: render.Run, colour: core.Colour, scale: f32, x: f32, y: f32, origin: f32, zoom: f32) needs { stage.Gl11, stage.GlCall } {
+    let at: Vec<f32> = []
+    let uv: Vec<f32> = []
+    for v in run.corners {
+        for f in [x + 2.0 * scale * v.x / c.target.width.to_f32(), y - 2.0 * scale * v.y / c.target.height.to_f32(), zoom, origin] { at.push(f) }
+        uv.push(v.u / size.0.to_f32())
+        uv.push(v.v / size.1.to_f32())
+    }
+    state()
+    c.gl.bind(c.main)
+    c.gl.unit0()
+    c.gl.bind_texture(texture)
+    c.shared(origin, colour.r, colour.g, colour.b, colour.a)
+    c.gl.set1(c.main, c"warp_amp", 0.0)
+    c.draw(at, uv, stage.QUADS)
+    c.gl.bind_texture(0)
+}
+
+pub fn spiral(c: Cpp, phase: f32, width: u32, kind: u32) needs { stage.Gl11, stage.GlCall } {
+    state()
+    let p = c.spiral
+    let a = c.style.spiral_a
+    let b = c.style.spiral_b
+    c.gl.bind(p)
+    c.gl.set1(p, c"near_plane", 1.0)
+    c.gl.set1(p, c"far_plane", c.far())
+    c.gl.set1(p, c"eye_offset", c.eye())
+    c.gl.set1(p, c"aspect_ratio", c.target.width.to_f32() / c.target.height.to_f32())
+    c.gl.set1(p, c"width", width.to_f32())
+    c.gl.set1(p, c"spiral_type", kind.to_f32())
+    c.gl.set1(p, c"time", phase)
+    c.gl.set4(p, c"acolour", a.r, a.g, a.b, a.a)
+    c.gl.set4(p, c"bcolour", b.r, b.g, b.b, b.a)
+    let id = c.gl.buffer()
+    c.gl.stream(id, p, c"device_position", 2, [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, 1.0, 1.0, -1.0, 1.0])
+    stage.Gl11.draw_arrays(stage.TRIANGLES, 0, 6)
+    c.gl.unstream(id, p, c"device_position")
+}
+
+/// `VisualApiImpl::render_subtext`, laying every row out again as the C++ does each time.
+pub fn subtext(c: Cpp, texture: u32, size: (u32, u32), lines: [str], v: render.View, colour: core.Colour, origin: f32, zoom: f32, shape: (str, mut render.Run) -> () from { shape }) needs { stage.Gl11, stage.GlCall } {
+    let target = render.row_height(v)
+    let n: u64 = 0
+    let run = render.Run.new()
+    n = row(lines, n, v, target, mut run, shape)
+    if run.width == 0.0 || run.height == 0.0 { return }
+    let scale = target / (run.height / v.height.to_f32())
+    text(c, texture, size, run, colour, scale, 0.0, 0.0, 0.0, 0.0)
+    let offset = 2.0 * target + 1.0 / 512.0
+    let i: f32 = 1.0
+    while (i - 1.0) * 2.0 * target < 1.0 {
+        for side in [1.0f32, -1.0] {
+            n = row(lines, n, v, target, mut run, shape)
+            if run.width != 0.0 && run.height != 0.0 { text(c, texture, size, run, colour, scale, 0.0, side * i * offset, origin, zoom) }
+        }
+        i += 1.0
+    }
+}
+
+fn row(lines: [str], from: u64, v: render.View, target: f32, mut run: render.Run, shape: (str, mut render.Run) -> () from { shape }) -> u64 {
+    let text = ""
+    let n = from
+    let iterations: u64 = 0
+    loop {
+        text.push(" ")
+        text.push(lines[n])
+        n = (n + 1) % lines.len()
+        run.reset()
+        shape(text, mut run)
+        iterations += 1
+        let x = run.width / v.width.to_f32()
+        let y = run.height / v.height.to_f32()
+        if !(x * target / y < 1.0 && iterations < 64) { break n }
+    }
+}

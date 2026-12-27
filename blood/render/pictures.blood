@@ -1,0 +1,115 @@
+/// Textures by picture id, filled a slice at a time so a large picture never holds up a frame.
+namespace render
+
+/// Bytes sent per frame while nothing is waiting for them: a 1080p picture takes two frames.
+const FRAME_BYTES: u64 = 4_194_304
+/// Bytes per pixel-buffer transfer.
+const CHUNK_BYTES: u64 = 2_097_152
+/// Dropped textures kept for the next picture of the same size, which is what an animation needs every frame.
+const SPARE_BYTES: u64 = 67_108_864
+
+/// Pixels that do not match the picture's size.
+@derive(Copy, Eq, Show)
+pub struct BadUpload { pub id: u64 }
+
+@derive(Copy)
+struct Texture { name: u32, width: u32, height: u32, rows: u32 }
+
+fn Texture.bytes(t: Texture) -> u64 { t.width.to_u64() * t.height.to_u64() * 4 }
+
+struct Upload { id: u64, rgba: Vec<u8> }
+
+struct Pictures { live: Map<u64, Texture>, waiting: Vec<Upload>, spare: Vec<Texture>, staging: u32 }
+
+fn Pictures.new(gl: stage.Gl) -> Pictures needs { stage.GlCall } {
+    Pictures { live: Map.new(), waiting: [], spare: [], staging: gl.buffer() }
+}
+
+fn Pictures.apply(mut p: Pictures, gl: stage.Gl, move op: core.TextureOp) needs { stage.Gl11 } fails { BadUpload } {
+    match move op {
+        .Upload { picture, rgba } => {
+            let size = picture.width.to_u64() * picture.height.to_u64() * 4
+            if size == 0 || rgba.len() != size { fail BadUpload { id: picture.id } }
+            p.drop(gl, picture.id)
+            let t = p.storage(gl, picture.width, picture.height)
+            p.live.insert(picture.id, t)
+            p.waiting.push(Upload { id: picture.id, rgba })
+        }
+        .Drop { id } => p.drop(gl, id)
+    }
+}
+
+fn Pictures.storage(mut p: Pictures, gl: stage.Gl, width: u32, height: u32) -> Texture needs { stage.Gl11 } {
+    for i in 0..p.spare.len() {
+        let t = p.spare[i]
+        if t.width == width && t.height == height {
+            let _ = p.spare.swap_remove(i) catch { NotFound {} => t }
+            return Texture { rows: 0, ..t }
+        }
+    }
+    Texture { name: gl.texture(width, height, false), width, height, rows: 0 }
+}
+
+fn Pictures.drop(mut p: Pictures, gl: stage.Gl, id: u64) needs { stage.Gl11 } {
+    let .Some(t) = p.live.remove(id) else { return }
+    p.waiting.retain { u => u.id != id }
+    p.spare.push(t)
+    let held: u64 = 0
+    for s in p.spare { held += s.bytes() }
+    while held > SPARE_BYTES {
+        let oldest = p.spare[0]
+        held -= oldest.bytes()
+        gl.drop_texture(oldest.name)
+        p.spare.drop_front(1)
+    }
+}
+
+/// Sends up to `budget` bytes of waiting pictures, oldest first.
+fn Pictures.pump(mut p: Pictures, gl: stage.Gl, budget: u64) needs { stage.Gl11, stage.GlCall } {
+    let left = budget
+    while left > 0 && p.waiting.len() > 0 {
+        let sent = p.send(gl, 0, left)
+        left = if sent < left { left - sent } else { 0 }
+    }
+}
+
+/// Sends whole rows of `waiting[i]`, about `budget` bytes, and retires it when it is complete.
+fn Pictures.send(mut p: Pictures, gl: stage.Gl, i: u64, budget: u64) -> u64 needs { stage.Gl11, stage.GlCall } {
+    let at = p.live.index_of_opt(p.waiting[i].id) ?? std.u64.MAX
+    let t = p.live.values_view()[at]
+    gl.bind_texture(t.name)
+    let row = t.width.to_u64() * 4
+    let sent: u64 = 0
+    while sent < budget && t.rows < t.height {
+        let rows = std.num.min((std.num.min(CHUNK_BYTES, budget - sent) + row - 1) / row, (t.height - t.rows).to_u64())
+        let from = t.rows.to_u64() * row
+        gl.write_rows(p.staging, t.rows, t.width, rows.to_u32(), stage.RGBA, p.waiting[i].rgba[from..from + rows * row])
+        t.rows += rows.to_u32()
+        sent += rows * row
+    }
+    let id = p.waiting[i].id
+    p.live.with_value_mut(at) { live => live = t }
+    if t.rows == t.height { p.waiting.retain { u => u.id != id } }
+    sent
+}
+
+/// The texture to draw `id` with, complete: a picture wanted before its turn is finished now.
+fn Pictures.ready(mut p: Pictures, gl: stage.Gl, id: u64) -> Option<u32> needs { stage.Gl11, stage.GlCall } {
+    let .Some(at) = p.live.index_of_opt(id) else { return .None }
+    let t = p.live.values_view()[at]
+    if t.rows < t.height {
+        for i in 0..p.waiting.len() {
+            if p.waiting[i].id == id {
+                let _ = p.send(gl, i, std.u64.MAX)
+                break
+            }
+        }
+    }
+    .Some(t.name)
+}
+
+fn Pictures.close(p: Pictures, gl: stage.Gl) needs { stage.Gl11, stage.GlCall } {
+    for t in p.live.values_view() { gl.drop_texture(t.name) }
+    for t in p.spare { gl.drop_texture(t.name) }
+    gl.drop_buffer(p.staging)
+}

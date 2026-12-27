@@ -1,0 +1,54 @@
+/// Where things land on screen. The C++ does this arithmetic per vertex in `new_vertex` (`src/trance/shaders.h`).
+namespace render
+
+/// Scale then offset, from local coordinates to clip space.
+@derive(Copy, Eq)
+pub struct Place { pub sx: f32, pub sy: f32, pub x: f32, pub y: f32 }
+
+/// The projection of one pass: distance to the far plane, and the eye's sideways offset.
+@derive(Copy, Eq)
+pub struct Lens { pub far: f32, pub eye: f32 = 0.0 }
+
+/// `.None` when `zoom` lies outside the near and far planes, where the C++'s geometry is clipped away. The edges
+/// themselves are drawn: the subtext's centre row sits exactly on the far plane.
+pub fn Lens.place(l: Lens, origin: f32, zoom: f32, sx: f32, sy: f32, x: f32, y: f32) -> Option<Place> {
+    if !(zoom >= -0.0001 && zoom <= 1.0001) { return .None }
+    let w = l.far - zoom * (l.far - 1.0)
+    let k = (1.0 - origin) * l.far + origin
+    .Some(Place { sx: k * sx / w, sy: k * sy / w, x: (k * x - l.eye) / w, y: k * y / w })
+}
+
+/// Blends from no zoom at all to the full amount.
+pub fn zoom_intensity(origin: f32, zoom: f32, intensity: f32) -> f32 { origin + (zoom - origin) * intensity }
+
+/// Half the size of one tile of a picture. The headset's quad fills a much wider field of view, so eyes draw smaller.
+pub fn tile_size(picture: core.Picture, width: u32, height: u32, eye: bool) -> (f32, f32) {
+    let x = picture.width.to_f32() / width.to_f32()
+    let y = picture.height.to_f32() / height.to_f32()
+    let shrink: f32 = if eye { 2.5 } else { 1.0 }
+    (std.f32.min(1.0, x / y) / shrink, std.f32.min(1.0, y / x) / shrink)
+}
+
+/// How much the projection shrinks the grid, so it can grow enough to leave no bars. Stops at 1/16: past that the
+/// shrink is an authoring error.
+pub fn cover(l: Lens, origin: f32, zoom: f32) -> f32 {
+    let k = ((1.0 - origin) * l.far + origin) / (l.far - zoom * (l.far - 1.0))
+    std.f32.max(0.0625, std.f32.min(1.0, k))
+}
+
+/// Tiles from the centre outwards, centre included, until `reach` is covered: the smallest `n` with
+/// `size * (2n - 1) >= reach`.
+pub fn tiles(size: f32, reach: f32) -> f32 {
+    let n = std.f32.max(1.0, std.f32.ceil((reach / size + 1.0) / 2.0))
+    // Rounding can land one off either way.
+    if size * (2.0 * n - 1.0) < reach { return n + 1.0 }
+    if n > 1.0 && size * (2.0 * n - 3.0) >= reach { return n - 1.0 }
+    n
+}
+
+/// The C++ passes text colours through 8 bits per channel, truncating.
+fn quantise(c: core.Colour, alpha: f32) -> core.Colour {
+    core.Colour { r: step(c.r), g: step(c.g), b: step(c.b), a: std.f32.floor(step(c.a) * 255.0 * alpha + 0.001) / 255.0 }
+}
+
+fn step(x: f32) -> f32 { std.f32.floor(std.f32.max(0.0, std.f32.min(1.0, x)) * 255.0) / 255.0 }

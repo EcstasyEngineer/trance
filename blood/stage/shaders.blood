@@ -1,4 +1,4 @@
-/// GLSL lifted verbatim from `src/trance/shaders.h`.
+/// GLSL. `NEW_*` and `SPIRAL_*` come from `src/trance/shaders.h`; the renderer is tested against `NEW_*`.
 namespace stage
 
 pub const NEW_VERTEX: str = """
@@ -207,7 +207,9 @@ vec2 cone_intersection(vec2 aspect_position)
 void main(void)
 {
   // Near-plane position with correct aspect ratio.
-  vec2 position = cone_intersection(out_texture_coord * vec2(aspect_ratio, 1.));
+  vec2 screen = out_texture_coord * vec2(aspect_ratio, 1.);
+  // Not in the C++: a centred eye projects back to where it started, so the desktop skips the ray.
+  vec2 position = eye_offset == 0. ? screen : cone_intersection(screen);
   float angle = 0.;
   float radius = length(position);
 
@@ -239,5 +241,69 @@ void main(void)
       (acolour + bcolour) / 2.,
       mix(acolour, bcolour, v),
       clamp(radius * 1024. / (360. / width), 0., 1.));
+}
+"""
+
+/// The renderer's image program. The C++ projects each vertex with matrices, but zoom and origin are the same for a
+/// whole draw, so the projection is one scale and offset (`place`) worked out on the CPU.
+pub const IMAGE_VERTEX: str = """
+attribute vec2 corner;
+uniform vec4 place;
+// Half the size of the mirrored grid, in tiles.
+uniform vec2 tiles;
+varying vec2 tile;
+
+void main()
+{
+  gl_Position = vec4(corner * place.xy + place.zw, 0., 1.);
+  tile = corner * tiles;
+}
+"""
+
+/// Folds one quad into the C++'s grid of alternately mirrored tiles, so any number of tiles is four vertices.
+pub const IMAGE_FRAGMENT: str = """
+uniform sampler2D picture;
+uniform float alpha;
+// Amplitude, wavelength, phase; w is unused.
+uniform vec4 warp;
+varying vec2 tile;
+
+void main()
+{
+  vec2 cell = floor(tile + .5);
+  vec2 at = tile - cell + .5;
+  at = mix(at, 1. - at, mod(cell, 2.));
+  // Row 0 is the top of the picture. The inset avoids the very edge of images.
+  vec2 coord = vec2(at.x, 1. - at.y) * (255. / 256.) + 1. / 512.;
+  if (warp.x != 0.) {
+    coord += warp.x * sin(coord.yx / max(warp.y, .001) + warp.z);
+  }
+  gl_FragColor = vec4(1., 1., 1., alpha) * texture2D(picture, coord);
+}
+"""
+
+pub const TEXT_VERTEX: str = """
+// Pixels, then atlas texels.
+attribute vec4 corner;
+uniform vec4 place;
+// Size of one atlas texel in texture coordinates.
+uniform vec2 texel;
+varying vec2 coord;
+
+void main()
+{
+  gl_Position = vec4(corner.xy * place.xy + place.zw, 0., 1.);
+  coord = corner.zw * texel;
+}
+"""
+
+pub const TEXT_FRAGMENT: str = """
+uniform sampler2D atlas;
+uniform vec4 colour;
+varying vec2 coord;
+
+void main()
+{
+  gl_FragColor = colour * texture2D(atlas, coord);
 }
 """

@@ -1,0 +1,85 @@
+/// Made-up pictures and glyphs shared by the tests and the benchmark.
+namespace render.scene
+
+/// A ramp in red across and in green down, so a misplaced texel shows. A `seed` above 0 adds hard-edged checks.
+pub fn pixels(width: u32, height: u32, seed: u32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(width.to_u64() * height.to_u64() * 4)
+    for y in 0..height {
+        for x in 0..width {
+            out.push_byte((x * 255 / width).to_u8())
+            out.push_byte((y * 255 / height).to_u8())
+            out.push_byte(if seed == 0 { 0 } else { ((x / 8 + y / 8 + seed) % 2 * 200).to_u8() })
+            out.push_byte(255)
+        }
+    }
+    out
+}
+
+pub const CELL: u32 = 16
+pub const ATLAS: u32 = 256
+
+/// White glyphs with soft edges, one 16-pixel cell each. One byte per texel.
+pub fn atlas() -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(65536)
+    for y in 0..ATLAS {
+        for x in 0..ATLAS {
+            let glyph = y / CELL * CELL + x / CELL
+            let edge = std.num.min(std.num.min(x % CELL, y % CELL), std.num.min(CELL - 1 - x % CELL, CELL - 1 - y % CELL))
+            out.push_byte(std.num.min(255, edge * (40 + glyph % 50)).to_u8())
+        }
+    }
+    out
+}
+
+/// The same glyphs as white RGBA.
+pub fn atlas_rgba() -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(262144)
+    for a in atlas() {
+        for _ in 0..3u64 { out.push_byte(255) }
+        out.push_byte(a)
+    }
+    out
+}
+
+/// Monospaced text: 12 pixels a letter, 16 high, nothing for a space.
+pub fn shape(text: str, mut run: render.Run) {
+    run.atlas = 1
+    let bytes: [u8] = text
+    let first = std.f32.MAX
+    let last: f32 = 0.0
+    for i in 0..bytes.len() {
+        if bytes[i] != ' ' {
+            let x = i.to_f32() * 12.0
+            first = std.f32.min(first, x)
+            last = x + 16.0
+        }
+    }
+    if last == 0.0 { return }
+    run.width = last - first
+    run.height = 16.0
+    let middle = (first + last) / 2.0
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b != ' ' {
+            let x = i.to_f32() * 12.0 - middle
+            let u = (b % 16).to_f32() * 16.0
+            let v = (b / 16).to_f32() * 16.0
+            run.corners.push(stage.Corner { x, y: -8.0, u, v })
+            run.corners.push(stage.Corner { x: x + 16.0, y: -8.0, u: u + 16.0, v })
+            run.corners.push(stage.Corner { x: x + 16.0, y: 8.0, u: u + 16.0, v: v + 16.0 })
+            run.corners.push(stage.Corner { x, y: 8.0, u, v: v + 16.0 })
+        }
+    }
+}
+
+pub fn style() -> render.Style {
+    render.Style {
+        draw_depth: 0.5, eye_spacing: 0.0625, zoom_intensity: 0.5
+        spiral_a: core.Colour { r: 0.9, g: 0.1, b: 0.5, a: 0.4 }
+        spiral_b: core.Colour { r: 0.1, g: 0.0, b: 0.3, a: 0.7 }
+        main_text: core.Colour { r: 1.0, g: 0.9, b: 0.8, a: 0.9 }
+        shadow_text: core.Colour { r: 0.2, g: 0.0, b: 0.4, a: 0.6 }
+    }
+}
+
+pub fn lines() -> Vec<str> { ["let go", "deeper and deeper", "drift", "watch the spiral turn", "breathe"] }

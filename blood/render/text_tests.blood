@@ -1,0 +1,75 @@
+namespace render.tests
+
+fn no_ink(text: str, mut run: render.Run) {}
+
+test "the title fits its share of the view, less in the headset" {
+    let v = render.View { width: 1600, height: 900 }
+    // 100 wide of 1600 is a sixteenth, so ten times fits five eighths; 9 high of 900 would allow 33.
+    assert near(render.title_scale(100.0, 9.0, v), 10.0)
+    assert near(render.title_scale(100.0, 9.0, render.View { eye: true, ..v }), 6.0)
+    assert near(render.title_scale(10.0, 90.0, v), 10.0 / 3.0)
+}
+
+test "subtext fills the view with rows either side of a centre row" {
+    let out: Vec<stage.Corner> = []
+    let run = render.Run.new()
+    let v = render.View { width: 640, height: 480 }
+    let rows = render.compose(["a"], v, mut out, mut run, render.scene.shape)
+    // 480 / 16 = 30 pixels a row from 16: 30 / 16 up. The row needs 640 / 1.875 pixels, 24 apart: 15 letters.
+    assert near(rows.scale, 1.875) && rows.centre == 15 * 4 && rows.atlas == 1
+    assert out.len() == 17 * rows.centre
+    let eyes = render.compose(["a"], render.View { eye: true, ..v }, mut out, mut run, render.scene.shape)
+    assert out.len() == 33 * eyes.centre
+}
+
+test "rows alternate above and below" {
+    let out: Vec<stage.Corner> = []
+    let run = render.Run.new()
+    let v = render.View { width: 640, height: 480 }
+    let rows = render.compose(["a"], v, mut out, mut run, render.scene.shape)
+    let up = out[rows.centre]
+    let down = out[rows.centre * 2]
+    // Two and a bit row heights apart, in unscaled pixels from the centre.
+    let gap = (0.125 + 1.0 / 512.0) * 480.0 / (2.0 * rows.scale)
+    assert near(up.y, -8.0 - gap) && near(down.y, -8.0 + gap)
+}
+
+test "each row carries on where the last one stopped" {
+    let seen: Vec<str> = []
+    let out: Vec<stage.Corner> = []
+    let run = render.Run.new()
+    let v = render.View { width: 100, height: 480 }
+    let _ = render.compose(["one", "two", "three"], v, mut out, mut run) { text, mut r =>
+        seen.push(text.clone())
+        render.scene.shape(text, mut r)
+    }
+    // A row needs 100 / 1.875 pixels: " one" is 40 wide and falls short, " one two" is enough.
+    assert seen[0] == " one" && seen[1] == " one two" && seen[2] == " three" && seen[3] == " one"
+}
+
+test "text without ink stops at once and draws nothing" {
+    let calls: u64 = 0
+    let out: Vec<stage.Corner> = []
+    let run = render.Run.new()
+    let v = render.View { width: 100, height: 100 }
+    let rows = render.compose([" "], v, mut out, mut run) { _, mut _ => calls += 1 }
+    assert calls == 1 && rows == render.Rows {} && out.len() == 0
+    assert render.compose([], v, mut out, mut run, no_ink) == render.Rows {}
+}
+
+test "a row gives up after 64 joins" {
+    let calls: u64 = 0
+    let out: Vec<stage.Corner> = []
+    let run = render.Run.new()
+    let _ = render.compose(["a"], render.View { width: 1_000_000, height: 10 }, mut out, mut run) { _, mut r =>
+        calls += 1
+        r.width = 1.0
+        r.height = 1000.0
+    }
+    assert calls == 17 * 64
+}
+
+test "text colours go through eight bits" {
+    let c = render.quantise(core.Colour { r: 0.5, g: 1.0, b: 2.0, a: 1.0 }, 0.5)
+    assert near(c.r, 127.0 / 255.0) && c.g == 1.0 && c.b == 1.0 && near(c.a, 127.0 / 255.0)
+}
