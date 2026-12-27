@@ -81,7 +81,17 @@ priv fn dct16(x: [simd<i32, 8>; 16]) -> [simd<i32, 8>; 16] {
 }
 
 @inline(never) @overflow(wrap)
-priv fn dct32(mut x: [simd<i32, 8>; 32]) {
+priv fn dct32(mut x: [simd<i32, 8>; 32]) { dct32_of(mut x) }
+
+/// `dct32` when only the first eight are not 0, which is common and lets most of the work fall away.
+@inline(never) @overflow(wrap)
+priv fn dct32_low(mut x: [simd<i32, 8>; 32]) {
+    for i in 8..32u64 { x[i] = v(0) }
+    dct32_of(mut x)
+}
+
+@inline(always) @overflow(wrap)
+priv fn dct32_of(mut x: [simd<i32, 8>; 32]) {
     let e = dct16([
         x[0], x[2], x[4], x[6], x[8], x[10], x[12], x[14], x[16], x[18], x[20], x[22], x[24], x[26], x[28], x[30]
     ])
@@ -218,11 +228,11 @@ priv fn spin(a: simd<i32, 8>, b: simd<i32, 8>, k: u32) -> (simd<i32, 8>, simd<i3
     (a * c - b * d, a * d + b * c)
 }
 
-/// One pass of `4 << tx` points, cosine or sine.
+/// One pass of `4 << tx` points, cosine or sine; those from `filled` on are 0.
 @inline(never) @overflow(wrap)
-priv fn pass(mut x: [simd<i32, 8>; 32], tx: u32, sine: bool) {
+priv fn pass(mut x: [simd<i32, 8>; 32], tx: u32, sine: bool, filled: u64) {
     if tx == 3 {
-        dct32(mut x)
+        if filled <= 8 { dct32_low(mut x) } else { dct32(mut x) }
     } else if tx == 2 {
         let a = [x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[9], x[10], x[11], x[12], x[13], x[14], x[15]]
         let y = if sine { sine16(a) } else { dct16(a) }
@@ -314,6 +324,21 @@ priv fn halves(x: simd<i32, 8>, y: simd<i32, 8>, k: u64) -> simd<i32, 8> {
 @overflow(wrap)
 fn add_residual(mut coef: [i16; 1024], tx: u32, kind: u32, seen: u32, mut out: [u8], at: u64, stride: u64) {
     let n = 4u64 << tx
+    if seen == 0 && kind == 0 {
+        // Only the first coefficient: the same change everywhere.
+        let d = (((coef[0].to_i32() * COS[16] + 8192) >> 14) * COS[16] + 8192) >> 14
+        coef[0] = 0
+        let shift: i32 = if tx == 0 { 4 } else if tx == 1 { 5 } else { 6 }
+        let flat = std.simd.i16x16.splat(((d + ((1i32 << shift) >> 1)) >> shift).to_i16())
+        for r in 0..n {
+            let j: u64 = 0
+            while j < n {
+                add_eight(mut out, at + r * stride + j, n < 8, flat)
+                j += 8
+            }
+        }
+        return
+    }
     let bits = 2 + tx
     let rows = span(seen & (n.to_u32() - 1))
     let cols = span(seen >> bits & (n.to_u32() - 1))
@@ -325,7 +350,7 @@ fn add_residual(mut coef: [i16; 1024], tx: u32, kind: u32, seen: u32, mut out: [
             x[k] = if k < cols { std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coef, k * n + g)) } else { v(0) }
         }
         for k in 0..cols { std.simd.i16x8.store_slice(std.simd.i16x8.splat(0), mut coef, k * n + g) }
-        if kind == 4 { whole4(mut x, 2) } else { pass(mut x, tx, kind & 2 != 0) }
+        if kind == 4 { whole4(mut x, 2) } else { pass(mut x, tx, kind & 2 != 0, cols) }
         let j: u64 = 0
         while j < n {
             let t = turn8(x, j)
@@ -339,14 +364,25 @@ fn add_residual(mut coef: [i16; 1024], tx: u32, kind: u32, seen: u32, mut out: [
     let j: u64 = 0
     while j < n {
         for r in 0..n { x[r] = if r < rows { std.simd.i32x8.load_slice(half, r * n + j) } else { v(0) } }
-        if kind == 4 { whole4(mut x, 0) } else { pass(mut x, tx, kind & 1 != 0) }
+        if kind == 4 { whole4(mut x, 0) } else { pass(mut x, tx, kind & 1 != 0, rows) }
         for r in 0..n {
             let d = ((x[r] + v(bias)) >> v(shift)).to_array()
-            let o = at + r * stride + j
-            for i in 0..(if n < 8 { 4u64 } else { 8 }) { out[o + i] = clip(out[o + i].to_i32() + d[i]) }
+            add_eight(mut out, at + r * stride + j, n < 8, std.simd.i16x16.from_array([
+                d[0].to_i16(), d[1].to_i16(), d[2].to_i16(), d[3].to_i16(), d[4].to_i16(), d[5].to_i16(), d[6].to_i16()
+                d[7].to_i16(), 0, 0, 0, 0, 0, 0, 0, 0
+            ]))
         }
         j += 8
     }
+}
+
+/// Adds to eight pixels, or to four.
+@inline(always) @overflow(wrap)
+priv fn add_eight(mut out: [u8], at: u64, half: bool, d: simd<i16, 16>) {
+    let b = [0u8; 16]
+    std.simd.u8x16.store(narrow(std.simd.i16x16.widen_u8(std.simd.u8x16.load(out, at)) + d), mut b, 0)
+    if half { std.bytes.store_u32_le_slice(mut out, at, std.bytes.load_u32_le(b, 0)) }
+    else { std.bytes.store_u64_le_slice(mut out, at, std.bytes.load_u64_le(b, 0)) }
 }
 
 /// One more than the largest number made of these bits.
