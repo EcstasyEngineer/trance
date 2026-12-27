@@ -4,12 +4,25 @@ Package {
     entry: "stage.probe.main"
     ffi: Ffi {
         symbols: [
-            "@indirect", "stage_wndproc", "gl*",
-            "GetModuleHandleA", "GetProcAddress", "RegisterClassA", "CreateWindowExA", "DestroyWindow",
-            "DefWindowProcA", "PostMessageA", "PeekMessageA", "TranslateMessage", "DispatchMessageA",
+            "@indirect", "stage_wndproc", "stage_tray_wndproc", "stage_tray_thread", "gl*",
+            "GetModuleHandleA", "GetProcAddress", "RegisterClassA", "CreateWindowExA", "SetWindowTextA", "DestroyWindow",
+            "DefWindowProcW", "PostMessageW", "PeekMessageW", "GetMessageW", "TranslateMessage", "DispatchMessageW",
             "ShowWindow", "GetClientRect", "GetDC", "ReleaseDC", "ChoosePixelFormat", "SetPixelFormat",
             "SwapBuffers", "wglCreateContext", "wglMakeCurrent", "wglDeleteContext", "wglGetProcAddress",
+            "SetProcessDpiAwarenessContext", "GetDpiForWindow", "AdjustWindowRectExForDpi", "GetSystemMetrics",
+            "SystemParametersInfoA", "EnumDisplaySettingsW", "MonitorFromWindow", "GetMonitorInfoA",
+            "GetWindowLongPtrW", "SetWindowLongPtrW", "SetWindowPos", "GetWindowRect", "SetRect", "CopyRect",
+            "SetLayeredWindowAttributes", "GetLayeredWindowAttributes",
+            "SetForegroundWindow", "GetForegroundWindow", "SetActiveWindow", "FlashWindow", "IsIconic",
+            "IsWindow", "IsWindowVisible", "IsWindowUnicode",
+            "ClipCursor", "MapWindowPoints", "ScreenToClient", "GetCursorPos", "LoadCursorA", "LoadIconA",
+            "SetCapture", "ReleaseCapture", "TrackMouseEvent", "GetKeyState",
+            "RegisterWindowMessageA", "RegisterHotKey", "UnregisterHotKey", "Shell_NotifyIconA",
+            "CreatePopupMenu", "AppendMenuA", "TrackPopupMenu", "DestroyMenu", "GetMenuStringA", "GetMenuState",
+            "GetMenuItemID", "PostQuitMessage", "PostThreadMessageW", "GetCurrentThreadId", "CreateThread",
+            "WaitForSingleObject", "CloseHandle", "GetLastError",
+            "QueryPerformanceCounter", "QueryPerformanceFrequency", "CreateWaitableTimerExW", "SetWaitableTimer",
         ]
-        windows: Link { libs: ["user32", "gdi32", "opengl32"] }
+        windows: Link { libs: ["user32", "gdi32", "opengl32", "shell32", "kernel32"] }
     }
 }

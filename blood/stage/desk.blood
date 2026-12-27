@@ -1,0 +1,119 @@
+/// The one place that turns "what the user asked for" into window calls. Tray, hotkey, verbs and panel only edit a
+/// `Wanted`; `Screen.reconcile` diffs it against the window once per frame.
+namespace stage
+
+@derive(Copy, Eq, Show)
+pub struct Wanted {
+    pub hidden: bool = false
+    pub overlay: bool = false
+    pub opacity: f32 = 0.35
+    pub paused: bool = false
+    /// One-shot: take the focus as soon as the window can hold it.
+    pub focus: bool = false
+    /// One-shot: write the overlay state again even if nothing changed, for when Windows may have ignored it.
+    pub reassert: bool = false
+}
+
+/// The part of a request the window cannot satisfy by itself.
+@derive(Copy, Eq, Show)
+pub enum Ask { Nothing, OpenPanel, Quit }
+
+/// Records a tray or hotkey request. Requests apply in arrival order and touch only the intent.
+pub fn Wanted.ask(mut w: Wanted, r: Request) -> Ask {
+    match r {
+        .Safety => w.hidden = !w.hidden
+        .Hide => w.hidden = true
+        .Show => w.hidden = false
+        .OverlayToggle => {
+            w.overlay = !w.overlay
+            // On and off again within one frame nets to nothing, though the user saw two transitions.
+            w.reassert = true
+        }
+        .OverlayOpacityUp => w.opacity = std.num.clamp(w.opacity + 0.1, 0.0, 1.0)
+        .OverlayOpacityDown => w.opacity = std.num.clamp(w.opacity - 0.1, 0.0, 1.0)
+        .PauseToggle => w.paused = !w.paused
+        .ShowPanel => {
+            w.show_panel()
+            return .OpenPanel
+        }
+        .Quit => return .Quit
+    }
+    .Nothing
+}
+
+/// A click-through or invisible window cannot host the panel, so opening it ends both and takes the focus.
+pub fn Wanted.show_panel(mut w: Wanted) {
+    w.overlay = false
+    w.hidden = false
+    w.focus = true
+}
+
+pub fn Wanted.status(w: Wanted) -> Status { Status { overlay: w.overlay, paused: w.paused, hidden: w.hidden } }
+
+/// What the window has, as far as we know.
+@derive(Copy, Eq, Show)
+priv struct Applied { hidden: bool = false, overlay: bool = false, opacity: f32 = 0.35 }
+
+/// What changed this frame, for the parts the app owns.
+@derive(Copy, Eq, Show)
+pub struct Change {
+    /// Pause and mute everything, and close the panel.
+    pub hid: bool = false
+    /// Restore the mute, resume unless `paused`, and draw one frame even if paused.
+    pub showed: bool = false
+    /// The overlay was just engaged: close the panel, which can no longer be clicked.
+    pub engaged: bool = false
+    pub focused: bool = false
+    priv assert_on: bool = false
+    priv assert_off: bool = false
+}
+
+/// Pure half of `reconcile`: settles `w`, updates `a` and says which calls to make.
+priv fn plan(mut w: Wanted, mut a: Applied) -> Change {
+    let c = Change {}
+    if w.hidden != a.hidden {
+        a.hidden = w.hidden
+        if w.hidden {
+            w.overlay = false
+            // `hide` clears the overlay while the window is still up.
+            a.overlay = false
+            c.hid = true
+        } else {
+            w.reassert = w.overlay
+            w.focus = true
+            c.showed = true
+        }
+    }
+    if w.overlay != a.overlay || w.reassert || (w.overlay && w.opacity != a.opacity) {
+        if w.overlay {
+            c.assert_on = true
+            c.engaged = !a.overlay
+            w.focus = false
+        } else {
+            c.assert_off = true
+            w.focus = true
+        }
+        a.overlay = w.overlay
+        a.opacity = w.opacity
+        w.reassert = false
+    }
+    if w.focus && !w.hidden && !w.overlay {
+        c.focused = true
+        w.focus = false
+    }
+    c
+}
+
+/// Applies `w` to the window: hide or show, then overlay, then focus. Steady state makes no native call.
+///
+/// To start as an overlay, call this once before `show` and set `w.reassert` after it: Windows may ignore hints
+/// given to a window it has never shown. To start hidden, set `w.hidden` and never call `show`.
+pub fn Screen.reconcile(mut s: Screen, mut w: Wanted) -> Change needs { Win32, std.sys.Stdio } {
+    let c = plan(mut w, mut s.applied)
+    if c.hid { s.hide() }
+    if c.showed { s.show() }
+    if c.assert_on { s.overlay_on(w.opacity) }
+    if c.assert_off { s.overlay_off() }
+    if c.focused { s.focus() }
+    c
+}

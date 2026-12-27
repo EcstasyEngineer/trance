@@ -1,0 +1,297 @@
+/// Window input as plain values. The window procedure packs each event into one word of a small ring that lives in
+/// the window's own extra bytes, so there is no global state, no pointer and no allocation between Windows and
+/// `Screen.poll`, and input that arrives inside a modal loop is kept in order.
+namespace stage
+
+@derive(Copy, Eq, Show)
+pub enum Button { Left, Right, Middle, Back, Forward }
+
+@derive(Copy, Eq, Show)
+pub struct Mods { pub shift: bool = false, pub ctrl: bool = false, pub alt: bool = false }
+
+@derive(Copy, Eq, Show)
+pub enum Key {
+    Escape, Enter, Tab, Backspace, Insert, Delete, Space
+    Left, Right, Up, Down, Home, End, PageUp, PageDown
+    /// `F(1)` to `F(24)`.
+    F(u8)
+    /// An unshifted ASCII `'0'..'9'` or `'A'..'Z'`. Typed text comes as `Event.Text`.
+    Char(u8)
+    /// Any other virtual-key code.
+    Other(u8)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Event {
+    Close
+    /// New client size in pixels. Never sent for a minimise.
+    Resized { width: u32, height: u32 }
+    FocusGained
+    FocusLost
+    KeyDown { key: Key, mods: Mods, repeat: bool }
+    KeyUp { key: Key, mods: Mods }
+    /// One Unicode scalar the user typed, control characters included.
+    Text { ch: u32 }
+    MouseMoved { x: i32, y: i32 }
+    MouseDown { button: Button, x: i32, y: i32 }
+    MouseUp { button: Button, x: i32, y: i32 }
+    /// Notches, positive away from the user; high-resolution wheels send fractions.
+    MouseWheel { notches: f32, x: i32, y: i32 }
+    MouseLeft
+}
+
+priv fn key_of(vk: u8) -> Key {
+    match vk {
+        0x1B => .Escape
+        0x0D => .Enter
+        0x09 => .Tab
+        0x08 => .Backspace
+        0x2D => .Insert
+        0x2E => .Delete
+        0x20 => .Space
+        0x25 => .Left
+        0x27 => .Right
+        0x26 => .Up
+        0x28 => .Down
+        0x24 => .Home
+        0x23 => .End
+        0x21 => .PageUp
+        0x22 => .PageDown
+        _ => {
+            if vk >= 0x70 && vk <= 0x87 { return .F(vk - 0x6F) }
+            if (vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z') { return .Char(vk) }
+            .Other(vk)
+        }
+    }
+}
+
+// One event per word: kind in the top byte, `extra` in the next three, then y and x as 16 bits each.
+const EV_CLOSE: u64 = 1
+const EV_RESIZED: u64 = 2
+const EV_FOCUS_GAINED: u64 = 3
+const EV_FOCUS_LOST: u64 = 4
+const EV_KEY_DOWN: u64 = 5
+const EV_KEY_UP: u64 = 6
+const EV_TEXT: u64 = 7
+const EV_MOVED: u64 = 8
+const EV_BUTTON_DOWN: u64 = 9
+const EV_BUTTON_UP: u64 = 10
+const EV_WHEEL: u64 = 11
+const EV_LEFT: u64 = 12
+
+priv fn word(kind: u64, extra: u64, low: u64) -> u64 { (kind << 56) | ((extra & 0xFF_FFFF) << 32) | (low & 0xFFFF_FFFF) }
+
+priv fn signed16(v: u64) -> i32 { v.to_i16().to_i32() }
+
+priv fn button_of(n: u64) -> Button {
+    match n {
+        0 => .Left
+        1 => .Right
+        2 => .Middle
+        3 => .Back
+        _ => .Forward
+    }
+}
+
+priv fn decode(w: u64) -> Option<Event> {
+    let extra = (w >> 32) & 0xFF_FFFF
+    let x = signed16(w)
+    let y = signed16(w >> 16)
+    let key = key_of(extra.to_u8())
+    let mods = Mods { shift: extra & 0x100 != 0, ctrl: extra & 0x200 != 0, alt: extra & 0x400 != 0 }
+    .Some(match w >> 56 {
+        EV_CLOSE => .Close
+        EV_RESIZED => .Resized { width: (w & 0xFFFF).to_u32(), height: ((w >> 16) & 0xFFFF).to_u32() }
+        EV_FOCUS_GAINED => .FocusGained
+        EV_FOCUS_LOST => .FocusLost
+        EV_KEY_DOWN => .KeyDown { key, mods, repeat: extra & 0x800 != 0 }
+        EV_KEY_UP => .KeyUp { key, mods }
+        EV_TEXT => .Text { ch: w.to_u32() }
+        EV_MOVED => .MouseMoved { x, y }
+        EV_BUTTON_DOWN => .MouseDown { button: button_of(extra), x, y }
+        EV_BUTTON_UP => .MouseUp { button: button_of(extra), x, y }
+        EV_WHEEL => .MouseWheel { notches: signed16(extra).to_f32() / 120.0, x, y }
+        EV_LEFT => .MouseLeft
+        _ => return .None
+    })
+}
+
+// The mailbox: byte offsets into the window's extra memory. One thread pushes and one pops, each owning one cursor,
+// so the tray thread and the render thread share the same shape without a lock.
+const AT_HEAD: i32 = 0
+const AT_TAIL: i32 = 8
+/// Last size reported, so showing or re-styling a window does not report a size that did not change.
+const AT_SIZE: i32 = 16
+/// The first half of a surrogate pair, until the second arrives.
+const AT_HIGH: i32 = 24
+const AT_TRACKING: i32 = 32
+/// 1 while the focused window confines the pointer, -1 while an overlay suspends that.
+const AT_GRAB: i32 = 40
+const AT_STATUS: i32 = 48
+const AT_TASKBAR: i32 = 56
+const AT_STARTUP: i32 = 64
+const AT_RING: i32 = 72
+const RING: i64 = 64
+const BOX_BYTES: i32 = 584
+
+priv fn slot(n: i64) -> i32 { AT_RING + (n % RING).to_i32() * 8 }
+
+priv fn push(hwnd: u64, w: u64) needs { Win32 } {
+    let head = Win32.get_long(hwnd, AT_HEAD)
+    // A full ring means nobody has polled for 64 events; the newest is dropped rather than tearing the oldest.
+    if head - Win32.get_long(hwnd, AT_TAIL) >= RING { return }
+    let _ = Win32.set_long(hwnd, slot(head), w.to_i64())
+    let _ = Win32.set_long(hwnd, AT_HEAD, head + 1)
+}
+
+/// Pushes a value of which only the latest matters, replacing an unread one of the same kind. Same-thread rings only.
+priv fn push_latest(hwnd: u64, w: u64) needs { Win32 } {
+    let head = Win32.get_long(hwnd, AT_HEAD)
+    if head > Win32.get_long(hwnd, AT_TAIL) && Win32.get_long(hwnd, slot(head - 1)).to_u64() >> 56 == w >> 56 {
+        let _ = Win32.set_long(hwnd, slot(head - 1), w.to_i64())
+    } else { push(hwnd, w) }
+}
+
+priv fn pop(hwnd: u64) -> Option<u64> needs { Win32 } {
+    let tail = Win32.get_long(hwnd, AT_TAIL)
+    if tail == Win32.get_long(hwnd, AT_HEAD) { return .None }
+    let w = Win32.get_long(hwnd, slot(tail)).to_u64()
+    let _ = Win32.set_long(hwnd, AT_TAIL, tail + 1)
+    .Some(w)
+}
+
+priv fn empty_box(hwnd: u64) needs { Win32 } {
+    let _ = Win32.set_long(hwnd, AT_TAIL, Win32.get_long(hwnd, AT_HEAD))
+}
+
+priv fn held(vk: i32) -> bool needs { Win32 } { Win32.key_state(vk) < 0 }
+
+priv fn mods_now() -> u64 needs { Win32 } {
+    let shift: u64 = if held(0x10) { 0x100 } else { 0 }
+    let ctrl: u64 = if held(0x11) { 0x200 } else { 0 }
+    let alt: u64 = if held(0x12) { 0x400 } else { 0 }
+    shift | ctrl | alt
+}
+
+priv fn on_char(hwnd: u64, unit: u64) needs { Win32 } {
+    if unit >= 0xD800 && unit < 0xDC00 {
+        let _ = Win32.set_long(hwnd, AT_HIGH, unit.to_i64())
+        return
+    }
+    let high = Win32.set_long(hwnd, AT_HIGH, 0).to_u64()
+    if unit >= 0xDC00 && unit < 0xE000 {
+        if high != 0 { push(hwnd, word(EV_TEXT, 0, 0x1_0000 + ((high - 0xD800) << 10) + (unit - 0xDC00))) }
+        return
+    }
+    push(hwnd, word(EV_TEXT, 0, unit))
+}
+
+priv fn on_button(hwnd: u64, kind: u64, button: u64, l: i64) needs { Win32 } {
+    // Captured while held, so a drag that leaves the window still ends with a release.
+    if kind == EV_BUTTON_DOWN { let _ = Win32.set_capture(hwnd) } else { let _ = Win32.release_capture() }
+    push(hwnd, word(kind, button, l.to_u64()))
+}
+
+/// Confines the pointer to the client area, or frees it. Only ever called for a window that has the focus, or for
+/// one giving it up.
+priv fn clip(hwnd: u64, on: bool) needs { Win32 } {
+    if !on {
+        let _ = Win32.clip_cursor(.None)
+        return
+    }
+    let r = NO_RECT
+    let _ = Win32.client_rect(hwnd, mut r)
+    let _ = Win32.client_to_screen(hwnd, 0, mut r, 2)
+    let _ = Win32.clip_cursor(.Some(r))
+}
+
+priv fn grabs(hwnd: u64) -> bool needs { Win32 } {
+    Win32.get_long(hwnd, AT_GRAB) > 0 && Win32.foreground() == hwnd
+}
+
+@c_fn("stage_wndproc")
+fn wndproc(hwnd: u64, msg: u32, w: u64, l: i64) -> i64 {
+    provide { Win32 } {
+        match msg {
+            // WM_CLOSE: the app decides; the window outlives the request.
+            0x0010 => push(hwnd, word(EV_CLOSE, 0, 0))
+            // WM_SIZE. A minimise reports a size of zero, which is not a size to draw at.
+            0x0005 => {
+                let size = l & 0xFFFF_FFFF
+                if w != 1 && Win32.set_long(hwnd, AT_SIZE, size) != size {
+                    push_latest(hwnd, word(EV_RESIZED, 0, size.to_u64()))
+                    if grabs(hwnd) { clip(hwnd, true) }
+                }
+            }
+            0x0007 => {
+                push(hwnd, word(EV_FOCUS_GAINED, 0, 0))
+                if Win32.get_long(hwnd, AT_GRAB) > 0 { clip(hwnd, true) }
+            }
+            0x0008 => {
+                push(hwnd, word(EV_FOCUS_LOST, 0, 0))
+                if Win32.get_long(hwnd, AT_GRAB) > 0 { clip(hwnd, false) }
+            }
+            // WM_ENTERSIZEMOVE and WM_EXITSIZEMOVE: a confined pointer could not drag the frame.
+            0x0231 => if Win32.get_long(hwnd, AT_GRAB) > 0 { clip(hwnd, false) }
+            0x0232 => if grabs(hwnd) { clip(hwnd, true) }
+            // WM_ERASEBKGND: GL paints every pixel; erasing first would flicker.
+            0x0014 => return 1
+            0x0100 | 0x0104 => {
+                let repeat: u64 = if l & 0x4000_0000 != 0 { 0x800 } else { 0 }
+                push(hwnd, word(EV_KEY_DOWN, (w & 0xFF) | mods_now() | repeat, 0))
+                // Alt+F4 is made by the default handler; a bare Alt or F10 would open a menu that is not there.
+                if msg == 0x0104 && w != 0x12 && w != 0x79 { return Win32.def_window_proc(hwnd, msg, w, l) }
+            }
+            0x0101 | 0x0105 => push(hwnd, word(EV_KEY_UP, (w & 0xFF) | mods_now(), 0))
+            0x0102 => on_char(hwnd, w)
+            // WM_SYSCOMMAND with SC_KEYMENU would stall the loop in an empty menu.
+            0x0112 => if w & 0xFFF0 != 0xF100 { return Win32.def_window_proc(hwnd, msg, w, l) }
+            0x0200 => {
+                if Win32.get_long(hwnd, AT_TRACKING) == 0 {
+                    let _ = Win32.set_long(hwnd, AT_TRACKING, 1)
+                    let t = TrackMouse { size: 24, flags: 2, hwnd, hover: 0, pad: 0 }
+                    let _ = Win32.track_mouse(mut t)
+                }
+                push_latest(hwnd, word(EV_MOVED, 0, l.to_u64()))
+            }
+            0x02A3 => {
+                let _ = Win32.set_long(hwnd, AT_TRACKING, 0)
+                push(hwnd, word(EV_LEFT, 0, 0))
+            }
+            0x0201 => on_button(hwnd, EV_BUTTON_DOWN, 0, l)
+            0x0202 => on_button(hwnd, EV_BUTTON_UP, 0, l)
+            0x0204 => on_button(hwnd, EV_BUTTON_DOWN, 1, l)
+            0x0205 => on_button(hwnd, EV_BUTTON_UP, 1, l)
+            0x0207 => on_button(hwnd, EV_BUTTON_DOWN, 2, l)
+            0x0208 => on_button(hwnd, EV_BUTTON_UP, 2, l)
+            0x020B | 0x020C => {
+                let kind = if msg == 0x020B { EV_BUTTON_DOWN } else { EV_BUTTON_UP }
+                on_button(hwnd, kind, 2 + ((w >> 16) & 0xFFFF), l)
+                return 1
+            }
+            // WM_MOUSEWHEEL alone among the mouse messages reports screen coordinates.
+            0x020A => {
+                let at = Point { x: signed16(l.to_u64()), y: signed16(l.to_u64() >> 16) }
+                let _ = Win32.screen_to_client(hwnd, mut at)
+                let low = (at.x.to_u64() & 0xFFFF) | ((at.y.to_u64() & 0xFFFF) << 16)
+                push(hwnd, word(EV_WHEEL, (w >> 16) & 0xFFFF, low))
+            }
+            // WM_GETMINMAXINFO: bytes 24..40 are the smallest and largest frame. Without this Windows clips a client
+            // area asked for at desktop size, frame included, to less than was asked.
+            0x0024 => {
+                let r = NO_RECT
+                let _ = Win32.read_rect(mut r, l.to_u64() + 24)
+                let _ = Win32.write_rect(l.to_u64() + 24, r.left, r.top, 50000, 50000)
+            }
+            // WM_DPICHANGED suggests a frame scaled for the new monitor. Right for a framed window; it would push a
+            // borderless one or an overlay off the edges it was fitted to.
+            0x02E0 => if Win32.get_long(hwnd, GWL_STYLE) & 0x00C0_0000 != 0 && Win32.get_long(hwnd, GWL_EXSTYLE) & EX_LAYERED == 0 {
+                let r = NO_RECT
+                let _ = Win32.read_rect(mut r, l.to_u64())
+                let _ = Win32.set_pos(hwnd, 0, r.left, r.top, r.width(), r.height(), SWP_QUIET)
+            }
+            _ => return Win32.def_window_proc(hwnd, msg, w, l)
+        }
+        0
+    }
+}
