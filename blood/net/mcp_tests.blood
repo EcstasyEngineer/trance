@@ -1,0 +1,131 @@
+namespace net
+
+/// Feeds `input` through the reader on this thread, answering calls the way a frame loop would.
+priv fn converse(input: str) -> str needs { std.sys.Stdio, std.sys.Stdio.CaptureControl } {
+    std.sys.Stdio.Capture.clear_stdout()
+    std.sys.Stdio.Capture.feed_text(input)
+    let m = mcp_new()
+    let feed = Feed { inbox: m.inbox.share(), output: m.output.share(), reader: m.reader.share(), version: "9.9" }
+    read_until_closed(move feed)
+    while m.next() is .Some(request) {
+        let reply = match request.command {
+            .Visual { name } => ok(name),
+            .LoadPatternSource { source } => ok(source),
+            .BedLayers => err("bed: no active session program"),
+            .Pause => ok(""),
+            other => ok("$other"),
+        }
+        m.answer(move request, reply)
+    }
+    assert m.ended()
+    assert m.close()
+    std.sys.Stdio.Capture.stdout_text() catch { std.Malformed { .. } => "not UTF-8" }
+}
+
+priv fn call(name: str, arguments: str) -> str {
+    r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"@","arguments":#}}"#.replace("@", name).replace("#", arguments).replace("$", "$$")
+}
+
+priv fn result(text: str, failed: bool) -> str {
+    "{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"$text\",\"type\":\"text\"}],\"isError\":$failed}}\n"
+}
+
+test "handshake, ping and unknown methods" {
+    provide { std.sys.Stdio.Capture } {
+        let init = r#"{"jsonrpc":"2.0","id":"a-1","method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}}"#
+        assert converse("$init\r\n") == "{\"id\":\"a-1\",\"jsonrpc\":\"2.0\",\"result\":{\"capabilities\":{\"tools\":{\"listChanged\":false}},\"protocolVersion\":\"2025-06-18\",\"serverInfo\":{\"name\":\"trance\",\"version\":\"9.9\"}}}\n"
+        assert converse(r#"{"id":0,"method":"initialize"}"#).contains("\"protocolVersion\":\"2024-11-05\"")
+        assert converse("{\"method\":\"notifications/initialized\"}\n\n{\"method\":\"notifications/cancelled\"}\n") == ""
+        assert converse(r#"{"id":7,"method":"ping"}"#) == "{\"id\":7,\"jsonrpc\":\"2.0\",\"result\":{}}\n"
+        assert converse(r#"{"id":8,"method":"resources/list"}"#) == "{\"error\":{\"code\":-32601,\"message\":\"method not found: resources/list\"},\"id\":8,\"jsonrpc\":\"2.0\"}\n"
+    }
+}
+
+test "malformed messages get an error, and serving goes on" {
+    provide { std.sys.Stdio.Capture } {
+        let parse_error = "{\"error\":{\"code\":-32700,\"message\":\"parse error\"},\"id\":null,\"jsonrpc\":\"2.0\"}\n"
+        let invalid = "{\"error\":{\"code\":-32600,\"message\":\"invalid request\"},\"id\":null,\"jsonrpc\":\"2.0\"}\n"
+        let pong = "{\"id\":7,\"jsonrpc\":\"2.0\",\"result\":{}}\n"
+        assert converse("{oops\n{\"id\":7,\"method\":\"ping\"}\n") == "$parse_error$pong"
+        assert converse("[1]\n{\"id\":3,\"method\":4}\n{\"id\":7,\"method\":\"ping\"}\n") == "$invalid$invalid$pong"
+    }
+}
+
+test "tool calls become commands and replies become results" {
+    provide { std.sys.Stdio.Capture } {
+        assert converse(call("pause", "{}")) == result("ok", false)
+        assert converse(call("visual", r#"{"name":"my pattern"}"#)) == result("my pattern", false)
+        assert converse(call("load_pattern_source", r#"{"source":"a\nb\\nc"}"#)) == result("a\\nb\\nc", false)
+        assert converse(call("bed_layers", "{}")) == result("err bed: no active session program", true)
+        assert converse(call("bed_layer_set", r#"{"index":1,"field":"pulse","value":99}"#)).contains("index: 1, field: LayerField.Pulse, value: 40")
+        assert converse(call("nope", "{}")) == result("unknown tool: nope", true)
+        assert converse(call("visual", r#"{"name":3}"#)) == result("bad arguments for visual: missing or non-string argument: name", true)
+        assert converse(call("bed_master", "[]")) == result("bad arguments for bed_master: missing or non-numeric argument: db", true)
+        assert converse(call("bed_layer_remove", r#"{"index":3.0}"#)) == result("bad arguments for bed_layer_remove: missing or non-integer argument: index", true)
+        assert converse(call("bed_layer_remove", r#"{"index":-3}"#)) == result("err bed layer remove: not a layer index: -3", true)
+        assert converse(call("bed_layer_set", r#"{"index":1,"field":"x","value":9}"#)) == result("bad arguments for bed_layer_set: field must be carrier|binaural|pulse|level", true)
+        assert converse(call("theme_pin", r#"{"names":" "}"#)) == result("err usage: theme pin NAME[,NAME...] | theme unpin (and `themes` to list)", true)
+    }
+}
+
+test "every tool lists a schema and runs with matching arguments" {
+    provide { std.sys.Stdio.Capture } {
+        let doc = std.json.Value.parse(converse(r#"{"id":1,"method":"tools/list"}"#))?
+        let tools = doc.get("result")?.get("tools")?
+        assert tools.len() == 30
+        for i in 0..tools.len() {
+            let tool = tools.at(i)?
+            let schema = tool.get("inputSchema")?
+            assert schema.get("type")?.as_str() == Option.Some("object")
+            assert (tool.get("description")?.as_str() ?? "").len() > 20
+            let properties = schema.get("properties")?
+            let required = schema.get("required") ?? .Null
+            assert required.len() == properties.len()
+            let arguments = "{"
+            for k in 0..required.len() {
+                let key = required.at(k)?.as_str() ?? ""
+                let kind = properties.get(key)?.get("type")?.as_str() ?? ""
+                if k > 0 { arguments.push(",") }
+                arguments.push("\"$key\":")
+                arguments.push(if key == "field" { "\"level\"" } else if kind == "string" { "\"x\"" } else { "1" })
+            }
+            arguments.push("}")
+            let name = tool.get("name")?.as_str() ?? ""
+            let arguments = std.json.Value.parse(arguments)?
+            let command = tool_command(name, arguments) catch {
+                Refused { message } => { std.test.assert_eq(name, message, ""); continue }
+            }
+            assert !(command is .Status) || name == "status"
+        }
+    }
+}
+
+test "any message is answered with whole frames" (seed: u64, mut t: std.Tape) {
+    let parts = ["{", "}", "[", "]", ":", ",", "\"id\"", "\"method\"", "\"tools/call\"", "\"params\"", "\"name\"", "\"visual\"", "\"arguments\"", "null", "1", "-1e400", "\"\\ud800\"", "\"initialize\""]
+    let answered: u64 = 0
+    for _ in 0..40 {
+        let line = std.bytes.Bytes.new()
+        if t.pick(2) == 0 { line.push_str("{\"id\":1,\"method\":\"tools/call\",\"params\":") }
+        for _ in 0..t.pick(10) { line.push_str(parts[t.pick(parts.len())]) }
+        if t.pick(4) == 0 { line.push_byte(t.pick(256).to_u8()) }
+        if t.pick(2) == 0 { line.push_byte('}') }
+        let out = std.bytes.Bytes.new()
+        let _ = handle(line, "1", mut out)
+        if out.len() > 0 {
+            assert std.bytes.find_byte(out, 0, out.len(), '\n') == out.len() - 1
+            assert (try std.json.Value.parse_bytes(out)) is .Ok(_)
+            answered += 1
+        }
+    }
+    assert answered > 0
+}
+
+test "the reader thread notices end of input and is joined" {
+    provide { std.sys.Threads.Live, std.sys.SystemStdio } {
+        // The test runner's stdin is empty, so the reader reaches its end at once.
+        let m = Mcp.open("1")?
+        let until = std.perf.now_ns() + 5000000000
+        while !m.ended() && std.perf.now_ns() < until {}
+        assert m.close()
+    }
+}

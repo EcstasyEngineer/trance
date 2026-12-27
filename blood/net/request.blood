@@ -1,0 +1,15 @@
+/// A command waiting for its one reply.
+namespace net
+
+/// One received command. Linear, so the compiler refuses a frame loop that forgets to answer it: hand it back to
+/// `Listener.answer` or `Mcp.answer` before asking for the next one, which is also what keeps replies in order.
+pub linear struct Request {
+    pub command: Command
+    priv to: Peer
+}
+
+priv enum Peer {
+    Connection { id: u64 }
+    /// The JSON-RPC id exactly as the host wrote it, so a string stays a string.
+    Call { id: str }
+}
