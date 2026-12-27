@@ -1,0 +1,128 @@
+namespace lang
+
+/// The catalogue entry of a built-in visual. `name` is the user-facing one everywhere; the schema's differ
+/// (`Parallel` is `simple`).
+pub struct Builtin { pub kind: core.VisualType, pub name: str, pub blurb: str }
+
+/// Every built-in, in schema order.
+pub const BUILTINS: [Builtin; 8] = [
+    Builtin { kind: .Accelerate, name: "accelerate", blurb: "accelerating image + spiral" },
+    Builtin { kind: .SlowFlash, name: "slow_flash", blurb: "slow then fast flash phases" },
+    Builtin { kind: .SubText, name: "sub_text", blurb: "image + scrolling subtext" },
+    Builtin { kind: .FlashText, name: "flash_text", blurb: "2-image crossfade + text" },
+    Builtin { kind: .Parallel, name: "simple", blurb: "single image" },
+    Builtin { kind: .SuperParallel, name: "super_parallel", blurb: "3-image overlay / triple fade" },
+    Builtin { kind: .Animation, name: "animation", blurb: "animation + crossfade image" },
+    Builtin { kind: .SuperFast, name: "super_fast", blurb: "rapid current/next cuts" },
+]
+
+/// The v3 source of a built-in visual; empty for `None`.
+pub fn builtin(kind: core.VisualType) -> str {
+    match kind {
+        .None => ""
+        .Accelerate => ACCELERATE
+        .SlowFlash => SLOW_FLASH
+        .SubText => SUB_TEXT
+        .FlashText => FLASH_TEXT
+        .Parallel => SIMPLE
+        .SuperParallel => SUPER_PARALLEL
+        .Animation => ANIMATION
+        .SuperFast => SUPER_FAST
+    }
+}
+
+/// One continuous accelerating cadence into a sustained strobe. The ramp scales its samples to fill the span, so
+/// 56 -> 12 sets the shape and span / steps the tempo. The per-cut zoom rides on top of the whole-run origin creep:
+/// zoom must stay above origin or the projection shrinks the image grid to black bars. The word's window is a
+/// fraction because the fastest cuts are 7f, where a literal 8f window would be refused.
+priv const ACCELERATE: str = r"
+pattern accelerate for 2048f {
+  every ramp 56f -> 12f steps 140 ease early -> cut {
+    image alternate chance 0.5 zoom [0.4 * accelerate.progress + 0.1 * this.progress] origin (curve 0 -> 0.4 over accelerate) anim every 4th
+    word primary show 0..0.25 chance 0.5
+  }
+  spiral speed (curve 1 -> 4 over accelerate)
+}"
+
+/// A slow primary phase, then a fast secondary one whose zoom climbs across the whole phase: at 8f per cut a per-image
+/// zoom would strobe.
+priv const SLOW_FLASH: str = r"
+pattern slow_flash for 1536f loop 2 seq {
+  pattern slow for 1024f {
+    every 64f { image primary zoom (curve 0 -> 0.5) anim every 2nd }
+    every 64f { caption primary }
+    spiral speed 2
+  }
+  pattern fast for 512f {
+    every 8f  { image secondary zoom (curve 0 -> 0.8 over fast) }
+    every 16f { word secondary }
+    spiral speed 4
+  }
+}"
+
+/// A steady runtime image under a secondary subtext stream.
+priv const SUB_TEXT: str = r"
+pattern sub_text for 1024f {
+  every 64f { image runtime zoom (curve 0 -> 0.375) anim every 3rd }
+  every 32f { subtext secondary }
+  spiral speed 4
+}"
+
+/// Images dissolve into one another through the `cur -> prev` handoff, each zooming 0 -> 0.8 across its two halves. Zoom
+/// stays well under 1.0: from about 0.9 the mirror-tiled grid degenerates into a mosaic.
+priv const FLASH_TEXT: str = r"
+pattern flash_text for 1024f {
+  pattern life for 128f loop 8 {
+    every 64f -> beat {
+      copy cur -> prev
+      draw prev          zoom (curve 0.4 -> 0.8)
+      image secondary -> cur fade in zoom (curve 0 -> 0.4)
+    }
+    every 64f { word secondary }
+  }
+  every 32f { caption primary }
+  spiral speed 2
+}"
+
+/// One steady runtime image; every third showing animates.
+priv const SIMPLE: str = r"
+pattern simple for 2048f {
+  every 64f { image runtime zoom (curve 0 -> 0.5) anim every 3rd }
+  every 32f { caption primary }
+  spiral speed 3
+}"
+
+/// Three layers a third of a cycle apart. Alphas 1, 0.5 and 0.33 let all three read as a stack; at full alpha only the
+/// last drawn would show.
+priv const SUPER_PARALLEL: str = r"
+pattern super_parallel for 1152f {
+  every 96f            { image primary   -> a zoom (curve 0 -> 0.875) anim every 2nd }
+  every 96f offset 32f { image primary   -> b alpha 0.5 zoom (curve 0 -> 0.875) }
+  every 96f offset 64f { image secondary -> c alpha 0.33 zoom (curve 0 -> 0.875) }
+  every 32f { word runtime }
+  spiral speed 3
+}"
+
+/// Animation as the subject, with a still that visits on the offbeat. The still's envelope leaves about half of each 64f
+/// turn to the animation alone; `fade inout` would make it a permanent double exposure.
+priv const ANIMATION: str = r"
+pattern animation for 1024f {
+  every 64f { image runtime zoom (curve 0 -> 0.625) anim }
+  every 64f offset 48f { image secondary -> still env in 8f hold 16f out 8f zoom (curve 0.5 -> 0.625) }
+  every 32f { caption runtime }
+  spiral speed 3
+}"
+
+/// Rapid 8f cuts interrupted by 64..128f animated holds. A hold selects once and zooms across its own sampled lifetime,
+/// so a still fallback moves too.
+priv const SUPER_FAST: str = r"
+pattern super_fast for 2048f {
+  burst -> rapid period 8f chance 1/12 cooldown 64f duration 64f..128f {
+    base {
+      every 8f { image runtime zoom (curve 0.0625 -> 0.1875) }
+    }
+    burst { image runtime zoom (curve 0.1 -> 0.7) anim }
+  }
+  every 8f { word primary chance 0.25 }
+  spiral speed 3
+}"

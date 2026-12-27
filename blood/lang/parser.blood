@@ -1,0 +1,1113 @@
+namespace lang
+
+/// A refusal at a byte offset, or without one where the C++ has none.
+priv struct Fault { message: str, at: Option<u64> }
+
+priv fn fault(message: str, at: u64) -> Fault { Fault { message: message.clone(), at: .Some(at) } }
+
+/// Scanner over the source. Every read first skips whitespace and `#` comments, and that skip sticks, so the offset an
+/// error reports depends on which reads came before it, exactly as in the C++.
+priv struct Cursor { src: view str, at: u64 = 0 }
+
+priv fn is_word(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' }
+
+priv fn is_digit(b: u8) -> bool { std.text.is_ascii_digit(b) }
+
+/// The byte at `i`, or 0 past the end.
+priv fn Cursor.look(c: Cursor, i: u64) -> u8 { if i < c.src.len() { c.src.byte(i) } else { 0 } }
+
+priv fn Cursor.skip(mut c: Cursor) {
+    loop {
+        let b = c.look(c.at)
+        if b == ' ' || (b >= '\t' && b <= '\r') {
+            c.at += 1
+        } else if b == '#' {
+            while c.at < c.src.len() && c.look(c.at) != '\n' { c.at += 1 }
+        } else {
+            break
+        }
+    }
+}
+
+/// The next significant byte, or 0 at the end.
+priv fn Cursor.peek(mut c: Cursor) -> u8 {
+    c.skip()
+    c.look(c.at)
+}
+
+priv fn Cursor.word_end(c: Cursor) -> u64 {
+    let end = c.at
+    while is_word(c.look(end)) { end += 1 }
+    end
+}
+
+/// The next word without consuming it; empty when the next byte cannot start one.
+priv fn Cursor.peek_word(mut c: Cursor) -> str {
+    c.skip()
+    c.src[c.at..c.word_end()].clone()
+}
+
+priv fn Cursor.word(mut c: Cursor) -> str fails { Fault } {
+    let w = c.peek_word()
+    if w.is_empty() { fail fault("expected a word", c.at) }
+    c.at += w.len()
+    w
+}
+
+/// Consumes the next word only if it is `w`.
+priv fn Cursor.accept_word(mut c: Cursor, w: str) -> bool {
+    let hit = c.peek_word() == w
+    if hit { c.at += w.len() }
+    hit
+}
+
+priv fn Cursor.expect_word(mut c: Cursor, w: str) fails { Fault } {
+    let at = c.at
+    let got = c.word()?
+    if got != w { fail fault("expected '$w', got '$got'", at) }
+}
+
+priv fn Cursor.accept(mut c: Cursor, b: u8) -> bool {
+    let hit = c.peek() == b && c.at < c.src.len()
+    if hit { c.at += 1 }
+    hit
+}
+
+priv fn Cursor.expect(mut c: Cursor, b: u8) fails { Fault } {
+    if !c.accept(b) { fail fault("expected '${std.text.from_scalar(b.to_u32())}'", c.at) }
+}
+
+priv fn Cursor.expect_arrow(mut c: Cursor) fails { Fault } {
+    c.expect('-')?
+    c.expect('>')?
+}
+
+/// An optional `-> NAME`; empty when absent.
+priv fn Cursor.arrow_name(mut c: Cursor) -> str fails { Fault } {
+    if !c.accept('-') { return "" }
+    c.expect('>')?
+    c.word()?
+}
+
+priv fn Cursor.uint(mut c: Cursor) -> u32 fails { Fault } {
+    c.skip()
+    let start = c.at
+    let value: u64 = 0
+    while is_digit(c.look(c.at)) {
+        value = std.num.min(value * 10 + (c.look(c.at) - '0').to_u64(), std.u32.MAX.to_u64() + 1)
+        c.at += 1
+    }
+    if c.at == start { fail fault("expected an integer", start) }
+    if value > std.u32.MAX.to_u64() { fail Fault { message: "stoul argument out of range", at: .None } }
+    value.to_u32()
+}
+
+/// A decimal number. Like the C++, takes every digit and dot in sight and uses the prefix that is a number.
+priv fn Cursor.number(mut c: Cursor) -> f32 fails { Fault } {
+    c.skip()
+    let start = c.at
+    if c.look(c.at) == '-' { c.at += 1 }
+    let first = c.at
+    while is_digit(c.look(c.at)) || c.look(c.at) == '.' { c.at += 1 }
+    if c.at == first { fail fault("expected a number", start) }
+    to_float(c.src, start, c.at)?
+}
+
+/// As `number`, but stops at a `..` separator, so `0.5..1` reads as two numbers.
+priv fn Cursor.range_number(mut c: Cursor) -> f32 fails { Fault } {
+    c.skip()
+    let start = c.at
+    if c.look(c.at) == '-' { c.at += 1 }
+    let first = c.at
+    let dotted = false
+    loop {
+        let b = c.look(c.at)
+        if b == '.' && !dotted && c.look(c.at + 1) != '.' {
+            dotted = true
+        } else if !is_digit(b) {
+            break
+        }
+        c.at += 1
+    }
+    if c.at == first { fail fault("expected a number", start) }
+    to_float(c.src, start, c.at)?
+}
+
+/// `std::stof` over `src[from..to]`: an optional `-`, digits, and at most one dot counts.
+priv fn to_float(src: view str, from: u64, to: u64) -> f32 fails { Fault } {
+    let end = from
+    let dots: u64 = 0
+    let digits: u64 = 0
+    let zero = true
+    while end < to {
+        let b = src.byte(end)
+        if b == '.' { dots += 1 } else if b != '-' { digits += 1 }
+        if b >= '1' && b <= '9' { zero = false }
+        if dots == 2 { break }
+        end += 1
+    }
+    if digits == 0 { fail Fault { message: "invalid stof argument", at: .None } }
+    let text: view str = src[from..end]
+    let v = std.num.parse_f32(text) catch { std.Malformed { .. } => fail Fault { message: "invalid stof argument", at: .None } }
+    if v.is_infinite() || (v == 0.0 && !zero) { fail Fault { message: "stof argument out of range", at: .None } }
+    v
+}
+
+priv fn Cursor.next_is_number(mut c: Cursor) -> bool {
+    let b = c.peek()
+    is_digit(b) || (b == '-' && is_digit(c.look(c.at + 1)))
+}
+
+/// The raw text of a `[expr]`.
+priv fn Cursor.bracket(mut c: Cursor) -> str fails { Fault } {
+    c.expect('[')?
+    let start = c.at
+    while c.at < c.src.len() && c.look(c.at) != ']' { c.at += 1 }
+    if c.at == c.src.len() { fail fault("unterminated [expr]", start) }
+    c.at += 1
+    c.src[start..c.at - 1].clone()
+}
+
+/// Moves past the `}` that closes an already opened body.
+priv fn Cursor.skip_body(mut c: Cursor) fails { Fault } {
+    let depth: u64 = 1
+    while depth > 0 {
+        let b = c.peek()
+        if b == 0 { fail fault("unterminated ramp body (missing '}')", c.at) }
+        if b == '{' { depth += 1 } else if b == '}' { depth -= 1 }
+        c.at += 1
+    }
+}
+
+/// Deepest nesting of patterns, cadences and bursts. The C++ has no limit and overflows its stack instead.
+priv const MAX_DEPTH: u32 = 64
+
+/// Most ramp segments one source may expand to. Each segment re-parses the body, so nested ramps multiply; the C++ has
+/// no limit and runs out of memory instead.
+priv const MAX_SEGMENTS: u64 = 16_384
+
+/// A named clock (pattern, cadence, burst or branch) or register scope (pattern or ramp segment). `len` is its span in
+/// frames, 0 when unknown; `phase` marks a burst branch.
+priv struct Scope { name: str, id: str, len: u32, phase: bool = false }
+
+/// A register read, kept until the end to tell whether anything ever wrote it.
+priv struct RegisterRead { reg: str, at: u64 }
+
+priv struct Parser {
+    c: Cursor
+    beat: u32
+    render: Vec<core.RenderStmt>
+    next_id: u32 = 0
+    depth: u32 = 0
+    segments: u64 = 0
+    /// What `this` and `over NAME` search, innermost last.
+    clocks: Vec<Scope>
+    /// What bare and qualified register names search, innermost last.
+    regs: Vec<Scope>
+    written: Set<str>
+    reads: Vec<RegisterRead>
+}
+
+@derive(Copy, Eq)
+priv enum Ease { Linear, Late, Early }
+
+priv fn parse_root(source: str, beat: u32, mut warnings: Vec<str>) -> core.Parsed fails { Fault } {
+    let p = Parser { c: Cursor { src: source }, beat, render: [], clocks: [], regs: [], written: [], reads: [] }
+    let name = ""
+    let body = parse_pattern(mut p, mut name, mut warnings)?
+    // Themes, font and spiral are set up once, ahead of the body.
+    let init = core.Node { length: 1, effects: [effect(.Themes), effect(.Font), effect(.SpiralNew)], children: [] }
+    for r in p.reads {
+        if !p.written.contains(r.reg) {
+            warnings.push("${locate(source, r.at)}: register is read but never written (draws empty)")
+        }
+    }
+    let Parser { render, .. } = move p
+    core.Parsed { name, render_block: render, root: group(.One, [init, body]) }
+}
+
+priv fn locate(source: str, at: u64) -> str {
+    let (line, col) = line_col(source, at)
+    "$line:$col"
+}
+
+priv fn effect(kind: core.EffectKind) -> core.Effect { core.Effect { kind, choices: [] } }
+
+priv fn group(kind: core.NodeKind, move children: Vec<core.Node>) -> core.Node {
+    core.Node { kind, effects: [], children }
+}
+
+/// `%f`: six decimals of the exact value. Render expressions carry their constants as text.
+priv fn fnum(v: f32) -> str { std.text.fmt_f32_fixed_ties_even(v, 6) }
+
+/// `lround` on MSVC: its `long` is 32 bits, and anything outside that is 0.
+priv fn lround(v: f64) -> i32 {
+    let r = v.round()
+    if r >= -2147483648.0 && r <= 2147483647.0 { r.to_i32() } else { 0 }
+}
+
+priv fn content_slot(w: str, at: u64) -> core.Slot fails { Fault } {
+    match w {
+        "primary" => .Primary
+        "secondary" => .Secondary
+        "runtime" => .Runtime
+        _ => fail fault("unknown content '$w' (want primary|secondary|runtime)", at)
+    }
+}
+
+/// `both` holds when each condition does. Both sides keep their own parentheses, so an `or` the author wrote cannot
+/// escape.
+priv fn and_window(cond: str, window: str) -> str {
+    if cond.is_empty() { window.clone() } else { "($cond) and ($window)" }
+}
+
+/// As `and_window`, for a generated condition that needs no parentheses.
+priv fn and_gate(cond: str, gate: str) -> str {
+    if cond.is_empty() { gate.clone() } else { "($cond) and $gate" }
+}
+
+// ---- scopes ----
+
+priv fn Parser.new_id(mut p: Parser) -> str {
+    let id = p.next_id
+    p.next_id += 1
+    "_n$id"
+}
+
+/// The clock an unqualified modulator rides.
+priv fn Parser.clock(p: Parser) -> view str { p.clocks[p.clocks.len() - 1].id }
+
+/// That clock's span in frames, 0 when unknown.
+priv fn Parser.clock_len(p: Parser) -> u32 { if p.clocks.is_empty() { 0 } else { p.clocks[p.clocks.len() - 1].len } }
+
+priv fn find_scope(scopes: Vec<Scope>, name: str) -> Option<u64> {
+    let i = scopes.len()
+    while i > 0 {
+        i -= 1
+        if scopes[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// Qualifies a register name with its pattern's id, so that nested patterns never collide.
+priv fn Parser.qualify(p: Parser, name: str, at: u64) -> str fails { Fault } {
+    let dot = name.find(".") catch { NotFound => return "${p.regs[p.regs.len() - 1].id}$$$name" }
+    let pattern: view str = name[0..dot]
+    let .Some(i) = find_scope(p.regs, pattern) else {
+        fail fault("qualified register '$name': no pattern named '$pattern' in scope", at)
+    }
+    let reg: view str = name[dot + 1..]
+    "${p.regs[i].id}$$$reg"
+}
+
+/// `REG` or `Pattern.REG`.
+priv fn Parser.register(mut p: Parser) -> str fails { Fault } {
+    let name = p.c.word()?
+    if p.c.accept('.') {
+        name.push(".")
+        name.push(p.c.word()?)
+    }
+    name
+}
+
+/// Adds a draw, gated by the enclosing pattern being active so sequenced patterns do not overdraw each other.
+priv fn Parser.push_render(mut p: Parser, move draw: core.RenderStmt) {
+    let gate = "${p.regs[p.regs.len() - 1].id}.active"
+    draw.cond = and_gate(draw.cond, gate)
+    p.render.push(move draw)
+}
+
+/// Refuses draws added since `from` that normalise against clock `id`, whose duration nobody knows.
+priv fn Parser.reject_normalized(p: Parser, id: str, from: u64, message: str, at: u64) fails { Fault } {
+    let progress = "$id.progress"
+    let length = "$id.length"
+    for i in from..p.render.len() {
+        let d = p.render[i]
+        if reads(d.alpha, progress, length) || reads(d.origin, progress, length) || reads(d.zoom, progress, length)
+            || reads(d.speed, progress, length) || reads(d.cond, progress, length) {
+            fail fault(message, at)
+        }
+    }
+}
+
+priv fn reads(expr: str, a: str, b: str) -> bool { expr.contains(a) || expr.contains(b) }
+
+// ---- debug overlay hints ----
+
+/// Labels a node with the theme side its images come from: a mix of sides reads as `Runtime`.
+priv fn hint_images(mut n: core.Node) {
+    let slot: core.Slot = .None
+    let label = "img"
+    let images: u64 = 0
+    for e in n.effects {
+        if e.kind != .Image { continue }
+        images += 1
+        let side: core.Slot = if e.slot_reg.is_empty() { e.slot } else { .Runtime }
+        if slot == .None {
+            slot = side
+            let from = (e.target.find("$$") ?? 0) + 1
+            label = e.target[from..].clone()
+        } else if slot != side {
+            slot = .Runtime
+        }
+    }
+    if slot != .None {
+        n.image_slot = slot
+        if images == 1 { n.image_label = label }
+    }
+}
+
+// ---- lengths and modulators ----
+
+priv fn Parser.length(mut p: Parser) -> u32 fails { Fault } {
+    let at = p.c.at
+    if p.c.next_is_number() {
+        let n = p.c.uint()?
+        if !p.c.accept_word("f") { fail fault("expected 'f' after frame count", p.c.at) }
+        return n
+    }
+    let word = p.c.peek_word()
+    if word != "beats" && word != "locked" { fail fault("expected a length (Nf | beats N | locked)", at) }
+    let _ = p.c.accept_word(word)
+    let n: u32 = if word == "beats" { p.c.uint()? } else { 1 }
+    if p.beat == 0 { fail fault("`$word` needs a pulsed entrainment bed (none in this program)", at) }
+    n.wrapping_mul(p.beat)
+}
+
+/// An optional `ease NAME`.
+priv fn Parser.ease(mut p: Parser) -> Ease fails { Fault } {
+    if !p.c.accept_word("ease") { return .Linear }
+    let at = p.c.at
+    let name = p.c.word()?
+    match name {
+        "linear" => .Linear
+        "late" => .Late
+        "early" => .Early
+        _ => fail fault("unknown ease '$name' (only linear|late|early)", at)
+    }
+}
+
+/// An optional `over NAME`: the id of the clock it names, or of the current one.
+priv fn Parser.over(mut p: Parser) -> str fails { Fault } {
+    if !p.c.accept_word("over") { return p.clock().to_owned() }
+    let at = p.c.at
+    let name = p.c.word()?
+    let .Some(i) = find_scope(p.clocks, name) else {
+        fail fault("`over $name`: no enclosing pattern/clock named '$name' is in scope", at)
+    }
+    p.clocks[i].id.clone()
+}
+
+/// A constant, `curve A -> B` or `[expr]`, lowered to render expression text.
+priv fn Parser.modulator(mut p: Parser) -> str fails { Fault } {
+    let paren = p.c.accept('(')
+    let result = if p.c.peek() == '[' {
+        let raw = p.c.bracket()?
+        p.resolve_clocks(raw)
+    } else if p.c.accept_word("curve") {
+        let a = p.c.number()?
+        p.c.expect_arrow()?
+        let b = p.c.number()?
+        let ease = p.ease()?
+        let clock = p.over()?
+        // The cubic eases dwell near one end long enough to reproduce the original accelerate's time at speed.
+        let t = match ease {
+            .Linear => "$clock.progress"
+            .Late => "($clock.progress ^ 3)"
+            .Early => "(1 - ((1 - $clock.progress) ^ 3))"
+        }
+        "(${fnum(a)} + ${fnum(b - a)} * $t)"
+    } else if p.c.next_is_number() {
+        fnum(p.c.number()?)
+    } else {
+        fail fault("expected a modulator (literal | curve A -> B | [expr])", p.c.at)
+    }
+    if paren { p.c.expect(')')? }
+    result
+}
+
+/// Rewrites clock names in a raw expression to clock ids: `this`, `self`, and any name in scope used as `NAME.attr`.
+priv fn Parser.resolve_clocks(p: Parser, expr: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    let n = expr.len()
+    while at < n {
+        let from = at
+        while at < n && !(std.text.is_ascii_alpha(expr.byte(at)) || expr.byte(at) == '_') { at += 1 }
+        out.push(expr[from..at])
+        let start = at
+        while at < n && is_word(expr.byte(at)) { at += 1 }
+        let word: view str = expr[start..at]
+        if word == "this" || word == "self" {
+            out.push(p.clock())
+        } else if at < n && expr.byte(at) == '.' && find_scope(p.clocks, word) is .Some(i) {
+            out.push(p.clocks[i].id)
+        } else {
+            out.push(word)
+        }
+    }
+    out
+}
+
+// ---- draw parameters ----
+
+priv fn Parser.params(mut p: Parser, mut draw: core.RenderStmt) fails { Fault } {
+    loop {
+        let word = p.c.peek_word()
+        match word {
+            "zoom" | "origin" | "alpha" | "brightness" | "fade" | "show" | "env" => { let _ = p.c.accept_word(word) }
+            _ => break
+        }
+        match word {
+            "zoom" => { draw.zoom = p.modulator()? }
+            "origin" => { draw.origin = p.modulator()? }
+            "fade" => { draw.alpha = p.fade()? }
+            "show" => { draw.cond = and_window(draw.cond, p.window()?) }
+            "env" => { draw.alpha = p.envelope()? }
+            _ => { draw.alpha = p.modulator()? }
+        }
+    }
+}
+
+priv fn Parser.fade(mut p: Parser) -> str fails { Fault } {
+    let at = p.c.at
+    let direction = p.c.word()?
+    let clock = p.clock()
+    match direction {
+        "in" => "$clock.progress"
+        "out" => "(1 - $clock.progress)"
+        "inout" => "(1 - abs(2 * $clock.progress - 1))"
+        _ => fail fault("expected fade in|out|inout", at)
+    }
+}
+
+/// `show A..B`, `show Af..Bf` or `show [expr]`, lowered to a visibility condition.
+priv fn Parser.window(mut p: Parser) -> str fails { Fault } {
+    let at = p.c.at
+    if p.c.peek() == '[' {
+        let raw = p.c.bracket()?
+        return p.resolve_clocks(raw)
+    }
+    if !p.c.next_is_number() { fail fault("expected a `show` window (A..B, Af..Bf or [expr])", at) }
+    let a = p.c.range_number()?
+    let in_frames = p.c.accept_word("f")
+    p.c.expect('.')?
+    p.c.expect('.')?
+    let end_at = p.c.at
+    let b = p.c.range_number()?
+    if p.c.accept_word("f") != in_frames {
+        fail fault("`show` window mixes frames and fractions (write both as Nf, or both as fractions)", at)
+    }
+    if b <= a { fail fault("`show` window end must be greater than its start", end_at) }
+    if a < 0.0 { fail fault("`show` window start must be >= 0", at) }
+    let clock = p.clock()
+    if in_frames {
+        let len = p.clock_len()
+        if len != 0 && b > len.to_f32() {
+            fail fault("`show` window ends at ${fnum(b)}f, past the enclosing clock's ${len}f length", end_at)
+        }
+        return "($clock.frame >= ${fnum(a)} and $clock.frame < ${fnum(b)})"
+    }
+    if b > 1.0 { fail fault("a fractional `show` window must end at <= 1", end_at) }
+    "($clock.progress >= ${fnum(a)} and $clock.progress < ${fnum(b)})"
+}
+
+/// `env in X [hold Y] out Z`: alpha rises, holds, falls, then stays at 0 for the rest of the clock.
+priv fn Parser.envelope(mut p: Parser) -> str fails { Fault } {
+    let at = p.c.at
+    p.c.expect_word("in")?
+    let rise = p.env_segment("in")?
+    let hold: f32 = if p.c.accept_word("hold") { p.env_segment("hold")? } else { 0.0 }
+    p.c.expect_word("out")?
+    let fall = p.env_segment("out")?
+    if rise <= 0.0 || fall <= 0.0 { fail fault("`env` needs a non-zero `in` and `out`", at) }
+    let end = rise + hold + fall
+    if end > 1.0001 { fail fault("`env in`+`hold`+`out` overruns the enclosing clock's length", at) }
+    let t = "${p.clock()}.progress"
+    "max(0, min(min($t / ${fnum(rise)}, (${fnum(end)} - $t) / ${fnum(fall)}), 1))"
+}
+
+/// One envelope leg as a fraction of the clock.
+priv fn Parser.env_segment(mut p: Parser, what: str) -> f32 fails { Fault } {
+    let at = p.c.at
+    if !p.c.next_is_number() { fail fault("expected an `env $what` length (Nf or a fraction)", at) }
+    let v = p.c.range_number()?
+    if p.c.accept_word("f") {
+        let len = p.clock_len()
+        if len == 0 { fail fault("`env $what ${fnum(v)}f` needs an enclosing clock with a known length", at) }
+        return v / len.to_f32()
+    }
+    if v < 0.0 || v > 1.0 { fail fault("fractional `env $what` must be within 0..1", at) }
+    v
+}
+
+// ---- statements ----
+
+/// Parses one statement of a body. Entry effects go to `effects`, nested schedules to `children`, and draws to the render
+/// block. `span` is the body's length in frames.
+priv fn parse_statement(mut p: Parser, span: u32, mut effects: Vec<core.Effect>, mut children: Vec<core.Node>, mut warnings: Vec<str>) fails { Fault } {
+    let at = p.c.at
+    let word = p.c.peek_word()
+    match word {
+        "pattern" | "every" | "burst" => {
+            if p.depth == MAX_DEPTH { fail fault("patterns, cadences and bursts nest more than $MAX_DEPTH deep", at) }
+            p.depth += 1
+            let name = ""
+            children.push(match word {
+                "pattern" => parse_pattern(mut p, mut name, mut warnings)?
+                "every" => parse_cadence(mut p, span, mut warnings)?
+                _ => parse_burst(mut p, span, mut warnings)?
+            })
+            p.depth -= 1
+        }
+        "look" => parse_look(mut p, mut effects)?
+        "warp" | "drunk" => parse_warp(mut p)?
+        "spiral" => {
+            p.c.expect_word("spiral")?
+            let draw = core.RenderStmt { op: .Spiral }
+            if p.c.accept_word("speed") { draw.speed = p.modulator()? }
+            p.push_render(move draw)
+        }
+        "copy" => {
+            p.c.expect_word("copy")?
+            let from_at = p.c.at
+            let from = p.register()?
+            p.c.expect_arrow()?
+            let to_at = p.c.at
+            let to = p.register()?
+            let e = effect(.Copy)
+            e.src = p.qualify(from, from_at)?
+            e.target = p.qualify(to, to_at)?
+            p.reads.push(RegisterRead { reg: e.src.clone(), at: from_at })
+            let _ = p.written.insert(e.target.clone())
+            effects.push(e)
+        }
+        "audio" => parse_audio(mut p, mut effects)?
+        "anim" => {
+            p.c.expect_word("anim")?
+            let content_at = p.c.at
+            let content = p.c.word()?
+            let e = effect(.Anim)
+            if content == "alternate" { e.slot_reg = p.alternate(mut effects)? } else { e.slot = content_slot(content, content_at)? }
+            effects.push(e)
+        }
+        "draw" => {
+            p.c.expect_word("draw")?
+            let reg_at = p.c.at
+            let name = p.register()?
+            let reg = p.qualify(name, reg_at)?
+            p.reads.push(RegisterRead { reg: reg.clone(), at: reg_at })
+            let draw = core.RenderStmt { image_reg: reg }
+            p.params(mut draw)?
+            draw.has_anim = p.c.accept_word("anim")
+            p.push_render(move draw)
+        }
+        "image" => parse_image(mut p, mut effects)?
+        "word" | "line" | "caption" | "subtext" => parse_text(mut p, word, mut effects)?
+        _ => fail fault("unknown statement '$word'", at)
+    }
+}
+
+/// Statements up to and including the closing brace.
+priv fn parse_body(mut p: Parser, span: u32, mut effects: Vec<core.Effect>, mut children: Vec<core.Node>, mut warnings: Vec<str>) fails { Fault } {
+    p.c.expect('{')?
+    while p.c.peek() != '}' { parse_statement(mut p, span, mut effects, mut children, mut warnings)? }
+    p.c.expect('}')?
+}
+
+priv fn parse_warp(mut p: Parser) fails { Fault } {
+    let draw = core.RenderStmt { op: .Warp, origin: "0.15", speed: "2" }
+    if p.c.accept_word("drunk") {
+        draw.zoom = p.modulator()?
+    } else {
+        p.c.expect_word("warp")?
+        loop {
+            if p.c.accept_word("amplitude") {
+                draw.zoom = p.modulator()?
+            } else if p.c.accept_word("wavelength") {
+                draw.origin = p.modulator()?
+            } else if p.c.accept_word("speed") {
+                draw.speed = p.modulator()?
+            } else {
+                break
+            }
+        }
+    }
+    p.push_render(move draw)
+}
+
+/// `audio CONTENT [loop] [volume MOD]` or `audio stop`. A constant volume is set once at entry; any other rides the
+/// clock as a draw.
+priv fn parse_audio(mut p: Parser, mut effects: Vec<core.Effect>) fails { Fault } {
+    p.c.expect_word("audio")?
+    if p.c.accept_word("stop") {
+        effects.push(effect(.AudioStop))
+        return
+    }
+    let at = p.c.at
+    let content = p.c.word()?
+    let e = effect(.Audio)
+    e.slot = content_slot(content, at)?
+    // Negative means no volume was written, unlike `volume 0`, which mutes.
+    e.rate = -1.0
+    e.force = p.c.accept_word("loop")
+    if p.c.accept_word("volume") {
+        let volume = p.modulator()?
+        if as_literal(volume) is .Some(v) {
+            e.rate = v
+        } else {
+            p.push_render(core.RenderStmt { op: .AudioVolume, speed: volume })
+        }
+    }
+    effects.push(e)
+}
+
+/// The value of an expression that is a single number, so `[0.5]` counts too. Matches `strtof` taking the whole text,
+/// leading blanks included, except for its hexadecimal form.
+priv fn as_literal(expr: str) -> Option<f32> {
+    if expr.is_empty() { return .None }
+    let at: u64 = 0
+    while at < expr.len() && (expr.byte(at) == ' ' || (expr.byte(at) >= '\t' && expr.byte(at) <= '\r')) { at += 1 }
+    let text: view str = expr[at..]
+    let v = std.num.parse_f32(text) catch { std.Malformed { .. } => return .None }
+    .Some(v)
+}
+
+/// `look { spiral type=N width=N }`.
+priv fn parse_look(mut p: Parser, mut effects: Vec<core.Effect>) fails { Fault } {
+    p.c.expect_word("look")?
+    p.c.expect('{')?
+    while p.c.peek() != '}' {
+        let at = p.c.at
+        let word = p.c.word()?
+        if word != "spiral" { fail fault("unknown look property '$word'", at) }
+        let e = effect(.SpiralSet)
+        loop {
+            let kind = p.c.accept_word("type")
+            if !kind && !p.c.accept_word("width") { break }
+            p.c.expect('=')?
+            let v = p.c.uint()?.to_i32()
+            if kind { e.ivalue = v } else { e.mod_literal = v }
+        }
+        effects.push(e)
+    }
+    p.c.expect('}')?
+}
+
+/// `alternate [chance P]`: pushes a toggle of a register private to this statement, ahead of the pull that reads it, and
+/// returns that register. With `chance` the flip is what becomes random; the pull still happens every time.
+priv fn Parser.alternate(mut p: Parser, mut before: Vec<core.Effect>) -> str fails { Fault } {
+    let reg = "_alt${p.next_id}"
+    p.next_id += 1
+    let toggle = effect(.Toggle)
+    toggle.target = reg.clone()
+    if p.chance(mut toggle)? is .Some(roll) { before.push(roll) }
+    before.push(toggle)
+    reg
+}
+
+/// An optional `chance P`: guards `gated` and returns the 100-way roll that must run before it.
+priv fn Parser.chance(mut p: Parser, mut gated: core.Effect) -> Option<core.Effect> fails { Fault } {
+    if !p.c.accept_word("chance") { return .None }
+    let paren = p.c.accept('(')
+    let odds = p.c.number()?
+    if paren { p.c.expect(')')? }
+    // The C++ rounds to a signed count and clamps it as unsigned, so a negative chance clamps high.
+    let hits = std.num.clamp(lround(100.0 * odds.to_f64()).to_u32(), 1, 99)
+    let reg = "_chance${p.next_id}"
+    p.next_id += 1
+    gated.guard = .Ge
+    gated.guard_reg = reg.clone()
+    gated.guard_value = 1
+    let choices: Vec<i32> = Vec.with_capacity(100)
+    for i in 0..100 { choices.push(if i < hits.to_u64() { 1 } else { 0 }) }
+    .Some(core.Effect { kind: .Roll, target: reg, choices })
+}
+
+priv fn parse_image(mut p: Parser, mut effects: Vec<core.Effect>) fails { Fault } {
+    let at = p.c.at
+    p.c.expect_word("image")?
+    let content_at = p.c.at
+    let content = p.c.word()?
+    let before: Vec<core.Effect> = []
+    let e = effect(.Image)
+    if content == "alternate" { e.slot_reg = p.alternate(mut before)? } else { e.slot = content_slot(content, content_at)? }
+    let name = "cur"
+    if p.c.accept('-') {
+        p.c.expect('>')?
+        name = p.register()?
+    }
+    e.target = p.qualify(name, at)?
+    let _ = p.written.insert(e.target.clone())
+    let draw = core.RenderStmt { image_reg: e.target.clone() }
+    p.params(mut draw)?
+    let after: Vec<core.Effect> = []
+    if p.c.accept_word("anim") {
+        draw.has_anim = true
+        let load = effect(.Anim)
+        load.slot = e.slot
+        load.slot_reg = e.slot_reg.clone()
+        after.push(load)
+        if p.c.accept_word("every") {
+            let n = p.c.uint()?
+            let suffix = p.c.peek_word()
+            if suffix is "st" | "nd" | "rd" | "th" { let _ = p.c.accept_word(suffix) }
+            let id = p.next_id
+            p.next_id += 1
+            let pulse = effect(.Pulse)
+            pulse.target = "_actr$id"
+            pulse.mod_literal = n.to_i32()
+            pulse.flag = "_anim$id"
+            draw.anim_gate = pulse.flag.clone()
+            after.push(pulse)
+        }
+    }
+    let roll = p.chance(mut e)?
+    effects.append_move(move before)
+    if move roll is .Some(r) { effects.push(r) }
+    effects.push(e)
+    effects.append_move(move after)
+    p.push_render(move draw)
+}
+
+/// `word`, `line`, `caption` and `subtext`. Text has one live slot per kind rather than registers.
+priv fn parse_text(mut p: Parser, word: str, mut effects: Vec<core.Effect>) fails { Fault } {
+    p.c.expect_word(word)?
+    let at = p.c.at
+    let content = p.c.word()?
+    if content == "alternate" {
+        fail fault("`alternate` content is available on `image` draws (and the standalone `anim`); $word takes primary|secondary|runtime", at)
+    }
+    let slot = content_slot(content, at)?
+    let (e, draw) = match word {
+        "word" => (effect(.Text), core.RenderStmt { op: .Text, origin: "0.75", zoom: "0.75" })
+        "line" => (core.Effect { kind: .Text, split: .Line, choices: [] }, core.RenderStmt { op: .Text, origin: "0.75", zoom: "0.75" })
+        "subtext" => (effect(.Subtext), core.RenderStmt { op: .Subtext, alpha: "0.25", origin: "0.375" })
+        _ => (core.Effect { kind: .SmallSub, force: true, choices: [] }, core.RenderStmt { op: .SmallText, alpha: "0.2", origin: "0.5" })
+    }
+    e.slot = slot
+    p.params(mut draw)?
+    if p.chance(mut e)? is .Some(roll) {
+        effects.push(roll)
+        // Text shows only on a hit, so it flashes.
+        draw.cond = and_gate(draw.cond, "${e.guard_reg} >= 1")
+    }
+    effects.push(e)
+    p.push_render(move draw)
+}
+
+// ---- schedules ----
+
+/// `pattern NAME for LEN [seq] [loop N] { ... }`. Its declared span is authoritative whatever its children add up to.
+priv fn parse_pattern(mut p: Parser, mut name: str, mut warnings: Vec<str>) -> core.Node fails { Fault } {
+    p.c.expect_word("pattern")?
+    let at = p.c.at
+    name = p.c.word()?
+    p.c.expect_word("for")?
+    let len = p.length()?
+    let sequence = false
+    let loops: u32 = 1
+    loop {
+        if p.c.accept_word("seq") {
+            sequence = true
+        } else if p.c.accept_word("loop") {
+            loops = p.c.uint()?
+        } else {
+            break
+        }
+    }
+    if len == 0 { fail fault("pattern length must be > 0", at) }
+    if loops == 0 { fail fault("pattern loop count must be > 0", at) }
+    if len.to_u64() * loops.to_u64() > std.u32.MAX.to_u64() { fail fault("pattern duration with loops exceeds the frame limit", at) }
+
+    let id = p.new_id()
+    p.clocks.push(Scope { name: name.clone(), id: id.clone(), len })
+    p.regs.push(Scope { name: name.clone(), id: id.clone(), len })
+    let effects: Vec<core.Effect> = []
+    let children: Vec<core.Node> = []
+    parse_body(mut p, len, mut effects, mut children, mut warnings)?
+    p.clocks.truncate(p.clocks.len() - 1)
+    p.regs.truncate(p.regs.len() - 1)
+
+    if sequence && !children.is_empty() { children = [group(.Seq, move children)] }
+    let body = core.Node { kind: .Phase, id, phase: name.clone(), length: len, effects, sequence, children }
+    hint_images(mut body)
+    if loops == 1 { return body }
+    core.Node { kind: .Rep, count: loops, effects: [], children: [body] }
+}
+
+/// The node of one cadence occurrence: a plain action, or a phase when it owns nested schedules.
+priv fn occurrence(move id: str, len: u32, move effects: Vec<core.Effect>, move children: Vec<core.Node>) -> core.Node {
+    let kind: core.NodeKind = if children.is_empty() { .Action } else { .Phase }
+    let n = core.Node { kind, id, length: len, effects, children }
+    hint_images(mut n)
+    n
+}
+
+/// `every LEN [-> NAME] [offset LEN] { ... }`: a clock of its own, but the enclosing pattern's registers.
+priv fn parse_cadence(mut p: Parser, span: u32, mut warnings: Vec<str>) -> core.Node fails { Fault } {
+    p.c.expect_word("every")?
+    if p.c.accept_word("ramp") { return parse_ramp(mut p, span, mut warnings)? }
+    let at = p.c.at
+    let len = p.length()?
+    if len == 0 { fail fault("cadence length must be > 0", at) }
+    let id = p.new_id()
+    let name = p.c.arrow_name()?
+    let offset: u32 = if p.c.accept_word("offset") { p.length()? } else { 0 }
+    p.clocks.push(Scope { name, id: id.clone(), len })
+    let effects: Vec<core.Effect> = []
+    let children: Vec<core.Node> = []
+    parse_body(mut p, len, mut effects, mut children, mut warnings)?
+    p.clocks.truncate(p.clocks.len() - 1)
+    let n = occurrence(move id, len, move effects, move children)
+    if offset == 0 { return n }
+    core.Node { kind: .Off, count: offset, effects: [], children: [n] }
+}
+
+/// The rest of `every ramp Af -> Bf steps N [ease E] [-> NAME] { ... }`: a sequence of N fixed segments that fill the span.
+/// The body is parsed again for each, inside its own clock and register scope, so only the running segment draws.
+priv fn parse_ramp(mut p: Parser, span: u32, mut warnings: Vec<str>) -> core.Node fails { Fault } {
+    let owner = p.clocks[p.clocks.len() - 1]
+    if owner.phase && owner.len == 0 {
+        fail fault("ramp cadence needs a fixed duration: put it in a timed pattern or use a fixed burst duration", p.c.at)
+    }
+    let at = p.c.at
+    let a = p.c.number()?
+    p.c.expect('f')?
+    p.c.expect_arrow()?
+    let b = p.c.number()?
+    p.c.expect('f')?
+    p.c.expect_word("steps")?
+    let steps_at = p.c.at
+    let steps = p.c.uint()?
+    if steps < 2 { fail fault("ramp `steps` must be >= 2", steps_at) }
+    let ease = p.ease()?
+    let name = p.c.arrow_name()?
+    if span < steps { fail fault("ramp span ${span}f can't fit $steps segments of >=1f each", at) }
+    p.segments += steps.to_u64()
+    if p.segments > MAX_SEGMENTS { fail fault("ramps expand to more than $MAX_SEGMENTS segments", steps_at) }
+    let lengths = sample_ramp(a, b, steps, ease, span)
+
+    p.c.expect('{')?
+    let open = p.c.at
+    p.c.skip_body()?
+    let close = p.c.at - 1
+    let segments: Vec<core.Node> = Vec.with_capacity(lengths.len())
+    for i in 0..lengths.len() {
+        let len = lengths[i]
+        let segment = if name.is_empty() { "" } else if i < 10 { "${name}_0$i" } else { "${name}_$i" }
+        let id = p.new_id()
+        p.clocks.push(Scope { name: segment.clone(), id: id.clone(), len })
+        p.regs.push(Scope { name: segment, id: id.clone(), len })
+        p.c.at = open
+        let effects: Vec<core.Effect> = []
+        let children: Vec<core.Node> = []
+        loop {
+            p.c.skip()
+            if p.c.at >= close { break }
+            parse_statement(mut p, len, mut effects, mut children, mut warnings)?
+        }
+        p.clocks.truncate(p.clocks.len() - 1)
+        p.regs.truncate(p.regs.len() - 1)
+        segments.push(occurrence(move id, len, move effects, move children))
+    }
+    p.c.at = close
+    p.c.expect('}')?
+    group(.Seq, move segments)
+}
+
+/// Segment lengths along the ease curve from `a` to `b`, scaled to sum to `span`: the endpoints set the shape, not a frame
+/// budget. Each is at least 1; the caller has checked `span >= steps`.
+priv fn sample_ramp(a: f32, b: f32, steps: u32, ease: Ease, span: u32) -> Vec<u32> {
+    let raw: Vec<f64> = Vec.with_capacity(steps.to_u64())
+    let sum: f64 = 0.0
+    for i in 0..steps.to_u64() {
+        // Midpoints, so neither end is favoured.
+        let t = (i.to_f64() + 0.5) / steps.to_f64()
+        let eased = match ease {
+            .Linear => t
+            .Late => t * t * t
+            .Early => 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)
+        }
+        let v = a.to_f64() + (b.to_f64() - a.to_f64()) * eased
+        raw.push(v)
+        sum += v
+    }
+    let scale: f64 = if sum > 0.0 { span.to_f64() / sum } else { 0.0 }
+    let out: Vec<u32> = Vec.with_capacity(raw.len())
+    let spare = span.to_i64()
+    for v in raw {
+        let len = std.num.max(lround(v * scale), 1).to_u32()
+        out.push(len)
+        spare -= len.to_i64()
+    }
+    spread(mut out, spare)
+    out
+}
+
+/// Folds `spare` frames into the segments one at a time, from the tail backwards and around, never below 1. The C++ steps
+/// frame by frame up to a budget; whole rounds are done at once here, because odd endpoints can leave billions.
+priv fn spread(mut out: Vec<u32>, spare: i64) {
+    let n = out.len().to_i64()
+    let grow = spare > 0
+    let left = if grow { spare } else { 0 - spare }
+    let budget = 2 * n + 4
+    for len in out { budget += len.to_i64() }
+    budget += spare
+    while left > 0 && budget > 0 {
+        let open: i64 = 0
+        let room: i64 = std.i64.MAX
+        for len in out {
+            if grow || len > 1 {
+                open += 1
+                if !grow { room = std.num.min(room, len.to_i64() - 1) }
+            }
+        }
+        if open == 0 { return }
+        let rounds = std.num.min(room, std.num.min(left / open, budget / n))
+        if rounds > 0 {
+            for len in mut out {
+                if grow { len += rounds.to_u32() } else if len > 1 { len -= rounds.to_u32() }
+            }
+            left -= rounds * open
+            budget -= rounds * n
+            continue
+        }
+        let i = out.len()
+        while i > 0 && left > 0 && budget > 0 {
+            i -= 1
+            budget -= 1
+            if grow || out[i] > 1 {
+                if grow { out[i] += 1 } else { out[i] -= 1 }
+                left -= 1
+            }
+        }
+    }
+}
+
+/// `burst [-> NAME] OPTIONS { [base {}] [enter {}] [burst {}] }`. Each branch owns its entry effects, schedules and clock.
+/// A burst has a sampled lifetime; a base runs until interrupted, so nothing may normalise against it.
+priv fn parse_burst(mut p: Parser, span: u32, mut warnings: Vec<str>) -> core.Node fails { Fault } {
+    let at = p.c.at
+    let first_draw = p.render.len()
+    let bounded = p.clock_len() != 0
+    p.c.expect_word("burst")?
+    let id = p.new_id()
+    let name = p.c.arrow_name()?
+
+    let period: u32 = 0
+    let chance_den: u32 = 0
+    let cooldown: u32 = 0
+    let dur_min: u32 = 0
+    let dur_max: u32 = 0
+    loop {
+        if p.c.accept_word("period") {
+            let period_at = p.c.at
+            period = p.c.uint()?
+            p.c.expect('f')?
+            if period == 0 { fail fault("burst `period` must be > 0", period_at) }
+        } else if p.c.accept_word("chance") {
+            let chance_at = p.c.at
+            p.c.expect('1')?
+            p.c.expect('/')?
+            chance_den = p.c.uint()?
+            if chance_den == 0 { fail fault("burst `chance` denominator must be > 0", chance_at) }
+        } else if p.c.accept_word("cooldown") {
+            cooldown = p.c.uint()?
+            p.c.expect('f')?
+        } else if p.c.accept_word("duration") {
+            let duration_at = p.c.at
+            dur_min = p.c.uint()?
+            p.c.expect('f')?
+            dur_max = dur_min
+            if p.c.accept('.') {
+                p.c.expect('.')?
+                dur_max = p.c.uint()?
+                p.c.expect('f')?
+            }
+            if dur_max < dur_min { fail fault("burst `duration` max is below min", duration_at) }
+        } else {
+            break
+        }
+    }
+    if period == 0 { fail fault("burst needs a `period`", p.c.at) }
+
+    // Authored in frames, counted by the controller in whole periods.
+    cooldown = to_ticks(cooldown, period)
+    dur_min = std.num.max(1, to_ticks(dur_min, period))
+    dur_max = std.num.max(dur_min, to_ticks(dur_max, period))
+    if dur_max.to_u64() * period.to_u64() > std.u32.MAX.to_u64() {
+        fail fault("burst duration rounded to its period exceeds the frame limit", p.c.at)
+    }
+    let max_frames = dur_max * period
+
+    let base = core.Node { kind: .Phase, id: p.new_id(), phase: "base", length: span, effects: [], children: [] }
+    let held = core.Node { kind: .Phase, id: p.new_id(), phase: "burst", length: max_frames, effects: [], children: [] }
+    let entered: Vec<core.Effect> = []
+    p.clocks.push(Scope { name, id: id.clone(), len: span })
+    let seen: Set<str> = []
+    p.c.expect('{')?
+    while p.c.peek() != '}' {
+        let block_at = p.c.at
+        let block = p.c.word()?
+        if !(block is "base" | "burst" | "enter") { fail fault("expected 'base', 'burst' or 'enter' block", block_at) }
+        if !seen.insert(block.clone()) { fail fault("duplicate '$block' block", block_at) }
+        let is_base = block == "base"
+        let phase_id = if is_base { base.id.clone() } else { held.id.clone() }
+        let phase_name = ""
+        if p.c.accept('-') {
+            p.c.expect('>')?
+            if block == "enter" { fail fault("enter is an event, not a named timed phase", block_at) }
+            phase_name = p.c.word()?
+            if is_base { base.phase = phase_name.clone() } else { held.phase = phase_name.clone() }
+        }
+        let known: u32 = if !is_base && dur_min == dur_max { max_frames } else { 0 }
+        p.clocks.push(Scope { name: phase_name, id: phase_id.clone(), len: known, phase: true })
+        let from = p.render.len()
+        let effects: Vec<core.Effect> = []
+        let children: Vec<core.Node> = []
+        parse_body(mut p, if is_base { span } else { max_frames }, mut effects, mut children, mut warnings)?
+        p.clocks.truncate(p.clocks.len() - 1)
+        if is_base {
+            p.reject_normalized(phase_id, from, "base has no fixed duration: use every Nf for local curves or over a named parent", block_at)?
+            base.effects = effects
+            base.children = children
+        } else if block == "burst" {
+            held.effects = effects
+            held.children = children
+        } else {
+            if !children.is_empty() { fail fault("enter runs once; put timed children in the burst block", block_at) }
+            entered = effects
+        }
+        let gate = "$phase_id.active"
+        for i in from..p.render.len() { p.render[i].cond = and_gate(p.render[i].cond, gate) }
+    }
+    p.c.expect('}')?
+    p.clocks.truncate(p.clocks.len() - 1)
+    // Inside an indefinite base or a sampled burst the owner cuts this controller off, so its length is not known either.
+    if !bounded {
+        p.reject_normalized(id, first_draw, "burst controller has no fixed enclosing duration: use a timed child or the enclosing occurrence's clock", at)?
+    }
+    if !seen.contains("base") && !seen.contains("burst") {
+        warnings.push("${locate(p.c.src, p.c.at)}: burst has neither a base nor a burst block")
+    }
+    entered.append_move(std.mem.take(mut held.effects))
+    held.effects = entered
+    hint_images(mut base)
+    hint_images(mut held)
+    core.Node {
+        kind: .Burst
+        id
+        length: span
+        effects: []
+        burst_period: period
+        burst_chance_den: chance_den
+        burst_cooldown: cooldown
+        burst_dur_min: dur_min
+        burst_dur_max: dur_max
+        children: [base, held]
+    }
+}
+
+/// Frames as whole periods, rounded up.
+priv fn to_ticks(frames: u32, period: u32) -> u32 { frames / period + (if frames % period != 0 { 1 } else { 0 }) }

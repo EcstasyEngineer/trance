@@ -1,2 +1,49 @@
-/// V3 pattern parser.
+/// The v3 pattern language front end: source text in, `core.Parsed` out. A port of
+/// `src/trance/visual/pattern_parser_v3.cpp`; the language itself is described in `docs/spec-grammar-v3.md`.
 namespace lang
+
+/// Why a source was refused. `line` and `col` count from 1, `col` in bytes; both are 0 when the C++ reports the
+/// failure without a position (a number its library refuses).
+@derive(Eq)
+pub struct Error { pub message: str, pub line: u64, pub col: u64 }
+
+/// Exactly the text the C++ player prints: `line:col: message`, or `internal: message` without a position.
+pub fn Error.text(e: Error) -> str {
+    if e.line == 0 { "internal: ${e.message}" } else { "${e.line}:${e.col}: ${e.message}" }
+}
+
+impl std.Show for Error {
+    fn show(e: Self, mut out: str) { out.push(e.text()) }
+}
+
+/// Parses one pattern. `beat` is the program's entrainment beat period in frames, 0 when it has no pulsed bed;
+/// `beats N` and `locked` lengths need it.
+pub fn parse(source: str, beat: u32) -> core.Parsed fails { Error } {
+    let warnings: Vec<str> = []
+    parse_with_warnings(source, beat, mut warnings)?
+}
+
+/// As `parse`, also appending non-fatal `line:col: message` diagnostics to `warnings`.
+pub fn parse_with_warnings(source: str, beat: u32, mut warnings: Vec<str>) -> core.Parsed fails { Error } {
+    parse_root(source, beat, mut warnings) catch {
+        Fault { message, at: .Some(pos) } => {
+            let (line, col) = line_col(source, pos)
+            fail Error { message: message.clone(), line, col }
+        }
+        Fault { message, at: .None } => fail Error { message: message.clone(), line: 0, col: 0 }
+    }
+}
+
+priv fn line_col(source: str, pos: u64) -> (u64, u64) {
+    let line: u64 = 1
+    let col: u64 = 1
+    for i in 0..std.num.min(pos, source.len()) {
+        if source.byte(i) == '\n' {
+            line += 1
+            col = 1
+        } else {
+            col += 1
+        }
+    }
+    (line, col)
+}
