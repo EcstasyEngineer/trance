@@ -210,31 +210,28 @@ test "open_path reads through the file service" {
     } }
 }
 
+/// Plays a file from the shelf to its end and puts it back. Gives the Media Foundation object and the sound.
+priv fn visit(mut s: Shelf, path: str) -> Option<(u64, Vec<f32>)> needs { Win, std.sys.Fs } {
+    let found: Option<Reader> = try s.open(path)
+    let .Some(r) = move found else { return .None }
+    let object = r.mp3[0].reader
+    let all = drain(mut r, 1000)
+    s.put(path, move r)
+    .Some((object, move all))
+}
+
 @target(os: "windows")
 test "a shelf hands back the same mp3 reader at its start, and forgets the longest unused" {
     provide { std.Unsafe } { provide { Win, std.sys.MemFs } {
         for i in 0..10u32 { std.sys.Fs.write("$i.mp3", hex(MP3_HEX))? }
         let s = Shelf.new()
-        let first = s.open("0.mp3")?
-        let fresh = drain(mut first, 1000)
-        let object = first.mp3[0].reader
-        s.put("0.mp3", move first)
+        defer Shelf.close(move s)
+        let (object, fresh) = visit(mut s, "0.mp3") ?? { fail NotFound {} }
         // The file is not read again, so losing it does not matter.
         std.sys.Fs.remove("0.mp3")?
-        let again = s.open("0.mp3")?
-        let same = again.mp3[0].reader == object
-        let replayed = drain(mut again, 1000)
-        s.put("0.mp3", move again)
-        for i in 1..10u32 {
-            let r = s.open("$i.mp3")?
-            s.put("$i.mp3", move r)
-        }
-        let full = s.kept.len_linear()
-        let missing: Option<Reader> = try s.open("0.mp3")
-        let gone = missing.is_none()
-        if move missing is .Some(r) { close(move r) }
-        s.close()
-        assert same && gone && full == ROOM
-        assert fresh.len() > 0 && fresh.view_of().eq(replayed)
+        let (again, replayed) = visit(mut s, "0.mp3") ?? { fail NotFound {} }
+        assert object == again && fresh.len() > 0 && fresh.view_of().eq(replayed)
+        for i in 1..10u32 { assert visit(mut s, "$i.mp3") is .Some(_) }
+        assert s.kept.len_linear() == ROOM && visit(mut s, "0.mp3") is .None
     } }
 }
