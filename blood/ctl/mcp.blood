@@ -226,7 +226,7 @@ priv fn look_tool(args: std.json.Value) -> std.json.Value needs { Player } fails
     said((part(all, "look") ?? .Null).encode())
 }
 
-priv fn change_tool(args: std.json.Value) -> std.json.Value needs { Player, Os, wire.Win, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Trouble } {
+priv fn change_tool(args: std.json.Value) -> std.json.Value needs { Player, Os, wire.Win, std.sys.Fs, std.sys.Clock } fails { Trouble } {
     only(args, keys_of(change_arguments()))?
     let ms: u64 = 0
     if part(args, "over") is .Some(v) {

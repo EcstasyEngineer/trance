@@ -112,9 +112,9 @@ pub fn Sight.check(s: Sight, patch: std.json.Value) -> Vec<str> fails { Trouble 
     notes
 }
 
-/// A number without decimals it does not need.
+/// A number without decimals it does not need, and no more than four.
 priv fn short(x: f32) -> str {
-    let s = std.json.encode(x)
+    let s = std.json.encode((std.f64.round(x.to_f64() * 10000.0) / 10000.0).to_f32())
     if s.ends_with(".0") { s[..s.len() - 2].clone() } else { s }
 }
 

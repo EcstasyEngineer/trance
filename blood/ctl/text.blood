@@ -29,7 +29,7 @@ pub fn look_text(s: Sight) -> str {
 
 /// What is on, what is wrong and what can be steered.
 pub fn status_text(s: Sight) -> str {
-    let out = "${s.now.folder}\n"
+    let out = "${s.now.folder.replace("/", "\\")}\n"
     let playing = if s.now.pattern.is_empty() { "nothing" } else { s.now.pattern.clone() }
     if s.now.themes.len() > 0 { playing.push(", with ${std.text.join(s.now.themes, " and ")}") }
     out.push("playing   $playing\n")
@@ -40,7 +40,8 @@ pub fn status_text(s: Sight) -> str {
         out.push("problem   ${note_text(s.now.notes[i])}\n")
     }
     if !s.now.inputs.is_empty() {
-        out.push("\nsteer it with\n")
+        let first = s.now.inputs[0]
+        out.push("\nSteer it, as in: inputs.${first.name} ${short((first.at.low + first.at.high) / 2.0)} over 10s\n")
         push_table(mut out, input_rows(s))
     }
     out
@@ -120,12 +121,13 @@ priv fn push_table(mut out: str, rows: Vec<(str, str)>) {
 }
 
 /// Commands that are not `live.Request`s. Those come from the schema.
-priv const OWN: [(str, str); 6] = [
+priv const OWN: [(str, str); 7] = [
+    ("-", "Do each line that comes in on standard input, as it comes, for scripts. # starts a comment."),
     ("player NUMBER|FOLDER", "Which player to talk to, by its number or part of its folder, when several run. Goes first."),
     ("check FOLDER|FILE", "Everything wrong with a show or a pattern file, without playing it."),
     ("import OLD.json [FOLDER]", "Turn a session of the old version into a show, beside it or in another folder. Never replaces a file."),
     ("guide", "How to write a pattern, with examples."),
-    ("help [SETTING]", "This, or only the part about one setting."),
+    ("help [SETTING]", "This, or about one setting. help settings lists them all."),
     ("mcp", "Serve an agent over standard input and output, as an MCP server with three tools."),
 ]
 
@@ -137,6 +139,9 @@ priv fn typed_as(name: str, field: str) -> str {
         _ => std.text.ascii_upper_str(field)
     }
 }
+
+/// The contract tells a program that `play` takes the text of a pattern. Here that text comes from somewhere.
+priv const PLAY_HERE: str = "Hold one pattern on screen, by name or from a file. With nothing after it, back to the show's own choice."
 
 /// How each request is typed, and what the contract says about it. `change` is typed as `PATH VALUE`.
 pub fn commands() -> Vec<(str, str)> {
@@ -186,14 +191,21 @@ pub fn help_text(place: Option<Place>) -> str {
             out.push("\nThen name a setting:\n\n")
             push_table(mut out, [(e.0.clone(), e.1.clone()) for e in EXAMPLES])
             out.push("\n")
-            push_table(mut out, commands())
-            out.push("\n--json at the start answers in JSON. With nothing after it, trancectl asks what to do, line by line.\n")
+            push_table(mut out, [(c.0.clone(), if c.0.starts_with("play ") { PLAY_HERE.clone() } else { c.1.clone() }) for c in commands()])
+            out.push("\n--json at the start answers in JSON. With nothing after it, trancectl asks what to do.\n")
             out.push("The exit status is 0 when it worked, 1 when something was refused or is wrong, 2 when no player runs.\n")
-            out.push("\nSettings, with what they are when nothing else is said:\n\n")
-            let schema = std.JsonSchema.json_schema<live.Show>()
-            for key in keys_of(part(schema, "properties") ?? .Null) { describe(key, inside(schema, key), usual([key.clone()], .Null), mut rows) }
         }
     }
+    push_table(mut out, rows)
+    out
+}
+
+/// Every setting there is.
+pub fn settings_text() -> str {
+    let out = "What each takes; what it is when nothing is said; what it does.\n\n"
+    let rows: Vec<(str, str)> = []
+    let schema = std.JsonSchema.json_schema<live.Show>()
+    for key in keys_of(part(schema, "properties") ?? .Null) { describe(key, inside(schema, key), usual([key.clone()], .Null), mut rows) }
     push_table(mut out, rows)
     out
 }

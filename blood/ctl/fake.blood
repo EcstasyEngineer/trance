@@ -37,8 +37,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdi
     }
 }
 
-priv fn set(folder: str) -> Stage needs { std.sys.Fs, std.sys.Clock, show.Disk } fails { show.Refused } {
-    let folder = show.open(folder, show.Options { check: ctl.fault_in, builtin: ctl.builtins() })?
+priv fn set(path: str) -> Stage needs { std.sys.Fs, std.sys.Clock, show.Disk } fails { show.Refused } {
+    let folder = show.open(path, show.Options { check: ctl.fault_in, builtin: ctl.builtins() })?
     Stage { folder: move folder, held: .None, source: "", dials: [], news: true }
 }
 
@@ -131,7 +131,7 @@ priv fn glide(mut s: Stage) {
 
 priv fn refusal(why: str) -> live.Reply { .Error { why: live.Note { text: why.clone() } } }
 
-priv fn answer(mut s: Stage, request: live.Request) -> live.Reply needs { std.sys.Fs, std.sys.Clock, show.Disk } {
+priv fn answer(mut s: Stage, request: live.Request) -> live.Reply needs { std.sys.Fs, show.Disk } {
     match request {
         .Look => .Look { show: s.folder.show().to_owned(), now: now(s) }
         .Change { show: patch } => {

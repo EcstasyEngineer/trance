@@ -5,6 +5,8 @@ namespace ctl
 priv const HANDS: u64 = 8
 /// A poll that did nothing at all is over long before this. One that is still looking through folders is not.
 priv const BUSY_NS: u64 = 1000000
+/// Frames of a film that are looked at. Going through whole ones would take longer than watching them all.
+priv const FRAMES: u64 = 60
 /// Stands in for the beat while a show's sound is not known yet, so that `beats` can be read at all.
 priv const ANY_BEAT: u32 = 24
 
@@ -131,6 +133,11 @@ priv fn pile_faults(p: Pile) -> Vec<live.Note> needs { decode.Win, std.sys.Fs } 
     let notes: Vec<live.Note> = []
     for i in 0..p.files.len() {
         let path = p.files[i].path
+        if show_ends(path, ".webm") {
+            let why = film_fault("${p.root}/$path")
+            if !why.is_empty() { notes.push(live.Note { file: path.clone(), text: why }) }
+            continue
+        }
         let bytes = std.sys.Fs.read("${p.root}/$path") catch {
             std.sys.IoError { kind, .. } => {
                 notes.push(live.Note { file: path.clone(), text: "cannot be read: ${kind.message()}" })
@@ -147,13 +154,14 @@ priv fn pile_faults(p: Pile) -> Vec<live.Note> needs { decode.Win, std.sys.Fs } 
 priv fn file_fault(path: str, kind: show.Kind, move bytes: Vec<u8>) -> str needs { decode.Win } {
     if bytes.is_empty() { return "is empty" }
     match kind {
-        .Picture => media_words(try media.load_still(bytes, 64))
-        .Clip => if show_ends(path, ".gif") {
-            match try media.Gif.open(move bytes, 64) {
-                .Ok(g) => if g.next() { "" } else { "is damaged" }
-                .Err(e) => error_words(e)
-            }
-        } else if bytes.view_of().starts_with(b"\x1a\x45\xdf\xa3") { "" } else { "is not a WebM film" }
+        .Picture => match try media.load_still(bytes, 64) {
+            .Ok(_) => if cut_short(bytes) { "is cut short; what is there is shown" } else { "" }
+            .Err(e) => error_words(e)
+        }
+        .Clip => match try media.Gif.open(move bytes, 64) {
+            .Ok(g) => if g.next() { "" } else { "is damaged" }
+            .Err(e) => error_words(e)
+        }
         .Sound => match try decode.open(move bytes) {
             .Ok(r) => {
                 let block = Vec.filled<f32>(8192, 0.0)
@@ -171,7 +179,38 @@ priv fn file_fault(path: str, kind: show.Kind, move bytes: Vec<u8>) -> str needs
     }
 }
 
-priv fn media_words(read: Result<media.Still, media.Error>) -> str { match read { .Ok(_) => "", .Err(e) => error_words(e) } }
+priv fn film_fault(path: str) -> str needs { std.sys.Fs } {
+    let file = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { kind, .. } => return "cannot be read: ${kind.message()}" }
+    let film = webm.Streamer.open(move file, 64) catch { e => return e.text() }
+    defer film.close()
+    let rgba: Vec<u8> = []
+    for _ in 0..FRAMES {
+        match try film.next_frame(mut rgba) {
+            .Ok(.Some(_)) => {}
+            .Ok(.None) => break
+            .Err(e) => return e.text()
+        }
+    }
+    if film.fault() is .Some(e) { "plays, but not all of it: ${e.text()}" } else { "" }
+}
+
+/// Whether a PNG or a JPEG lacks its end, which both of them mark. Such a file still shows its upper part.
+priv fn cut_short(d: [u8]) -> bool {
+    if d.starts_with(b"\x89PNG") { return last_at(d, b"IEND") is .None }
+    if !d.starts_with(b"\xff\xd8") { return false }
+    // The preview that many cameras put in front has an end of its own.
+    let .Some(data) = last_at(d, b"\xff\xda") else { return false }
+    if last_at(d, b"\xff\xd9") is .Some(end) { end < data } else { true }
+}
+
+priv fn last_at(d: [u8], mark: [u8]) -> Option<u64> {
+    let i = d.len()
+    while i >= mark.len() {
+        i -= 1
+        if d[i] == mark[mark.len() - 1] && d[..i + 1].ends_with(mark) { return .Some(i) }
+    }
+    .None
+}
 
 priv fn error_words(e: media.Error) -> str { e.message("")[1..].clone() }
 

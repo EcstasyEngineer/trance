@@ -163,7 +163,7 @@ test "a setting is shown the way it can be typed" {
 }
 
 test "help knows every setting, every request and only working examples" {
-    let help = help_text(.None)
+    let help = "${help_text(.None)}\n${settings_text()}"
     for key in ["screen", "fps", "sound.bed_db", "themes.NAME.weight", "patterns.NAME.on", "inputs.NAME"] { assert help.contains("\n$key ") }
     for word in ["look", "save", "reset", "play", "see", "open", "read", "quit", "help", "import", "check", "guide", "player", "mcp"] { assert help.contains("\n$word") }
     assert help.contains("Speed of everything, in ticks a second, 1 to 240.") && help.contains("full, window, overlay, hidden; full")
@@ -352,4 +352,68 @@ test "every setting and input name the guide uses exists" {
         for i in p.inputs { if i.name == "cut" || i.name == "calm" { names.push("${b.name}.${i.name}") } }
     }
     assert names.len() == 5 && names.contains("super_fast.calm")
+}
+
+test "check finds what is wrong with a show and where" {
+    provide { std.Unsafe } { provide { Os, show.Native, decode.Win, std.sys.Host, std.sys.Threads.Live } {
+        let d = std.r#test.TempDir.with_prefix("check")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root = d.path().clone()
+        let whole = std.text.from_utf8_lossy(b"GIF89a")
+        put("$root/drift.pattern", SEA)?
+        std.sys.Fs.make_dir_all("$root/coast")?
+        let picture = media.png_encode(8, 8, Vec.filled<u8>(256, 200))
+        std.sys.Fs.write_atomic("$root/coast/good.png", picture)?
+        assert check(root)?.is_empty()
+
+        std.sys.Fs.write_atomic("$root/coast/short.png", picture[..picture.len() - 12])?
+        put("$root/coast/not.png", "hello")?
+        put("$root/coast/not.gif", whole)?
+        put("$root/coast/not.webm", "hello")?
+        put("$root/coast/not.ogg", "hello")?
+        put("$root/coast/not.ttf", "hello")?
+        put("$root/coast/none.jpg", "")?
+        put("$root/bad.pattern", "pattern bad for 64f {\n  every 8 { image primary }\n}")?
+        put("$root/beat.pattern", "pattern beat for beats 4 { every beats 1 { image primary } }")?
+        put("$root/show.json", "{\"themes\":{\"cost\":{}},\"inputs\":{\"depth\":7,\"dpeth\":1,\"words\":0.5}}")?
+        let found = [note_text(n) for n in check(root)?]
+        let expected: Vec<str> = [
+            "bad.pattern:2:", "there is no theme \"cost\"", "beat.pattern:1:", "inputs.depth is 7, but it goes from 0 to ", "inputs.dpeth: no pattern reads it; did you mean depth?",
+            "coast/none.jpg: is empty", "coast/not.gif: ", "coast/not.ogg: is not", "coast/not.png: is not", "coast/not.ttf: is not", "coast/not.webm: ", "coast/short.png: is cut short",
+        ]
+        for e in expected { assert found.any({ f => f.contains(e) }) }
+        assert found.len() == expected.len()
+
+        // A beat makes the pattern that needs one right.
+        put("$root/show.json", "{\"sound\":{\"bed\":[{\"hz\":200,\"pulse\":5}]}}")?
+        assert !check(root)?.any({ n => n.file.starts_with("beat") })
+        assert check("$root/bad.pattern")?.len() == 1 && check("$root/drift.pattern")?.is_empty()
+        assert (try check("$root/nowhere")) is .Err(_)
+    } }
+}
+
+priv const OLD: str = r##"{ "format": "trance-session", "format_version": 1, "first_playlist_item": "a", "playlist": { "a": { "standard": { "program": "a" } } },
+  "theme_map": { "coast": { "scan": "coast", "text_line": ["LET\nGO"] } }, "program_map": { "a": { "global_fps": 90, "enabled_theme": [ { "theme_name": "coast", "random_weight": 2 } ] } } }"##
+
+test "an old session becomes a show, and no file is ever replaced" {
+    provide { Os, std.sys.Host } {
+        let d = std.r#test.TempDir.with_prefix("import")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root = d.path().clone()
+        put("$root/old one/my.session.json", OLD)?
+        let said = import(["$root/old one/my.session.json"])?
+        assert said.contains("wrote ") && said.contains("What is different now")
+        let made = std.json.decode<live.Show>(std.sys.Fs.read_text("$root/old one/show.json")?)?
+        assert made.fps == 90 && made.themes.get("coast")?.weight == 2
+        assert std.sys.Fs.read_text("$root/old one/coast/words from the session.txt")? == "LET GO\n"
+        // The second time everything is in the way, and one file alone is enough to stop the rest.
+        assert (try import(["$root/old one/my.session.json"])) is .Err(t) && t.why.starts_with("nothing was written")
+        put("$root/new/coast/words from the session.txt", "mine")?
+        assert (try import(["$root/old one/my.session.json", "$root/new"])) is .Err(_)
+        assert !std.sys.Fs.exists("$root/new/show.json")? && std.sys.Fs.read_text("$root/new/coast/words from the session.txt")? == "mine"
+        assert import(["$root/old one/my.session.json", "$root/other"])?.contains("are still in")
+        assert (try import([])) is .Err(_) && (try import(["$root/none.json"])) is .Err(_)
+        put("$root/odd.json", "{}")?
+        assert (try import(["$root/odd.json"])) is .Err(odd) && odd.why.contains("not a session")
+    }
 }

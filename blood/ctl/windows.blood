@@ -25,6 +25,8 @@ priv fn wide(s: str) -> Vec<u16> {
 /// `path` from the root of its drive, because the player runs in another folder.
 pub fn whole_path(path: str) -> str needs { Os } {
     let full = Vec.filled<u16>(32768, 0)
+    // PowerShell completes a folder as 'C:\my shows\', and then hands over a quote in place of its last backslash.
+    let path = path.replace("\"", "")
     let n = Os.full_path(wide(path), 32768, mut full, 0).to_u64()
     if n == 0 || n >= 32768 { path.clone() } else { std.utf16.utf16_to_utf8_lossy(full[..n]) }
 }
