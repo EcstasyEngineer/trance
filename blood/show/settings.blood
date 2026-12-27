@@ -4,14 +4,14 @@ namespace show
 priv fn nothing() -> std.json.Value { .Object { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() } }
 
 /// Takes in the settings file as the listing shows it, or its absence. False when it should be tried again.
-priv fn read_settings(mut f: Folder, found: Option<Stamp>) -> bool needs { std.sys.Fs, Disk } {
+priv fn read_settings(mut f: Folder, found: Option<Stamp>) -> bool needs { Disk } {
     let .Some(stamp) = found else {
         f.stamp = Stamp {}
         take_text(mut f, "")
         return true
     }
     if stamp == f.stamp { return true }
-    let path = "${f.root}/${f.file}"
+    let path = under(f.root, f.file)
     if !f.opening && !Disk.finished(path) { return false }
     match read_text(path) {
         .Ok(text) => {
@@ -21,7 +21,9 @@ priv fn read_settings(mut f: Folder, found: Option<Stamp>) -> bool needs { std.s
         },
         .Err(why) => {
             blame(mut f, " $why")
-            false
+            // Too long will still be too long in a moment; anything else may pass.
+            if why == TOO_LONG { f.stamp = stamp }
+            why == TOO_LONG
         },
     }
 }
@@ -139,20 +141,24 @@ pub fn Folder.reset(mut f: Folder) {
 
 /// Writes the changes into the settings file, leaving the rest of it as it was. It is replaced in one step, so a crash
 /// leaves the old file or the new one. Refuses when the file is not what the changes were made to.
-pub fn Folder.save(mut f: Folder) needs { std.sys.Fs } fails { Refused } {
+pub fn Folder.save(mut f: Folder) needs { Disk } fails { Refused } {
     if !f.changed() { return }
-    let path = "${f.root}/${f.file}"
+    let path = under(f.root, f.file)
     if f.fault != "" { fail Refused { why: "${f.file}${f.fault}. Put that right first, then save." } }
-    let there = std.sys.Fs.exists(path) ?? true
-    let on_disk = if there { read_text(path) } else { Result<str, str>.Ok("") }
-    let same = on_disk is .Ok(text) && text == f.text
+    let on_disk = Disk.read(path, LONGEST_TEXT) catch {
+        std.sys.IoError { kind, .. } => {
+            if !(kind is .NotFound) { fail Refused { why: "${f.file} cannot be read: ${kind.message()}" } }
+            []
+        }
+    }
+    let same = text_of(on_disk) == f.text
     if !same { fail Refused { why: "${f.file} has just changed on disk. Look at the result, then save again." } }
     let text = merged(f.text, f.layer)
     // Never write a file that would not read back as exactly what is playing.
     if !((try read_show(text)) is .Ok(back) && back == f.show) {
         fail Refused { why: "${f.file} could not be put together correctly, so it was left alone." }
     }
-    try { std.sys.Fs.write_atomic(path, text)? } catch {
+    try { Disk.replace(path, text)? } catch {
         std.sys.IoError { kind, .. } => fail Refused { why: "${f.file} could not be written: ${kind.message()}" }
     }
     f.text = move text

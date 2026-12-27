@@ -19,6 +19,16 @@ test "phrases are capitals, accents included, broken near the middle" {
     assert phrases("one") == ["ONE"] && phrases("").is_empty()
 }
 
+test "capitals agree with Unicode in the scripts people write" {
+    let ranges: Vec<(u32, u32)> = [(0, 0x180), (0x384, 0x3CF), (0x400, 0x530), (0x1E00, 0x1F00), (0x4E00, 0x4E80), (0x3040, 0x3100)]
+    for (from, to) in ranges {
+        for c in from..to {
+            // Long s with a dot, whose capital is shared with another letter.
+            if c != 0x1E9B { assert upper(c) == std.text.upper_char(std.text.Char(c)) }
+        }
+    }
+}
+
 test "kinds go by the last ending, whatever its case" {
     assert kind_of("A.JPG") is .Picture && kind_of("a.b.gif") is .Clip && kind_of("Notes.TXT") is .Words
     assert kind_of("x.mp4") is .Unreadable && kind_of("x.heic") is .Unreadable && kind_of("x.aiff") is .Unreadable

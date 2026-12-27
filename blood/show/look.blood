@@ -1,14 +1,16 @@
 /// Listing one folder and working out what is different, and turning what was found into themes and patterns.
 namespace show
 
-priv fn look(mut f: Folder, job: Job, now: u64) needs { std.sys.Fs, Disk } {
+priv fn look(mut f: Folder, job: Job, now: u64) needs { Disk } {
     let i = job.dir.to_u64()
-    if !f.dirs[i].here { return }
+    if !f.dirs[i].here || (f.missing && job.dir != ROOT) { return }
     let name = f.dirs[i].name.clone()
-    let place = if name == "" { f.root.clone() } else { "${f.root}/$name" }
+    let place = if name == "" { f.root.clone() } else { under(f.root, name) }
     let found = Disk.list(place) catch {
         std.sys.IoError { kind, .. } => {
-            unlisted(mut f, job.dir, kind, now)
+            // If the whole show has just gone, this folder is not deleted, and neither is what was loaded from it.
+            let gone = job.dir != ROOT && (try Disk.list(f.root)) is .Err(_)
+            unlisted(mut f, if gone { ROOT } else { job.dir }, kind, now)
             return
         }
     }
@@ -26,7 +28,8 @@ priv fn look(mut f: Folder, job: Job, now: u64) needs { std.sys.Fs, Disk } {
     let links: Vec<str> = []
     let strange: Vec<str> = []
     let settings: Option<Stamp> = .None
-    let retry = false
+    // When to look again although nothing may tell us to, or 0.
+    let again: u64 = 0
     let same = true
     for e in move found {
         if e.what is .Folder {
@@ -37,7 +40,7 @@ priv fn look(mut f: Folder, job: Job, now: u64) needs { std.sys.Fs, Disk } {
             links.push(e.name.clone())
             continue
         }
-        if job.dir == ROOT && std.text.eq_ignore_ascii_case(e.name, f.file) {
+        if job.dir == ROOT && same_name(e.name, f.file) {
             settings = .Some(Stamp { size: e.size, time: e.time })
             continue
         }
@@ -57,11 +60,11 @@ priv fn look(mut f: Folder, job: Job, now: u64) needs { std.sys.Fs, Disk } {
             entries.push(move x)
             continue
         }
-        let path = "$place/${e.name}"
+        let path = under(place, e.name)
         // Half a file is worse than the old one, or none. During the first look there is no old one to keep and
         // thousands to ask about, and a file still being written then is seen to change when it is done.
         if !f.opening && !Disk.finished(path) {
-            retry = true
+            again = RETRY
             if known { entries.push(move x) }
             continue
         }
@@ -84,7 +87,7 @@ priv fn look(mut f: Folder, job: Job, now: u64) needs { std.sys.Fs, Disk } {
             if !keep_text(mut x, move text, bad) {
                 // Different from any real time, so the next look reads it again.
                 x.time = 0
-                retry = true
+                if again == 0 { again = BEAT }
             }
         }
         entries.push(move x)
@@ -105,9 +108,11 @@ priv fn look(mut f: Folder, job: Job, now: u64) needs { std.sys.Fs, Disk } {
     f.dirs[i].links = move links
     f.dirs[i].strange = move strange
     f.dirs[i].fault = ""
-    if job.dir == ROOT && !read_settings(mut f, settings) { retry = true }
-    if retry { touch(mut f, job.dir, false, now + RETRY) }
+    if job.dir == ROOT && !read_settings(mut f, settings) { again = RETRY }
+    if again > 0 { touch(mut f, job.dir, false, now + again) }
 }
+
+priv fn under(folder: str, name: str) -> str { if folder.ends_with("/") { "$folder$name" } else { "$folder/$name" } }
 
 priv fn entry() -> Entry { Entry { name: "", kind: .Junk, size: 0, time: 0, id: 0, rev: 1 } }
 
@@ -135,7 +140,7 @@ priv fn on_the_way(name: str, themes: Map<str, live.Theme>) -> bool {
     let values = themes.values_view()
     for i in 0..keys.len() {
         if !values[i].only || keys[i].len() < name.len() || !keys[i].is_char_boundary(name.len()) { continue }
-        if std.text.eq_ignore_ascii_case(keys[i][..name.len()], name) { return true }
+        if same_name(keys[i][..name.len()], name) { return true }
     }
     false
 }
@@ -173,10 +178,12 @@ priv fn unlisted(mut f: Folder, id: u32, kind: std.sys.IoKind, now: u64) {
     touch(mut f, id, false, now + BEAT)
 }
 
+priv const TOO_LONG: str = "is over 1 MB"
+
 /// Text from a file, or why not.
-priv fn read_text(path: str) -> Result<str, str> needs { std.sys.Fs } {
-    let bytes = std.sys.Fs.read_regular_bounded(path, LONGEST_TEXT) catch {
-        std.sys.IoError { kind, .. } => return .Err(if kind is .Invalid { "is over 1 MB" } else { "cannot be read: ${kind.message()}" })
+priv fn read_text(path: str) -> Result<str, str> needs { Disk } {
+    let bytes = Disk.read(path, LONGEST_TEXT) catch {
+        std.sys.IoError { kind, .. } => return .Err(if kind is .Invalid { TOO_LONG } else { "cannot be read: ${kind.message()}" })
     }
     .Ok(text_of(bytes))
 }
@@ -186,7 +193,7 @@ priv fn keep_text(mut x: Entry, move text: Result<str, str>, bad: Option<Fault>)
     match move text {
         .Err(why) => {
             x.fault = why.clone()
-            why == "is over 1 MB"
+            why == TOO_LONG
         },
         .Ok(text) => {
             x.fault = ""

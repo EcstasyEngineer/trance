@@ -113,13 +113,14 @@ priv const ROOT: u32 = 0
 
 /// Opens a folder, or a settings file such as `night.json` in one.
 pub fn open(path: str, move options: Options) -> Folder needs { std.sys.Fs, std.sys.Clock, Disk } fails { Refused } {
-    let (root, file) = if kind_of(path) is .Junk && std.text.eq_ignore_ascii_case(extension(path), "json") {
-        let flavor = std.path.host_flavor()
-        (std.path.parent_in(flavor, path) ?? ".", std.path.file_name_in(flavor, path) ?? "show.json")
-    } else {
-        (path.clone(), "show.json")
+    let root = slashes(path)
+    let file = "show.json"
+    if extension(root) == "json" {
+        let (folder, name) = split(root)
+        root = if folder != "" { folder } else if name.len() < root.len() { "/" } else { "." }
+        file = name
     }
-    if root == "" { root = "." }
+    while root.len() > 1 && root.ends_with("/") && !root.ends_with(":/") { root = root[..root.len() - 1].clone() }
     let last_file: u32 = 0
     let builtin: Vec<Pattern> = []
     for b in options.builtin {
@@ -142,6 +143,13 @@ pub fn open(path: str, move options: Options) -> Folder needs { std.sys.Fs, std.
     }
     f.news = true
     move f
+}
+
+/// With forward slashes. `str.replace` would do, and is larger than everything else in this file.
+priv fn slashes(path: str) -> str {
+    let out = std.bytes.of_str(path)
+    for c in mut out { if c == '\\' { c = '/' } }
+    std.text.from_utf8_slice(out) ?? ""
 }
 
 pub fn Folder.close(move f: Folder) needs { std.sys.Fs } {

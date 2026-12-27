@@ -1,4 +1,5 @@
-/// Folder listings. Windows gives size and time with each name, so one pass finds everything and what changed.
+/// The few things a show needs from the disk, straight from Windows. A listing gives size and time with each name, so one
+/// pass finds everything and what changed; and std's own file layer, which does far more, stays out of the player.
 namespace show
 
 @derive(Copy, Eq)
@@ -16,6 +17,10 @@ pub shareable service Disk {
     fn list(path: str) -> Vec<Found> fails { std.sys.IoError }
     /// False while another program still has `path` open for writing.
     fn finished(path: str) -> bool
+    /// The whole file, which may be `most` bytes long and no longer.
+    fn read(path: str, most: u64) -> Vec<u8> fails { std.sys.IoError }
+    /// Puts `bytes` in place of `path` in one step: afterwards it holds the old contents or the new, never part of them.
+    fn replace(path: str, bytes: [u8]) fails { std.sys.IoError }
 }
 
 /// `WIN32_FIND_DATAW`.
@@ -36,12 +41,24 @@ pub shareable extern service Win {
     fn close_find(find: u64) -> i32 = "FindClose"
     fn open(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
     fn close(file: u64) -> i32 = "CloseHandle"
+    fn size(file: u64, mut size: i64) -> i32 = "GetFileSizeEx"
+    fn read(file: u64, @ptr mut into: [u8], count: u32, mut done: u32, overlapped: u64) -> i32 = "ReadFile"
+    fn write(file: u64, @ptr from: [u8], count: u32, mut done: u32, overlapped: u64) -> i32 = "WriteFile"
+    fn move_file(@ptr from: [u16], @ptr to: [u16], flags: u32) -> i32 = "MoveFileExW"
+    fn delete(@ptr path: [u16]) -> i32 = "DeleteFileW"
     fn error() -> u32 = "GetLastError"
 }
 
 /// What a program provides besides `std.sys.Fs` and `std.sys.Clock`.
 pub bundle Native = { Win, Disk.Windows }
 
+priv const READ: u32 = 0x8000_0000
+priv const WRITE: u32 = 0x4000_0000
+priv const SHARE_WRITE: u32 = 2
+priv const SHARE_ALL: u32 = 7
+priv const CREATE_ALWAYS: u32 = 2
+priv const OPEN_EXISTING: u32 = 3
+priv const REPLACE_AND_WAIT: u32 = 1 | 8
 priv const HIDDEN: u32 = 0x2
 priv const FOLDER: u32 = 0x10
 priv const REPARSE: u32 = 0x400
@@ -58,12 +75,45 @@ pub layer Disk.Windows: Disk needs { Win } {
     fn finished(path: str) -> bool {
         let wide = std.sys.to_win32_wide_path(path)
         // Read access, sharing everything except writing: refused exactly while a writer has the file.
-        let file = Win.open(wide, 0x8000_0000, 1 | 4, 0, 3, 0, 0)
+        let file = Win.open(wide, READ, SHARE_ALL & ~SHARE_WRITE, 0, OPEN_EXISTING, 0, 0)
         if file == NONE { return Win.error() != SHARING_VIOLATION }
         let _ = Win.close(file)
         true
     }
+    fn read(path: str, most: u64) -> Vec<u8> fails { std.sys.IoError } {
+        let wide = std.sys.to_win32_wide_path(path)
+        let file = Win.open(wide, READ, SHARE_ALL, 0, OPEN_EXISTING, 0, 0)
+        if file == NONE { fail last_error(path) }
+        defer close_file(file)
+        let size: i64 = 0
+        if Win.size(file, mut size) == 0 { fail last_error(path) }
+        if size.to_u64() > most { fail std.sys.IoError { kind: .Invalid, path: path.clone() } }
+        let bytes: Vec<u8> = Vec.filled(size.to_u64(), 0)
+        let done: u32 = 0
+        if size > 0 && Win.read(file, mut bytes, size.to_u32(), mut done, 0) == 0 { fail last_error(path) }
+        bytes.truncate(done.to_u64())
+        bytes
+    }
+    fn replace(path: str, bytes: [u8]) fails { std.sys.IoError } {
+        // Beside the real one, because only a move within a folder is one step.
+        let temporary = std.sys.to_win32_wide_path("$path.tmp")
+        let file = Win.open(temporary, WRITE, 0, 0, CREATE_ALWAYS, 0, 0)
+        if file == NONE { fail last_error(path) }
+        let done: u32 = 0
+        let good = Win.write(file, bytes, bytes.len().to_u32(), mut done, 0) != 0 && done.to_u64() == bytes.len()
+        let why = last_error(path)
+        let _ = Win.close(file)
+        if good {
+            if Win.move_file(temporary, std.sys.to_win32_wide_path(path), REPLACE_AND_WAIT) != 0 { return }
+            why = last_error(path)
+        }
+        let _ = Win.delete(temporary)
+        fail why
+    }
 }
+
+priv fn last_error(path: str) -> std.sys.IoError needs { Win } { std.sys.io_of(std.sys.win32_error_to_errno(Win.error()), path) }
+priv fn close_file(file: u64) needs { Win } { let _ = Win.close(file) }
 
 priv fn list_windows(path: str) -> Vec<Found> needs { Win } fails { std.sys.IoError } {
     let data = FindData {
@@ -71,10 +121,10 @@ priv fn list_windows(path: str) -> Vec<Found> needs { Win } fails { std.sys.IoEr
         name: [0; 260], short: [0; 14],
     }
     let all: Vec<Found> = []
-    let wide = std.sys.to_win32_wide_path("$path/*")
+    let wide = std.sys.to_win32_wide_path(under(path, "*"))
     // Basic information, large fetch: no short names, and fewer trips to the disk.
     let find = Win.first(wide, 1, mut data, 0, 0, 2)
-    if find == NONE { fail std.sys.io_of(std.sys.win32_error_to_errno(Win.error()), path) }
+    if find == NONE { fail last_error(path) }
     defer close_find(find)
     loop {
         // A leading dot is `.`, `..`, or how tools hide files on any system.
@@ -123,4 +173,10 @@ pub layer Disk.Plain: Disk needs { std.sys.Fs } {
         all
     }
     fn finished(_path: str) -> bool { true }
+    fn read(path: str, most: u64) -> Vec<u8> fails { std.sys.IoError } {
+        let bytes = std.sys.Fs.read(path)?
+        if bytes.len() > most { fail std.sys.IoError { kind: .Invalid, path: path.clone() } }
+        bytes
+    }
+    fn replace(path: str, bytes: [u8]) fails { std.sys.IoError } { std.sys.Fs.write_atomic(path, bytes)? }
 }

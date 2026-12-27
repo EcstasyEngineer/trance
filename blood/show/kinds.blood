@@ -40,8 +40,9 @@ priv fn extension(name: str) -> str {
     while i > 0 {
         i -= 1
         if name.byte(i) == '.' {
-            let end = name[i + 1..].clone()
-            return std.text.ascii_lower_str(end)
+            let end = std.bytes.of_str(name[i + 1..])
+            for c in mut end { c = std.text.ascii_lower(c) }
+            return std.text.from_utf8_slice(end) ?? ""
         }
     }
     ""

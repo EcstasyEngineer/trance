@@ -36,11 +36,39 @@ priv fn from_western(bytes: [u8]) -> str {
 /// part of the first phrase, showed lines of nothing but spaces, and found the middle in bytes rather than letters.
 priv fn phrases(text: str) -> Vec<str> {
     let all: Vec<str> = []
-    for line in text.lines() {
-        let phrase = line.trim()
+    let from: u64 = 0
+    for i in 0..=text.len() {
+        if i < text.len() && text.byte(i) != '\n' { continue }
+        let phrase = text[from..i].trim()
         if !phrase.is_empty() { all.push(in_two(phrase)) }
+        from = i + 1
     }
     all
+}
+
+/// The capital of a Latin, Greek or Cyrillic letter, and anything else as it is. std knows every script, and its table
+/// for that is 15 KB; the scripts left out here have no capitals, bar a few historical ones.
+priv fn upper(c: u32) -> u32 {
+    let odd = c & 1 == 1
+    let paired = c >= 0x100 && c <= 0x137 || c >= 0x14A && c <= 0x177 || c >= 0x460 && c <= 0x481
+        || c >= 0x48A && c <= 0x4BF || c >= 0x4D0 && c <= 0x52F || c >= 0x1E00 && c <= 0x1E95 || c >= 0x1EA0 && c <= 0x1EFF
+    let paired_late = c >= 0x139 && c <= 0x148 || c >= 0x179 && c <= 0x17E || c >= 0x4C1 && c <= 0x4CE
+    if c >= 'a' && c <= 'z' || c >= 0xE0 && c <= 0xFE && c != 0xF7 || c >= 0x3B1 && c <= 0x3CB && c != 0x3C2 || c >= 0x430 && c <= 0x44F { return c - 32 }
+    if c >= 0x450 && c <= 0x45F { return c - 80 }
+    if c == 0x131 { return 'I' }
+    if paired && odd || paired_late && !odd { return c - 1 }
+    match c {
+        0xB5 => 0x39C,
+        0xFF => 0x178,
+        0x17F => 'S',
+        0x3AC => 0x386,
+        0x3AD | 0x3AE | 0x3AF => c - 37,
+        0x3C2 => 0x3A3,
+        0x3CC => 0x38C,
+        0x3CD | 0x3CE => c - 63,
+        0x4CF => 0x4C0,
+        _ => c,
+    }
 }
 
 priv fn in_two(phrase: str) -> str {
@@ -58,7 +86,7 @@ priv fn in_two(phrase: str) -> str {
                 best = .Some(out.len())
             }
         }
-        let _ = out.push_scalar(std.text.upper_char(c))
+        let _ = out.push_scalar(upper(c))
         i += 1
     }
     if best is .Some(at) { out.set(at, '\n') }

@@ -361,7 +361,7 @@ priv fn unknown(v: std.json.Value, who: str, known: Vec<str>, mut lost: Vec<str>
 priv fn tidy(path: str) -> Option<str> {
     if path.contains(":") || path.starts_with("/") || path.starts_with("\\") { return .None }
     let parts: Vec<str> = []
-    for p in path.replace("\\", "/").split("/") {
+    for p in slashes(path).split("/") {
         if p == "" || p == "." { continue }
         if p == ".." { return .None }
         parts.push(p.clone())

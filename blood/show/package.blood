@@ -6,7 +6,10 @@ Package {
     caps: [.Clock, .Env, .Fs, .Stdio]
     test_caps: [.Process]
     ffi: Ffi {
-        symbols: ["FindFirstFileExW", "FindNextFileW", "FindClose", "CreateFileW", "CloseHandle", "GetLastError"]
+        symbols: [
+            "FindFirstFileExW", "FindNextFileW", "FindClose", "CreateFileW", "CloseHandle", "GetLastError",
+            "GetFileSizeEx", "ReadFile", "WriteFile", "MoveFileExW", "DeleteFileW",
+        ]
         windows: Link { libs: ["kernel32"] }
     }
 }
