@@ -1,0 +1,218 @@
+/// The Windows half: opening pipes only this user can reach, finding the players that run, and moving bytes without
+/// ever waiting.
+namespace wire
+
+pub shareable extern service Win {
+    priv fn create_pipe(name: std.ffi.CStr, open: u32, mode: u32, most: u32, out: u32, into: u32, wait: u32, security: Security) -> u64 = "CreateNamedPipeA"
+    priv fn accept(pipe: u64, overlapped: u64) -> i32 = "ConnectNamedPipe"
+    priv fn set_mode(pipe: u64, mut mode: u32, count: u64, timeout: u64) -> i32 = "SetNamedPipeHandleState"
+    priv fn open_file(name: std.ffi.CStr, access: u32, share: u32, security: u64, how: u32, flags: u32, like: u64) -> u64 = "CreateFileA"
+    priv fn read(file: u64, @ptr mut into: [u8], bytes: u32, mut got: u32, overlapped: u64) -> i32 = "ReadFile"
+    priv fn write(file: u64, @ptr from: [u8], bytes: u32, mut sent: u32, overlapped: u64) -> i32 = "WriteFile"
+    priv fn close_handle(handle: u64) -> i32 = "CloseHandle"
+    priv fn last_error() -> u32 = "GetLastError"
+    priv fn process_id() -> u32 = "GetCurrentProcessId"
+    priv fn process() -> u64 = "GetCurrentProcess"
+    priv fn sleep(ms: u32) = "Sleep"
+    priv fn local_free(at: u64) -> u64 = "LocalFree"
+    priv fn copy_text(@ptr mut to: [u8], from: u64, most: i32) -> u64 = "lstrcpynA"
+    priv fn find_first(pattern: std.ffi.CStr, @ptr mut found: [u8]) -> u64 = "FindFirstFileA"
+    priv fn find_next(search: u64, @ptr mut found: [u8]) -> i32 = "FindNextFileA"
+    priv fn find_close(search: u64) -> i32 = "FindClose"
+    priv fn open_token(process: u64, access: u32, mut token: u64) -> i32 = "OpenProcessToken"
+    priv fn token_information(token: u64, what: u32, @ptr mut into: [u64], bytes: u32, mut used: u32) -> i32 = "GetTokenInformation"
+    priv fn owner_of(handle: u64, kind: u32, what: u32, mut owner: u64, group: u64, access: u64, audit: u64, mut descriptor: u64) -> u32 = "GetSecurityInfo"
+    priv fn sid_text(sid: u64, mut text: u64) -> i32 = "ConvertSidToStringSidA"
+    priv fn descriptor_of(text: std.ffi.CStr, revision: u32, mut descriptor: u64, size: u64) -> i32 = "ConvertStringSecurityDescriptorToSecurityDescriptorA"
+}
+
+/// SECURITY_ATTRIBUTES.
+@repr(C) @derive(Copy)
+priv struct Security { bytes: u32, pad: u32, descriptor: u64, inherit: u32, pad2: u32 }
+
+pub enum Error {
+    /// No player with that number is running.
+    NoPlayer
+    /// A pipe has the right name but belongs to another user, so it is not trusted.
+    NotOurs
+    /// The player has as many callers as it takes.
+    Busy
+    /// The other side went away.
+    Gone
+    /// No answer in the time allowed.
+    Late
+    /// The other side sent something that is not an answer.
+    Damaged { why: str }
+    /// Windows refused something else.
+    Refused { what: str, code: u32 }
+}
+
+impl std.Show for Error {
+    fn show(e: Self, mut s: str) {
+        match e {
+            .NoPlayer => s.push("no player is running")
+            .NotOurs => s.push("that player belongs to another user")
+            .Busy => s.push("the player is busy with too many other programs")
+            .Gone => s.push("the player went away")
+            .Late => s.push("the player did not answer in time")
+            .Damaged { why } => s.push("the player sent something unreadable: $why")
+            .Refused { what, code } => s.push("Windows refused to $what (error $code)")
+        }
+    }
+}
+
+const NOWHERE: u64 = 0xFFFF_FFFF_FFFF_FFFF
+const PREFIX: str = "trance-"
+const PIPE_BYTES: u32 = 65536
+
+const DUPLEX: u32 = 0x3
+const FIRST_INSTANCE: u32 = 0x0008_0000
+/// Byte stream, never waits, no callers from other machines.
+const PIPE_MODE: u32 = 0x1 | 0x8
+const NEVER_WAIT: u32 = 0x1
+
+const READ_WRITE: u32 = 0xC000_0000
+const OPEN_EXISTING: u32 = 3
+/// The server learns who is calling and cannot act as them.
+const IDENTIFY_ONLY: u32 = 0x0011_0000
+
+const FILE_NOT_FOUND: u32 = 2
+const ACCESS_DENIED: u32 = 5
+const PIPE_BUSY: u32 = 231
+const NO_DATA: u32 = 232
+const STILL_LISTENING: u32 = 536
+
+priv fn text_at(address: u64) -> str needs { Win } {
+    let bytes = Vec.filled<u8>(256, 0)
+    let _ = Win.copy_text(mut bytes, address, 256)
+    std.text.from_utf8_lossy(bytes[..std.bytes.find_byte(bytes, 0, 256, 0)])
+}
+
+priv fn sid_string(sid: u64) -> str needs { Win } fails { Error } {
+    let at: u64 = 0
+    if Win.sid_text(sid, mut at) == 0 { fail refused("name a user") }
+    let text = text_at(at)
+    let _ = Win.local_free(at)
+    text
+}
+
+priv fn refused(what: str) -> Error needs { Win } {
+    let code = Win.last_error()
+    .Refused { what: what.clone(), code }
+}
+
+/// The user this process runs as, as text such as `S-1-5-21-..`.
+priv fn me() -> str needs { Win } fails { Error } {
+    let token: u64 = 0
+    if Win.open_token(Win.process(), 0x8, mut token) == 0 { fail refused("read this program's user") }
+    // TOKEN_USER: a pointer to the SID, which follows in the same buffer.
+    let user = Vec.filled<u64>(32, 0)
+    let used: u32 = 0
+    let ok = Win.token_information(token, 1, mut user, 256, mut used)
+    let why = refused("read this program's user")
+    let _ = Win.close_handle(token)
+    if ok == 0 { fail why }
+    let text = sid_string(user[0])?
+    // The pointer above leads into `user`, so it has to outlive the call.
+    user.clear()
+    text
+}
+
+/// A security descriptor that lets this user in and nobody else. Free it with `Win.local_free`.
+priv fn only_me() -> u64 needs { Win } fails { Error } {
+    let sid = me()?
+    let descriptor: u64 = 0
+    let ok = provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str("O:${sid}D:P(A;;GA;;;$sid)") catch { std.Malformed { .. } => c"" }
+        Win.descriptor_of(text, 1, mut descriptor, 0)
+    }
+    if ok == 0 { fail refused("describe who may connect") }
+    descriptor
+}
+
+/// One more place for a caller to connect to. The first one fails if anybody already holds the name.
+priv fn new_place(id: u32, descriptor: u64, first: bool) -> u64 needs { Win } fails { Error } {
+    let pipe = provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str("\\\\.\\pipe\\$PREFIX$id") catch { std.Malformed { .. } => c"" }
+        let access = if first { DUPLEX | FIRST_INSTANCE } else { DUPLEX }
+        let security = Security { bytes: 24, pad: 0, descriptor, inherit: 0, pad2: 0 }
+        Win.create_pipe(name, access, PIPE_MODE, 255, PIPE_BYTES, PIPE_BYTES, 0, security)
+    }
+    if pipe == NOWHERE { fail refused("open the control pipe") }
+    pipe
+}
+
+/// Opens player `id`'s pipe, waiting up to two seconds for a free place.
+priv fn reach(id: u32) -> u64 needs { Win } fails { Error } {
+    let mine = me()?
+    for _ in 0..200 {
+        let pipe = provide { std.mem.Arena } {
+            let name = std.ffi.CStr.from_str("\\\\.\\pipe\\$PREFIX$id") catch { std.Malformed { .. } => c"" }
+            Win.open_file(name, READ_WRITE, 0, 0, OPEN_EXISTING, IDENTIFY_ONLY, 0)
+        }
+        if pipe != NOWHERE {
+            return settle(pipe, mine) catch { e => {
+                let _ = Win.close_handle(pipe)
+                fail e
+            } }
+        }
+        match Win.last_error() {
+            FILE_NOT_FOUND => fail .NoPlayer
+            ACCESS_DENIED => fail .NotOurs
+            PIPE_BUSY => Win.sleep(10)
+            code => fail .Refused { what: "connect to the player", code }
+        }
+    }
+    fail .Busy
+}
+
+/// Another user could make a pipe with this name before a player does, so check whose it is before talking.
+priv fn settle(pipe: u64, mine: str) -> u64 needs { Win } fails { Error } {
+    let owner: u64 = 0
+    let descriptor: u64 = 0
+    if Win.owner_of(pipe, 6, 1, mut owner, 0, 0, 0, mut descriptor) != 0 { fail .NotOurs }
+    defer free(descriptor)
+    if sid_string(owner)? != mine { fail .NotOurs }
+    let mode = NEVER_WAIT
+    if Win.set_mode(pipe, mut mode, 0, 0) == 0 { fail refused("set up the connection") }
+    pipe
+}
+
+priv fn free(at: u64) needs { Win } { let _ = Win.local_free(at) }
+
+/// The numbers of the players that are running, lowest first. A number is the player's process id.
+pub fn players() -> Vec<u32> needs { Win } {
+    let ids: Vec<u32> = []
+    // WIN32_FIND_DATAA: 44 bytes, then the name.
+    let found = Vec.filled<u8>(320, 0)
+    let search = Win.find_first(c"\\\\.\\pipe\\*", mut found)
+    if search == NOWHERE { return ids }
+    loop {
+        if player_id(found[44..304]) is .Some(id) { ids.push(id) }
+        if Win.find_next(search, mut found) == 0 { break }
+    }
+    let _ = Win.find_close(search)
+    ids.sort()
+    ids
+}
+
+/// Every open place of one pipe can be listed, and other programs may use similar names.
+priv fn player_id(name: [u8]) -> Option<u32> {
+    let end = std.bytes.find_byte(name, 0, name.len(), 0)
+    if end <= PREFIX.len() || end > PREFIX.len() + 10 { return .None }
+    let id: u64 = 0
+    for i in 0..end {
+        let c = name[i]
+        if i < PREFIX.len() {
+            if c != PREFIX.byte(i) { return .None }
+        } else {
+            if c < '0' || c > '9' { return .None }
+            id = id * 10 + (c - '0').to_u64()
+        }
+    }
+    if id > std.u32.MAX { .None } else { .Some(id.to_u32()) }
+}
+
+/// For tests: a number no other process is using, and a millisecond's rest.
+pub fn test_number() -> u32 needs { Win } { Win.process_id() }
+pub fn nap() needs { Win } { Win.sleep(1) }

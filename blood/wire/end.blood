@@ -1,0 +1,88 @@
+namespace wire
+
+/// Bytes moved per call to Windows.
+const CHUNK: u64 = 16384
+/// Calls made for one side per visit, so a fast talker cannot hold up a frame.
+const VISITS: u64 = 16
+
+/// One side of a connection: whole lines in, whole lines out, never waiting.
+struct End {
+    pipe: u64
+    inbox: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// The start of `inbox` known to hold no newline.
+    scanned: u64 = 0
+    outbox: std.bytes.Bytes = std.bytes.Bytes.new()
+    sent: u64 = 0
+    /// The other side has gone. What it sent before that is still in `inbox`.
+    gone: bool = false
+    /// Inside a line that is too long; its bytes are thrown away up to the newline.
+    dropping: bool = false
+}
+
+/// The end of the first whole line, if there is one.
+priv fn line_end(mut e: End) -> Option<u64> {
+    let len = e.inbox.len()
+    if e.scanned < len { e.scanned = std.bytes.find_byte(e.inbox.view_of(), e.scanned, len, '\n') }
+    if e.scanned < len { .Some(e.scanned) } else { .None }
+}
+
+/// Forgets the first `n` bytes and the newline after them.
+priv fn drop_line(mut e: End, n: u64) {
+    e.inbox.consume(n + 1)
+    e.scanned = 0
+}
+
+/// Adds what arrived. Answers false once when a line grows past `most`.
+priv fn take_in(mut e: End, bytes: [u8], most: u64) -> bool {
+    let from: u64 = 0
+    if e.dropping {
+        from = std.bytes.find_byte(bytes, 0, bytes.len(), '\n') + 1
+        if from > bytes.len() { return true }
+        e.dropping = false
+    }
+    e.inbox.push_bytes(bytes[from..])
+    if e.inbox.len() <= most || line_end(mut e) is .Some(_) { return true }
+    e.inbox = std.bytes.Bytes.new()
+    e.scanned = 0
+    e.dropping = true
+    false
+}
+
+/// Reads until there is a whole line or nothing more to read. Answers false when a line was too long.
+priv fn fill(mut e: End, mut scratch: Vec<u8>, most: u64) -> bool needs { Win } {
+    for _ in 0..VISITS {
+        if e.gone || line_end(mut e) is .Some(_) { return true }
+        let got: u32 = 0
+        if Win.read(e.pipe, mut scratch, CHUNK.to_u32(), mut got, 0) == 0 {
+            if Win.last_error() != NO_DATA { e.gone = true }
+            return true
+        }
+        if got == 0 { return true }
+        if !take_in(mut e, scratch[..got.to_u64()], most) { return false }
+    }
+    true
+}
+
+priv fn put(mut e: End, line: str) {
+    e.outbox.push_str(line)
+    e.outbox.push_byte('\n')
+}
+
+/// Sends what fits. The rest waits in `outbox`.
+priv fn flush(mut e: End) needs { Win } {
+    for _ in 0..VISITS {
+        let left = e.outbox.len() - e.sent
+        if left == 0 || e.gone { break }
+        let n = std.num.min(left, CHUNK)
+        let sent: u32 = 0
+        if Win.write(e.pipe, e.outbox.view_of()[e.sent..e.sent + n], n.to_u32(), mut sent, 0) == 0 {
+            e.gone = true
+        }
+        e.sent += sent.to_u64()
+        if sent.to_u64() < n { break }
+    }
+    if e.gone || (e.sent > 0 && e.sent == e.outbox.len()) {
+        e.outbox.clear()
+        e.sent = 0
+    }
+}

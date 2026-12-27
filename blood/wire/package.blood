@@ -1,0 +1,15 @@
+/// `wire`: how the console, the menus and agents reach a running player. One Windows named pipe per player, one JSON
+/// object per line, and only the same user can open it. Windows is called directly; there is no C.
+Package {
+    name: "wire"
+    ffi: Ffi {
+        symbols: [
+            "CreateNamedPipeA", "ConnectNamedPipe", "SetNamedPipeHandleState", "CreateFileA", "ReadFile", "WriteFile",
+            "CloseHandle", "GetLastError", "GetCurrentProcessId", "GetCurrentProcess", "Sleep", "LocalFree", "lstrcpynA",
+            "FindFirstFileA", "FindNextFileA", "FindClose", "OpenProcessToken", "GetTokenInformation", "GetSecurityInfo",
+            "ConvertSidToStringSidA", "ConvertStringSecurityDescriptorToSecurityDescriptorA",
+        ]
+        windows: Link { libs: ["kernel32", "advapi32"] }
+    }
+    deps: [Dep { name: "live" }]
+}

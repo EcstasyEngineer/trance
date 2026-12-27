@@ -1,0 +1,314 @@
+namespace wire.tests
+
+/// Tests run beside real players, whose numbers are process ids: multiples of four. These are not.
+priv fn number(k: u32) -> u32 needs { wire.Win } { wire.test_number() * 64 + k * 4 + 1 }
+
+priv fn json(s: str) -> std.json.Value fails { std.json.Bad } { std.json.decode<std.json.Value>(s)? }
+
+priv fn look() -> live.Reply {
+    .Look {
+        show: live.Show {},
+        now: live.Now {
+            folder: "C:\\shows\\sea", pattern: "drift", themes: ["coast"], found_themes: ["coast", "coast/night 2.5"],
+            found_patterns: ["drift"], inputs: ["depth"], changed: false, notes: [],
+        },
+    }
+}
+
+/// Answers everything that has arrived the way a player would, and says what it was.
+priv fn serve(mut s: wire.Server) -> Vec<str> needs { wire.Win } {
+    let seen: Vec<str> = []
+    while s.poll() is .Some(asked) {
+        seen.push(std.json.encode(asked.request))
+        let reply = if asked.request is .Look { look() } else { live.Reply.Ok }
+        s.answer(move asked, reply)
+    }
+    seen
+}
+
+/// Connects, sends and hangs up.
+priv fn leave_after(player: u32, line: str) needs { wire.Win } fails { wire.Error } {
+    let c = wire.connect(player)?
+    defer c.close()
+    c.send_line(line)?
+}
+
+/// One look for a request where none is expected.
+priv fn quiet_poll(mut s: wire.Server) -> bool needs { wire.Win } {
+    match s.poll() {
+        .None => true
+        .Some(asked) => {
+            s.answer(move asked, .Ok)
+            false
+        }
+    }
+}
+
+priv fn hear(mut c: wire.Client) -> Option<wire.Heard> needs { wire.Win } fails { wire.Error } {
+    for _ in 0..200 {
+        if c.hear()? is .Some(heard) { return .Some(heard) }
+        wire.nap()
+    }
+    .None
+}
+
+test "a request reaches the player and its answer comes back" {
+    provide { wire.Win } {
+        let s = wire.open_as(number(0))?
+        defer s.close()
+        let c = wire.connect(number(0))?
+        defer c.close()
+        c.send_line("\"look\"")?
+        assert serve(mut s) == ["\"look\""]
+        assert hear(mut c)? is .Some(.Reply(reply)) && reply == look()
+    }
+}
+
+test "several callers at once each get their own answer, and answers keep their order" {
+    provide { wire.Win } {
+        let s = wire.open_as(number(1))?
+        defer s.close()
+        let a = wire.connect(number(1))?
+        defer a.close()
+        assert serve(mut s).is_empty()
+        let b = wire.connect(number(1))?
+        defer b.close()
+        a.send_line("\"look\"\n\"save\"")?
+        b.send_line("{\"play\":{\"source\":\"x\"}}")?
+        let seen = serve(mut s)
+        seen.sort()
+        assert seen == ["\"look\"", "\"save\"", "{\"play\":{\"source\":\"x\"}}"]
+        assert hear(mut a)? is .Some(.Reply(.Look { .. }))
+        assert hear(mut a)? is .Some(.Reply(.Ok))
+        assert hear(mut b)? is .Some(.Reply(.Ok))
+        assert hear(mut b)? is .None
+    }
+}
+
+test "a request waits until the one before it is answered" {
+    provide { wire.Win } {
+        let s = wire.open_as(number(2))?
+        defer s.close()
+        let c = wire.connect(number(2))?
+        defer c.close()
+        c.send_line("{\"see\":{\"path\":\"a.png\"}}\n\"save\"")?
+        let .Some(slow) = s.poll() else { assert false; return }
+        assert quiet_poll(mut s)
+        s.answer(move slow, .Error { why: "no picture yet" })
+        assert serve(mut s) == ["\"save\""]
+    }
+}
+
+test "damaged requests are refused in words and the next one still works" {
+    provide { wire.Win } {
+        let s = wire.open_as(number(3))?
+        defer s.close()
+        let c = wire.connect(number(3))?
+        defer c.close()
+        let deep = ""
+        for _ in 0..5000 { deep.push("[") }
+        let bad = [
+            "{", "42", "null", "\"dance\"", "{\"play\":{}}", "{\"look\":1}", "\"look\" \"look\"",
+            "{\"play\":{\"source\":1}}", "GET / HTTP/1.1", "{\"open\":{\"folder\":\"x\",\"extra\":1}}{", deep,
+        ]
+        for line in bad {
+            c.send_line(line)?
+            assert serve(mut s) == Vec.new<str>()
+            let reply = if hear(mut c)? is .Some(.Reply(.Error { why })) { why } else { line.clone() }
+            assert reply.starts_with("not a request: ")
+        }
+        c.send_line("\r\n  \n\t\"look\" \r")?
+        assert serve(mut s) == ["\"look\""]
+    }
+}
+
+test "a request that is too long is refused without being kept" {
+    provide { wire.Win } {
+        let s = wire.open_as(number(4))?
+        defer s.close()
+        let c = wire.connect(number(4))?
+        defer c.close()
+        let block = ""
+        for _ in 0..65536 { block.push("a") }
+        let long = "{\"play\":{\"source\":\""
+        for _ in 0..40 { long.push(block) }
+        long.push("\"}}\n\"save\"")
+        c.send_line(long)?
+        let seen: Vec<str> = []
+        let heard: Vec<live.Reply> = []
+        for _ in 0..200 {
+            for line in serve(mut s) { seen.push(line.clone()) }
+            if c.hear()? is .Some(.Reply(reply)) { heard.push(reply) }
+            if heard.len() == 2 { break }
+        }
+        assert seen == ["\"save\""] && heard.len() == 2
+        assert heard[0] is .Error { why } && why.contains("at most 1048576 bytes")
+        assert heard[1] is .Ok
+    }
+}
+
+test "a big answer arrives whole although the pipe holds far less" {
+    provide { wire.Win } {
+        let s = wire.open_as(number(5))?
+        defer s.close()
+        let c = wire.connect(number(5))?
+        defer c.close()
+        let notes = Vec.filled<str>(40000, "coast/night: this folder holds nothing that can be shown")
+        let .Look { show, now } = look() else { return }
+        let big = live.Reply.Look { show, now: live.Now { notes, ..now } }
+        c.send_line("\"look\"")?
+        let .Some(asked) = s.poll() else { assert false; return }
+        s.answer(move asked, big)
+        let got: Option<wire.Heard> = .None
+        for _ in 0..2000 {
+            let _ = quiet_poll(mut s)
+            got = c.hear()?
+            if got is .Some(_) { break }
+        }
+        assert got is .Some(.Reply(reply)) && reply == big
+    }
+}
+
+test "a caller that dies leaves nothing behind" {
+    provide { wire.Win } {
+        let s = wire.open_as(number(6))?
+        defer s.close()
+        // In the middle of a request.
+        leave_after(number(6), "\"save\"\n{\"play\":{\"sou")?
+        assert serve(mut s) == ["\"save\""]
+        // While its request is being worked on.
+        leave_after(number(6), "\"look\"\n\"save\"")?
+        let .Some(asked) = s.poll() else { assert false; return }
+        assert quiet_poll(mut s)
+        s.answer(move asked, look())
+        assert serve(mut s) == ["\"save\""]
+        // Without saying anything, many times over.
+        for _ in 0..50 {
+            wire.connect(number(6))?.close()
+            assert quiet_poll(mut s)
+        }
+        assert quiet_poll(mut s)
+        assert s.callers_now() == 0
+        let d = wire.connect(number(6))?
+        defer d.close()
+        d.send_line("\"look\"")?
+        assert serve(mut s) == ["\"look\""]
+    }
+}
+
+/// Takes the first caller, answers one request and quits.
+priv fn quit_after_one(move s: wire.Server) -> Vec<str> needs { wire.Win } {
+    let seen: Vec<str> = []
+    for _ in 0..200 {
+        seen = serve(mut s)
+        if !seen.is_empty() { break }
+        wire.nap()
+    }
+    s.close()
+    seen
+}
+
+test "a player that quits delivers its last answer, and then callers are told it went" {
+    provide { wire.Win } {
+        let s = wire.open_as(number(7))?
+        let c = match try wire.connect(number(7)) {
+            .Ok(c) => c
+            .Err(e) => { s.close(); fail e }
+        }
+        defer c.close()
+        let sent = try c.send_line("\"quit\"")
+        assert quit_after_one(move s) == ["\"quit\""] && sent is .Ok
+        assert hear(mut c)? is .Some(.Reply(.Ok))
+        assert (try hear(mut c)) is .Err(.Gone)
+        assert (try c.ask(.Look, 50)) is .Err(.Gone)
+        match try wire.connect(number(7)) {
+            .Ok(c) => { c.close(); assert false }
+            .Err(e) => assert e is .NoPlayer
+        }
+    }
+}
+
+test "two players can run and be told apart, and one number cannot be taken twice" {
+    provide { wire.Win } {
+        let a = wire.open_as(number(8))?
+        defer a.close()
+        let b = wire.open_as(number(9))?
+        defer b.close()
+        let all = wire.players()
+        assert all.contains(number(8)) && all.contains(number(9))
+        match try wire.open_as(number(8)) {
+            .Ok(s) => { s.close(); assert false }
+            .Err(e) => assert e is .Refused { .. }
+        }
+    }
+}
+
+test "a player takes sixteen callers, and a new one gets in when one leaves" {
+    provide { wire.Win } {
+        let s = wire.open_as(number(10))?
+        defer s.close()
+        let crowd = Vec.new_linear<wire.Client>()
+        for _ in 0..16 {
+            match try wire.connect(number(10)) {
+                .Ok(c) => crowd.push_linear(move c)
+                .Err(_) => {}
+            }
+            let _ = serve(mut s)
+        }
+        let full = s.callers_now()
+        let late = try wire.connect(number(10))
+        let turned_away = match move late { .Ok(c) => { c.close(); false }, .Err(e) => e is .Busy }
+        crowd.drain_with() { move c => c.close() }
+        let _ = serve(mut s)
+        let _ = serve(mut s)
+        let after = s.callers_now()
+        assert full == 16 && turned_away && after == 0
+        let c = wire.connect(number(10))?
+        c.close()
+    }
+}
+
+test "a caller that watches hears of changes once, however many there were" {
+    provide { wire.Win } {
+        let s = wire.open_as(number(11))?
+        defer s.close()
+        let c = wire.connect(number(11))?
+        defer c.close()
+        assert serve(mut s).is_empty()
+        let quiet = wire.connect(number(11))?
+        defer quiet.close()
+        c.send_line("\"watch\"")?
+        assert serve(mut s).is_empty()
+        assert hear(mut c)? is .Some(.Reply(.Ok))
+        s.changed()
+        s.changed()
+        assert serve(mut s).is_empty()
+        assert hear(mut c)? is .Some(.Changed)
+        assert hear(mut c)? is .None
+        assert hear(mut quiet)? is .None
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn idle_frames(mut s: wire.Server) -> bool needs { wire.Win } {
+    let quiet = true
+    for _ in 0..10000 {
+        s.changed()
+        if quiet_poll(mut s) { continue }
+        quiet = false
+    }
+    quiet
+}
+
+test "an idle frame allocates nothing" {
+    provide { wire.Win } {
+        let s = wire.open_as(number(12))?
+        defer s.close()
+        let c = wire.connect(number(12))?
+        defer c.close()
+        let _ = serve(mut s)
+        let _ = serve(mut s)
+        assert idle_frames(mut s)
+    }
+}
+

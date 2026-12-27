@@ -1,0 +1,90 @@
+/// The console's side. It may wait, and always for a limited time.
+namespace wire
+
+/// The longest answer, in bytes.
+const LONGEST_ANSWER: u64 = 67108864
+
+const NOTICE: [u8; 9] = b"\"changed\""
+
+/// A connection to a player. It must be closed.
+pub linear struct Client {
+    priv end: End
+    priv scratch: Vec<u8>
+    /// A `changed` notice came while waiting for an answer.
+    priv changed: bool
+}
+
+pub enum Heard { Reply(live.Reply), Changed }
+
+pub fn connect(player: u32) -> Client needs { Win } fails { Error } {
+    let pipe = reach(player)?
+    Client { end: End { pipe }, scratch: Vec.filled<u8>(CHUNK, 0), changed: false }
+}
+
+pub fn Client.close(move c: Client) needs { Win } {
+    let Client { end, .. } = move c
+    let _ = Win.close_handle(end.pipe)
+}
+
+/// Asks one thing and waits up to `ms` milliseconds for the answer. After a failure, close and connect again.
+pub fn Client.ask(mut c: Client, request: live.Request, ms: u64) -> live.Reply needs { Win } fails { Error } {
+    c.ask_line(std.json.encode(request), ms)?
+}
+
+/// Asks to be told of changes; `Client.hear` then answers `.Changed`.
+pub fn Client.watch(mut c: Client, ms: u64) -> live.Reply needs { Win } fails { Error } {
+    c.ask_line("\"watch\"", ms)?
+}
+
+/// Sends a line as it is, for tests.
+pub fn Client.ask_line(mut c: Client, line: str, ms: u64) -> live.Reply needs { Win } fails { Error } {
+    c.send_line(line)?
+    for _ in 0..ms {
+        match c.listen()? {
+            .Some(.Reply(reply)) => return reply
+            .Some(.Changed) => c.changed = true
+            .None => Win.sleep(1)
+        }
+    }
+    fail .Late
+}
+
+/// Sends without waiting for the answer.
+pub fn Client.send_line(mut c: Client, line: str) needs { Win } fails { Error } {
+    put(mut c.end, line)
+    c.pump()?
+}
+
+/// The next answer or notice, if one has arrived. Never waits.
+pub fn Client.hear(mut c: Client) -> Option<Heard> needs { Win } fails { Error } {
+    if c.changed {
+        c.changed = false
+        return .Some(.Changed)
+    }
+    c.listen()?
+}
+
+priv fn Client.pump(mut c: Client) needs { Win } fails { Error } {
+    flush(mut c.end)
+    if c.end.gone { fail .Gone }
+}
+
+priv fn Client.listen(mut c: Client) -> Option<Heard> needs { Win } fails { Error } {
+    flush(mut c.end)
+    if !fill(mut c.end, mut c.scratch, LONGEST_ANSWER) { fail .Damaged { why: "an answer too long to be one" } }
+    let .Some(end) = line_end(mut c.end) else {
+        if c.end.gone { fail .Gone }
+        return .None
+    }
+    let heard = try read_heard(c.end.inbox.view_of()[..end])
+    drop_line(mut c.end, end)
+    match move heard {
+        .Ok(heard) => .Some(heard)
+        .Err(bad) => fail .Damaged { why: bad.format() }
+    }
+}
+
+priv fn read_heard(line: [u8]) -> Heard fails { std.json.Bad } {
+    if line.starts_with(NOTICE) { return .Changed }
+    .Reply(std.json.decode_bytes<live.Reply>(line)?)
+}
