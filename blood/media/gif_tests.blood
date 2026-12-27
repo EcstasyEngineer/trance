@@ -1,0 +1,105 @@
+namespace media
+
+/// 2 by 2, black then white, on a white background.
+priv const HEAD: [u8; 19] = b"GIF89a\x02\x00\x02\x00\xf0\x01\x00\x00\x00\x00\xff\xff\xff"
+
+/// A frame of one pixel at `x`, `y` in colour 0 or 1.
+priv fn dot(mut gif: Vec<u8>, dispose: u8, hundredths: u8, x: u8, y: u8, color: u8) {
+    gif.push_bytes([0x21, 0xf9, 4, dispose << 2, hundredths, 0, 0, 0])
+    gif.push_bytes([0x2c, x, 0, y, 0, 1, 0, 1, 0, 0, 2, 2, if color == 0 { 0x44 } else { 0x4c }, 1, 0])
+}
+
+priv fn moving() -> Vec<u8> {
+    let g = HEAD.to_vec()
+    dot(mut g, 0, 10, 0, 0, 0)
+    dot(mut g, 2, 3, 1, 0, 1)
+    dot(mut g, 3, 0, 0, 0, 1)
+    dot(mut g, 0, 1, 1, 1, 1)
+    g.push(';')
+    g
+}
+
+priv const NONE: u32 = 0
+priv const BLACK: u32 = 0xff00_0000
+priv const WHITE: u32 = 0xffff_ffff
+
+priv fn shows(g: Gif, a: u32, b: u32, c: u32, d: u32) -> bool {
+    let p = g.rgba()
+    std.bytes.load_u32_le(p, 0) == a && std.bytes.load_u32_le(p, 4) == b && std.bytes.load_u32_le(p, 8) == c && std.bytes.load_u32_le(p, 12) == d
+}
+
+test "frames add up, give back what they borrowed, and never show the background colour" {
+    let g = Gif.open(moving())?
+    assert g.width() == 2 && g.height() == 2
+    for _ in 0..2 {
+        assert g.next() && shows(g, BLACK, NONE, NONE, NONE) && g.delay() == 0.1
+        assert g.next() && shows(g, BLACK, WHITE, NONE, NONE) && g.delay() == 0.03
+        // The second frame's place is cleared, then the third's is put back.
+        assert g.next() && shows(g, WHITE, NONE, NONE, NONE) && g.delay() == 0.1
+        assert g.next() && shows(g, BLACK, NONE, NONE, WHITE) && g.delay() == 0.1
+        assert !g.next() && !g.next()
+        g.reset()
+    }
+}
+
+test "a GIF cut short plays the frames it has" {
+    let whole = moving()
+    for cut in 0..whole.len() {
+        let .Some(g) = (try Gif.open(whole.view_of()[..cut].to_vec())).ok() else {
+            assert cut < 19 + 8 + 11
+            continue
+        }
+        let n: u64 = 0
+        while g.next() { n += 1 }
+        assert n <= 4 && n >= (cut - 19) / 23
+    }
+}
+
+test "moving pictures are told from still ones without unpacking" {
+    assert gif_moves(moving())
+    let one = HEAD.to_vec()
+    dot(mut one, 0, 0, 0, 0, 0)
+    one.push(';')
+    assert !gif_moves(one) && !gif_moves([]) && !gif_moves(b"GIF89a")
+}
+
+test "what is not a GIF is refused" {
+    assert (try Gif.open(b"not a gif")).err() == .Some(.Unknown)
+    assert (try Gif.open(HEAD.to_vec())).err() == .Some(.Damaged)
+    assert (try Gif.open([])).err() == .Some(.Unknown)
+}
+
+test "frames come out at the size asked for" {
+    let g = Gif.open(moving(), 1)?
+    assert g.width() == 1 && g.height() == 1 && g.next() && g.rgba().eq([0, 0, 0, 64])
+}
+
+@budget(max_heap_allocs: 0)
+priv fn play_without_allocating(mut g: Gif) -> u64 {
+    let n: u64 = 0
+    while g.next() { n += 1 }
+    n
+}
+
+test "playing allocates nothing after the first time round" {
+    let g = Gif.open(moving())?
+    while g.next() {}
+    g.reset()
+    assert play_without_allocating(mut g) == 4
+}
+
+test "damaged GIFs never trap" (seed: u64, mut t: std.Tape) {
+    let file = moving()
+    for _ in 0..1 + t.pick(5) { file[6 + t.pick(file.len() - 6)] = t.pick(256).to_u8() }
+    // Not so large that the test is slow.
+    file[7] = 0
+    file[9] = 0
+    let sound = match try Gif.open(move file, 50) {
+        .Ok(g) => {
+            while g.next() {}
+            g.rgba().len() == g.width().to_u64() * g.height().to_u64() * 4
+        }
+        .Err(_) => true
+    }
+    assert sound
+}
