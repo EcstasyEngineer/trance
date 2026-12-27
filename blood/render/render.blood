@@ -109,6 +109,8 @@ pub struct Renderer {
     /// Atlases dropped while the text on screen still used them.
     priv retired: Vec<u64>
     priv chosen: bool = false
+    /// `title_reach` of the pass being played.
+    priv reach: f32 = 0.0
     /// Real seconds this frame covers, and how long the screen has waited for a picture.
     priv real: f64 = 0.0
     priv starved: f64 = 0.0
@@ -460,7 +462,11 @@ pub fn Renderer.draw_title(mut r: Renderer, origin: f32, zoom: f32, shadow_origi
 
 /// How far the shadow falls, as a share of the view's height.
 const FALL: f32 = 0.01
-const DIAGONAL: f32 = 0.70710677
+/// Twelve steps round a circle.
+const ROUND: [(f32, f32); 12] = [
+    (1.0, 0.0), (0.8660254, 0.5), (0.5, 0.8660254), (0.0, 1.0), (-0.5, 0.8660254), (-0.8660254, 0.5),
+    (-1.0, 0.0), (-0.8660254, -0.5), (-0.5, -0.8660254), (0.0, -1.0), (0.5, -0.8660254), (0.8660254, -0.5),
+]
 
 fn brightness(c: core.Colour) -> f32 { 0.2126 * c.r * c.r + 0.7152 * c.g * c.g + 0.0722 * c.b * c.b }
 
@@ -481,13 +487,13 @@ fn Renderer.draw_legible(
     let high = v.height.to_f32()
     let to_x = 2.0 / std.f32.max(1.0, v.width.to_f32())
     let to_y = 2.0 / std.f32.max(1.0, high)
-    // A thirtieth of a line, and never so thin that it is lost between pixels.
-    let ring = std.f32.max(1.25, m.flow.line * scale / 28.0)
+    // A thirty-fifth of a line, and never so thin that it is lost between pixels.
+    let ring = std.f32.max(1.5, m.flow.line * scale / 35.0)
     let drop = FALL * high * std.f32.min(1.0, m.flow.line * scale / (0.1 * high))
     r.draw_corners(m, 0, m.count, quantise(r.style.shadow_text, alpha), scale, x, y, origin, zoom, apart + drop * to_x, - drop * to_y)
-    for (far, strength) in [(2.2f32, 0.16f32), (1.0, 0.6)] {
+    for (far, strength) in [(1.9f32, 0.09f32), (1.0, 0.45)] {
         let colour = quantise(edge, alpha * strength)
-        for (dx, dy) in [(1.0f32, 0.0f32), (DIAGONAL, DIAGONAL), (0.0, 1.0), (-DIAGONAL, DIAGONAL), (-1.0, 0.0), (-DIAGONAL, -DIAGONAL), (0.0, -1.0), (DIAGONAL, -DIAGONAL)] {
+        for (dx, dy) in ROUND {
             r.draw_corners(m, 0, m.count, colour, scale, x, y, origin, zoom, dx * far * ring * to_x, dy * far * ring * to_y)
         }
     }
@@ -505,19 +511,30 @@ pub fn Renderer.draw_subtext(mut r: Renderer, alpha: f32, origin: f32) needs { s
 /// Patterns ask for captions at 0.1 to 0.2, which nobody could read. This keeps their fades and makes them visible.
 fn caption_alpha(alpha: f32) -> f32 { std.f32.min(1.0, alpha * 6.0) }
 
-/// Where a caption asked for at `x`, `y` goes, and its scale: moved inwards when it would leave the view.
-fn caption(m: TextMesh, v: View, x: f32, y: f32) -> (f32, f32, f32) {
+/// Where a caption asked for at `x`, `y` goes, and its scale: moved to stay inside the view, and above or below a title
+/// that reaches `title` either way of the middle.
+fn caption(m: TextMesh, v: View, x: f32, y: f32, title: f32) -> (f32, f32, f32) {
     let scale = small_room(v.eye).scale(m.width, m.height, m.flow.line, v)
+    let half = m.height * scale / v.height.to_f32()
     let reach_x = std.f32.max(0.0, 0.96 - m.width * scale / v.width.to_f32())
-    let reach_y = std.f32.max(0.0, 0.96 - m.height * scale / v.height.to_f32())
-    (scale, std.f32.max(-reach_x, std.f32.min(x / 2.0, reach_x)), std.f32.max(-reach_y, std.f32.min(y / 2.0, reach_y)))
+    let reach_y = std.f32.max(0.0, 0.96 - half)
+    let away = y / 2.0
+    if title > 0.0 && away.abs() < title + half + 0.04 { away = if away < 0.0 { - (title + half + 0.04) } else { title + half + 0.04 } }
+    (scale, std.f32.max(-reach_x, std.f32.min(x / 2.0, reach_x)), std.f32.max(-reach_y, std.f32.min(away, reach_y)))
+}
+
+/// How far up and down from the middle the title in `commands` reaches, 0 without one.
+fn Renderer.title_reach(r: Renderer, commands: [Command], m: TextMesh) -> f32 {
+    let v = r.view()
+    if m.count == 0 || v.height == 0 || !commands.any({ c => c is .Title { .. } }) { return 0.0 }
+    m.height * title_room(v.eye).scale(m.width, m.height, m.flow.line, v) / v.height.to_f32()
 }
 
 /// `x` and `y` are the position the visual picked, -1 to 1 across the view.
 pub fn Renderer.draw_small_subtext(mut r: Renderer, alpha: f32, origin: f32, x: f32, y: f32) needs { stage.Gl11, stage.GlCall } {
     let m = r.label(r.small)
     if m.count == 0 { return }
-    let (scale, x, y) = caption(m, r.view(), x, y)
+    let (scale, x, y) = caption(m, r.view(), x, y, r.reach)
     r.draw_legible(m, r.style.main_text, caption_alpha(alpha), scale, x, y, origin, origin, 0.0)
 }
 

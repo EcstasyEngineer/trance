@@ -367,7 +367,6 @@ test "recorded commands draw what direct calls do" {
             .Spiral { phase: 0.2, width: 60, kind: 2 }
             .Subtext { alpha: 0.5, origin: 0.3 }
             .SmallSubtext { alpha: 0.6, origin: 0.1, x: 0.2, y: 0.4 }
-            .Title { origin: 0.0, zoom: 0.3, shadow_origin: 0.0, shadow_zoom: 0.1 }
         ]
         let shown: Vec<Vec<u8>> = []
         for recorded in [true, false] {
@@ -382,12 +381,136 @@ test "recorded commands draw what direct calls do" {
                 s.r.draw_spiral(0.2, 60, 2)
                 s.r.draw_subtext(0.5, 0.3)
                 s.r.draw_small_subtext(0.6, 0.1, 0.2, 0.4)
-                s.r.draw_title(0.0, 0.3, 0.0, 0.1)
             }
             shown.push(frame(s))
             assert s.r.layers.len() == (if recorded { 1 } else { 0 })
         }
         assert lit(shown[0]) && differ(shown[0], shown[1]) == (0, 0) && s.r.missing == 0
+        close(move s)
+    } }
+}
+
+fn luminance(j: Judge, p: (u8, u8, u8)) -> f32 { 0.2126 * j.curve[p.0.to_u64()] + 0.7152 * j.curve[p.1.to_u64()] + 0.0722 * j.curve[p.2.to_u64()] }
+
+/// Letters with hard edges, as a font's are: a solid block in each cell.
+fn crisp(mut s: Stage) needs { stage.Gl11, stage.GlCall } fails { render.BadUpload } {
+    let out: Vec<u8> = Vec.with_capacity(65536)
+    for y in 0..256u64 { for x in 0..256u64 { out.push_byte(if x % 16 > 3 && x % 16 < 12 && y % 16 > 2 && y % 16 < 13 { 255 } else { 0 }) } }
+    s.r.set_atlas(render.Atlas { id: 1, width: 256, height: 256, alpha: true, rows: 256 }, out)?
+}
+
+/// The lowest contrast any pixel of plain word colour has with what lies within three pixels of it, as WCAG counts it.
+fn contrast(j: Judge, rgba: Vec<u8>, words: core.Colour) -> f32 {
+    let want = ((words.r * 255.0).to_u8(), (words.g * 255.0).to_u8(), (words.b * 255.0).to_u8())
+    let own = luminance(j, want)
+    let least: f32 = 99.0
+    for y in 4..H.to_u64() - 4 { for x in 4..W.to_u64() - 4 {
+        let p = pixel(rgba, x, y)
+        if p != want || pixel(rgba, x + 1, y) == want { continue }
+        // The right-hand end of a stroke.
+        let best: f32 = 1.0
+        for dx in 1..4u64 {
+            let l = luminance(j, pixel(rgba, x + dx, y))
+            best = std.f32.max(best, (std.f32.max(l, own) + 0.05) / (std.f32.min(l, own) + 0.05))
+        }
+        least = std.f32.min(least, best)
+    } }
+    least
+}
+
+test "a title stands out from any picture, whatever colours it was given" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+        let s = open()?
+        stock(mut s)?
+        crisp(mut s)?
+        s.r.guarded = false
+        let j = judge()
+        let pink = core.Colour { r: 1.0, g: 0.588, b: 0.784, a: 1.0 }
+        for (words, shadow) in [(pink, core.Colour { a: 0.75 }), (core.Colour { a: 1.0 }, core.Colour { a: 0.75 }), (core.Colour { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, pink)] {
+            s.r.style.main_text = words
+            s.r.style.shadow_text = shadow
+            for back in [1u64, 2, 4] {
+                // The measure cannot tell the words from a picture of their own colour.
+                if (back == 1 && words.g == 1.0) || (back == 2 && words.r == 0.0) { continue }
+                s.r.begin_frame(0.0)
+                s.r.begin_pass(target(s, .Desktop))
+                s.r.layout_title(1, "ooo", render.scene.shape)
+                s.r.play([layer(back, 1.0, 0.0), .Title { origin: 0.0, zoom: 0.0, shadow_origin: 0.0, shadow_zoom: 0.0 }])
+                let seen = contrast(j, frame(s), words)
+                assert seen >= 4.5 && seen < 99.0
+            }
+        }
+        close(move s)
+    } }
+}
+
+/// The box of what differs from black, as (left, right, top, bottom).
+fn extent(a: Vec<u8>) -> (u64, u64, u64, u64) {
+    let e = (W.to_u64(), 0u64, H.to_u64(), 0u64)
+    for y in 0..H.to_u64() { for x in 0..W.to_u64() {
+        let p = pixel(a, x, y)
+        if p.0 > 90 { e = (std.num.min(e.0, x), std.num.max(e.1, x), std.num.min(e.2, y), std.num.max(e.3, y)) }
+    } }
+    e
+}
+
+test "a caption is readable at the faintness patterns ask for, stays inside, and keeps clear of a title" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+        let s = open()?
+        stock(mut s)?
+        crisp(mut s)?
+        s.r.guarded = false
+        s.r.style.shadow_text = core.Colour { a: 1.0 }
+        s.r.begin_frame(0.0)
+        s.r.begin_pass(target(s, .Desktop))
+        s.r.layout_title(1, "down", render.scene.shape)
+        s.r.layout_small(1, "nothing left to do but listen", render.scene.shape)
+        for (x, y) in [(1.0f32, -0.3f32), (-1.0, 0.1), (0.2, 1.0)] {
+            s.r.begin_pass(target(s, .Desktop))
+            s.r.draw_small_subtext(0.15, 0.0, x, y)
+            let e = extent(frame(s))
+            assert e.0 > 1 && e.1 < 158 && e.2 > 1 && e.3 < 98
+            let reach = s.r.title_reach([.Title { origin: 0.0, zoom: 0.0, shadow_origin: 0.0, shadow_zoom: 0.0 }], s.r.title.meshes[s.r.title.newest])
+            let m = s.r.small.meshes[s.r.small.newest]
+            let (scale, _, at) = render.caption(m, s.r.view(), x, y, reach)
+            assert reach > 0.2 && at.abs() - m.height * scale / 100.0 >= reach
+        }
+        assert contrast(judge(), frame(s), core.Colour { r: 0.9, g: 0.9, b: 0.9, a: 1.0 }) >= 4.5
+        close(move s)
+    } }
+}
+
+test "a screenshot is opaque" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+        let s = open()?
+        send(mut s, core.Picture { id: 1, width: 64, height: 64 }, 0)?
+        s.r.begin_frame(0.0)
+        s.r.begin_pass(target(s, .Desktop))
+        s.r.play([.Picture { picture: core.Picture { id: 1, width: 64, height: 64 }, alpha: 0.5, origin: 0.0, zoom: 0.0, slot: .Primary }])
+        let got = frame(s)
+        for i in 0..got.len() / 4 { assert got[i * 4 + 3] == 255 }
+        close(move s)
+    } }
+}
+
+test "words that change while a frame is held appear with the next frame, not before" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+        let s = open()?
+        stock(mut s)?
+        rest(mut s)
+        let title: render.Command = .Title { origin: 0.0, zoom: 0.0, shadow_origin: 0.0, shadow_zoom: 0.0 }
+        let seen: Vec<Vec<u8>> = []
+        // White with the first word, then black with the second: too soon, so the first stays, then the second comes.
+        for i in 0..12u64 {
+            s.r.begin_frame(0.02)
+            s.r.begin_pass(target(s, .Desktop))
+            s.r.layout_title(if i == 0 { 1 } else { 2 }, if i == 0 { "one" } else { "another" }, render.scene.shape)
+            s.r.play([layer(if i == 0 { 1 } else { 2 }, 1.0, 0.0), title])
+            assert s.r.held == (i > 0 && i < 9)
+            seen.push(frame(s))
+            s.r.end_pass()
+        }
+        assert differ(seen[0], seen[8]) == (0, 0) && differ(seen[0], seen[9]).1 > 0 && differ(seen[9], seen[11]) == (0, 0)
         close(move s)
     } }
 }

@@ -29,6 +29,7 @@ pub fn Renderer.play(mut r: Renderer, commands: [Command]) needs { stage.Gl11, s
     let style = r.style
     if r.held { r.style = r.shown_style }
     let shown = std.mem.take(mut r.shown)
+    r.reach = r.title_reach(shown, r.label(r.title))
     for c in shown {
         match c {
             .Picture { picture, alpha, origin, zoom, slot } => {
@@ -42,6 +43,7 @@ pub fn Renderer.play(mut r: Renderer, commands: [Command]) needs { stage.Gl11, s
         }
     }
     r.shown = move shown
+    r.reach = 0.0
     r.style = style
 }
 
@@ -105,6 +107,7 @@ fn Renderer.predict(mut r: Renderer, commands: [Command]) {
     if v.width == 0 || v.height == 0 { return }
     let lens = r.lens()
     let strength = r.style.zoom_intensity
+    let title = r.title_reach(commands, r.title.meshes[r.title.newest])
     for c in commands {
         match c {
             .Picture { picture, alpha, origin, zoom, .. } => {
@@ -121,7 +124,7 @@ fn Renderer.predict(mut r: Renderer, commands: [Command]) {
             }
             .SmallSubtext { alpha, origin, x, y } => {
                 let m = r.small.meshes[r.small.newest]
-                let (scale, x, y) = caption(m, v, x, y)
+                let (scale, x, y) = caption(m, v, x, y, title)
                 r.words(m, r.style.main_text, caption_alpha(alpha), scale, lens.place(origin, origin, 1.0, 1.0, x, y))
             }
             // About a sixth of the wall is ink.

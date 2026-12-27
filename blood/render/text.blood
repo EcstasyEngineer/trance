@@ -29,7 +29,7 @@ pub fn title_room(eye: bool) -> Room {
 }
 
 pub fn small_room(eye: bool) -> Room {
-    if eye { Room { line: 1.0 / 24.0, block: 0.1, width: 0.3, lines: 3 } } else { Room { line: 0.1, block: 0.22, width: 0.8, lines: 3 } }
+    if eye { Room { line: 1.0 / 24.0, block: 0.1, width: 0.3, lines: 3 } } else { Room { line: 0.07, block: 0.2, width: 0.8, lines: 3 } }
 }
 
 /// The largest scale at which `width` by `height` pixels of text, in lines `line` high, fits its room.

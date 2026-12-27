@@ -1,13 +1,18 @@
-/// Fonts as trance draws them: glyph atlases and centred quads with SFML's metrics, so text keeps its size and
-/// spacing from the C++ build. Sizes are in pixels and y points down until the renderer flips it.
+/// Fonts as trance draws them: glyph atlases and centred quads with SFML's metrics. Sizes are in pixels and y points
+/// down until the renderer flips it.
+///
+/// Text is UTF-8. A character the font lacks is borrowed from one of Windows' own fonts, and an accent written as a
+/// character of its own is set over or under the letter before it. What is not done: right-to-left order, joined or
+/// reordered letters, and emoji made of several characters. `trouble` tells which text that spoils.
 namespace glyphs
 
 /// A corner of a glyph quad: position in pixels from the text's centre, and normalised atlas coordinates.
 @derive(Copy, Eq, Show)
 pub struct Vertex { pub x: f32, pub y: f32, pub u: f32, pub v: f32 }
 
+/// `base` is how far the first line's baseline lies below the middle of the box.
 @derive(Copy, Eq, Show)
-pub struct Size { pub x: f32, pub y: f32 }
+pub struct Size { pub x: f32, pub y: f32, pub base: f32 = 0.0 }
 
 /// A square alpha texture that only ever gains glyphs. `generation` changes with every new glyph; upload rows
 /// `dirty_from..dirty_to`, or everything if `size` changed, then call `Font.uploaded`.
@@ -19,7 +24,6 @@ pub struct Atlas {
     pub dirty_to: u32
 }
 
-priv const FIRST_SIZE: u32 = 128
 /// Every OpenGL 4.1 driver takes textures this large.
 priv const MAX_SIZE: u32 = 16_384
 priv const PADDING: u32 = 2
@@ -29,6 +33,7 @@ priv struct Shelf { top: u32, height: u32, used: u32 = 0 }
 
 @derive(Copy)
 priv struct Glyph {
+    /// Within the font, or `BORROWED` and up for a character from another one.
     index: u32
     advance: f32 = 0.0
     /// How far rounding moved the advance, in 1/64 pixels. SFML pays it back through kerning.
@@ -43,13 +48,19 @@ priv struct Page {
     px: u32
     scale: f64
     line: f32
-    /// Slot in `glyphs` plus one for each byte value, or 0 before the glyph is drawn.
+    /// Slot in `glyphs` plus one for each ASCII code, or 0 before the glyph is drawn; then the other characters.
     slots: Vec<u16>
+    others: Map<u32, u16>
     glyphs: Vec<Glyph>
     shelves: Vec<Shelf>
     next: u32
     atlas: Atlas
 }
+
+priv const BORROWED: u32 = 0x8000_0000
+
+/// A character's outline from another font, in units of `upem` to the em. One with no outline is in no font at all.
+priv struct Loan { segs: Vec<Seg>, advance: u32, upem: u32, found: bool }
 
 /// A font and the glyphs drawn from it so far. A file that failed to load is still a font, as in SFML: it measures
 /// zero, so nothing is drawn, and `error` says why.
@@ -60,6 +71,7 @@ pub struct Font {
     pub error: Option<str>
     priv face: Option<Face>
     priv pages: Vec<Page>
+    priv loans: Map<u32, Loan>
     priv segs: Vec<Seg>
     priv cover: Vec<f32>
 }
@@ -77,7 +89,7 @@ pub fn Font.from_bytes(path: str, id: u64, move data: Vec<u8>) -> Font {
             .None
         },
     }
-    Font { path: path.clone(), id, error: move error, face: move face, pages: [], segs: [], cover: [] }
+    Font { path: path.clone(), id, error: move error, face: move face, pages: [], loans: Map.new(), segs: [], cover: [] }
 }
 
 /// The atlas behind quads of size `px`, or none before any text of that size.
@@ -105,61 +117,115 @@ priv fn page_of(mut f: Font, px: u32) -> u64 {
         scale = px.to_f64() / face.upem.to_f64()
         line = std.f64.floor(face.line.to_f64() * scale + 0.5).to_f32()
     }
-    let alpha: Vec<u8> = Vec.zeroed_u8(FIRST_SIZE.to_u64() * FIRST_SIZE.to_u64())
+    // Room for most of an alphabet, so that the atlas seldom grows while something moves.
+    let size: u32 = 128
+    while size < px * 6 && size < 4096 { size *= 2 }
+    let alpha: Vec<u8> = Vec.zeroed_u8(size.to_u64() * size.to_u64())
     f.pages.push(Page {
         px,
         scale,
         line,
-        slots: Vec.filled(256, 0),
+        slots: Vec.filled(128, 0),
+        others: Map.new(),
         glyphs: [],
         shelves: [],
         next: 0,
-        atlas: Atlas { size: FIRST_SIZE, alpha: move alpha, dirty_to: FIRST_SIZE },
+        atlas: Atlas { size, alpha: move alpha, dirty_to: size },
     })
     f.pages.len() - 1
 }
 
-/// The glyph for a byte of text. The C++ widens each `char` to a code point, so every byte past ASCII is a code
-/// point no font has; that shows as the font's missing-glyph box.
-priv fn Font.index_of(f: Font, byte: u8) -> u32 {
-    if byte >= 128 { return 0 }
-    if f.face is .Some(face) { face.ascii[byte.to_u64()] } else { 0 }
+/// Characters that only steer other software: byte order marks, joiners, direction marks and variation selectors.
+priv fn silent(c: u32) -> bool {
+    c == 0xFEFF || c == 0xAD || (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2060 && c <= 0x2069)
+        || (c >= 0xFE00 && c <= 0xFE0F) || (c < ' ' && c != '\t' && c != '\n' && c != 11)
 }
 
-/// Draws every glyph `text` needs into the atlas for `px`, and returns the page. After this, laying the text out
-/// changes nothing, so quads made together share one atlas size.
-priv fn prepare(mut f: Font, text: [u8], px: u32) -> u64 {
+/// Spaces of any width, and a break that some editors write between lines.
+priv fn plain(c: u32) -> u32 { if c == 0xA0 || (c >= 0x2000 && c <= 0x200A) || c == 0x202F || c == 0x3000 { ' ' } else if c == 0x2028 || c == 0x2029 { '\n' } else { c } }
+
+@derive(Copy, Eq)
+priv enum Mark { None, Above, Below, Across }
+
+/// Where an accent goes on the letter before it.
+priv fn mark_of(c: u32) -> Mark {
+    if c < 0x300 { return .None }
+    if (c >= 0x1AB0 && c < 0x1B00) || (c >= 0x1DC0 && c < 0x1E00) || (c >= 0x20D0 && c < 0x2100) || (c >= 0xFE20 && c < 0xFE30) { return .Above }
+    if c >= 0x370 { return .None }
+    if c >= 0x334 && c <= 0x338 { return .Across }
+    if (c >= 0x316 && c <= 0x319) || (c >= 0x31C && c <= 0x320) || (c >= 0x323 && c <= 0x333) || (c >= 0x339 && c <= 0x33C)
+        || (c >= 0x347 && c <= 0x349) || c == 0x34D || c == 0x34E || (c >= 0x353 && c <= 0x356) || c == 0x359 || c == 0x35A { return .Below }
+    .Above
+}
+
+/// The slot of a character plus one, or 0 when it has not been drawn.
+@inline
+priv fn Page.slot(p: Page, c: u32) -> u64 { if c < 128 { p.slots[c.to_u64()].to_u64() } else { (p.others.lookup(c) ?? 0).to_u64() } }
+
+/// Draws glyphs `text` needs into the atlas for `px`, until about `budget` square pixels are used up. Returns the page
+/// and whether nothing is left to draw. After that, laying the text out changes nothing, so quads made together share
+/// one atlas size.
+priv fn prepare(mut f: Font, text: str, px: u32, budget: u64) -> (u64, bool) {
+    let left = budget
     let page = page_of(mut f, px)
     f.ensure(page, ' ')
-    for b in text {
-        if f.pages[page].slots[b.to_u64()] == 0 { f.ensure(page, b) }
+    let at: u64 = 0
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        at += d.len
+        let c = plain(d.c)
+        if silent(c) || f.pages[page].slot(c) != 0 { continue }
+        if left == 0 { return (page, false) }
+        left = left.saturating_sub(px.to_u64() * px.to_u64())
+        f.ensure(page, c)
     }
-    page
+    (page, true)
 }
 
-priv fn Font.ensure(mut f: Font, page: u64, byte: u8) {
-    if f.pages[page].slots[byte.to_u64()] != 0 { return }
-    let index = f.index_of(byte)
+priv fn Font.ensure(mut f: Font, page: u64, c: u32) {
+    if f.pages[page].slot(c) != 0 { return }
+    let index: u32 = if f.face is .Some(face) { glyph_of(face, c) } else { 0 }
+    if index == 0 && f.loans.get_view(c) is .Some(loan) && loan.found { index = BORROWED + c }
     let slot = f.pages[page].glyphs.len()
+    // More different characters than fit two bytes share the box.
+    if slot >= 65_534 { slot = 1 }
     for i in 0..slot {
         if f.pages[page].glyphs[i].index == index {
-            f.pages[page].slots[byte.to_u64()] = (i + 1).to_u16()
+            f.pages[page].keep(c, i + 1)
             return
         }
     }
     let glyph = f.draw(page, index) ?? Glyph { index }
     f.pages[page].glyphs.push(glyph)
-    f.pages[page].slots[byte.to_u64()] = (slot + 1).to_u16()
+    f.pages[page].keep(c, slot + 1)
 }
 
+/// Takes a character from another font. It may have been drawn as a box before.
+priv fn lend(mut f: Font, c: u32, move loan: Loan) {
+    f.loans.insert(c, move loan)
+    for p in mut f.pages { p.keep(c, 0) }
+}
+
+priv fn Page.keep(mut p: Page, c: u32, slot: u64) { if c < 128 { p.slots[c.to_u64()] = slot.to_u16() } else { p.others.insert(c, slot.to_u16()) } }
+
 priv fn Font.draw(mut f: Font, page: u64, index: u32) -> Glyph fails { BadFont } {
-    let .Some(face) = f.face else { return Glyph { index } }
     let scale = f.pages[page].scale
-    let exact = std.f64.floor(glyph_advance(face, index)?.to_f64() * scale * 64.0 + 0.5).to_f32()
+    let units: u32 = 0
+    if index >= BORROWED {
+        let .Some(loan) = f.loans.get_view(index - BORROWED) else { return Glyph { index } }
+        scale = f.pages[page].px.to_f64() / loan.upem.to_f64()
+        units = loan.advance
+        f.segs.clear()
+        for s in loan.segs { f.segs.push(s) }
+    } else {
+        let .Some(face) = f.face else { return Glyph { index } }
+        units = glyph_advance(face, index)?
+        load_outline(face, index, mut f.segs)?
+    }
+    let exact = std.f64.floor(units.to_f64() * scale * 64.0 + 0.5).to_f32()
     let advance = std.f32.floor(exact / 64.0 + 0.5)
-    load_outline(face, index, mut f.segs)?
     let box = fit(mut f.segs, scale)
-    // No ASCII glyph is this big; a damaged font can be, and would ask for gigabytes.
+    // No letter is this big; a damaged font can be, and would ask for gigabytes.
     if std.num.max(box.width, box.height) > 16 * f.pages[page].px { fail .Truncated }
     let glyph = Glyph { index, advance, rounding: advance * 64.0 - exact, box }
     if box.width == 0 { return glyph }
@@ -208,57 +274,97 @@ priv fn Atlas.grow(mut a: Atlas) {
     a.dirty_to = a.size
 }
 
-/// Layout state. The C++ measures by re-reading a growing string; carrying the pen gives the same answer once.
+/// Layout state. `left` to `bottom` is the letter an accent would go on, accents and all.
 @derive(Copy)
-priv struct Pen { x: f32 = 0.0, y: f32 = 0.0, prev: u8 = 0, lo: P = P { x: 256.0, y: 256.0 }, hi: P = P { x: -256.0, y: -256.0 } }
+priv struct Pen {
+    x: f32 = 0.0, y: f32 = 0.0, prev: u64 = 0, lo: P = P { x: 256.0, y: 256.0 }, hi: P = P { x: -256.0, y: -256.0 }
+    left: f32 = 0.0, right: f32 = 0.0, top: f32 = 0.0, bottom: f32 = 0.0
+}
 
-priv fn pen_size(p: Pen) -> Size { Size { x: p.hi.x - p.lo.x, y: p.hi.y - p.lo.y } }
+priv fn pen_size(p: Pen) -> Size { Size { x: p.hi.x - p.lo.x, y: p.hi.y - p.lo.y, base: - (p.lo.y + (p.hi.y - p.lo.y) / 2.0) } }
 
-priv fn Font.kerning(f: Font, page: Page, left: u8, right: u8) -> f32 {
+/// `left` and `right` are slots plus one.
+priv fn Font.kerning(f: Font, page: Page, left: u64, right: u64) -> f32 {
     if left == 0 || right == 0 { return 0.0 }
     let .Some(face) = f.face else { return 0.0 }
-    let units = pair_kerning(face, f.index_of(left), f.index_of(right)).to_f64()
-    let kern = std.f64.floor(units * page.scale * 64.0 + 0.5).to_f32()
-    let rounding = page.glyphs[page.slots[left.to_u64()].to_u64() - 1].rounding
-    std.f32.floor((kern - rounding + 32.0) / 64.0)
+    let a = page.glyphs[left - 1]
+    let b = page.glyphs[right - 1]
+    let units: i32 = if a.index >= BORROWED || b.index >= BORROWED { 0 } else { pair_kerning(face, a.index, b.index) }
+    let kern = std.f64.floor(units.to_f64() * page.scale * 64.0 + 0.5).to_f32()
+    std.f32.floor((kern - a.rounding + 32.0) / 64.0)
 }
 
 /// Moves `pen` over `text`, whose glyphs are all in the atlas, and appends their quads when `draw` is set.
-priv fn lay(f: Font, page: u64, text: [u8], draw: bool, mut pen: Pen, mut out: Vec<Vertex>) {
+priv fn lay(f: Font, page: u64, text: str, draw: bool, mut pen: Pen, mut out: Vec<Vertex>) {
     let p = f.pages[page]
-    let space = p.glyphs[p.slots[32].to_u64() - 1].advance
+    let space = p.glyphs[p.slot(' ') - 1].advance
     let texel = 1.0 / p.atlas.size.to_f32()
-    for b in text {
-        pen.x += f.kerning(p, pen.prev, b)
-        pen.prev = b
-        match b {
-            ' ' => pen.x += space,
-            '\t' => pen.x += space * 4.0,
-            '\n' => {
+    let at: u64 = 0
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        at += d.len
+        let c = plain(d.c)
+        if silent(c) { continue }
+        if c == '\n' || c == '\t' || c == 11 {
+            // Kerning only pays back the last letter's rounding here.
+            pen.x += f.kerning(p, pen.prev, p.slot(' '))
+            pen.prev = p.slot(' ')
+            if c == '\t' { pen.x += space * 4.0 } else if c == 11 { pen.y += p.line * 4.0 } else {
                 pen.y += p.line
                 pen.x = 0.0
-            },
-            11 => pen.y += p.line * 4.0,
-            _ => {
-                let g = p.glyphs[p.slots[b.to_u64()].to_u64() - 1]
-                let x1 = pen.x + g.box.left.to_f32()
-                let y1 = pen.y + g.box.top.to_f32()
-                let x2 = x1 + g.box.width.to_f32()
-                let y2 = y1 + g.box.height.to_f32()
-                pen.lo = P { x: std.f32.min(pen.lo.x, x1), y: std.f32.min(pen.lo.y, y1) }
-                pen.hi = P { x: std.f32.max(pen.hi.x, x2), y: std.f32.max(pen.hi.y, y2) }
-                if draw {
-                    let u1 = g.u.to_f32() * texel
-                    let v1 = g.v.to_f32() * texel
-                    let u2 = (g.u + g.box.width).to_f32() * texel
-                    let v2 = (g.v + g.box.height).to_f32() * texel
-                    out.push(Vertex { x: x1, y: y1, u: u1, v: v1 })
-                    out.push(Vertex { x: x2, y: y1, u: u2, v: v1 })
-                    out.push(Vertex { x: x2, y: y2, u: u2, v: v2 })
-                    out.push(Vertex { x: x1, y: y2, u: u1, v: v2 })
+            }
+            continue
+        }
+        let slot = p.slot(c)
+        if slot == 0 { continue }
+        let g = p.glyphs[slot - 1]
+        let mark = mark_of(c)
+        let x1 = pen.x + g.box.left.to_f32()
+        let y1 = pen.y + g.box.top.to_f32()
+        if mark == .None || pen.prev == 0 {
+            let kern = f.kerning(p, pen.prev, slot)
+            x1 += kern
+            pen.x += kern
+            pen.prev = slot
+            if c == ' ' {
+                pen.x += space
+                continue
+            }
+            pen.x += g.advance
+            pen.left = x1
+            pen.right = x1 + g.box.width.to_f32()
+            pen.top = y1
+            pen.bottom = y1 + g.box.height.to_f32()
+        } else {
+            // Over the middle of the letter, clear of it and of the accents already there.
+            let high = g.box.height.to_f32()
+            let gap = std.f32.floor(p.px.to_f32() / 24.0)
+            x1 = std.f32.floor((pen.left + pen.right - g.box.width.to_f32()) / 2.0 + 0.5)
+            match mark {
+                .Above => {
+                    y1 = pen.top - gap - high
+                    pen.top = y1
                 }
-                pen.x += g.advance
-            },
+                .Below => {
+                    y1 = pen.bottom + gap
+                    pen.bottom = y1 + high
+                }
+                _ => y1 = std.f32.floor((pen.top + pen.bottom - high) / 2.0 + 0.5)
+            }
+        }
+        let x2 = x1 + g.box.width.to_f32()
+        let y2 = y1 + g.box.height.to_f32()
+        pen.lo = P { x: std.f32.min(pen.lo.x, x1), y: std.f32.min(pen.lo.y, y1) }
+        pen.hi = P { x: std.f32.max(pen.hi.x, x2), y: std.f32.max(pen.hi.y, y2) }
+        if draw && g.box.width > 0 {
+            let u1 = g.u.to_f32() * texel
+            let v1 = g.v.to_f32() * texel
+            let u2 = (g.u + g.box.width).to_f32() * texel
+            let v2 = (g.v + g.box.height).to_f32() * texel
+            out.push(Vertex { x: x1, y: y1, u: u1, v: v1 })
+            out.push(Vertex { x: x2, y: y1, u: u2, v: v1 })
+            out.push(Vertex { x: x2, y: y2, u: u2, v: v2 })
+            out.push(Vertex { x: x1, y: y2, u: u1, v: v2 })
         }
     }
 }
@@ -276,16 +382,17 @@ priv fn centre(p: Pen, mut out: Vec<Vertex>, from: u64) {
 /// The pixel size of `text`: the box around its glyphs, not its advance. Text with nothing to draw measures
 /// (-512, -512), and a font that failed to load gives (0, 0).
 pub fn Font.measure(mut f: Font, text: str, px: u32) -> Size {
-    let page = prepare(mut f, text, px)
+    let (page, _) = prepare(mut f, text, px, std.u64.MAX)
     let pen = Pen {}
     let none: Vec<Vertex> = []
     lay(f, page, text, false, mut pen, mut none)
     pen_size(pen)
 }
 
-/// Appends four corners per glyph, clockwise from the top left, centred on the origin. Returns the size.
+/// Appends four corners per glyph, clockwise from the top left, centred on the origin. Returns the size. Glyphs that
+/// `FontCache.ready` has not drawn yet are drawn now.
 pub fn Font.quads(mut f: Font, text: str, px: u32, mut out: Vec<Vertex>) -> Size {
-    let page = prepare(mut f, text, px)
+    let (page, _) = prepare(mut f, text, px, std.u64.MAX)
     let pen = Pen {}
     let from = out.len()
     lay(f, page, text, true, mut pen, mut out)
