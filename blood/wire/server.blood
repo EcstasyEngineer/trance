@@ -1,0 +1,185 @@
+/// The player's side. It belongs to the frame loop, which calls `poll` and `answer`; nothing here waits, and an idle
+/// frame allocates nothing.
+namespace wire
+
+/// Programs that can be connected at once.
+pub const MOST_CALLERS: u64 = 16
+/// The longest request, in bytes.
+pub const LONGEST_REQUEST: u64 = 1048576
+/// A caller sends this instead of a `live.Request` to be told of changes.
+const WATCH: [u8; 7] = b"\"watch\""
+const CHANGED: str = "\"changed\""
+
+/// The player's open door. It must be closed.
+pub linear struct Server {
+    priv id: u32
+    priv descriptor: u64
+    priv callers: Vec<Caller>
+    priv next_number: u64
+    /// Who is looked at first, so one busy caller cannot shut out the rest.
+    priv first: u64
+    priv scratch: Vec<u8>
+}
+
+struct Caller {
+    number: u64
+    end: End
+    /// Nobody has connected yet.
+    open: bool = true
+    /// Its last request has not been answered. The next one waits, so answers keep their order.
+    asked: bool = false
+    watching: bool = false
+    changed: bool = false
+}
+
+/// A request that has to be answered: dropping one does not compile.
+pub linear struct Asked {
+    pub request: live.Request
+    priv number: u64
+}
+
+/// Opens this process's pipe.
+pub fn open() -> Server needs { Win } fails { Error } { open_as(Win.process_id())? }
+
+/// Opens under another number, for tests.
+pub fn open_as(id: u32) -> Server needs { Win } fails { Error } {
+    let descriptor = only_me()?
+    let pipe = new_place(id, descriptor, true) catch { e => {
+        let _ = Win.local_free(descriptor)
+        fail e
+    } }
+    let callers: Vec<Caller> = []
+    callers.push(Caller { number: 0, end: End { pipe } })
+    Server { id, descriptor, callers: move callers, next_number: 1, first: 0, scratch: Vec.filled<u8>(CHUNK, 0) }
+}
+
+/// The next request, if one has arrived. Call it until it answers `.None`, or a few times a frame.
+pub fn Server.poll(mut s: Server) -> Option<Asked> needs { Win } {
+    tidy(mut s)
+    let n = s.callers.len()
+    for k in 0..n {
+        let i = (s.first + k) % n
+        if next_request(mut s.callers[i], mut s.scratch) is .Some(request) {
+            s.first = i + 1
+            return .Some(Asked { request, number: s.callers[i].number })
+        }
+    }
+    // Somebody may have just taken the last free place.
+    tidy(mut s)
+    .None
+}
+
+/// Answers. If the caller has left meanwhile, the answer goes nowhere.
+pub fn Server.answer(mut s: Server, move asked: Asked, reply: live.Reply) needs { Win } {
+    let Asked { number, .. } = move asked
+    for i in 0..s.callers.len() {
+        if s.callers[i].number == number {
+            s.callers[i].asked = false
+            put(mut s.callers[i].end, std.json.encode(reply))
+            flush(mut s.callers[i].end)
+        }
+    }
+}
+
+/// Tells callers that asked to be told that something about the show is different. Cheap, and safe to call every frame:
+/// a caller that has not read the last notice yet gets one more, however often this is called.
+pub fn Server.changed(mut s: Server) {
+    for i in 0..s.callers.len() {
+        if s.callers[i].watching { s.callers[i].changed = true }
+    }
+}
+
+/// How many programs are connected.
+pub fn Server.callers_now(s: Server) -> u64 {
+    let n: u64 = 0
+    for c in s.callers { if !c.open { n += 1 } }
+    n
+}
+
+/// Closes, after giving callers a quarter of a second to take answers that did not fit in the pipe.
+pub fn Server.close(move s: Server) needs { Win } {
+    let Server { callers, descriptor, .. } = move s
+    for _ in 0..50 {
+        let waiting = false
+        for c in mut callers {
+            flush(mut c.end)
+            if c.end.outbox.len() > 0 { waiting = true }
+        }
+        if !waiting { break }
+        Win.sleep(5)
+    }
+    for c in callers { let _ = Win.close_handle(c.end.pipe) }
+    let _ = Win.local_free(descriptor)
+}
+
+/// Drops callers that left and keeps one place open for the next.
+priv fn tidy(mut s: Server) needs { Win } {
+    let open = false
+    let i: u64 = 0
+    while i < s.callers.len() {
+        if s.callers[i].end.gone && (s.callers[i].asked || line_end(mut s.callers[i].end) is .None) {
+            let _ = Win.close_handle(s.callers[i].end.pipe)
+            let _ = s.callers.swap_remove(i) catch { std.NotFound { .. } => break }
+        } else {
+            if s.callers[i].open { open = true }
+            i += 1
+        }
+    }
+    if open || s.callers.len() >= MOST_CALLERS { return }
+    // Without a place the player still plays and present callers still work, so try again next frame.
+    if (try new_place(s.id, s.descriptor, false)) is .Ok(pipe) {
+        s.callers.push(Caller { number: s.next_number, end: End { pipe } })
+        s.next_number += 1
+    }
+}
+
+priv fn next_request(mut c: Caller, mut scratch: Vec<u8>) -> Option<live.Request> needs { Win } {
+    if c.open {
+        if Win.accept(c.end.pipe, 0) != 0 || Win.last_error() == STILL_LISTENING { return .None }
+        c.open = false
+    }
+    flush(mut c.end)
+    if c.changed && c.end.outbox.is_empty() {
+        c.changed = false
+        put(mut c.end, CHANGED)
+        flush(mut c.end)
+    }
+    // A caller that does not read its answers gets no more of them.
+    if c.asked || !c.end.outbox.is_empty() { return .None }
+    for _ in 0..VISITS {
+        if !fill(mut c.end, mut scratch, LONGEST_REQUEST) {
+            refuse(mut c.end, "a request can be at most $LONGEST_REQUEST bytes")
+        }
+        let .Some(end) = line_end(mut c.end) else { return .None }
+        let line = read_line(c.end.inbox.view_of()[..end])
+        drop_line(mut c.end, end)
+        match move line {
+            .Blank => {}
+            .Ask(request) => {
+                c.asked = true
+                return .Some(request)
+            }
+            .Bad(why) => refuse(mut c.end, "not a request: $why")
+            .Watch => {
+                c.watching = true
+                put(mut c.end, std.json.encode(live.Reply.Ok))
+                flush(mut c.end)
+            }
+        }
+    }
+    .None
+}
+
+enum Line { Blank, Watch, Ask(live.Request), Bad(str) }
+
+priv fn read_line(line: [u8]) -> Line {
+    let from = std.json.skip_ws(line, 0)
+    if from == line.len() { return .Blank }
+    if line[from..].starts_with(WATCH) { return .Watch }
+    try { Line.Ask(std.json.decode_bytes<live.Request>(line)?) } catch { bad => .Bad(bad.format()) }
+}
+
+priv fn refuse(mut e: End, why: str) needs { Win } {
+    put(mut e, std.json.encode(live.Reply.Error { why: why.clone() }))
+    flush(mut e)
+}
