@@ -51,7 +51,6 @@ priv struct Reading {
 }
 
 /// Probabilities that carry over from frame to frame.
-@derive(Copy)
 priv struct Probs {
     coef: [u8; 1056] = COEF_DEFAULT
     mv: [u8; 38] = MV_DEFAULT
@@ -91,7 +90,7 @@ priv fn component(mut b: Bits, p: [u8]) -> i16 {
     (n * 2).to_i16()
 }
 
-/// `from` plus a vector read from the stream.
+/// `start` plus a vector read from the stream.
 @overflow(wrap)
 priv fn moved(mut b: Bits, p: [u8], start: Vector) -> Vector {
     let y = component(mut b, p[0..19])
@@ -99,6 +98,7 @@ priv fn moved(mut b: Bits, p: [u8], start: Vector) -> Vector {
     Vector { y: start.y + y, x: start.x + x }
 }
 
+@derive(Copy)
 priv struct Guess { vectors: [Vector; 4], counts: [u8; 4] }
 
 /// Ranks the vectors of three neighbours: 0 is the one new vectors start from, 1 the likeliest, 2 the runner-up. The

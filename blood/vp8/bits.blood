@@ -14,23 +14,24 @@ priv struct Place {
     range: u32 = 255
 }
 
+/// `s` with 7 more bytes. By value, so that callers can keep theirs in registers.
 @inline(never) @overflow(wrap)
-priv fn fill(data: [u8], mut s: Place) {
+priv fn fill(data: [u8], s: Place) -> Place {
     let word: u64 = 0
     if data.len() >= 8 && s.at <= data.len() - 8 {
         word = std.bytes.load_u64_be(data, s.at)
     } else {
         for i in s.at..s.at + 8 { word = (word << 8) | (if i < data.len() { data[i].to_u64() } else { 0 }) }
     }
-    s.value |= ((word >> 8) << 8) >> (s.spare + 8).to_u32()
-    s.at += 7
-    s.spare += 56
+    let more = ((word >> 8) << 8) >> (s.spare + 8).to_u32()
+    Place { at: s.at + 7, value: s.value | more, spare: s.spare + 56, range: s.range }
 }
 
-/// One bit that is zero with probability `p / 256`.
-@inline(always) @overflow(wrap)
-priv fn next(data: [u8], mut s: Place, p: u8) -> bool {
-    if s.spare < 0 { fill(data, mut s) }
+/// Hands on one bit that is zero with probability `p / 256`. Blood splices a function that takes a closure into its
+/// caller even when building for size; `next` is the same as a call.
+@inline @overflow(wrap)
+priv fn decide(data: [u8], mut s: Place, p: u8, then: bool -> ()) {
+    if s.spare < 0 { s = fill(data, s) }
     let split = 1 + (((s.range - 1) * p.to_u32()) >> 8)
     let edge = split.to_u64() << 56
     let set = s.value >= edge
@@ -40,6 +41,13 @@ priv fn next(data: [u8], mut s: Place, p: u8) -> bool {
     s.range = range << shift
     s.value <<= shift
     s.spare -= shift.to_i32()
+    then(set)
+}
+
+@overflow(wrap)
+priv fn next(data: [u8], mut s: Place, p: u8) -> bool {
+    let set = false
+    decide(data, mut s, p) { b => set = b }
     set
 }
 
@@ -92,8 +100,10 @@ priv fn coefficients(
         bits.state = s
         return 0
     }
+    let set = false
     while true {
-        if !next(data, mut s, probs[p + 1]) {
+        decide(data, mut s, probs[p + 1]) { b => set = b }
+        if !set {
             n += 1
             if n >= 16 { break }
             p = kind + BAND[n].to_u64()
@@ -101,16 +111,19 @@ priv fn coefficients(
         }
         let v: i32 = 1
         let after: u64 = 11
-        if next(data, mut s, probs[p + 2]) {
+        decide(data, mut s, probs[p + 2]) { b => set = b }
+        if set {
             after = 22
             v = large(data, mut s, probs, p)
         }
-        if next(data, mut s, 128) { v = -v }
+        decide(data, mut s, 128) { b => set = b }
+        if set { v = -v }
         out[at + ZIGZAG[n].to_u64()] = (v * (if n == 0 { dc } else { ac })).to_i16()
         n += 1
         if n >= 16 { break }
         p = kind + BAND[n].to_u64() + after
-        if !next(data, mut s, probs[p]) { break }
+        decide(data, mut s, probs[p]) { b => set = b }
+        if !set { break }
     }
     bits.state = s
     n

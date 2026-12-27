@@ -1,0 +1,199 @@
+namespace vp8
+
+priv fn unpack(text: str) -> Vec<u8> fails { std.Malformed } {
+    std.enc.base64_decode_vec(text.replace("\n", "").replace(" ", ""), .Standard)?
+}
+
+priv fn frames(file: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while at < file.len() {
+        let n = std.bytes.load_u32_le(file, at).to_u64()
+        out.push(file[at + 4..at + 4 + n].to_vec())
+        at += 4 + n
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn sum_plane(sum: u64, p: [u8], w: u64, h: u64, stride: u64) -> u64 {
+    let x = sum
+    for row in 0..h {
+        for b in p[row * stride..row * stride + w] { x = (x ^ b.to_u64()) * 1099511628211 }
+    }
+    x
+}
+
+priv const START: u64 = 1469598103934665603
+
+priv fn sum_picture(sum: u64, p: Planes) -> u64 {
+    let w = p.width.to_u64()
+    let h = p.height.to_u64()
+    let x = sum_plane(sum, p.y, w, h, p.stride)
+    x = sum_plane(x, p.u, (w + 1) / 2, (h + 1) / 2, p.stride)
+    sum_plane(x, p.v, (w + 1) / 2, (h + 1) / 2, p.stride)
+}
+
+test "streams decode to exactly what libvpx makes of them" {
+    for s in SAMPLES {
+        let d = Decoder.new()
+        defer Decoder.close(move d)
+        let sum = START
+        let shown: u64 = 0
+        let hidden: u64 = 0
+        for data in frames(unpack(s.data)?) {
+            match d.decode(data)? {
+                .Some(p) => {
+                    sum = sum_picture(sum, p)
+                    shown += 1
+                }
+                .None => hidden += 1
+            }
+        }
+        assert shown == s.shown
+        assert hidden == s.hidden
+        assert sum == s.sum
+    }
+}
+
+/// The error from the first frame of a new decoder.
+priv fn refusal(data: [u8]) -> Option<Error> {
+    let d = Decoder.new()
+    defer Decoder.close(move d)
+    match try { d.decode(data)? } {
+        .Ok(_) => .None
+        .Err(e) => .Some(e)
+    }
+}
+
+test "headers that cannot be a frame are refused" {
+    let key = frames(unpack(DOT)?)[0].clone()
+    assert refusal(key) == .None
+    assert refusal([]) == .Some(.Short)
+    assert refusal(key.view_of()[..2]) == .Some(.Short)
+    assert refusal(key.view_of()[..9]) == .Some(.Short)
+    assert refusal(key.view_of()[..12]) == .Some(.Short)
+    let unmarked = key.clone()
+    unmarked[3] = 0
+    assert refusal(unmarked) == .Some(.Malformed)
+    let empty = key.clone()
+    empty[6] = 0
+    assert refusal(empty) == .Some(.Malformed)
+    let vast = key.clone()
+    for i in 6..10 { vast[i] = 0xff }
+    assert refusal(vast) == .Some(.TooLarge)
+    let inter = frames(unpack(DOT)?)[1].clone()
+    assert refusal(inter) == .Some(.NeedsKeyFrame)
+}
+
+test "after a refused frame, decoding waits for a key frame" {
+    let all = frames(unpack(WHOLE_PIXEL)?)
+    let d = Decoder.new()
+    defer Decoder.close(move d)
+    let first = sum_picture(START, d.decode(all[0])? ?? fail_shown())
+    let _ = d.decode(all[1])?
+    assert (try { d.decode(all[2].view_of()[..4])? }) is .Err(.Short)
+    assert (try { d.decode(all[3])? }) is .Err(.NeedsKeyFrame)
+    assert sum_picture(START, d.decode(all[0])? ?? fail_shown()) == first
+}
+
+priv fn fail_shown() -> Planes { Planes { width: 0, height: 0, y: b"", u: b"", v: b"", stride: 0 } }
+
+test "damaged streams never trap, and leave the decoder able to go on" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let d = Decoder.new()
+    defer Decoder.close(move d)
+    for s in SAMPLES {
+        let all = frames(unpack(s.data)?)
+        for original in all {
+            let data = original.clone()
+            match r.below(4) {
+                0 => data.truncate(r.below(data.len()))
+                1 => data[r.below(data.len())] = r.below(256).to_u8()
+                2 => {
+                    for i in r.below(data.len())..data.len() { data[i] = r.below(256).to_u8() }
+                }
+                _ => {}
+            }
+            // A size field hit by chance only costs time.
+            if data.len() > 10 && data[0] & 1 == 0 {
+                for i in 6..10 { data[i] = original[i] }
+            }
+            if try { d.decode(data)? } is .Ok(.Some(p)) {
+                assert p.y.len() >= (p.height.to_u64() - 1) * p.stride + p.width.to_u64()
+                assert p.v.len() >= ((p.height.to_u64() + 1) / 2 - 1) * p.stride + (p.width.to_u64() + 1) / 2
+            }
+        }
+        let sum = START
+        for data in all {
+            if d.decode(data)? is .Some(p) { sum = sum_picture(sum, p) }
+        }
+        assert sum == s.sum
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn decode_without_heap(mut d: Decoder, all: Vec<Vec<u8>>) -> u64 fails { Error } {
+    let shown: u64 = 0
+    for data in all {
+        if d.decode(data)? is .Some(_) { shown += 1 }
+    }
+    shown
+}
+
+test "a stream played again allocates nothing" {
+    let all = frames(unpack(WHOLE_PIXEL)?)
+    let d = Decoder.new()
+    defer Decoder.close(move d)
+    for data in all { let _ = d.decode(data)? }
+    assert decode_without_heap(mut d, all)? == 12
+}
+
+/// Interpolation as the format defines it, a pixel at a time over an endless plane.
+priv fn plain(from: [u8], p: Plane, stride: u64, x: i64, y: i64, fx: u64, fy: u64, taps: [i16]) -> u8 {
+    let rows = [0i32; 6]
+    for j in 0..6 {
+        let sum: i32 = 64
+        for i in 0..6 {
+            let at = p.start + inside(y + j.to_i64() - 2, p.h) * stride + inside(x + i.to_i64() - 2, p.w)
+            sum += from[at].to_i32() * taps[fx * 6 + i].to_i32()
+        }
+        rows[j] = limit(sum >> 7, 0, 255)
+    }
+    let sum: i32 = 64
+    for j in 0..6 { sum += rows[j] * taps[fy * 6 + j].to_i32() }
+    limit(sum >> 7, 0, 255).to_u8()
+}
+
+test "blocks fetched from anywhere match the definition" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let stride: u64 = 48
+    let from: Vec<u8> = [r.below(256).to_u8() for _ in 0..stride * 32 + 32]
+    let plane = Plane { start: 0, w: 48, h: 32 }
+    let scratch: Vec<u8> = Vec.filled(SCRATCH, 0)
+    for _ in 0..300 {
+        let size = [4u64, 8, 16][r.below(3)]
+        let taps: [i16] = if r.below(2) == 0 { SIX_TAP } else { TWO_TAP }
+        let x = r.below(48 / size) * size
+        let y = r.below(32 / size) * size
+        let vx = r.below(1000).to_i32() - 500
+        let vy = r.below(1000).to_i32() - 500
+        let out: Vec<u8> = Vec.filled(stride * 32 + 32, 7)
+        fetch(from, plane, stride, x.to_i64(), y.to_i64(), vy, vx, taps, mut scratch, mut out, y * stride + x, size, size)
+        for i in 0..stride * 32 {
+            let col = i % stride
+            let row = i / stride
+            let hit = col >= x && col < x + size && row >= y && row < y + size
+            let want = if hit {
+                plain(
+                    from, plane, stride, col.to_i64() + (vx >> 3).to_i64(), row.to_i64() + (vy >> 3).to_i64()
+                    (vx & 7).to_u64(), (vy & 7).to_u64(), taps
+                )
+            } else {
+                7
+            }
+            if out[i] != want { assert out[i] == want }
+        }
+    }
+    assert scratch.len() == SCRATCH
+}

@@ -1,6 +1,10 @@
 /// A VP8 video decoder. Give `Decoder.decode` the frames of a stream in order and it lends back each picture.
 ///
-/// Pictures are those of libvpx, byte for byte. Damaged data gives an error or a wrong picture, never a trap.
+/// Pictures are those of libvpx, byte for byte. The one exception is version 3, where libvpx leaves chroma unwritten
+/// for a vector far outside the picture; here it repeats the edge, as luma does. Damaged data gives an error or a wrong
+/// picture, never a trap.
+///
+/// WebM keeps transparency as a second VP8 stream: give it a `Decoder` of its own, and its `y` is the alpha.
 namespace vp8
 
 @derive(Copy, Eq, Show)
@@ -57,7 +61,10 @@ priv struct Nudges { on: bool = false, source: [i32; 4] = [0; 4], mode: [i32; 4]
 priv struct Steps { luma: [i32; 2], chroma: [i32; 2], average: [i32; 2] }
 
 pub linear struct Decoder {
+    /// Whether the references can be built on.
     priv ready: bool
+    /// Whether any frame has been decoded.
+    priv started: bool
     priv width: u32
     priv height: u32
     priv cols: u64
@@ -78,13 +85,14 @@ pub linear struct Decoder {
     priv levels: Vec<u8>
     /// 16 luma blocks, 4 of each chroma plane, then the luma averages. All zero between macroblocks.
     priv coef: Vec<i16>
+    priv scratch: Vec<u8>
 }
 
 pub fn Decoder.new() -> Decoder {
     Decoder {
-        ready: false, width: 0, height: 0, cols: 0, rows: 0, pictures: [[], [], [], []], shown: 0, references: [0; 4]
+        ready: false, started: false, width: 0, height: 0, cols: 0, rows: 0, pictures: [[], [], [], []], shown: 0, references: [0; 4]
         probs: Probs {}, segments: Segments {}, nudges: Nudges {}, segment_of: [], above: [], edge: [], levels: []
-        coef: Vec.filled(400, 0)
+        coef: Vec.filled(400, 0), scratch: Vec.filled(SCRATCH, 0)
     }
 }
 
@@ -95,17 +103,14 @@ pub fn Decoder.close(move d: Decoder) {
 /// Decodes one frame. `None` means it was only for others to refer to. After an error, decoding resumes at the next key
 /// frame.
 pub fn Decoder.decode(mut d: Decoder, data: [u8]) -> Option<Planes> fails { Error } {
+    let ready = d.ready
+    d.ready = false
     if data.len() < 3 { fail .Short }
     let tag = std.bytes.load_u24_le(data, 0)
-    if tag & 1 == 0 {
-        d.ready = false
-        resize(mut d, data)?
-    } else if !d.ready {
-        fail .NeedsKeyFrame
-    }
-    d.ready = false
+    if tag & 1 == 0 { resize(mut d, data)? } else if !ready { fail .NeedsKeyFrame }
     frame(mut d, data, tag)?
     d.ready = true
+    d.started = true
     if tag & 16 == 0 { return .None }
     let stride = d.cols * 16
     let luma = stride * d.rows * 16
@@ -143,7 +148,7 @@ priv fn frame(mut d: Decoder, data: [u8], tag: u32) fails { Error } {
     let key = tag & 1 == 0
     let start: u64 = if key { 10 } else { 3 }
     let first = (tag >> 5).to_u64()
-    if first == 0 || first > data.len() - start { fail .Short }
+    if first > data.len() - start { fail .Short }
     let b = Bits { data: data[start..] }
     let map = false
     let tree = [255u8; 3]
@@ -217,11 +222,11 @@ priv fn frame(mut d: Decoder, data: [u8], tag: u32) fails { Error } {
     }
     let keep = flag(mut b)
     if !key { renew[1] = flag(mut b) }
-    let saved = d.probs
+    let saved = d.probs.clone()
     for i in 0..1056 {
         if read(mut b, COEF_UPDATE[i]) { d.probs.coef[i] = number(mut b, 8).to_u8() }
     }
-    let h = Reading { key, segments: map, skips: flag(mut b), flipped, level, version: (tag >> 1) & 7 }
+    let h = Reading { key, segments: map, skips: flag(mut b), flipped, level, version: if tag & 8 != 0 { 0 } else { (tag >> 1) & 3 } }
     if h.skips { h.skip = number(mut b, 8).to_u8() }
     if !key {
         h.inter = number(mut b, 8).to_u8()
@@ -244,11 +249,11 @@ priv fn frame(mut d: Decoder, data: [u8], tag: u32) fails { Error } {
     // The coefficients: a table of 3-byte sizes for all sections but the last, then the sections.
     let table = start + first
     let at = table + 3 * (sections - 1)
-    if at >= data.len() { fail .Short }
+    if at > data.len() { fail .Short }
     let tokens: [Bits; 8] = [Bits { data: data[..0] }; 8]
     for i in 0..sections {
         let size = if i + 1 < sections { std.bytes.load_u24_le(data, table + 3 * i).to_u64() } else { data.len() - at }
-        if size == 0 || size > data.len() - at { fail .Short }
+        if size > data.len() - at { fail .Short }
         tokens[i] = Bits { data: data[at..at + size] }
         at += size
     }
@@ -267,6 +272,13 @@ priv fn frame(mut d: Decoder, data: [u8], tag: u32) fails { Error } {
         if level != 0 { filter_row(d, row, sharpness, simple, key, mut out) }
     }
     d.pictures[into] = move out
+    if !d.started {
+        // Nothing earlier shows through the gaps of an incomplete first picture.
+        if spent(b) { fail .Short }
+        for i in 0..sections {
+            if i < d.rows && spent(tokens[i]) { fail .Short }
+        }
+    }
 
     // The alternate moves first, so asking for both to swap leaves golden as it was.
     if copy[3] != 0 { d.references[3] = d.references[copy[3].to_u64()] }
@@ -275,7 +287,7 @@ priv fn frame(mut d: Decoder, data: [u8], tag: u32) fails { Error } {
         if renew[i] { d.references[i] = into }
     }
     d.shown = into
-    if !keep { d.probs = saved }
+    if !keep { d.probs = move saved }
 }
 
 @overflow(wrap)
