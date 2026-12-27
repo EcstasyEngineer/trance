@@ -66,44 +66,149 @@ priv fn part(
     let at = (by + y).to_u64() * out.strides[plane] + (bx + x).to_u64()
     let from_wide = (from.width.to_i32() + sub) >> sub
     let from_high = (from.height.to_i32() + sub) >> sub
-    copy(
-        mut out.planes[plane], at, out.strides[plane], from.planes[plane], from.strides[plane], from_wide
-        from_high, sx, sy, link.x_step, link.y_step, w.to_u64(), h.to_u64(), b.filter.to_u64(), blend
-    )
+    if link.x_step != 16 || link.y_step != 16 {
+        resample(
+            mut out.planes[plane], at, out.strides[plane], from.planes[plane], from.strides[plane], from_wide, from_high
+            sx, sy, link.x_step, link.y_step, w.to_u64(), h.to_u64(), b.filter.to_u64(), blend
+        )
+        return
+    }
+    let n = w.to_u64()
+    let m = h.to_u64()
+    let fx = (sx & 15).to_u64()
+    let fy = (sy & 15).to_u64()
+    // The filters reach 3 pixels back and 4 on.
+    let x0 = (sx >> 4) - 3
+    let y0 = (sy >> 4) - 3
+    let stride = from.strides[plane]
+    if x0 >= 0 && y0 >= 0 && x0 + w + 7 <= from_wide && y0 + h + 7 <= from_high {
+        let start = (y0 + 3).to_u64() * stride + (x0 + 3).to_u64()
+        filter(mut out.planes[plane], at, out.strides[plane], from.planes[plane], start, stride, fx, fy, n, m, b.filter, blend)
+        return
+    }
+    // Near the edge, from a copy with the outermost pixels repeated.
+    let patch = [0u8; 6400]
+    let source: [u8] = from.planes[plane]
+    for i in 0..m + 7 {
+        let line = clamp(y0 + i.to_i32(), 0, from_high - 1).to_u64() * stride
+        for j in 0..n + 7 { patch[i * 80 + j] = source[line + clamp(x0 + j.to_i32(), 0, from_wide - 1).to_u64()] }
+    }
+    filter(mut out.planes[plane], at, out.strides[plane], patch, 243, 80, fx, fy, n, m, b.filter, blend)
 }
 
 @overflow(wrap)
 priv fn scaled(v: i32, scale: i32) -> i32 { ((v.to_i64() * scale.to_i64()) >> 14).to_i32() }
 
-/// Samples `from` at `sx`, `sy` in sixteenths of a pixel, stepping `dx` and `dy`, across then down, rounding after each. Past
-/// its edges the outermost pixels repeat.
+/// Samples `from` at `at` and `fx`, `fy` sixteenths further on, across and then down, rounding after each.
+@inline(never) @overflow(wrap)
+priv fn filter(
+    mut out: [u8], out_at: u64, out_stride: u64, from: [u8], at: u64, stride: u64, fx: u64, fy: u64, w: u64, h: u64
+    kind: u8, blend: bool
+) {
+    if fx == 0 && fy == 0 {
+        for y in 0..h { row(mut out, out_at + y * out_stride, from, at + y * stride, 0, [std.simd.i16x16.splat(0); 8], w, blend) }
+        return
+    }
+    if fy == 0 {
+        let f = taps(kind, fx)
+        for y in 0..h { row(mut out, out_at + y * out_stride, from, at + y * stride - 3, 1, f, w, blend) }
+        return
+    }
+    if fx == 0 {
+        let f = taps(kind, fy)
+        for y in 0..h { row(mut out, out_at + y * out_stride, from, at + (y - 3) * stride, stride, f, w, blend) }
+        return
+    }
+    let mid = [0u8; 4624]
+    let f = taps(kind, fx)
+    for y in 0..h + 7 { row(mut mid, y * 64, from, at + (y - 3) * stride - 3, 1, f, w, false) }
+    f = taps(kind, fy)
+    for y in 0..h { row(mut out, out_at + y * out_stride, mid, y * 64, 64, f, w, blend) }
+}
+
 @overflow(wrap)
-priv fn copy(
+priv fn taps(kind: u8, at: u64) -> [simd<i16, 16>; 8] {
+    let f = [std.simd.i16x16.splat(0); 8]
+    for k in 0..8u64 { f[k] = std.simd.i16x16.splat(FILTERS[kind.to_u64() * 128 + at * 8 + k]) }
+    f
+}
+
+/// One row of `w` pixels through eight taps `step` apart; `step` 0 copies.
+@inline(always) @overflow(wrap)
+priv fn row(mut out: [u8], to: u64, from: [u8], at: u64, step: u64, f: [simd<i16, 16>; 8], w: u64, blend: bool) {
+    let x: u64 = 0
+    while x < w {
+        let v = if step == 0 { std.simd.u8x16.load(from, at + x) } else { eight(from, at + x, step, f) }
+        if w >= 16 {
+            if blend { v = mean(v, std.simd.u8x16.load(out, to + x)) }
+            std.simd.u8x16.store(v, mut out, to + x)
+        } else {
+            if blend { v = mean(v, std.simd.u8x16.load(out, to)) }
+            let t = [0u8; 16]
+            std.simd.u8x16.store(v, mut t, 0)
+            if w == 8 { std.bytes.store_u64_le_slice(mut out, to, std.bytes.load_u64_le(t, 0)) }
+            else { std.bytes.store_u32_le_slice(mut out, to, std.bytes.load_u32_le(t, 0)) }
+        }
+        x += 16
+    }
+}
+
+/// The mean, halves up.
+@inline(always) @overflow(wrap)
+priv fn mean(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { (a | b) - ((a ^ b) >> std.simd.u8x16.splat(1)) }
+
+@inline(always)
+priv fn wide_at(from: [u8], at: u64) -> simd<i16, 16> { std.simd.i16x16.widen_u8(std.simd.u8x16.load(from, at)) }
+
+/// Eight taps over 16 pixels. The sum lies between -54 * 255 and 182 * 255, a span that fits 16 bits once moved down by half
+/// of it, so wrapping on the way does no harm.
+@inline(always) @overflow(wrap)
+priv fn eight(from: [u8], at: u64, step: u64, f: [simd<i16, 16>; 8]) -> simd<u8, 16> {
+    let sum = wide_at(from, at) * f[0] + wide_at(from, at + step) * f[1] + wide_at(from, at + 2 * step) * f[2]
+        + wide_at(from, at + 3 * step) * f[3] + wide_at(from, at + 4 * step) * f[4] + wide_at(from, at + 5 * step) * f[5]
+        + wide_at(from, at + 6 * step) * f[6] + wide_at(from, at + 7 * step) * f[7]
+    narrow(((sum + std.simd.i16x16.splat(-16320)) >> std.simd.i16x16.splat(7)) + std.simd.i16x16.splat(128))
+}
+
+/// Clamps to 0..=255 and packs.
+@inline(always) @overflow(wrap)
+fn narrow(v: simd<i16, 16>) -> simd<u8, 16> {
+    let c = std.simd.i16x16.min(std.simd.i16x16.max(v, std.simd.i16x16.splat(0)), std.simd.i16x16.splat(255)).to_array()
+    std.simd.u8x16.from_array([
+        c[0].to_u8(), c[1].to_u8(), c[2].to_u8(), c[3].to_u8(), c[4].to_u8(), c[5].to_u8(), c[6].to_u8(), c[7].to_u8()
+        c[8].to_u8(), c[9].to_u8(), c[10].to_u8(), c[11].to_u8(), c[12].to_u8(), c[13].to_u8(), c[14].to_u8(), c[15].to_u8()
+    ])
+}
+
+/// `filter` for a frame of another size: samples lie `dx` and `dy` sixteenths apart. Past the edges the outermost pixels
+/// repeat.
+@overflow(wrap)
+priv fn resample(
     mut out: [u8], at: u64, stride: u64, from: [u8], from_stride: u64, wide: i32, high: i32, sx: i32, sy: i32, dx: i32
-    dy: i32, w: u64, h: u64, filter: u64, blend: bool
+    dy: i32, w: u64, h: u64, kind: u64, blend: bool
 ) {
     let mid = [0u8; 9216]
     let lines = (((h.to_i32() - 1) * dy + (sy & 15)) >> 4) + 8
     for l in 0..lines {
-        let row = clamp((sy >> 4) - 3 + l, 0, high - 1).to_u64() * from_stride
+        let line = clamp((sy >> 4) - 3 + l, 0, high - 1).to_u64() * from_stride
         for i in 0..w {
             let px = (sx & 15) + i.to_i32() * dx
-            let f = filter * 128 + (px & 15).to_u64() * 8
+            let f = kind * 128 + (px & 15).to_u64() * 8
             let x = (sx >> 4) + (px >> 4) - 3
             let sum: i32 = 64
             for k in 0..8u64 {
-                sum += FILTERS[f + k].to_i32() * from[row + clamp(x + k.to_i32(), 0, wide - 1).to_u64()].to_i32()
+                sum += FILTERS[f + k].to_i32() * from[line + clamp(x + k.to_i32(), 0, wide - 1).to_u64()].to_i32()
             }
             mid[l.to_u64() * 64 + i] = clip(sum >> 7)
         }
     }
     for y in 0..h {
         let py = (sy & 15) + y.to_i32() * dy
-        let f = filter * 128 + (py & 15).to_u64() * 8
-        let row = (py >> 4).to_u64() * 64
+        let f = kind * 128 + (py & 15).to_u64() * 8
+        let line = (py >> 4).to_u64() * 64
         for i in 0..w {
             let sum: i32 = 64
-            for k in 0..8u64 { sum += FILTERS[f + k].to_i32() * mid[row + k * 64 + i].to_i32() }
+            for k in 0..8u64 { sum += FILTERS[f + k].to_i32() * mid[line + k * 64 + i].to_i32() }
             let v = clip(sum >> 7)
             let o = at + y * stride + i
             out[o] = if blend { ((out[o].to_u32() + v.to_u32() + 1) >> 1).to_u8() } else { v }
