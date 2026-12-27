@@ -1,5 +1,6 @@
-/// `entrain`: entrainment synthesis.
+/// `entrain`: entrainment synthesis. Pure arithmetic into caller-owned blocks; the audio device is `sound`'s job.
 Package {
     name: "entrain"
     deps: [Dep { name: "core" }]
+    caps: []
 }

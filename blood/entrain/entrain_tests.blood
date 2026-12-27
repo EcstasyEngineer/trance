@@ -1,0 +1,401 @@
+namespace entrain
+
+/// The C++ synthesis: four `sin`/`cos` per layer per frame over accumulated phases in radians. The yardstick for
+/// accuracy and speed. One change: a glide multiplies its step instead of summing it, because the rounding of 13230
+/// additions is biased enough to bend the C++ phase by more than the error measured here.
+@derive(Copy)
+priv struct RefGlide { current: f64 = 0.0, target: f64 = 0.0, step: f64 = 0.0, from: f64 = 0.0, done: f64 = 0.0 }
+
+priv fn RefGlide.advance(mut g: RefGlide) {
+    if g.step == 0.0 { return }
+    g.done += 1.0
+    g.current = g.from + g.done * g.step
+    if (g.step > 0.0 && g.current >= g.target) || (g.step < 0.0 && g.current <= g.target) { g = still(g.target) }
+}
+
+priv fn still(x: f64) -> RefGlide { RefGlide { current: x, target: x } }
+
+priv fn RefGlide.to(mut g: RefGlide, x: f64) {
+    g.target = x
+    g.from = g.current
+    g.done = 0.0
+    g.step = (x - g.current) / (0.3 * 44100.0)
+    if g.step == 0.0 { g.current = x }
+}
+
+priv struct RefLayer {
+    left_hz: RefGlide
+    right_hz: RefGlide
+    pulse_hz: RefGlide
+    depth: RefGlide
+    gain: RefGlide
+    dying: bool = false
+    left_phase: f64 = 0.0
+    right_phase: f64 = 0.0
+    pulse_phase: f64 = 0.0
+}
+
+priv struct RefBed { layers: Vec<RefLayer>, master: RefGlide, playing: bool = false }
+
+priv const PI: f64 = 3.14159265358979323846
+priv const REF_TAU: f64 = 6.283185307179586
+
+priv fn ref_layer(l: core.EntrainmentLayer) -> RefLayer {
+    RefLayer {
+        left_hz: still(l.center_hz.to_f64() - l.binaural_hz.to_f64() / 2.0),
+        right_hz: still(l.center_hz.to_f64() + l.binaural_hz.to_f64() / 2.0),
+        pulse_hz: still(l.pulse_hz.to_f64()),
+        depth: still(if l.pulse_hz > 0.0 { 1.0 } else { 0.0 }),
+        gain: still(std.f64.pow(10.0, l.amplitude_db.to_f64() / 20.0)),
+    }
+}
+
+priv fn ref_frame(mut layers: Vec<RefLayer>) -> (f64, f64) {
+    let step = REF_TAU / 44100.0
+    let left: f64 = 0.0
+    let right: f64 = 0.0
+    for l in mut layers {
+        l.left_hz.advance()
+        l.right_hz.advance()
+        l.pulse_hz.advance()
+        l.depth.advance()
+        l.gain.advance()
+        let env_left: f64 = 1.0
+        let env_right: f64 = 1.0
+        let depth = l.depth.current
+        if depth > 0.0 {
+            env_left = 1.0 - depth + depth * 0.5 * (1.0 + std.f64.cos(l.pulse_phase + PI))
+            env_right = 1.0 - depth + depth * 0.5 * (1.0 + std.f64.cos(l.pulse_phase))
+        }
+        if l.pulse_hz.current > 0.0 {
+            l.pulse_phase += step * l.pulse_hz.current
+            if l.pulse_phase >= REF_TAU { l.pulse_phase -= REF_TAU }
+        }
+        left += l.gain.current * std.f64.sin(l.left_phase) * env_left
+        right += l.gain.current * std.f64.sin(l.right_phase) * env_right
+        l.left_phase += step * l.left_hz.current
+        if l.left_phase >= REF_TAU { l.left_phase -= REF_TAU }
+        l.right_phase += step * l.right_hz.current
+        if l.right_phase >= REF_TAU { l.right_phase -= REF_TAU }
+    }
+    (left, right)
+}
+
+priv fn ref_calibrate(targets: Vec<RefLayer>, master_db: f64) -> f64 {
+    if targets.is_empty() { return 0.0 }
+    let layers = targets.clone()
+    let square: f64 = 0.0
+    let peak: f64 = 0.0
+    for _ in 0..88200u64 {
+        let (l, r) = ref_frame(mut layers)
+        square += l * l + r * r
+        peak = peak.max(l.abs().max(r.abs()))
+    }
+    let rms = (square / 176400.0).sqrt()
+    let target = std.f64.pow(10.0, (if master_db != 0.0 { master_db } else { -28.0 }) / 20.0)
+    let by_rms = if rms > 0.000000001 { target / rms } else { 0.0 }
+    by_rms.min(if peak > 0.000000001 { 0.8 / peak } else { by_rms })
+}
+
+priv fn RefBed.configure(mut b: RefBed, config: core.Entrainment) {
+    let targets: Vec<RefLayer> = [ref_layer(l) for l in config.layers]
+    let master = ref_calibrate(targets, config.master_db.to_f64())
+    if !b.playing {
+        b.playing = !targets.is_empty() && master > 0.0
+        b.layers = move targets
+        b.master = still(master)
+        return
+    }
+    for i in 0..targets.len() {
+        let t = targets[i].clone()
+        if i < b.layers.len() {
+            let l = b.layers[i].clone()
+            l.dying = false
+            l.left_hz.to(t.left_hz.target)
+            l.right_hz.to(t.right_hz.target)
+            if t.depth.target > 0.0 && l.depth.current <= 0.0 {
+                l.pulse_hz = still(t.pulse_hz.target)
+            } else if t.depth.target > 0.0 {
+                l.pulse_hz.to(t.pulse_hz.target)
+            }
+            l.depth.to(t.depth.target)
+            l.gain.to(t.gain.target)
+            b.layers[i] = move l
+        } else {
+            t.gain = RefGlide {}
+            t.gain.to(targets[i].gain.target)
+            b.layers.push(move t)
+        }
+    }
+    for i in targets.len()..b.layers.len() {
+        b.layers[i].dying = true
+        b.layers[i].gain.to(0.0)
+    }
+    b.master.to(master)
+}
+
+/// One mastered frame.
+priv fn RefBed.frame(mut b: RefBed) -> (f64, f64) {
+    if b.layers.is_empty() { return (0.0, 0.0) }
+    let (l, r) = ref_frame(mut b.layers)
+    let gain = b.master.current
+    b.master.advance()
+    (l * gain, r * gain)
+}
+
+priv fn RefBed.prune(mut b: RefBed) {
+    while !b.layers.is_empty() {
+        let last = b.layers.len() - 1
+        if !b.layers[last].dying || b.layers[last].gain.current != 0.0 { return }
+        b.layers.truncate(last)
+    }
+}
+
+priv fn layer(center: f32, binaural: f32, pulse: f32, db: f32) -> core.EntrainmentLayer {
+    core.EntrainmentLayer { center_hz: center, binaural_hz: binaural, pulse_hz: pulse, amplitude_db: db }
+}
+
+priv fn bed(move layers: Vec<core.EntrainmentLayer>, master_db: f32) -> core.Entrainment { core.Entrainment { layers: move layers, master_db } }
+
+/// Runs both beds through `frames` in blocks of `block` and returns the largest difference.
+priv fn drift(mut fast: Bed, mut slow: RefBed, frames: u64, block: u64) -> f64 {
+    let left: [f64; 512] = [0.0; 512]
+    let right: [f64; 512] = [0.0; 512]
+    let worst: f64 = 0.0
+    let at: u64 = 0
+    while at < frames {
+        let want = std.num.min(block, frames - at)
+        let done: u64 = 0
+        while done < want {
+            let n = mix(mut fast, mut left, mut right, want - done)
+            for i in 0..n {
+                let (l, r) = slow.frame()
+                worst = worst.max((l - left[i]).abs().max((r - right[i]).abs()))
+            }
+            done += n
+        }
+        prune(mut fast)
+        slow.prune()
+        at += want
+    }
+    worst
+}
+
+priv fn random_bed(mut rng: std.rand.Rng) -> core.Entrainment {
+    let layers: Vec<core.EntrainmentLayer> = []
+    for _ in 0..rng.below(5) {
+        layers.push(layer(
+            rng.range_f32(20.0, 1200.0), rng.range_f32(0.0, 40.0),
+            if rng.below(3) == 0 { 0.0 } else { rng.range_f32(0.1, 40.0) }, rng.range_f32(-40.0, 6.0),
+        ))
+    }
+    bed(move layers, if rng.below(4) == 0 { 0.0 } else { rng.range_f32(-50.0, -6.0) })
+}
+
+test "a steady bed stays within 1e-10 of the direct synthesis for ten seconds" {
+    let fast = Bed.new()
+    let slow = RefBed { layers: [], master: RefGlide {} }
+    assert fast.configure(default_bed(), false)
+    slow.configure(default_bed())
+    let worst = drift(mut fast, mut slow, 441000, 22050)
+    assert worst < 0.0000000001
+}
+
+test "random configurations and morphs track the direct synthesis" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let fast = Bed.new()
+    let slow = RefBed { layers: [], master: RefGlide {} }
+    for _ in 0..4u64 {
+        let config = random_bed(mut rng)
+        let started = fast.configure(config, slow.playing)
+        let was = slow.playing
+        slow.configure(config)
+        assert started == (slow.playing && !was)
+        // Often shorter than a glide, so the next morph starts mid-flight.
+        let worst = drift(mut fast, mut slow, 1 + rng.below(20000), 1 + rng.below(3000))
+        assert worst < 0.0000000001
+        assert fast.layers.len() == slow.layers.len()
+    }
+}
+
+test "integer output matches the direct synthesis to one step" {
+    let fast = Bed.new()
+    let slow = RefBed { layers: [], master: RefGlide {} }
+    let _ = fast.configure(default_bed(), false)
+    slow.configure(default_bed())
+    let out: Vec<i16> = Vec.filled(2 * 22050, 0)
+    fast.fill_i16(mut out)
+    let worst: i32 = 0
+    for i in 0..22050u64 {
+        let (l, r) = slow.frame()
+        let a = out[2 * i].to_i32() - (l * 32767.0).to_i32()
+        let b = out[2 * i + 1].to_i32() - (r * 32767.0).to_i32()
+        worst = std.num.max(worst, std.num.max(std.num.max(a, -a), std.num.max(b, -b)))
+    }
+    assert worst <= 1
+}
+
+test "block size does not change the sound" {
+    let whole = Bed.new()
+    let parts = Bed.new()
+    let _ = whole.configure(default_bed(), false)
+    let _ = parts.configure(default_bed(), false)
+    let next = bed([layer(200.0, 6.0, 0.0, 0.0)], -20.0)
+    let _ = whole.configure(next, true)
+    let _ = parts.configure(next, true)
+    let a: Vec<f32> = Vec.filled(2 * 15000, 0.0)
+    whole.fill_f32(mut a)
+    let b: Vec<f32> = Vec.filled(2 * 125, 0.0)
+    let worst: f32 = 0.0
+    for k in 0..120u64 {
+        parts.fill_f32(mut b)
+        for i in 0..250u64 { worst = worst.max((a[250 * k + i] - b[i]).abs()) }
+    }
+    assert worst < 0.0000001
+}
+
+priv fn rms(xs: [f32]) -> f64 {
+    let sum: f64 = 0.0
+    for x in xs { sum += x.to_f64() * x.to_f64() }
+    (sum / xs.len().to_f64()).sqrt()
+}
+
+test "master_db sets the level, 0 means the default, and peaks are capped" {
+    let two_seconds: Vec<f32> = Vec.filled(4 * 44100, 0.0)
+    for (db, want) in [(-20.0f32, -20.0f64), (0.0f32, -28.0f64)] {
+        let b = Bed.new()
+        assert b.configure(bed([layer(312.0, 3.0, 5.0, 0.0)], db), false)
+        b.fill_f32(mut two_seconds)
+        assert (rms(two_seconds) - std.f64.pow(10.0, want / 20.0)).abs() < 0.000001
+    }
+    let hot = Bed.new()
+    assert hot.configure(bed([layer(100.0, 0.0, 0.0, 0.0), layer(100.0, 0.0, 0.0, 0.0)], -1.0), false)
+    hot.fill_f32(mut two_seconds)
+    let peak: f32 = 0.0
+    for x in two_seconds { peak = peak.max(x.abs()) }
+    assert peak > 0.799 && peak < 0.801
+}
+
+test "the ears pulse in opposite phase" {
+    let b = Bed.new()
+    let _ = b.configure(bed([layer(441.0, 0.0, 1.0, 0.0)], -20.0), false)
+    let out: Vec<f32> = Vec.filled(2 * 44100, 0.0)
+    b.fill_f32(mut out)
+    // Peak level of each ear over one carrier cycle, at the start and half a pulse later.
+    let level = [0.0f32, 0.0, 0.0, 0.0]
+    for i in 0..100u64 {
+        level[0] = level[0].max(out[2 * i].abs())
+        level[1] = level[1].max(out[2 * i + 1].abs())
+        level[2] = level[2].max(out[2 * (22050 + i)].abs())
+        level[3] = level[3].max(out[2 * (22050 + i) + 1].abs())
+    }
+    assert level[0] < 0.001 && level[1] > 0.2
+    assert level[2] > 0.2 && level[3] < 0.001
+}
+
+test "a morph is free of clicks" {
+    let b = Bed.new()
+    let _ = b.configure(default_bed(), false)
+    let out: Vec<f32> = Vec.filled(2 * 22050, 0.0)
+    b.fill_f32(mut out)
+    let last = out[out.len() - 1]
+    assert !b.configure(bed([layer(90.0, 8.0, 0.0, -3.0), layer(500.0, 1.0, 9.0, 0.0), layer(220.0, 0.0, 2.0, 0.0)], -28.0), true)
+    b.fill_f32(mut out)
+    let jump: f32 = 0.0
+    for i in 0..22050u64 {
+        jump = jump.max((out[2 * i + 1] - last).abs())
+        last = out[2 * i + 1]
+    }
+    // A 500 Hz sine moves 7% of its peak per frame; the bed peaks near 0.15.
+    assert jump < 0.015
+}
+
+test "an emptied bed fades out, drops its layers, idles at zero and comes back" {
+    let b = Bed.new()
+    let _ = b.configure(default_bed(), false)
+    assert !b.configure(bed([], 0.0), true)
+    let out: Vec<i16> = Vec.filled(2 * 13230, 1)
+    b.fill_i16(mut out)
+    assert b.layers.is_empty()
+    b.fill_i16(mut out)
+    let silent = true
+    for x in out { silent = silent && x == 0 }
+    assert silent
+    assert !b.configure(default_bed(), true)
+    let back: Vec<f32> = Vec.filled(2 * 88200, 0.0)
+    b.fill_f32(mut back)
+    assert (rms(back[2 * 13230..]) - std.f64.pow(10.0, -28.0 / 20.0)).abs() < 0.002
+}
+
+test "configure ignores repeats and reports when to start" {
+    let b = Bed.new()
+    assert !b.configure(bed([], 0.0), false)
+    assert !b.configure(bed([], -20.0), false)
+    assert b.configure(default_bed(), false)
+    assert !b.configure(default_bed(), false)
+    // The same bed again while sounding starts no glide.
+    assert !b.configure(default_bed(), true)
+    assert b.master.left == 0
+}
+
+test "the default bed is the one new programs get" {
+    let d = default_bed()
+    assert d.layers == [layer(312.0, 3.0, 5.0, 0.0), layer(60.0, 3.0, 3.25, -6.0)]
+    assert d.master_db == -28.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn fill_budgeted(mut b: Bed, mut floats: [f32], mut ints: [i16]) {
+    for _ in 0..4u64 {
+        b.fill_f32(mut floats)
+        b.fill_i16(mut ints)
+    }
+}
+
+test "filling a block allocates nothing, gliding or not" {
+    let b = Bed.new()
+    let _ = b.configure(default_bed(), false)
+    let floats: Vec<f32> = Vec.filled(2 * 4410, 0.0)
+    let ints: Vec<i16> = Vec.filled(2 * 4410, 0)
+    fill_budgeted(mut b, mut floats, mut ints)
+    let _ = b.configure(bed([layer(90.0, 8.0, 0.0, -3.0)], -20.0), true)
+    fill_budgeted(mut b, mut floats, mut ints)
+    assert b.layers.len() == 1
+}
+
+/// Half a second of the default bed per step, the C++ chunk.
+pub fn bench_fill_direct(mut b: std.perf.Bencher) -> u64 {
+    let slow = RefBed { layers: [], master: RefGlide {} }
+    slow.configure(default_bed())
+    let out: Vec<i16> = Vec.filled(2 * 22050, 0)
+    while b.step() {
+        for i in 0..22050u64 {
+            let (l, r) = slow.frame()
+            out[2 * i] = (l.max(-1.0).min(1.0) * 32767.0).to_i16()
+            out[2 * i + 1] = (r.max(-1.0).min(1.0) * 32767.0).to_i16()
+        }
+    }
+    out[1001].to_u64().black_box()
+}
+
+pub fn bench_fill_fast(mut b: std.perf.Bencher) -> u64 {
+    let fast = Bed.new()
+    let _ = fast.configure(default_bed(), false)
+    let out: Vec<i16> = Vec.filled(2 * 22050, 0)
+    while b.step() { fast.fill_i16(mut out) }
+    out[1001].to_u64().black_box()
+}
+
+pub fn bench_calibrate_direct(mut b: std.perf.Bencher) -> u64 {
+    let layers: Vec<RefLayer> = [ref_layer(l) for l in default_bed().layers]
+    let sum: f64 = 0.0
+    while b.step() { sum += ref_calibrate(layers, -28.0) }
+    sum.to_u64().black_box()
+}
+
+pub fn bench_calibrate_fast(mut b: std.perf.Bencher) -> u64 {
+    let layers: Vec<Layer> = [layer_of(l) for l in default_bed().layers]
+    let sum: f64 = 0.0
+    while b.step() { sum += calibrate(layers, -28.0) }
+    sum.to_u64().black_box()
+}

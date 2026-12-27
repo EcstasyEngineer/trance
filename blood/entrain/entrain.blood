@@ -1,2 +1,382 @@
-/// Entrainment synthesis.
+/// The binaural and isochronic bed, mirroring `src/trance/media/entrainment.cpp`.
+///
+/// Each layer is a left and a right carrier, split by the binaural beat, under an optional isochronic gate whose
+/// left and right pulses run 180 degrees apart, so it still drives on speakers. The C++ takes four `sin`/`cos` per
+/// layer per frame; here each oscillator is a rotating vector, four frames per step, reseeded from an exact phase
+/// every `SEGMENT` frames.
 namespace entrain
+
+pub const SAMPLE_RATE: u32 = 44100
+
+/// Used when a configuration leaves `master_db` at 0.
+pub const DEFAULT_MASTER_DB: f64 = -28.0
+
+/// How long a change of configuration takes: 0.3 s. Long enough to bend rather than splice, short enough that a
+/// slider still feels immediate.
+pub const GLIDE_FRAMES: u64 = 13230
+
+/// Most frames between reseeds. A multiple of 4; two `f64` scratch lanes of it fit in L1.
+priv const SEGMENT: u64 = 512
+priv const TAU: f64 = 6.283185307179586
+priv const FRAME: f64 = 0.000022675736961451248
+priv const PEAK_CEILING: f64 = 0.8
+
+/// The bed written into generated default programs.
+pub fn default_bed() -> core.Entrainment {
+    core.Entrainment {
+        layers: [
+            core.EntrainmentLayer { center_hz: 312.0, binaural_hz: 3.0, pulse_hz: 5.0, amplitude_db: 0.0 },
+            core.EntrainmentLayer { center_hz: 60.0, binaural_hz: 3.0, pulse_hz: 3.25, amplitude_db: -6.0 },
+        ],
+        // Explicit rather than the 0-means-default sentinel, so it survives a round trip through JSON and sliders.
+        master_db: -28.0,
+    }
+}
+
+/// A parameter walking to `target` by `step` per frame for `left` more frames. Counting frames, where the C++
+/// compares values, makes every segment a straight line with a known end.
+@derive(Copy)
+priv struct Glide { current: f64 = 0.0, target: f64 = 0.0, step: f64 = 0.0, left: u64 = 0 }
+
+priv fn Glide.at(value: f64) -> Glide { Glide { current: value, target: value } }
+
+priv fn Glide.to(mut g: Glide, target: f64) {
+    let step = (target - g.current) / GLIDE_FRAMES.to_f64()
+    g = if step == 0.0 { Glide.at(target) } else { Glide { current: g.current, target, step, left: GLIDE_FRAMES } }
+}
+
+/// `n` must not pass the end of the glide.
+priv fn Glide.skip(mut g: Glide, n: u64) {
+    if g.left == 0 { return }
+    g.left -= n
+    g = if g.left == 0 { Glide.at(g.target) } else { Glide { current: g.current + g.step * n.to_f64(), ..g } }
+}
+
+priv fn Glide.limit(g: Glide, n: u64) -> u64 { if g.left > 0 && g.left < n { g.left } else { n } }
+
+/// Phases are in turns, `0..1`.
+priv struct Layer {
+    left_hz: Glide
+    right_hz: Glide
+    pulse_hz: Glide
+    /// 0 is a continuous tone and 1 the full gate. Turning the gate on or off moves this, because a rate gliding
+    /// to zero slows without ever arriving and stepping the envelope clicks.
+    depth: Glide
+    gain: Glide
+    /// Dropped from the configuration and fading out. Only ever set past the configured layers.
+    dying: bool = false
+    left_phase: f64 = 0.0
+    right_phase: f64 = 0.0
+    pulse_phase: f64 = 0.0
+}
+
+/// A layer already at its configured target, at phase 0.
+priv fn layer_of(l: core.EntrainmentLayer) -> Layer {
+    let center = l.center_hz.to_f64()
+    let half = l.binaural_hz.to_f64() / 2.0
+    Layer {
+        left_hz: Glide.at(center - half), right_hz: Glide.at(center + half), pulse_hz: Glide.at(l.pulse_hz.to_f64()),
+        depth: Glide.at(if l.pulse_hz > 0.0 { 1.0 } else { 0.0 }), gain: Glide.at(db_to_gain(l.amplitude_db.to_f64())),
+    }
+}
+
+/// Glides a sounding layer to `t`, keeping its phases.
+priv fn Layer.morph(mut l: Layer, t: Layer) {
+    l.dying = false
+    l.left_hz.to(t.left_hz.target)
+    l.right_hz.to(t.right_hz.target)
+    if t.depth.target > 0.0 {
+        // With no gate audible the rate can jump. A gate going off keeps its rate and only loses depth.
+        if l.depth.current <= 0.0 { l.pulse_hz = t.pulse_hz } else { l.pulse_hz.to(t.pulse_hz.target) }
+    }
+    l.depth.to(t.depth.target)
+    l.gain.to(t.gain.target)
+}
+
+priv fn Layer.limit(l: Layer, n: u64) -> u64 {
+    l.gain.limit(l.depth.limit(l.pulse_hz.limit(l.right_hz.limit(l.left_hz.limit(n)))))
+}
+
+/// The bed's whole state. It does no locking: a caller synthesising on an audio thread guards it, or sends it the
+/// configuration.
+pub struct Bed {
+    priv layers: Vec<Layer>
+    priv master: Glide
+    priv config: core.Entrainment
+}
+
+/// A silent bed with nothing configured.
+pub fn Bed.new() -> Bed { Bed { layers: [], master: Glide {}, config: core.Entrainment { layers: [] } } }
+
+/// Moves the bed to `config`; an unchanged one is ignored. `playing` says whether the stream is sounding now: if so
+/// every parameter glides there under running phases, new layers fade in and dropped ones fade out, and if not the
+/// bed starts at its target. True means the caller must start the stream.
+///
+/// Layers match by position. An emptied bed fades to silence and then fills zeros; keep the stream running, since
+/// stopping it races a quick re-enable.
+pub fn Bed.configure(mut b: Bed, config: core.Entrainment, playing: bool) -> bool {
+    if same(b.config, config) { return false }
+    b.config = config.clone()
+    let targets: Vec<Layer> = [layer_of(l) for l in config.layers]
+    let master = calibrate(targets, config.master_db.to_f64())
+    if !playing {
+        b.layers = move targets
+        b.master = Glide.at(master)
+        return !b.layers.is_empty() && master > 0.0
+    }
+    for i in 0..targets.len() {
+        if i < b.layers.len() {
+            b.layers[i].morph(targets[i])
+        } else {
+            let layer = targets[i].clone()
+            layer.gain.current = 0.0
+            layer.gain.to(targets[i].gain.target)
+            b.layers.push(move layer)
+        }
+    }
+    for i in targets.len()..b.layers.len() {
+        b.layers[i].dying = true
+        b.layers[i].gain.to(0.0)
+    }
+    b.master.to(master)
+    false
+}
+
+/// Fills `out` with interleaved stereo in `-1..=1`. Allocates nothing.
+pub fn Bed.fill_f32(mut b: Bed, mut out: [f32]) requires out.len() % 2 == 0 {
+    let left: [f64; 512] = [0.0; 512]
+    let right: [f64; 512] = [0.0; 512]
+    let frames = out.len() / 2
+    let at: u64 = 0
+    while at < frames {
+        let n = mix(mut b, mut left, mut right, frames - at)
+        for i in 0..n {
+            out[2 * (at + i)] = clip(left[i]).to_f32()
+            out[2 * (at + i) + 1] = clip(right[i]).to_f32()
+        }
+        at += n
+    }
+    prune(mut b)
+}
+
+/// Fills `out` with interleaved stereo at full scale 32767. Allocates nothing.
+pub fn Bed.fill_i16(mut b: Bed, mut out: [i16]) requires out.len() % 2 == 0 {
+    let left: [f64; 512] = [0.0; 512]
+    let right: [f64; 512] = [0.0; 512]
+    let frames = out.len() / 2
+    let at: u64 = 0
+    while at < frames {
+        let n = mix(mut b, mut left, mut right, frames - at)
+        for i in 0..n {
+            out[2 * (at + i)] = (clip(left[i]) * 32767.0).to_i16()
+            out[2 * (at + i) + 1] = (clip(right[i]) * 32767.0).to_i16()
+        }
+        at += n
+    }
+    prune(mut b)
+}
+
+@inline(always)
+priv fn clip(x: f64) -> f64 { if x > 1.0 { 1.0 } else if x < -1.0 { -1.0 } else { x } }
+
+/// Writes up to `want` mastered frames and returns how many.
+priv fn mix(mut b: Bed, mut left: [f64], mut right: [f64], want: u64) -> u64 {
+    // An empty bed holds its master where it is, so the next layers start from it.
+    let limit = if b.layers.is_empty() { want } else { b.master.limit(want) }
+    let n = sum(mut b.layers, mut left, mut right, limit)
+    if b.layers.is_empty() { return n }
+    let gain = ramp(b.master.current, b.master.step)
+    let step = std.simd.f64x4.splat(4.0 * b.master.step)
+    let i: u64 = 0
+    while i < n {
+        std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(left, i) * gain, mut left, i)
+        std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(right, i) * gain, mut right, i)
+        gain = gain + step
+        i += 4
+    }
+    b.master.skip(n)
+    n
+}
+
+/// Drops layers whose fade-out has finished. They sit only at the tail.
+priv fn prune(mut b: Bed) {
+    let n = b.layers.len()
+    while n > 0 && b.layers[n - 1].dying && b.layers[n - 1].gain.current == 0.0 { n -= 1 }
+    b.layers.truncate(n)
+}
+
+/// Sums the layers, before master gain, over the longest run up to `want` in which every glide is a straight line.
+/// Returns its length and advances the layers past it.
+priv fn sum(mut layers: Vec<Layer>, mut left: [f64], mut right: [f64], want: u64) -> u64 {
+    let n = if want < SEGMENT { want } else { SEGMENT }
+    for l in layers { n = l.limit(n) }
+    // The kernels work in fours, so they may write up to three frames past `n`.
+    let zero = std.simd.f64x4.splat(0.0)
+    let i: u64 = 0
+    while i < n {
+        std.simd.f64x4.store_slice(zero, mut left, i)
+        std.simd.f64x4.store_slice(zero, mut right, i)
+        i += 4
+    }
+    for l in mut layers { l.add(mut left, mut right, n) }
+    n
+}
+
+/// An oscillator as four consecutive points on the unit circle, and the turn that takes them four frames on.
+priv struct Spin {
+    c: simd<f64, 4>
+    s: simd<f64, 4>
+    turn_c: simd<f64, 4>
+    turn_s: simd<f64, 4>
+    /// While the frequency glides the turn itself turns, by the same angle each step.
+    bend_c: simd<f64, 4>
+    bend_s: simd<f64, 4>
+}
+
+/// The phase `k` frames on, in turns. The frequency steps before each frame is sounded, as in the C++, so frame `k`
+/// has advanced by `hz.step` 1 + 2 + .. + `k` times.
+@inline(always)
+priv fn phase_at(phase: f64, hz: Glide, k: f64) -> f64 {
+    phase + FRAME * (k * hz.current + hz.step * (k * (k + 1.0) * 0.5))
+}
+
+priv fn Spin.new(phase: f64, hz: Glide) -> Spin {
+    let (c, s) = circle(phase_at(phase, hz, 0.0), phase_at(phase, hz, 1.0), phase_at(phase, hz, 2.0), phase_at(phase, hz, 3.0))
+    let base = 4.0 * FRAME * hz.current
+    let bend = FRAME * hz.step
+    if bend == 0.0 {
+        let (ts, tc) = std.f64.sin_cos(TAU * base)
+        return Spin {
+            c, s, turn_c: std.simd.f64x4.splat(tc), turn_s: std.simd.f64x4.splat(ts),
+            bend_c: std.simd.f64x4.splat(1.0), bend_s: std.simd.f64x4.splat(0.0),
+        }
+    }
+    let (turn_c, turn_s) = circle(base + 10.0 * bend, base + 14.0 * bend, base + 18.0 * bend, base + 22.0 * bend)
+    let (bs, bc) = std.f64.sin_cos(TAU * 16.0 * bend)
+    Spin { c, s, turn_c, turn_s, bend_c: std.simd.f64x4.splat(bc), bend_s: std.simd.f64x4.splat(bs) }
+}
+
+/// Cosines and sines of four phases given in turns.
+priv fn circle(p0: f64, p1: f64, p2: f64, p3: f64) -> (simd<f64, 4>, simd<f64, 4>) {
+    let (s0, c0) = std.f64.sin_cos(TAU * p0)
+    let (s1, c1) = std.f64.sin_cos(TAU * p1)
+    let (s2, c2) = std.f64.sin_cos(TAU * p2)
+    let (s3, c3) = std.f64.sin_cos(TAU * p3)
+    (std.simd.f64x4.from_array([c0, c1, c2, c3]), std.simd.f64x4.from_array([s0, s1, s2, s3]))
+}
+
+@inline(always)
+priv fn Spin.step(mut o: Spin, bends: bool) {
+    let c = o.c * o.turn_c - o.s * o.turn_s
+    o.s = o.s * o.turn_c + o.c * o.turn_s
+    o.c = c
+    if bends {
+        let t = o.turn_c * o.bend_c - o.turn_s * o.bend_s
+        o.turn_s = o.turn_s * o.bend_c + o.turn_c * o.bend_s
+        o.turn_c = t
+    }
+}
+
+/// `first, first + step, ..` for four frames.
+@inline(always)
+priv fn ramp(first: f64, step: f64) -> simd<f64, 4> {
+    std.simd.f64x4.from_array([first, first + step, first + 2.0 * step, first + 3.0 * step])
+}
+
+/// Adds `n` frames of this layer and advances it. No glide may end inside them.
+priv fn Layer.add(mut l: Layer, mut left: [f64], mut right: [f64], n: u64) {
+    let a = Spin.new(l.left_phase, l.left_hz)
+    let b = Spin.new(l.right_phase, l.right_hz)
+    let bends = l.left_hz.left > 0 || l.right_hz.left > 0
+    let gain = ramp(l.gain.current + l.gain.step, l.gain.step)
+    let gain_step = std.simd.f64x4.splat(4.0 * l.gain.step)
+    let i: u64 = 0
+    if l.depth.current > 0.0 || l.depth.left > 0 {
+        // The gates are 0.5 * (1 -+ cos), mixed against the bare tone by depth.
+        let p = Spin.new(l.pulse_phase, l.pulse_hz)
+        let pulse_bends = l.pulse_hz.left > 0
+        let one = std.simd.f64x4.splat(1.0)
+        let half = ramp(0.5 * (l.depth.current + l.depth.step), 0.5 * l.depth.step)
+        let half_step = std.simd.f64x4.splat(2.0 * l.depth.step)
+        while i < n {
+            let swing = half * p.c
+            let open = one - half
+            std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(left, i) + gain * a.s * (open - swing), mut left, i)
+            std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(right, i) + gain * b.s * (open + swing), mut right, i)
+            a.step(bends)
+            b.step(bends)
+            p.step(pulse_bends)
+            gain = gain + gain_step
+            half = half + half_step
+            i += 4
+        }
+    } else {
+        while i < n {
+            std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(left, i) + gain * a.s, mut left, i)
+            std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(right, i) + gain * b.s, mut right, i)
+            a.step(bends)
+            b.step(bends)
+            gain = gain + gain_step
+            i += 4
+        }
+    }
+    let k = n.to_f64()
+    l.left_phase = wrap(phase_at(l.left_phase, l.left_hz, k))
+    l.right_phase = wrap(phase_at(l.right_phase, l.right_hz, k))
+    // Rolls even with the gate shut, so a gate opening again resumes from a live phase.
+    if l.pulse_hz.current > 0.0 { l.pulse_phase = wrap(phase_at(l.pulse_phase, l.pulse_hz, k)) }
+    l.left_hz.skip(n)
+    l.right_hz.skip(n)
+    l.pulse_hz.skip(n)
+    l.depth.skip(n)
+    l.gain.skip(n)
+}
+
+@inline(always)
+priv fn wrap(turns: f64) -> f64 { turns - turns.floor() }
+
+priv fn db_to_gain(db: f64) -> f64 { std.f64.pow(10.0, db / 20.0) }
+
+/// The master gain that puts the bed's RMS at `master_db`, capped so its peak stays under the ceiling. Measured over
+/// two seconds, to cover the slow beats and pulses.
+priv fn calibrate(targets: Vec<Layer>, master_db: f64) -> f64 {
+    if targets.is_empty() { return 0.0 }
+    let layers = targets.clone()
+    let left: [f64; 512] = [0.0; 512]
+    let right: [f64; 512] = [0.0; 512]
+    let square = std.simd.f64x4.splat(0.0)
+    let peak = std.simd.f64x4.splat(0.0)
+    let frames: u64 = 2 * SAMPLE_RATE.to_u64()
+    let at: u64 = 0
+    while at < frames {
+        // Both this and `SEGMENT` are multiples of 4, so no spare lanes are measured.
+        let n = sum(mut layers, mut left, mut right, frames - at)
+        let i: u64 = 0
+        while i < n {
+            let l = std.simd.f64x4.load_slice(left, i)
+            let r = std.simd.f64x4.load_slice(right, i)
+            square = square + l * l + r * r
+            peak = peak.max(l.abs().max(r.abs()))
+            i += 4
+        }
+        at += n
+    }
+    let rms = (square.reduce_add() / (2.0 * frames.to_f64())).sqrt()
+    let top = peak.reduce_max()
+    let by_rms = if rms > 0.000000001 { db_to_gain(if master_db != 0.0 { master_db } else { DEFAULT_MASTER_DB }) / rms } else { 0.0 }
+    let by_peak = if top > 0.000000001 { PEAK_CEILING / top } else { by_rms }
+    if by_peak < by_rms { by_peak } else { by_rms }
+}
+
+/// Compares bits, so a NaN does not reconfigure on every call.
+priv fn same(a: core.Entrainment, b: core.Entrainment) -> bool {
+    if a.layers.len() != b.layers.len() || a.master_db.to_bits() != b.master_db.to_bits() { return false }
+    for i in 0..a.layers.len() {
+        let x = a.layers[i]
+        let y = b.layers[i]
+        if x.center_hz.to_bits() != y.center_hz.to_bits() || x.binaural_hz.to_bits() != y.binaural_hz.to_bits() || x.pulse_hz.to_bits() != y.pulse_hz.to_bits() || x.amplitude_db.to_bits() != y.amplitude_db.to_bits() {
+            return false
+        }
+    }
+    true
+}

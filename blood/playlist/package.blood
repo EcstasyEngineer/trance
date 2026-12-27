@@ -1,5 +1,6 @@
-/// `playlist`: playlist runner.
+/// `playlist`: playlist runner. Pure logic: time, randomness and side effects come from the caller.
 Package {
     name: "playlist"
     deps: [Dep { name: "core" }]
+    caps: []
 }
