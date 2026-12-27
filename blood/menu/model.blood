@@ -1,0 +1,362 @@
+/// The menus' own memory (which page, which row is open, what is half typed) and what each action does to it.
+/// Everything else is `live.Show` and `live.Now`, as the player last gave them.
+namespace menu
+
+@derive(Copy, Eq, Show)
+priv enum Section { Now, Patterns, Themes, Look, Sound, Screen, Show }
+
+priv const SECTIONS: [Section; 7] = [.Now, .Patterns, .Themes, .Look, .Sound, .Screen, .Show]
+
+@budget(max_heap_allocs: 0)
+priv fn title_of(s: Section) -> str {
+    match s {
+        .Now => "Now playing"
+        .Patterns => "Patterns"
+        .Themes => "Themes"
+        .Look => "Look"
+        .Sound => "Sound"
+        .Screen => "Screen"
+        .Show => "Show"
+    }
+}
+
+/// Rows per page. Shows reach hundreds of themes and thousands of files; only what is on screen should cost anything.
+priv const PAGE: u64 = 40
+/// A changed pattern is tried once typing has paused this long.
+priv const SETTLE_MS: i64 = 400
+priv const NEW_TONE: live.Tone = live.Tone { hz: 200.0, binaural: 4.0, pulse: 0.0, db: -6.0 }
+
+/// Something half typed. It wins over the stored value until it makes sense or the user moves on.
+@derive(Copy, Eq)
+priv enum Slot { None, Hex { of: Paint }, Weight, Input { index: u64 }, Find, Say, Skip, Folder, Name }
+
+priv enum Act {
+    /// `done: false` while a slider is still moving.
+    Set { edit: Edit, done: bool }
+    Go { to: Section }
+    /// Escape: leave the open row if there is one.
+    Back
+    Scroll { pt: f32 }
+    /// Ctrl+S.
+    Save
+    SaveShow
+    AskReset
+    Reset
+    Open { kind: Kind, name: str }
+    Turn { page: u64 }
+    TurnFiles { page: u64 }
+    Peek { file: str }
+    Type { slot: Slot, text: str }
+    /// Enter, or the button beside a field.
+    Enter { slot: Slot }
+    ShowColour { of: Paint }
+    ShowTone { index: u64 }
+    NewPattern
+    Sheet { touch: Touch, grid: Grid }
+    Settle { edit: u64 }
+    /// Play the text in the editor and keep following it, or stop doing so.
+    Try { on: bool }
+    SavePattern
+    DropPattern
+    KeepPattern
+    Pasted { text: str }
+    QuitPlayer
+    /// The window's close button.
+    Shut
+}
+
+/// What the loop has to do, because `on` can reach neither the player nor the disk.
+priv enum Ask {
+    Change { edit: Edit }
+    Save
+    Reset
+    Play { source: str }
+    Folder { path: str }
+    Quit
+    Files
+    Peek { file: str }
+    ReadPattern
+    WritePattern
+}
+
+/// One pattern file being edited.
+priv struct Draft {
+    /// Empty until a new pattern is given one.
+    name: str
+    fresh: bool
+    sheet: Sheet = Sheet {}
+    /// The text on disk, with plain newlines.
+    saved: str = ""
+    crlf: bool = false
+    stamp: i64 = 0
+    /// Why it cannot be shown or written.
+    trouble: str = ""
+    readable: bool = true
+    /// What the player said about the text as it was last tried.
+    fault: Option<Fault> = .None
+    trying: bool = false
+    /// Counts edits, so that only the timer of the last one fires.
+    edit: u64 = 0
+    /// Leaving was asked for while there was something to lose.
+    leaving: bool = false
+    /// Someone else changed the file since it was read.
+    moved: bool = false
+}
+
+priv enum Clip { None, Put { text: str }, Get }
+
+pub struct Model {
+    pub show: live.Show = live.Show {}
+    pub now: live.Now = live.Now { folder: "", pattern: "", themes: [], found_themes: [], found_patterns: [], inputs: [], changed: false, notes: [] }
+    /// Why there is no player, or empty when there is one.
+    pub gone: str = "Looking for it."
+    /// What the playing pattern's own file says about its inputs. The player names them but not their range.
+    priv limits: Vec<Limit> = []
+    priv limits_of: str = ""
+    /// The last thing the player refused.
+    priv refused: str = ""
+    priv section: Section = .Now
+    priv theme: str = ""
+    priv draft: Option<Draft> = .None
+    priv open_colour: Option<Paint> = .None
+    priv open_tone: Option<u64> = .None
+    priv ask_reset: bool = false
+    priv filter: str = ""
+    priv page: u64 = 0
+    priv files: Vec<File> = []
+    priv files_trouble: str = ""
+    priv files_page: u64 = 0
+    priv preview: Option<Preview> = .None
+    priv slot: Slot = .None
+    priv typed: str = ""
+    /// A slider is moving, so what the player says about it is already old.
+    priv dragging: bool = false
+    priv asks: Vec<Ask> = []
+    priv clip: Clip = .None
+    /// Points still to scroll, asked for with a key.
+    priv scroll: f32 = 0.0
+    priv image: ui.ImageId = ui.ImageId.none()
+    priv image_name: str = ""
+    priv look: Look = calm_look()
+}
+
+priv fn dirty(d: Draft) -> bool { d.readable && d.sheet.text != d.saved }
+
+priv fn set(mut m: Model, move edit: Edit, done: bool) {
+    m.dragging = !done
+    apply(mut m.show, edit)
+    let n = m.asks.len()
+    if n > 0 {
+        let covered = if m.asks[n - 1] is .Change { edit: old } { same_place(old, edit) } else { false }
+        if covered { m.asks[n - 1] = .Change { edit: move edit }; return }
+    }
+    m.asks.push(.Change { edit: move edit })
+}
+
+/// Edits the open pattern. Taking it out and putting it back keeps the borrow short.
+@inline
+priv fn with_draft(mut m: Model, change: |mut Model, mut Draft| -> ()) {
+    let held = std.mem.replace(mut m.draft, .None)
+    let .Some(d) = move held else { return }
+    change(mut m, mut d)
+    m.draft = .Some(move d)
+}
+
+priv fn stop_typing(mut m: Model) { m.slot = .None; m.typed = "" }
+
+priv fn close_theme(mut m: Model) {
+    m.theme = ""
+    m.files = []
+    m.files_trouble = ""
+    m.files_page = 0
+    m.preview = .None
+    m.image_name = ""
+}
+
+/// Closes the editor, or if it holds unsaved text, asks what to do with it. Answers whether it closed.
+priv fn close_draft(mut m: Model, sure: bool) -> bool {
+    let stay = false
+    let trying = false
+    if m.draft is .Some(d) { stay = !sure && dirty(d); trying = d.trying }
+    if stay { with_draft(mut m) { mut _m, mut d => d.leaving = true }; return false }
+    if trying { m.asks.push(.Play { source: "" }) }
+    m.draft = .None
+    true
+}
+
+priv fn go(mut m: Model, to: Section) {
+    if to == m.section { return }
+    // An open pattern stays open, so its unsaved text is still there on the way back.
+    if m.section == .Themes { close_theme(mut m) }
+    stop_typing(mut m)
+    m.section = to
+    m.open_colour = .None
+    m.open_tone = .None
+    m.ask_reset = false
+    m.filter = ""
+    m.page = 0
+}
+
+priv fn parse_weight(text: str) -> Option<u32> {
+    let n = std.num.parse_u64(text.trim()) catch { Malformed {} | std.Overflow {} => return .None }
+    .Some(if n > 1000 { 1000 } else { n.to_u32() })
+}
+
+priv fn parse_number(text: str) -> Option<f32> {
+    let x = std.num.parse_f32(text.trim()) catch { Malformed {} => return .None }
+    if std.f32.is_finite(x) { .Some(x) } else { .None }
+}
+
+priv fn typed(mut m: Model, slot: Slot, text: str) {
+    match slot {
+        .Hex { of } => if colour_of(text) is .Some(_) {
+            let hex = if text.trim().starts_with("#") { text.trim() } else { "#${text.trim()}" }
+            set(mut m, .Colour { of, hex: move hex }, true)
+        }
+        .Weight => if parse_weight(text) is .Some(weight) {
+            let (kind, name) = if m.section == .Themes { (Kind.Theme, m.theme.clone()) } else { (Kind.Pattern, draft_name(m)) }
+            if !name.is_empty() { set(mut m, .Row { kind, name: move name, to: .Weight { weight } }, true) }
+        }
+        .Input { index } => if parse_number(text.replace(UNSET, "")) is .Some(x) {
+            if index < m.now.inputs.len() { set(mut m, .Input { name: m.now.inputs[index].clone(), x }, true) }
+        }
+        .Find => { m.filter = text.clone(); m.page = 0; return }
+        .Name => { with_draft(mut m) { mut _m, mut d => d.name = text.clone(); d.trouble = "" }; return }
+        .Say | .Skip | .Folder | .None => {}
+    }
+    m.slot = slot
+    m.typed = text.clone()
+}
+
+priv fn draft_name(m: Model) -> str { if m.draft is .Some(d) { d.name.clone() } else { "" } }
+
+priv fn entered(mut m: Model, slot: Slot) {
+    let text = if m.slot == slot { m.typed.trim() } else { "" }
+    if text.is_empty() { return }
+    match slot {
+        .Say => {
+            let lines = m.show.words.say.clone()
+            lines.push(move text)
+            set(mut m, .Say { lines: move lines }, true)
+        }
+        .Skip => {
+            let names = theme_skip(m)
+            if names.contains(text) { return }
+            names.push(move text)
+            set(mut m, .Skip { theme: m.theme.clone(), names: move names }, true)
+        }
+        .Folder => m.asks.push(.Folder { path: move text })
+        _ => return
+    }
+    stop_typing(mut m)
+}
+
+priv fn theme_skip(m: Model) -> Vec<str> { if m.show.themes.get_view_str(m.theme) is .Some(t) { t.skip.clone() } else { [] } }
+
+/// The text changed: what was said about the old text is out of date, and the new text is tried after a pause.
+priv fn edited(mut d: Draft, mut cmds: ui.Cmds<Act>) {
+    d.edit += 1
+    d.leaving = false
+    d.moved = false
+    if d.trying { cmds.after(std.time.millis(SETTLE_MS), .Settle { edit: d.edit }) } else { d.fault = .None }
+}
+
+priv fn on(mut m: Model, move act: Act, mut cmds: ui.Cmds<Act>) {
+    match move act {
+        .Set { edit, done } => { stop_typing(mut m); set(mut m, move edit, done) }
+        .Go { to } => go(mut m, to)
+        .Back => {
+            if m.ask_reset { m.ask_reset = false }
+            else if m.section == .Themes { close_theme(mut m); stop_typing(mut m) }
+            else if m.section == .Patterns && close_draft(mut m, false) { stop_typing(mut m) }
+        }
+        .Scroll { pt } => m.scroll += pt
+        .Save => {
+            // In the editor Ctrl+S means the text in front of you.
+            let here = m.section == .Patterns && m.draft is .Some(_)
+            m.asks.push(if here { .WritePattern } else { .Save })
+        }
+        .SaveShow => m.asks.push(.Save)
+        .AskReset => m.ask_reset = !m.ask_reset
+        .Reset => { m.ask_reset = false; stop_typing(mut m); m.asks.push(.Reset) }
+        .Open { kind, name } => {
+            stop_typing(mut m)
+            match kind {
+                .Theme => { m.theme = move name; m.asks.push(.Files) }
+                .Pattern => { m.draft = .Some(Draft { name: move name, fresh: false }); m.asks.push(.ReadPattern) }
+            }
+        }
+        .Turn { page } => m.page = page
+        .TurnFiles { page } => m.files_page = page
+        .Peek { file } => m.asks.push(.Peek { file: move file })
+        .Type { slot, text } => typed(mut m, slot, text)
+        .Enter { slot } => entered(mut m, slot)
+        .ShowColour { of } => { stop_typing(mut m); m.open_colour = if m.open_colour == .Some(of) { .None } else { .Some(of) } }
+        .ShowTone { index } => m.open_tone = if m.open_tone == .Some(index) { .None } else { .Some(index) }
+        .NewPattern => {
+            stop_typing(mut m)
+            m.draft = .Some(Draft { name: free_name(m.now.found_patterns), fresh: true, sheet: Sheet { text: starter() } })
+        }
+        .Sheet { touch: t, grid } => with_draft(mut m) { mut m, mut d =>
+            match touch(mut d.sheet, t, grid) {
+                .Nothing => {}
+                .Changed => edited(mut d, mut cmds)
+                .Copy => m.clip = .Put { text: selected(d.sheet) }
+                .Cut => {
+                    m.clip = .Put { text: selected(d.sheet) }
+                    insert(mut d.sheet, "")
+                    reveal(mut d.sheet, grid)
+                    edited(mut d, mut cmds)
+                }
+                .Paste => m.clip = .Get
+            }
+        }
+        .Pasted { text } => with_draft(mut m) { mut _m, mut d =>
+            insert(mut d.sheet, text)
+            reveal(mut d.sheet, Grid {})
+            edited(mut d, mut cmds)
+        }
+        .Settle { edit } => with_draft(mut m) { mut m, mut d => if d.trying && d.edit == edit { m.asks.push(.Play { source: d.sheet.text.clone() }) } }
+        .Try { on } => with_draft(mut m) { mut m, mut d =>
+            d.trying = on
+            d.fault = .None
+            m.asks.push(.Play { source: if on { d.sheet.text.clone() } else { "" } })
+        }
+        .SavePattern => m.asks.push(.WritePattern)
+        .DropPattern => { let _ = close_draft(mut m, true) }
+        .KeepPattern => with_draft(mut m) { mut _m, mut d => d.leaving = false }
+        .QuitPlayer => m.asks.push(.Quit)
+        .Shut => {
+            let asked = if m.draft is .Some(d) { d.leaving } else { true }
+            if close_draft(mut m, asked) { cmds.quit() } else { m.section = .Patterns }
+        }
+    }
+}
+
+priv fn free_name(taken: Vec<str>) -> str {
+    let n: u64 = 1
+    loop {
+        let name = "mine$n"
+        if name_problem(name, taken).is_empty() { return name }
+        n += 1
+    }
+}
+
+priv fn starter() -> str {
+    """
+    pattern mine for 1024f {
+      every 128f {
+        image alternate zoom (curve 0 -> 0.25)
+      }
+      every 256f { text alternate }
+      spiral speed 1.5
+    }
+
+    """
+}
+
+/// The notes about one file, such as `drift.pattern:2:9: expected a duration`.
+priv fn note_about(m: Model, file: str) -> Option<str> {
+    for n in m.now.notes { if n.starts_with(file) && n.len() > file.len() && n.byte(file.len()) == ':' { return .Some(n.clone()) } }
+    .None
+}

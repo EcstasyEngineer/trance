@@ -1,0 +1,246 @@
+/// Every value the menus can change. `patch` is what is sent and `apply` is the same change made here at once, so a
+/// slider does not wait for the player; a test holds the two together.
+namespace menu
+
+@derive(Copy, Eq)
+priv enum Paint { Words, Shadow, SpiralA, SpiralB }
+
+@derive(Copy, Eq)
+priv enum Kind { Theme, Pattern }
+
+/// What themes and patterns have in common.
+@derive(Copy, Eq)
+priv enum Switch { On { on: bool }, Only { on: bool }, Weight { weight: u32 } }
+
+@derive(Eq)
+priv enum Edit {
+    Screen { to: live.Screen }
+    Paused { on: bool }
+    Opacity { x: f32 }
+    Fps { n: u32 }
+    Zoom { x: f32 }
+    Colour { of: Paint, hex: str }
+    Reverse { on: bool }
+    Say { lines: Vec<str> }
+    Mute { on: bool }
+    Volume { x: f32 }
+    BedDb { x: f32 }
+    Bed { tones: Vec<live.Tone> }
+    Input { name: str, x: f32 }
+    Row { kind: Kind, name: str, to: Switch }
+    /// Many rows at once, as one change.
+    Rows { kind: Kind, names: Vec<str>, on: bool }
+    /// Just this one, or with nothing named, no `only` at all.
+    Alone { kind: Kind, name: Option<str>, was: Vec<str> }
+    Inherit { theme: str, on: bool }
+    Skip { theme: str, names: Vec<str> }
+}
+
+/// Whether both set the same thing, so that only the later one matters.
+priv fn same_place(a: Edit, b: Edit) -> bool {
+    match a {
+        .Screen { .. } => b is .Screen { .. }
+        .Paused { .. } => b is .Paused { .. }
+        .Opacity { .. } => b is .Opacity { .. }
+        .Fps { .. } => b is .Fps { .. }
+        .Zoom { .. } => b is .Zoom { .. }
+        .Colour { of: x, .. } => if b is .Colour { of: y, .. } { x == y } else { false }
+        .Reverse { .. } => b is .Reverse { .. }
+        .Say { .. } => b is .Say { .. }
+        .Mute { .. } => b is .Mute { .. }
+        .Volume { .. } => b is .Volume { .. }
+        .BedDb { .. } => b is .BedDb { .. }
+        .Bed { .. } => b is .Bed { .. }
+        .Input { name: x, .. } => if b is .Input { name: y, .. } { x == y } else { false }
+        .Row { kind: k, name: x, to: .Weight { .. } } => if b is .Row { kind: j, name: y, to: .Weight { .. } } { k == j && x == y } else { false }
+        .Row { .. } | .Rows { .. } | .Alone { .. } => false
+        .Inherit { theme: x, .. } => if b is .Inherit { theme: y, .. } { x == y } else { false }
+        .Skip { theme: x, .. } => if b is .Skip { theme: y, .. } { x == y } else { false }
+    }
+}
+
+/// Four decimals: enough for every control, and the file says 0.35 instead of 0.3499999940395355.
+priv fn number(x: f32) -> std.json.Value { std.json.Value.from_f64(std.f64.round(x.to_f64() * 10000.0) / 10000.0) }
+
+priv fn texts(lines: Vec<str>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for s in lines { items.push(.Str(s.clone())) }
+    .List { items: move items }
+}
+
+priv fn object(key: str, move value: std.json.Value) -> std.json.Value {
+    let keys = std.buf.new<str>()
+    let values = std.buf.new<std.json.Value>()
+    keys.push(key.clone())
+    values.push(move value)
+    .Object { keys: move keys, values: move values }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn group(kind: Kind) -> str { match kind { .Theme => "themes", .Pattern => "patterns" } }
+
+/// The partial `Show` that makes the change.
+priv fn patch(e: Edit) -> std.json.Value {
+    match e {
+        .Screen { to } => object("screen", .Str(match to { .Full => "full", .Window => "window", .Overlay => "overlay", .Hidden => "hidden" }))
+        .Paused { on } => object("paused", .Bool(on))
+        .Opacity { x } => object("opacity", number(x))
+        .Fps { n } => object("fps", std.json.Value.from_u64(n.to_u64()))
+        .Zoom { x } => object("zoom", number(x))
+        .Colour { of, hex } => match of {
+            .Words => object("words", object("colour", .Str(hex.clone())))
+            .Shadow => object("words", object("shadow", .Str(hex.clone())))
+            .SpiralA => object("spiral", object("a", .Str(hex.clone())))
+            .SpiralB => object("spiral", object("b", .Str(hex.clone())))
+        }
+        .Reverse { on } => object("spiral", object("reverse", .Bool(on)))
+        .Say { lines } => object("words", object("say", texts(lines)))
+        .Mute { on } => object("sound", object("mute", .Bool(on)))
+        .Volume { x } => object("sound", object("volume", number(x)))
+        .BedDb { x } => object("sound", object("bed_db", number(x)))
+        .Bed { tones } => {
+            let items = std.buf.new<std.json.Value>()
+            for t in tones {
+                let keys = std.buf.new<str>()
+                let values = std.buf.new<std.json.Value>()
+                keys.push("hz"); values.push(number(t.hz))
+                keys.push("binaural"); values.push(number(t.binaural))
+                keys.push("pulse"); values.push(number(t.pulse))
+                keys.push("db"); values.push(number(t.db))
+                items.push(.Object { keys: move keys, values: move values })
+            }
+            object("sound", object("bed", .List { items: move items }))
+        }
+        .Input { name, x } => object("inputs", object(name, number(x)))
+        .Row { kind, name, to } => object(group(kind), object(name, match to {
+            .On { on } => object("on", .Bool(on))
+            .Only { on } => object("only", .Bool(on))
+            .Weight { weight } => object("weight", std.json.Value.from_u64(weight.to_u64()))
+        }))
+        .Rows { kind, names, on } => {
+            let keys = std.buf.new<str>()
+            let values = std.buf.new<std.json.Value>()
+            for n in names { keys.push(n.clone()); values.push(object("on", .Bool(on))) }
+            object(group(kind), .Object { keys: move keys, values: move values })
+        }
+        .Alone { kind, name, was } => {
+            let keys = std.buf.new<str>()
+            let values = std.buf.new<std.json.Value>()
+            for n in was {
+                if name == .Some(n.clone()) { continue }
+                keys.push(n.clone())
+                values.push(object("only", .Bool(false)))
+            }
+            // Playing it says that it is wanted, so one that was off comes on.
+            if name is .Some(n) {
+                keys.push(n.clone())
+                let k = std.buf.new<str>()
+                let v = std.buf.new<std.json.Value>()
+                k.push("on"); v.push(.Bool(true))
+                k.push("only"); v.push(.Bool(true))
+                values.push(.Object { keys: move k, values: move v })
+            }
+            object(group(kind), .Object { keys: move keys, values: move values })
+        }
+        .Inherit { theme, on } => object("themes", object(theme, object("inherit", .Bool(on))))
+        .Skip { theme, names } => object("themes", object(theme, object("skip", texts(names))))
+    }
+}
+
+/// Runs `change` on one theme, adding it with the defaults if the show did not name it.
+@inline
+priv fn on_theme(mut s: live.Show, name: str, change: |mut live.Theme| -> ()) {
+    let at = s.themes.ensure_str(name, live.Theme {})
+    s.themes.with_value_mut(at, change)
+}
+
+@inline
+priv fn on_pattern(mut s: live.Show, name: str, change: |mut live.Pattern| -> ()) {
+    let at = s.patterns.ensure_str(name, live.Pattern {})
+    s.patterns.with_value_mut(at, change)
+}
+
+priv fn turn(mut s: live.Show, kind: Kind, name: str, to: Switch) {
+    match kind {
+        .Theme => on_theme(mut s, name) { mut t => match to { .On { on } => t.on = on, .Only { on } => t.only = on, .Weight { weight } => t.weight = weight } }
+        .Pattern => on_pattern(mut s, name) { mut p => match to { .On { on } => p.on = on, .Only { on } => p.only = on, .Weight { weight } => p.weight = weight } }
+    }
+}
+
+priv fn apply(mut s: live.Show, e: Edit) {
+    match e {
+        .Screen { to } => s.screen = to.clone()
+        .Paused { on } => s.paused = on
+        .Opacity { x } => s.opacity = x
+        .Fps { n } => s.fps = n
+        .Zoom { x } => s.zoom = x
+        .Colour { of, hex } => match of {
+            .Words => s.words.colour = hex.clone()
+            .Shadow => s.words.shadow = hex.clone()
+            .SpiralA => s.spiral.a = hex.clone()
+            .SpiralB => s.spiral.b = hex.clone()
+        }
+        .Reverse { on } => s.spiral.reverse = on
+        .Say { lines } => s.words.say = lines.clone()
+        .Mute { on } => s.sound.mute = on
+        .Volume { x } => s.sound.volume = x
+        .BedDb { x } => s.sound.bed_db = x
+        .Bed { tones } => s.sound.bed = tones.clone()
+        .Input { name, x } => { s.inputs.insert(name.clone(), x) }
+        .Row { kind, name, to } => turn(mut s, kind, name, to)
+        .Rows { kind, names, on } => for n in names { turn(mut s, kind, n, .On { on }) }
+        .Alone { kind, name, was } => {
+            for n in was { if name != .Some(n.clone()) { turn(mut s, kind, n, .Only { on: false }) } }
+            if name is .Some(n) { turn(mut s, kind, n, .On { on: true }); turn(mut s, kind, n, .Only { on: true }) }
+        }
+        .Inherit { theme, on } => on_theme(mut s, theme) { mut t => t.inherit = on }
+        .Skip { theme, names } => on_theme(mut s, theme) { mut t => t.skip = names.clone() }
+    }
+}
+
+/// One row of a list, whichever kind it is.
+@derive(Copy, Eq)
+priv struct Row { on: bool = true, only: bool = false, weight: u32 = 1 }
+
+priv fn row_of(s: live.Show, kind: Kind, name: str) -> Row {
+    match kind {
+        .Theme => if s.themes.get_view_str(name) is .Some(t) { Row { on: t.on, only: t.only, weight: t.weight } } else { Row {} }
+        .Pattern => if s.patterns.get_view_str(name) is .Some(p) { Row { on: p.on, only: p.only, weight: p.weight } } else { Row {} }
+    }
+}
+
+/// The lottery that picks what plays next. `only` narrows it, and off beats both.
+@derive(Copy, Eq)
+priv struct Pool { onlys: u64 = 0, total: u64 = 0 }
+
+priv fn pool_of(s: live.Show, kind: Kind, found: Vec<str>) -> Pool {
+    let p = Pool {}
+    let all: u64 = 0
+    let some: u64 = 0
+    for n in found {
+        let r = row_of(s, kind, n)
+        if !r.on { continue }
+        all += r.weight.to_u64()
+        if r.only { p.onlys += 1; some += r.weight.to_u64() }
+    }
+    p.total = if p.onlys > 0 { some } else { all }
+    p
+}
+
+/// The chance of a row in percent, or nothing when nothing at all can play.
+@budget(max_heap_allocs: 0)
+priv fn share_of(p: Pool, r: Row) -> Option<f32> {
+    if p.total == 0 { return .None }
+    if !r.on || (p.onlys > 0 && !r.only) { return .Some(0.0) }
+    .Some(r.weight.to_f32() * 100.0 / p.total.to_f32())
+}
+
+/// Every name that has `only` set, found or not, since a leftover one still narrows the rest.
+priv fn onlys(s: live.Show, kind: Kind) -> Vec<str> {
+    let names: Vec<str> = []
+    match kind {
+        .Theme => s.themes.for_each { n, t => if t.only { names.push(n.clone()) } }
+        .Pattern => s.patterns.for_each { n, p => if p.only { names.push(n.clone()) } }
+    }
+    names
+}

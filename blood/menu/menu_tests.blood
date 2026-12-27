@@ -1,0 +1,339 @@
+/// Tests that press the real controls with no window, against a made-up player and a folder that is only in memory.
+namespace menu
+
+priv struct Rig { m: Model, w: ui.Scene<Act>, sh: ui.FakeShell }
+
+priv fn settle(mut r: Rig) { let _ = r.w.step_with(r.m, mut r.sh, ui.OutlineText {}) { m, mut v => draw(m, mut v) } }
+
+/// What the window's loop does after input: carry out what was asked, then draw.
+priv fn after(mut r: Rig) needs { Player, std.sys.Fs } {
+    let _ = serve(mut r.m)
+    r.w.invalidate()
+    settle(mut r)
+}
+
+priv fn rig_at(s: Section, w: f32, h: f32) -> Rig needs { Player } {
+    let m = Model {}
+    let _ = refresh(mut m)
+    m.section = s
+    let r = Rig { m: move m, w: ui.Scene.open<Act>(1024, w, h), sh: ui.FakeShell {} }
+    r.w.prefer(.Instant)
+    settle(mut r)
+    r
+}
+
+priv fn rig(s: Section) -> Rig needs { Player } { rig_at(s, WIDTH, HEIGHT) }
+
+priv fn feed(mut r: Rig, ev: ui.Input) needs { Player, std.sys.Fs } {
+    r.w.input_with(mut r.m, ev, { m, mut v => draw(m, mut v) }, { mut m, move a, move c => on(mut m, move a, mut c); move c })
+    after(mut r)
+}
+
+priv fn act(mut r: Rig, move a: Act) needs { Player, std.sys.Fs } {
+    let cmds = ui.Cmds.new<Act>()
+    on(mut r.m, move a, mut cmds)
+    after(mut r)
+}
+
+priv fn press(mut r: Rig, id: ui.Id) needs { Player, std.sys.Fs } { feed(mut r, .Activate { id }) }
+priv fn key(mut r: Rig, k: ui.KeyIn, mods: ui.Mods) needs { Player, std.sys.Fs } { feed(mut r, .Key { key: k, mods }) }
+
+priv fn stage(extra: u64) -> std.sync.Shared<std.sync.Mutex<Fake>> { std.sync.Shared.new_mutex(sample(extra)) }
+priv fn shown(s: std.sync.Shared<std.sync.Mutex<Fake>>) -> live.Show { std.sync.Shared.with_mutex(s) { mut f => f.show() } }
+priv fn heard(s: std.sync.Shared<std.sync.Mutex<Fake>>) -> Vec<live.Request> { std.sync.Shared.with_mutex(s) { mut f => std.mem.take(mut f.heard) } }
+
+priv fn row_id(r: Rig, i: u64) -> ui.Id { page_id(r.m).child("list").index(i).child("row") }
+
+test "every page fits at the smallest and at a large size" {
+    let s = stage(300)
+    defer std.sync.Shared.release_mutex(move s)
+    provide { std.sys.MemFs, Player.Memory(s) } {
+        furnish()
+        for wide in [false, true] {
+            for page in SECTIONS {
+                let r = if wide { rig_at(page, 1400.0, 900.0) } else { rig_at(page, MIN_W, MIN_H) }
+                let found = ui.lint_layout(r.w, ui.LayoutLintConfig { left_row_min_w_pt: 150.0 })
+                assert found.is_empty()
+                assert r.w.rect_of(page_id(r.m)) is .Some(_)
+            }
+        }
+    }
+}
+
+test "a drag sends one partial change per turn, and nothing but what moved" {
+    let s = stage(0)
+    defer std.sync.Shared.release_mutex(move s)
+    provide { std.sys.MemFs, Player.Memory(s) } {
+        let r = rig(.Look)
+        let _ = heard(s)
+        let id = page_id(r.m).child("motion").child("zoom").child("slider").child("hit")
+        let .Some(at) = r.w.rect_of(id) else { assert false; return }
+        let y = at.y + at.h * 0.5
+        feed(mut r, .Down { x: at.x + 40.0, y })
+        feed(mut r, .Move { x: at.x + 90.0, y })
+        assert r.m.dragging
+        let moving = heard(s)
+        assert moving.len() > 0
+        for x in moving {
+            let .Change { show } = x else { assert false; return }
+            assert show.len() == 1 && show.get_view("zoom") is .Some(_)
+        }
+        feed(mut r, .Up { x: at.x + 90.0, y })
+        assert !r.m.dragging && r.m.now.changed
+        let end = heard(s)
+        assert end.len() == 2 && end[1] == .Look
+        assert r.m.show == shown(s)
+    }
+}
+
+test "on, only and weight reach the player, and a name with a slash stays one name" {
+    let s = stage(0)
+    defer std.sync.Shared.release_mutex(move s)
+    provide { std.sys.MemFs, Player.Memory(s) } {
+        let r = rig(.Themes)
+        press(mut r, row_id(r, 2).child("on").child("hit"))
+        assert !shown(s).themes.get("coast/night")?.on
+        press(mut r, row_id(r, 2).child("only").child("hit"))
+        press(mut r, row_id(r, 1).child("only").child("hit"))
+        assert shown(s).themes.get("coast")?.only && shown(s).themes.get("coast")?.weight == 8
+        // One that is off does not play even with Only.
+        assert share_of(pool_of(r.m.show, .Theme, r.m.now.found_themes), row_of(r.m.show, .Theme, "coast")) == .Some(100.0)
+        key(mut r, .Right, ui.Mods {})
+    }
+}
+
+test "all these off changes only what the search found, in one request" {
+    let s = stage(300)
+    defer std.sync.Shared.release_mutex(move s)
+    provide { std.sys.MemFs, Player.Memory(s) } {
+        let r = rig(.Themes)
+        act(mut r, .Type { slot: .Find, text: "SET 10" })
+        let _ = heard(s)
+        press(mut r, page_id(r.m).child("tools").child("all-off"))
+        let sent = heard(s)
+        assert sent.len() == 2
+        let show = shown(s)
+        assert !show.themes.get("library/set 1000")?.on && !show.themes.get("library/set 1099")?.on
+        assert !show.themes.contains_str("library/set 1100") && show.themes.get("coast")?.on
+    }
+}
+
+test "playing one pattern turns it on, and going back to shuffle leaves no only behind" {
+    let s = stage(0)
+    defer std.sync.Shared.release_mutex(move s)
+    provide { std.sys.MemFs, Player.Memory(s) } {
+        let r = rig(.Now)
+        // flash_text is off in the file.
+        press(mut r, page_id(r.m).child("picks").index(0).child("pick3"))
+        assert shown(s).patterns.get("flash_text")? == live.Pattern { only: true }
+        press(mut r, page_id(r.m).child("picks").index(1).child("pick7"))
+        assert onlys(shown(s), .Pattern) == ["drift"]
+        press(mut r, page_id(r.m).child("playing").child("name").child("release"))
+        assert onlys(shown(s), .Pattern).is_empty()
+    }
+}
+
+test "unsaved changes show, undo asks first, and save clears them" {
+    let s = stage(0)
+    defer std.sync.Shared.release_mutex(move s)
+    provide { std.sys.MemFs, Player.Memory(s) } {
+        let r = rig(.Now)
+        let top = ui.key("root").child("body").child("top")
+        assert r.w.rect_of(top.child("save")) is .None
+        feed(mut r, .Commit { text: "" })
+        key(mut r, .Char { ch: 'p' }, ui.Mods {})
+        assert shown(s).paused && r.w.rect_of(top.child("save")) is .Some(_)
+        press(mut r, top.child("undo"))
+        assert shown(s).paused
+        press(mut r, top.child("reset"))
+        assert !shown(s).paused && !r.m.now.changed && !r.m.show.paused
+        key(mut r, .Char { ch: 'm' }, ui.Mods {})
+        key(mut r, .Char { ch: 's' }, ui.Mods { cmd: true })
+        assert !r.m.now.changed && shown(s).sound.mute
+        assert heard(s).contains(live.Request.Save)
+    }
+}
+
+test "inputs of the playing pattern are sliders, and typed numbers go past the slider's end" {
+    let s = stage(0)
+    defer std.sync.Shared.release_mutex(move s)
+    provide { std.sys.MemFs, Player.Memory(s) } {
+        furnish()
+        let r = rig(.Now)
+        let card = page_id(r.m).child("inputs")
+        feed(mut r, .Focus { id: card.index(3).child("slider").child("hit") })
+        key(mut r, .End, ui.Mods {})
+        assert shown(s).inputs.get("calm")? == 1.0
+        act(mut r, .Type { slot: .Input { index: 3 }, text: "42" })
+        assert shown(s).inputs.get("calm")? == 42.0
+        act(mut r, .Type { slot: .Input { index: 3 }, text: "42x" })
+        assert shown(s).inputs.get("calm")? == 42.0 && r.m.typed == "42x"
+        // `cut` says 16..256 in the pattern's file, so its slider ends there.
+        assert read_limits(mut r.m) && r.m.limits.len() == 2
+        after(mut r)
+        feed(mut r, .Focus { id: card.index(1).child("slider").child("hit") })
+        key(mut r, .End, ui.Mods {})
+        assert shown(s).inputs.get("cut")? == 256.0
+        key(mut r, .Home, ui.Mods {})
+        assert shown(s).inputs.get("cut")? == 16.0
+        assert input_range(42.0).hi == 50.0 && input_range(-3.0).lo == -5.0 && input_range(0.2).hi == 1.0
+    }
+}
+
+test "files are skipped by name, kinds by a pattern, and both can be taken back" {
+    let s = stage(0)
+    defer std.sync.Shared.release_mutex(move s)
+    provide { std.sys.MemFs, Player.Memory(s) } {
+        furnish()
+        let r = rig(.Themes)
+        press(mut r, row_id(r, 3).child("open").child("hit"))
+        assert r.m.theme == "coast/storm" && r.m.files.len() == 64
+        let files = page_id(r.m).child("files")
+        // IMG_10000.jpg goes out; IMG_10074.jpg, out in the file, comes back.
+        press(mut r, files.index(0).child("use").child("hit"))
+        press(mut r, files.index(2).child("use").child("hit"))
+        assert shown(s).themes.get("coast/storm")?.skip == ["*.gif", "IMG_10000.jpg"]
+        act(mut r, .Type { slot: .Skip, text: " *.webm " })
+        act(mut r, .Enter { slot: .Skip })
+        assert shown(s).themes.get("coast/storm")?.skip.contains("*.webm")
+        press(mut r, page_id(r.m).child("skip").child("wild0"))
+        assert shown(s).themes.get("coast/storm")?.skip == ["IMG_10000.jpg", "*.webm"]
+        press(mut r, files.index(1).child("look").child("hit"))
+        let .Some(p) = r.m.preview else { assert false; return }
+        // The files are PNG inside whatever their name says, which happens in real folders.
+        assert p.w == 480 && p.h == 300 && p.full_w == 640 && p.note.is_empty()
+        act(mut r, .Peek { file: "loop.gif" })
+        if r.m.preview is .Some(q) { assert q.rgba.is_empty() && q.note.contains("damaged") }
+        act(mut r, .Peek { file: "words.txt" })
+        if r.m.preview is .Some(q) { assert q.lines.starts_with("salt air") }
+        act(mut r, .Peek { file: "not there.jpg" })
+        if r.m.preview is .Some(q) { assert q.note.contains("not there any more") }
+        // A file that arrives while the page is open joins the list.
+        write("D:/shows/evening/coast/storm/new.png", b"x"[..])
+        assert follow_disk(mut r.m) && r.m.files.len() == 65
+    }
+}
+
+priv fn keys_id() -> ui.Id { ui.key("root").child("body").child("editor").child("sheet").child("keys") }
+
+priv fn words(r: Rig) -> str { if r.m.draft is .Some(d) { d.sheet.text.clone() } else { "" } }
+
+test "the editor takes typing, selection, undo and paste through the real input path" {
+    let s = stage(0)
+    defer std.sync.Shared.release_mutex(move s)
+    provide { std.sys.MemFs, Player.Memory(s) } {
+        furnish()
+        let r = rig(.Patterns)
+        press(mut r, row_id(r, 7).child("open").child("hit"))
+        assert words(r) == DRIFT
+        let .Some(at) = r.w.rect_of(keys_id()) else { assert false; return }
+        // The first line, just past its end.
+        feed(mut r, .Down { x: at.x + at.w - 10.0, y: at.y + 8.0 })
+        feed(mut r, .Up { x: at.x + at.w - 10.0, y: at.y + 8.0 })
+        key(mut r, .Enter, ui.Mods {})
+        feed(mut r, .Commit { text: "ab" })
+        key(mut r, .Space, ui.Mods {})
+        feed(mut r, .Commit { text: "p" })
+        // Letters that are shortcuts elsewhere are only letters here.
+        assert words(r).starts_with("pattern drift for 2048f {\n  ab p\n  input") && !shown(s).paused
+        for _ in 0..6 { key(mut r, .Char { ch: 'z' }, ui.Mods { cmd: true }) }
+        assert words(r) == DRIFT
+        key(mut r, .Char { ch: 'a' }, ui.Mods { cmd: true })
+        key(mut r, .Char { ch: 'c' }, ui.Mods { cmd: true })
+        if r.m.clip is .Put { text } { assert text == DRIFT } else { assert false }
+        act(mut r, .Pasted { text: "one\r\ntwo" })
+        assert words(r) == "one\ntwo"
+        // Dragging back over the last line selects it, and one key replaces it.
+        feed(mut r, .Down { x: at.x + 300.0, y: at.y + 28.0 })
+        feed(mut r, .Move { x: at.x + 2.0, y: at.y + 28.0 })
+        feed(mut r, .Up { x: at.x + 2.0, y: at.y + 28.0 })
+        feed(mut r, .Commit { text: "x" })
+        assert words(r) == "one\nx"
+        assert ui.lint_layout(r.w, ui.LayoutLintConfig { left_row_min_w_pt: 150.0 }).is_empty()
+    }
+}
+
+test "trying a pattern shows its fault at the line, and saving writes the file" {
+    let s = stage(0)
+    defer std.sync.Shared.release_mutex(move s)
+    provide { std.sys.MemFs, Player.Memory(s) } {
+        furnish()
+        let r = rig(.Patterns)
+        act(mut r, .Open { kind: .Pattern, name: "custom_1" })
+        // Before anything is tried, the player's note about the file is shown.
+        if r.m.draft is .Some(d) { assert fault_shown(r.m, d) == Fault { line: 2, text: "expected a duration" } } else { assert false }
+        act(mut r, .Try { on: true })
+        if r.m.draft is .Some(d) { assert d.fault == .Some(Fault { line: 2, text: "expected a duration" }) }
+        act(mut r, .Sheet { touch: .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } }, grid: Grid {} })
+        act(mut r, .Pasted { text: "pattern custom_1 for 8f { }" })
+        let edit = if r.m.draft is .Some(d) { d.edit } else { 0 }
+        act(mut r, .Settle { edit })
+        if r.m.draft is .Some(d) { assert d.fault is .None && dirty(d) }
+        key(mut r, .Char { ch: 's' }, ui.Mods { cmd: true })
+        assert std.sys.Fs.read_text("D:/shows/evening/custom_1.pattern")? == "pattern custom_1 for 8f { }"
+        if r.m.draft is .Some(d) { assert !dirty(d) }
+        // Leaving hands the choice of pattern back.
+        let _ = heard(s)
+        act(mut r, .Back)
+        assert r.m.draft is .None && heard(s).contains(live.Request.Play { source: "" })
+    }
+}
+
+test "unsaved text is never dropped without asking, and a file changed elsewhere is not overwritten blindly" {
+    let s = stage(0)
+    defer std.sync.Shared.release_mutex(move s)
+    provide { std.sys.MemFs, Player.Memory(s) } {
+        furnish()
+        let r = rig(.Patterns)
+        let path = "D:/shows/evening/drift.pattern"
+        act(mut r, .Open { kind: .Pattern, name: "drift" })
+        act(mut r, .Sheet { touch: .Text { text: "mine " }, grid: Grid {} })
+        act(mut r, .Back)
+        if r.m.draft is .Some(d) { assert d.leaving } else { assert false }
+        act(mut r, .Go { to: .Now })
+        act(mut r, .Go { to: .Patterns })
+        assert words(r).starts_with("mine ")
+        if r.m.draft is .Some(_) { with_draft(mut r.m) { mut _m, mut d => d.stamp -= 5 } }
+        act(mut r, .SavePattern)
+        assert std.sys.Fs.read_text(path)? == DRIFT
+        act(mut r, .SavePattern)
+        assert std.sys.Fs.read_text(path)?.starts_with("mine ")
+        act(mut r, .NewPattern)
+        act(mut r, .Type { slot: .Name, text: "a:b" })
+        act(mut r, .SavePattern)
+        if r.m.draft is .Some(d) { assert d.fresh && !d.trouble.is_empty() }
+        act(mut r, .Type { slot: .Name, text: "slow/tide" })
+        act(mut r, .SavePattern)
+        assert std.sys.Fs.read_text("D:/shows/evening/slow/tide.pattern")? == starter()
+    }
+}
+
+test "a player that goes away is said plainly, and everything is back when it returns" {
+    let s = stage(0)
+    defer std.sync.Shared.release_mutex(move s)
+    provide { std.sys.MemFs, Player.Memory(s) } {
+        let r = rig(.Sound)
+        std.sync.Shared.with_mutex(s) { mut f => f.gone = true }
+        assert refresh(mut r.m) && !refresh(mut r.m)
+        after(mut r)
+        assert r.w.rect_of(ui.key("root").child("body").child("gone")) is .Some(_)
+        // A letter that would be a shortcut sends nothing.
+        key(mut r, .Char { ch: 'p' }, ui.Mods {})
+        assert r.m.asks.is_empty() && !r.m.show.paused
+        std.sync.Shared.with_mutex(s) { mut f => f.gone = false }
+        assert refresh(mut r.m) && r.m.gone.is_empty()
+    }
+}
+
+test "controls carry their own names for a screen reader" {
+    let s = stage(0)
+    defer std.sync.Shared.release_mutex(move s)
+    provide { std.sys.MemFs, Player.Memory(s) } {
+        let r = rig(.Themes)
+        let row = row_id(r, 2)
+        assert r.w.a11y.speak(row.child("on").child("hit")) == "coast/night, switch, checked"
+        assert r.w.a11y.speak(row.child("weight").child("hit")) == "coast/night, how often, slider, button, 1"
+        assert r.w.a11y.speak(row.child("only").child("hit")) == "Only coast/night, switch"
+        assert r.w.a11y.speak(row.child("open").child("hit")) == "Files of coast/night, button"
+    }
+}

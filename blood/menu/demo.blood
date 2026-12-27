@@ -1,0 +1,91 @@
+/// A made-up show and a player that answers for it, so the menus can be tried with nothing running:
+/// `blood run menu.demo.main`. The tests and the pictures in `shots` use the same one.
+namespace menu
+
+priv fn names_of(list: str) -> Vec<str> { [n.trim() for n in list.split(",")] }
+
+/// `extra` themes are added to the named ones, to see how a large library behaves.
+priv fn sample(extra: u64) -> Fake {
+    let themes = names_of("., coast, coast/night, coast/storm, city, city/rain, city/rooftops at first light, forest")
+    for i in 0..extra { themes.push("library/set ${1000 + i}") }
+    Fake {
+        file: """
+        {
+          "screen": "window", "fps": 120,
+          "words": { "colour": "#FFDBF0", "say": ["let go", "deeper with every breath"] },
+          "spiral": { "a": "#9E59F2", "b": "#141A40" },
+          "sound": { "bed_db": -24, "bed": [{ "hz": 200, "binaural": 3, "db": -6 }, { "hz": 136, "pulse": 4.5, "db": -9 }] },
+          "themes": { "coast": { "weight": 8 }, "coast/storm": { "weight": 4, "inherit": true, "skip": ["*.gif", "IMG_10074.jpg"] }, "city": { "on": false }, "city/rain": { "weight": 3 } },
+          "patterns": { "slow_flash": { "weight": 5 }, "sub_text": { "weight": 5 }, "flash_text": { "on": false }, "drift": { "weight": 3 } },
+          "inputs": { "drift_speed": 2.6, "depth": 7.5 }
+        }
+        """
+        now: live.Now {
+            folder: "D:/shows/evening", pattern: "drift", themes: ["coast", "coast/night"], found_themes: move themes
+            found_patterns: names_of("accelerate, slow_flash, sub_text, flash_text, simple, super_parallel, animation, drift, custom_1, tide")
+            inputs: ["drift_speed", "cut", "depth", "calm"], changed: false
+            notes: ["custom_1.pattern:2:9: expected a duration", "coast/storm/IMG_10222.jpg: the file is damaged"]
+        }
+    }
+}
+
+priv const DRIFT: str = """
+pattern drift for 2048f {
+  input drift_speed 0..4 = 1.5 glide 2s
+  input cut 16..256 = 64
+  phase scene for 512f {
+    every [cut]f { image primary zoom (curve 0 -> 0.25) }
+    every 256f { text alternate }
+  }
+  spiral speed drift_speed
+}
+
+"""
+
+priv const BROKEN: str = """
+pattern custom_1 for 1024f {
+  every { image primary }
+}
+
+"""
+
+priv fn write(path: str, bytes: [u8]) needs { std.sys.Fs } { std.sys.Fs.write_atomic(path, bytes) catch { std.sys.IoError { .. } => assert false } }
+
+/// The show's folder, for a file system that is only in memory.
+priv fn furnish() needs { std.sys.Fs } {
+    let root = "D:/shows/evening"
+    for part in ["coast/storm", "coast/night", "city/rain"] { std.sys.Fs.make_dir_all("$root/$part") catch { std.sys.IoError { .. } => assert false } }
+    write("$root/drift.pattern", std.bytes.of_str(DRIFT))
+    write("$root/custom_1.pattern", std.bytes.of_str(BROKEN))
+    let shot = image.Image { w: 640, h: 400, pixels: painted(640, 400) }
+    let png = image.png_encode(shot) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { assert false; Vec.new<u8>() } }
+    for i in 0..61 { write("$root/coast/storm/IMG_${10000 + i * 37}.jpg", png) }
+    write("$root/coast/storm/surf.webm", b"\x1a\x45\xdf\xa3"[..])
+    write("$root/coast/storm/loop.gif", b"GIF89a"[..])
+    write("$root/coast/storm/words.txt", std.bytes.of_str("salt air\nthe tide goes out\n"))
+}
+
+/// Soft diagonal bands, so a preview has something to show.
+priv fn painted(w: u64, h: u64) -> Vec<u8> {
+    let px: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for y in 0..h { for x in 0..w {
+        let wave = (std.f32.sin((x + y).to_f32() / 48.0) + 1.0) * 0.5
+        px.push((40.0 + wave * 150.0).to_u8())
+        px.push((60.0 + y.to_f32() * 120.0 / h.to_f32()).to_u8())
+        px.push((130.0 + (1.0 - wave) * 110.0).to_u8())
+        px.push(255)
+    } }
+    px
+}
+
+priv fn try_out() -> u8 needs { ui.WindowHost, Player, std.sys.Fs } { furnish(); run() }
+
+namespace menu.demo
+
+pub fn main() -> u8 {
+    let state = std.sync.Shared.new_mutex(menu.sample(300))
+    defer std.sync.Shared.release_mutex(move state)
+    provide { ui.WindowHost, std.sys.MemFs, menu.Player.Memory(state) } {
+        menu.try_out()
+    }
+}

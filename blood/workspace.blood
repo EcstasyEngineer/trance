@@ -2,6 +2,6 @@ Workspace {
     members: [
         "core", "live", "stage",
         "lang", "sched", "visual", "session", "legacy", "archive", "themes", "playlist", "media", "webm",
-        "sound", "decode", "entrain", "render", "glyphs", "net", "panel", "xr", "app",
+        "sound", "decode", "entrain", "render", "glyphs", "net", "panel", "menu", "xr", "app",
     ]
 }

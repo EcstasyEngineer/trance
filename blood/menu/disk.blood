@@ -1,0 +1,193 @@
+/// What the menus read from the show's folder themselves: which files a theme has, a picture, a pattern's text.
+/// The player reports names only, and the folder is the database.
+namespace menu
+
+@derive(Copy, Eq)
+priv enum Media { Picture, Clip, Sound, Font, Words }
+
+@derive(Eq)
+priv struct File { name: str, media: Media }
+
+priv struct Preview {
+    name: str
+    w: u32 = 0
+    h: u32 = 0
+    /// Size before it was shrunk to fit.
+    full_w: u32 = 0
+    full_h: u32 = 0
+    rgba: Vec<u8> = []
+    /// Said instead of, or beside, the picture.
+    note: str = ""
+    lines: str = ""
+}
+
+priv const PREVIEW_PX: u32 = 480
+priv const MAX_FILE: u64 = 64_000_000
+priv const MAX_PATTERN: u64 = 1_000_000
+
+@budget(max_heap_allocs: 0)
+priv fn lower(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32 } else { b } }
+
+@budget(max_heap_allocs: 0)
+priv fn ends(name: str, with: str) -> bool {
+    let n = with.len()
+    if name.len() <= n { return false }
+    for i in 0..n { if lower(name.byte(name.len() - n + i)) != with.byte(i) { return false } }
+    true
+}
+
+priv fn media_of(name: str) -> Option<Media> {
+    for e in [".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tga", ".jpe", ".jfif", ".dib", ".qoi", ".psd", ".hdr", ".ppm", ".pgm", ".pnm"] { if ends(name, e) { return .Some(.Picture) } }
+    for e in [".webm", ".gif"] { if ends(name, e) { return .Some(.Clip) } }
+    for e in [".wav", ".ogg", ".flac", ".mp3"] { if ends(name, e) { return .Some(.Sound) } }
+    for e in [".ttf", ".otf"] { if ends(name, e) { return .Some(.Font) } }
+    if ends(name, ".txt") { .Some(.Words) } else { .None }
+}
+
+/// Whether a file name matches a `skip` entry: `*` stands for anything, `?` for one character, and case is ignored.
+@budget(max_heap_allocs: 0)
+priv fn glob(entry: str, name: str) -> bool {
+    let e: u64 = 0
+    let n: u64 = 0
+    let star = std.u64.MAX
+    let back: u64 = 0
+    while n < name.len() {
+        if e < entry.len() && entry.byte(e) == '*' {
+            star = e
+            back = n
+            e += 1
+        } else if e < entry.len() && (entry.byte(e) == '?' || lower(entry.byte(e)) == lower(name.byte(n))) {
+            let one = entry.byte(e) == '?'
+            e += 1
+            n += 1
+            // One character, however many bytes it has.
+            while one && n < name.len() && (name.byte(n) & 0xc0) == 0x80 { n += 1 }
+        } else if star != std.u64.MAX {
+            e = star + 1
+            back += 1
+            n = back
+        } else { return false }
+    }
+    while e < entry.len() && entry.byte(e) == '*' { e += 1 }
+    e == entry.len()
+}
+
+/// The first `skip` entry that leaves `name` out.
+priv fn skipped_by(skip: Vec<str>, name: str) -> Option<str> {
+    for s in skip { if glob(s, name) { return .Some(s.clone()) } }
+    .None
+}
+
+priv fn wild(entry: str) -> bool { entry.contains("*") || entry.contains("?") }
+
+/// The folder of a theme. The show's own folder is a theme too, whose name may be empty, `.` or `/`.
+priv fn folder_of(show: str, theme: str) -> str {
+    let t = if theme.starts_with("/") { theme[1..].clone() } else { theme.clone() }
+    if t.is_empty() || t == "." { show.clone() } else { std.path.join(show, t) }
+}
+
+priv fn io_words(e: std.sys.IoError) -> str {
+    match e.kind {
+        .NotFound => "it is not there any more"
+        .Denied => "Windows does not allow it"
+        _ => "the disk gave an error"
+    }
+}
+
+priv fn files_in(folder: str) -> Vec<File> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files: Vec<File> = []
+    for e in std.sys.Fs.list(folder)? {
+        if e.kind is .Dir || e.hidden { continue }
+        if media_of(e.name) is .Some(media) { files.push(File { name: e.name.clone(), media }) }
+    }
+    files
+}
+
+/// Reads one file for the preview box. It never fails: what went wrong is what the box says.
+priv fn preview_of(folder: str, name: str) -> Preview needs { std.sys.Fs } {
+    let p = Preview { name: name.clone() }
+    match media_of(name) {
+        .Some(.Clip) if !ends(name, ".gif") => { p.note = "A clip. Clips have no preview here; it plays in the show."; return p }
+        .Some(.Picture) | .Some(.Words) | .Some(.Clip) => {}
+        .Some(.Sound) => { p.note = "A sound."; return p }
+        .Some(.Font) => { p.note = "A font."; return p }
+        .None => return p
+    }
+    let bytes = std.sys.Fs.read_regular_bounded(std.path.join(folder, name), MAX_FILE) catch {
+        e => { p.note = "It cannot be read: ${io_words(e)}."; return p }
+    }
+    if ends(name, ".txt") {
+        let text = bytes.to_str() catch { Malformed {} => { p.note = "This is not UTF-8 text."; return p } }
+        let n: u64 = 0
+        for line in text.lines() {
+            if n == 8 { p.lines.push("…"); break }
+            p.lines.push(line)
+            p.lines.push("\n")
+            n += 1
+        }
+        return p
+    }
+    let shot = try { shrink(bytes.view_of(), mut p)? } catch {
+        image.Error.PixelLimit { .. } => { p.note = "It is too large to preview."; return p }
+        image.Error.Unsupported => { p.note = "This kind of picture has no preview."; return p }
+        image.Error.Malformed => { p.note = "The file is damaged, or is not a picture."; return p }
+    }
+    p.w = shot.w
+    p.h = shot.h
+    p.rgba = move shot.pixels
+    p
+}
+
+priv fn shrink(bytes: [u8], mut p: Preview) -> image.Image fails { image.Error } {
+    let caps = image.Caps { max_pixels: image.MAX_RASTER_PIXELS }
+    let head = image.inspect(bytes, caps)?
+    p.full_w = head.w
+    p.full_h = head.h
+    let long = if head.w > head.h { head.w } else { head.h }
+    let full = if head.format is .Jpeg {
+        // A JPEG can be read at a half, a quarter or an eighth for far less work.
+        let eighths: u32 = if long >= PREVIEW_PX * 8 { 1 } else if long >= PREVIEW_PX * 4 { 2 } else if long >= PREVIEW_PX * 2 { 4 } else { 8 }
+        image.jpeg_decode(bytes, caps, eighths)?
+    } else { image.decode(bytes, caps)? }
+    let edge = if full.w > full.h { full.w } else { full.h }
+    if edge <= PREVIEW_PX { return full }
+    let w = full.w * PREVIEW_PX / edge
+    let h = full.h * PREVIEW_PX / edge
+    image.resize_with_cap(full, if w == 0 { 1 } else { w }, if h == 0 { 1 } else { h }, caps.max_pixels)?
+}
+
+/// A pattern's own file: its name with `.pattern` after it, under the show's folder.
+priv fn pattern_path(show: str, name: str) -> str { std.path.join(show, "$name.pattern") }
+
+/// Why `name` cannot name a new pattern, or nothing.
+priv fn name_problem(name: str, taken: Vec<str>) -> str {
+    if name.is_empty() { return "Give it a name." }
+    if name.len() > 100 { return "That name is too long." }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b < 32 || b == '\\' || b == ':' || b == '*' || b == '?' || b == '"' || b == '<' || b == '>' || b == '|' { return "A name becomes a file name, so it cannot have \\ : * ? \" < > or |." }
+    }
+    for part in name.split("/") {
+        if part.is_empty() || part.ends_with(".") || part.ends_with(" ") || part.starts_with(" ") { return "Each part of the name needs a letter or digit at its end." }
+    }
+    for t in taken { if t.len() == name.len() && glob(t, name) { return "There is already a pattern with that name." } }
+    ""
+}
+
+/// What a pattern says about one of its inputs: `input NAME LOW..HIGH = START`.
+@derive(Eq)
+priv struct Limit { name: str, lo: f32, hi: f32, start: f32 }
+
+/// The inputs declared in a pattern's text. The player checks the text; anything here that does not read is skipped.
+priv fn limits_in(text: str) -> Vec<Limit> {
+    let all: Vec<Limit> = []
+    for line in text.lines() {
+        let words = [w.clone() for w in line.trim().split(" ") if !w.is_empty()]
+        if words.len() < 5 || words[0] != "input" || words[3] != "=" { continue }
+        let ends = words[2].split("..")
+        if ends.len() != 2 { continue }
+        let (lo, hi, start) = (parse_number(ends[0]) ?? 0.0, parse_number(ends[1]) ?? 0.0, parse_number(words[4]) ?? 0.0)
+        if lo < hi && start >= lo && start <= hi { all.push(Limit { name: words[1].clone(), lo, hi, start }) }
+    }
+    all
+}
