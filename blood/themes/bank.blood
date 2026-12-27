@@ -280,7 +280,11 @@ priv fn Bank.apply_selection(mut b: Bank) {
     }
     let enabled: u32 = 0
     for t in b.themes { if t.enabled { enabled += 1 } }
+    let had_none = b.share == 0
     b.share = if enabled == 0 { 0 } else { (b.image_cache_size / std.num.min(enabled, 3)).to_u64() }
+    // A playlist that starts on a subroutine starts on a program without themes. The first one that has some is the
+    // real beginning; the C++ makes it wait out the cooldown, five seconds with no still to show.
+    if had_none && b.share > 0 { b.ready = false }
     for i in 1..4 {
         let id = b.active[i]
         if id != NONE && !b.themes[id.to_u64()].enabled { b.swaps_due = std.num.max(b.swaps_due, i.to_u32()) }

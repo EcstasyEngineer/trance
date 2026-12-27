@@ -524,3 +524,11 @@ test "frames nobody saw go to the worker to be freed" {
     }
     assert given > 0 && largest > 16
 }
+
+test "a program that brings the first themes shows them at once" {
+    let (b, d) = bank([("one", theme(numbered("1a", 20), [])), ("two", theme(numbered("2a", 20), []))], [], 16, 3)
+    step(mut b, mut d)
+    b.set_program(program([row("one", 1), row("two", 1)]))
+    for _ in 0..60u64 { step(mut b, mut d) }
+    assert b.slot(1).loaded > 0 && b.slot(2).loaded > 0 && b.get_image(false).current && b.get_image(true).current
+}
