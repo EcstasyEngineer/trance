@@ -1,0 +1,13 @@
+# Surprise on a steady beat: 200 ms cuts, and at a random cut a picture that stays 0.8 to 1.6 s
+# with a whole phrase over it. There are no words between holds.
+# Needs `line` to show the whole phrase; today it shows half of one. See ../pattern-design.md.
+pattern super_fast for 1920f {
+  burst period 24f chance 1/6 cooldown 72f duration 96f..192f {
+    base { every 24f { image runtime zoom (curve 0.0625 -> 0.1875) } }
+    burst {
+      image primary zoom (curve 0.1 -> 0.7) anim
+      line primary
+    }
+  }
+  spiral speed 3
+}

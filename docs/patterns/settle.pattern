@@ -1,0 +1,13 @@
+# Rest. One picture every 10 s, melting in over 2 s, swelling and then receding, with one phrase
+# for 2 s. The swell ends at zoom 0, which is where the outgoing picture is held.
+# On first entry there is no outgoing picture, so it opens from black.
+# Needs `line` to show the whole phrase; today it shows half of one. See ../pattern-design.md.
+pattern settle for 2400f {
+  every 1200f {
+    copy cur -> prev
+    draw prev
+    image primary -> cur alpha [min(1, 5 * this.progress)] zoom [1.2 * this.progress * (1 - this.progress)]
+    line primary show 0.4..0.6
+  }
+  spiral speed 0.5
+}

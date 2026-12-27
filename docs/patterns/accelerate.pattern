@@ -1,0 +1,10 @@
+# Build-up. Replaces the built-in's 292 -> 58 ms cuts with 792 -> 200 ms, and a word flash of
+# 17 to 75 ms with a word that stays for its whole cut. No `anim every`: inside a ramp each
+# cut has its own counter, so it means "every Nth pass".
+pattern accelerate for 2048f {
+  every ramp 96f -> 24f steps 48 ease early {
+    image alternate chance 0.5 zoom [0.4 * accelerate.progress + 0.1 * this.progress] origin (curve 0 -> 0.4 over accelerate)
+    word primary
+  }
+  spiral speed (curve 1 -> 4 over accelerate)
+}

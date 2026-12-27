@@ -1,0 +1,15 @@
+# Contrast: pictures and no words, then a phrase spelled out over quicker cuts.
+# The fast part cuts every 200 ms instead of 67, and word and picture change together.
+pattern slow_flash for 1504f loop 2 seq {
+  pattern slow for 1024f {
+    every 64f { image primary zoom (curve 0 -> 0.5) anim every 2nd }
+    spiral speed 2
+  }
+  pattern fast for 480f {
+    every 24f {
+      image secondary zoom (curve 0 -> 0.8 over fast)
+      word secondary
+    }
+    spiral speed 4
+  }
+}

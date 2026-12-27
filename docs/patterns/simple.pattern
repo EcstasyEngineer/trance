@@ -1,0 +1,15 @@
+# The phrase carrier: one readable phrase every 2.1 s, on screen for half of that, over pictures
+# of its own theme. The second half moves to the other theme.
+# Needs `line` to show the whole phrase; today it shows half of one. See ../pattern-design.md.
+pattern simple for 2048f seq {
+  pattern here for 1024f {
+    every 64f { image primary zoom (curve 0 -> 0.5) anim every 3rd }
+    every 256f { line primary show 0.25..0.75 }
+    spiral speed 3
+  }
+  pattern there for 1024f {
+    every 64f { image secondary zoom (curve 0 -> 0.5) anim every 3rd }
+    every 256f { line secondary show 0.25..0.75 }
+    spiral speed 3
+  }
+}
