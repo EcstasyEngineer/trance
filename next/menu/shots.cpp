@@ -3,7 +3,9 @@
 #include <d2d1.h>
 #include <wincodec.h>
 
+#include <algorithm>
 #include <cstdio>
+#include <tuple>
 
 #include "menu/fake.h"
 
@@ -131,6 +133,55 @@ int shots(const std::wstring& folder) {
     CoUninitialize();
     if (!ok) std::puts("not every picture could be written");
     return ok ? 0 : 1;
+}
+
+int bench() {
+    ui::Com<ID2D1Factory> factory;
+    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.out()))) return 1;
+    LARGE_INTEGER f, a, z;
+    QueryPerformanceFrequency(&f);
+    for (const auto& [w, h, scale] : {std::tuple{WIDTH, HEIGHT, 1.0f}, {WIDTH, HEIGHT, 1.5f}, {1920.0f, 1040.0f, 1.0f}, {1920.0f, 1040.0f, 2.0f}}) {
+        const RECT all{0, 0, static_cast<LONG>(w * scale), static_cast<LONG>(h * scale)};
+        const HDC screen = GetDC(nullptr), dc = CreateCompatibleDC(screen);
+        const HBITMAP bitmap = CreateCompatibleBitmap(screen, all.right, all.bottom);
+        ReleaseDC(nullptr, screen);
+        const HGDIOBJ was = SelectObject(dc, bitmap);
+        for (const auto type : {D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_TYPE_HARDWARE}) {
+            ui::Com<ID2D1DCRenderTarget> target;
+            const D2D1_RENDER_TARGET_PROPERTIES how{type, {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE}, 96 * scale, 96 * scale};
+            if (FAILED(factory->CreateDCRenderTarget(&how, target.out()))) continue;
+            Bench b(false, 300);
+            b.size(w, h);
+            ui::Painter p(b.texts);
+            for (const Section s : {Section::Now, Section::Themes, Section::Show}) {
+                b.go(s);
+                double say = 0, draws = 0, worst = 0;
+                constexpr int N = 40;
+                for (int i = -5; i < N; ++i) {
+                    QueryPerformanceCounter(&a);
+                    b.scene.build(w, h, [&](ui::View& v) { draw(b.m, v); });
+                    QueryPerformanceCounter(&z);
+                    if (i >= 0) say += static_cast<double>(z.QuadPart - a.QuadPart) * 1000 / static_cast<double>(f.QuadPart);
+                    a = z;
+                    target->BindDC(dc, &all);
+                    target->BeginDraw();
+                    target->SetTextRenderingParams(b.texts.plain());
+                    p.target(target.get());
+                    b.scene.paint(p);
+                    target->EndDraw();
+                    b.texts.sweep();
+                    QueryPerformanceCounter(&z);
+                    const double ms = static_cast<double>(z.QuadPart - a.QuadPart) * 1000 / static_cast<double>(f.QuadPart);
+                    if (i >= 0) draws += ms, worst = std::max(worst, ms);
+                }
+                std::printf("%5ld x %4ld %s page %d: said in %.2f ms, drawn in %.2f ms, at most %.2f\n", all.right, all.bottom, type == D2D1_RENDER_TARGET_TYPE_SOFTWARE ? "processor" : "card     ", static_cast<int>(s), say / N, draws / N, worst);
+            }
+        }
+        SelectObject(dc, was);
+        DeleteObject(bitmap);
+        DeleteDC(dc);
+    }
+    return 0;
 }
 
 }  // namespace menu::fake

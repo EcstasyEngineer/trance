@@ -73,18 +73,16 @@ bool Window::open(bool unseen) {
     scale_ = static_cast<float>(GetDpiForWindow(hwnd_)) / 96;
     MONITORINFO on{.cbSize = sizeof on};
     GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &on);
-    // No larger than the screen it is on.
+    // In the middle of the screen, and no larger than that.
     SIZE size = outer(hwnd_, WIDTH, HEIGHT, scale_);
     size = {std::min(size.cx, on.rcWork.right - on.rcWork.left), std::min(size.cy, on.rcWork.bottom - on.rcWork.top)};
-    RECT at{};
-    GetWindowRect(hwnd_, &at);
-    const LONG x = std::max(std::min(at.left, on.rcWork.right - size.cx), on.rcWork.left), y = std::max(std::min(at.top, on.rcWork.bottom - size.cy), on.rcWork.top);
+    const LONG x = (on.rcWork.left + on.rcWork.right - size.cx) / 2, y = (on.rcWork.top + on.rcWork.bottom - size.cy) / 2;
     SetWindowPos(hwnd_, nullptr, x, y, size.cx, size.cy, SWP_NOZORDER | SWP_NOACTIVATE);
     build();
     if (!unseen_) {
-        // Drawn before it is seen.
-        paint();
         ShowWindow(hwnd_, SW_SHOWNORMAL);
+        // At once, so that it is never seen empty.
+        UpdateWindow(hwnd_);
     }
     return true;
 }
@@ -103,20 +101,19 @@ void Window::redraw() {
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
-void Window::paint() {
+void Window::paint(HDC to) {
     RECT r{};
     GetClientRect(hwnd_, &r);
-    const D2D1_SIZE_U size{static_cast<UINT32>(std::max(r.right, 1L)), static_cast<UINT32>(std::max(r.bottom, 1L))};
+    if (r.right < 1 || r.bottom < 1) return;
     const float dpi = scale_ * 96;
     if (!target_) {
-        const D2D1_RENDER_TARGET_PROPERTIES how{D2D1_RENDER_TARGET_TYPE_DEFAULT, {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE}, dpi, dpi};
-        if (FAILED(factory_->CreateHwndRenderTarget(how, {hwnd_, size, D2D1_PRESENT_OPTIONS_NONE}, target_.out()))) return;
+        const D2D1_RENDER_TARGET_PROPERTIES how{D2D1_RENDER_TARGET_TYPE_SOFTWARE, {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE}, dpi, dpi};
+        if (FAILED(factory_->CreateDCRenderTarget(&how, target_.out()))) return;
     }
-    const D2D1_SIZE_U was = target_->GetPixelSize();
-    if (was.width != size.width || was.height != size.height) target_->Resize(size);
+    if (FAILED(target_->BindDC(to, &r))) return;
     target_->SetDpi(dpi, dpi);
     target_->BeginDraw();
-    target_->SetTextRenderingParams(texts_.plain());
+    target_->SetTextRenderingParams(texts_.clear());
     painter_.target(target_.get());
     scene_.paint(painter_);
     ++drawn_;
@@ -269,12 +266,12 @@ LRESULT Window::handle(UINT what, WPARAM w, LPARAM l) {
     switch (what) {
         case WM_PAINT: {
             PAINTSTRUCT p;
-            BeginPaint(hwnd_, &p);
-            paint();
+            paint(BeginPaint(hwnd_, &p));
             EndPaint(hwnd_, &p);
             return 0;
         }
         case WM_ERASEBKGND: return 1;
+        case WM_PRINTCLIENT: paint(reinterpret_cast<HDC>(w)); return 0;
         case WM_SIZE:
             if (w != SIZE_MINIMIZED) redraw();
             return 0;

@@ -1101,6 +1101,7 @@ TEST("a late answer from before the menus were closed is not taken for another's
 int wmain(int count, wchar_t** args) {
     const std::wstring_view what = count > 1 ? args[1] : L"";
     if (what == L"shots" && count == 3) return fake::shots(args[2]);
+    if (what == L"bench") return fake::bench();
     if (what == L"demo") {
         // Appears on the desktop: for people to try.
         fake::Player f = fake::sample(300);

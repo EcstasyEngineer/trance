@@ -183,7 +183,9 @@ public:
     float x_of(std::string_view text, const Font& font, size_t at);
     size_t at_x(std::string_view text, const Font& font, float x);
     float cell();
+    // How letters are smoothed: for pictures, and for a window the way the person set it in Windows.
     IDWriteRenderingParams* plain() const { return plain_.get(); }
+    IDWriteRenderingParams* clear();
     // Forgets what was not used since the last time.
     void sweep();
 
@@ -196,7 +198,7 @@ private:
     Laid& laid(std::string_view text, const Font& font, float width, bool cut);
     Com<IDWriteFactory> factory_;
     Com<IDWriteFontCollection> variable_;
-    Com<IDWriteRenderingParams> plain_;
+    Com<IDWriteRenderingParams> plain_, clear_;
     std::map<std::uint32_t, Com<IDWriteTextFormat>> formats_;
     std::unordered_map<std::string, Laid> laid_;
     unsigned turn_ = 0;

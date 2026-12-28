@@ -44,6 +44,16 @@ Texts::Texts() {
 }
 Texts::~Texts() = default;
 
+IDWriteRenderingParams* Texts::clear() {
+    if (clear_) return clear_.get();
+    UINT contrast = 1400, order = FE_FONTSMOOTHINGORIENTATIONRGB;
+    SystemParametersInfoW(SPI_GETFONTSMOOTHINGCONTRAST, 0, &contrast, 0);
+    SystemParametersInfoW(SPI_GETFONTSMOOTHINGORIENTATION, 0, &order, 0);
+    factory_->CreateCustomRenderingParams(std::clamp(static_cast<float>(contrast) / 1000, 1.0f, 2.2f), 0.0f, 1.0f, order == FE_FONTSMOOTHINGORIENTATIONBGR ? DWRITE_PIXEL_GEOMETRY_BGR : DWRITE_PIXEL_GEOMETRY_RGB,
+                                          DWRITE_RENDERING_MODE_CLEARTYPE_NATURAL_SYMMETRIC, clear_.out());
+    return clear_.get();
+}
+
 Texts::Laid& Texts::laid(std::string_view text, const Font& font, float width, bool cut) {
     std::string key(12, '\0');
     const float numbers[2] = {width, font.size};

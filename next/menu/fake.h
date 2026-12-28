@@ -83,5 +83,7 @@ struct Bench final : ui::Clipboard {
 // Draws a page without a window, `scale` times as large, and keeps it as a PNG. False when it cannot.
 bool save(Bench& b, const std::wstring& path, float scale);
 int shots(const std::wstring& folder);
+// How long pages take to say and to draw, in memory.
+int bench();
 
 }  // namespace menu::fake

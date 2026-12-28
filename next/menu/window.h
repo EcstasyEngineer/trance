@@ -45,7 +45,7 @@ private:
     static LRESULT CALLBACK proc(HWND hwnd, UINT what, WPARAM w, LPARAM l);
     LRESULT handle(UINT what, WPARAM w, LPARAM l);
     void build();
-    void paint();
+    void paint(HDC to);
     void pointer(ui::Event::Kind kind, LPARAM l);
     std::string get() override;
     void put(const std::string& text) override;
@@ -59,7 +59,9 @@ private:
     ui::Scene scene_{texts_};
     ui::Painter painter_{texts_};
     ui::Com<ID2D1Factory> factory_;
-    ui::Com<ID2D1HwndRenderTarget> target_;
+    // Drawn by the processor and copied into the window: a few milliseconds, only when something changed. The graphics card and its
+    // memory stay with the show, and nothing is lost with the device or while the window is covered.
+    ui::Com<ID2D1DCRenderTarget> target_;
     float scale_ = 1;
     bool closed_ = false, above_ = false, unseen_ = false, inside_ = false;
     std::wstring title_;
