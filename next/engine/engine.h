@@ -124,16 +124,4 @@ private:
     std::vector<Glide> glides_;
 };
 
-struct Colour {
-    float r = 0, g = 0, b = 0, a = 0;
-    bool operator==(const Colour&) const = default;
-};
-
-// How to draw the show. A colour that cannot be read is nothing at all.
-struct Style {
-    float zoom = 0;
-    Colour spiral_a, spiral_b, words, shadow;
-};
-Style style(const core::Show& show);
-
 }  // namespace engine

@@ -522,17 +522,6 @@ TEST("a change of one setting starts nothing else again") {
     }
 }
 
-TEST("how to draw it comes from the show's colours and zoom") {
-    Show show;
-    show.zoom = 0.25f;
-    show.spiral.a = "#ff000080";
-    show.spiral.b = "#00FF00";
-    show.words.colour = "red";
-    const engine::Style s = engine::style(show);
-    CHECK(s.zoom == 0.25f && (s.spiral_a == engine::Colour{1, 0, 0, 128.0f / 255.0f}));
-    CHECK((s.spiral_b == engine::Colour{0, 1, 0, 1}) && s.words == engine::Colour{});
-}
-
 // ---- a whole show ----
 
 TEST("the same seed and settings give the same film") {

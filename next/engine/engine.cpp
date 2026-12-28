@@ -154,27 +154,4 @@ std::string_view Engine::pattern() const {
 
 std::vector<core::Dial> Engine::inputs() const { return cast_.now ? cast_.now->inputs() : std::vector<core::Dial>(); }
 
-namespace {
-
-// `#RRGGBB` or `#RRGGBBAA`.
-Colour colour(std::string_view s) {
-    if ((s.size() != 7 && s.size() != 9) || s[0] != '#') return {};
-    float parts[4] = {0, 0, 0, 1};
-    for (std::size_t i = 1; i < s.size(); i += 2) {
-        int byte = 0;
-        for (const char c : s.substr(i, 2)) {
-            const char low = static_cast<char>(c | 32);
-            const int digit = c >= '0' && c <= '9' ? c - '0' : low >= 'a' && low <= 'f' ? low - 'a' + 10 : -1;
-            if (digit < 0) return {};
-            byte = byte * 16 + digit;
-        }
-        parts[i / 2] = static_cast<float>(byte) / 255.0f;
-    }
-    return {parts[0], parts[1], parts[2], parts[3]};
-}
-
-}  // namespace
-
-Style style(const core::Show& s) { return {s.zoom, colour(s.spiral.a), colour(s.spiral.b), colour(s.words.colour), colour(s.words.shadow)}; }
-
 }  // namespace engine

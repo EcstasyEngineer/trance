@@ -44,7 +44,7 @@ target_link_libraries(next_trance PRIVATE next_options unofficial::libvpx::libvp
 add_executable(next_tist tist/main.cpp)
 target_link_libraries(next_tist PRIVATE next_options)
 add_executable(next_render film/main.cpp)
-target_link_libraries(next_render PRIVATE next_options)
+target_link_libraries(next_render PRIVATE next_film_standin)
 set_target_properties(next_trance PROPERTIES OUTPUT_NAME trance)
 set_target_properties(next_tist PROPERTIES OUTPUT_NAME tist)
 set_target_properties(next_render PROPERTIES OUTPUT_NAME trance-render)
