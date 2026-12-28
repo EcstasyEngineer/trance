@@ -1,0 +1,8 @@
+{
+  "name": "trance-next",
+  "version": "5.0.0",
+  "dependencies": [
+    "libvpx"
+  ],
+  "builtin-baseline": "a7acc4f979f2afde60757e0f9b572b5710ac08b1"
+}

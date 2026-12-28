@@ -1,6 +1,13 @@
 cmake_minimum_required(VERSION 3.25)
 project(trance VERSION 4.1.0 LANGUAGES CXX)
 
+# The new C++ version shares nothing with the rest of this file: see next/CMakeLists.txt and the preset windows-next.
+option(TRANCE_NEXT "Build next/ instead of src/" OFF)
+if(TRANCE_NEXT)
+  add_subdirectory(next)
+  return()
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 

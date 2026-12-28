@@ -1,0 +1,12 @@
+{
+  "name": "libvpx",
+  "version": "1.16.0",
+  "port-version": 100,
+  "description": "VP8 and VP9 decoders of libvpx, without its encoders.",
+  "homepage": "https://github.com/webmproject/libvpx",
+  "license": "BSD-3-Clause",
+  "supports": "windows & x64 & !mingw",
+  "dependencies": [
+    { "name": "vcpkg-msbuild", "host": true }
+  ]
+}

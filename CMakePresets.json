@@ -31,6 +31,24 @@
       }
     },
     {
+      "name": "windows-next",
+      "displayName": "Windows, the new C++ version in next/ (everything static)",
+      "inherits": "vcpkg-base",
+      "generator": "Visual Studio 18 2026",
+      "architecture": "x64",
+      "cacheVariables": {
+        "TRANCE_NEXT": "ON",
+        "VCPKG_TARGET_TRIPLET": "x64-windows-static",
+        "VCPKG_MANIFEST_DIR": "${sourceDir}/next",
+        "VCPKG_OVERLAY_PORTS": "${sourceDir}/next/vcpkg/ports"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      }
+    },
+    {
       "name": "linux-base",
       "hidden": true,
       "inherits": "vcpkg-base",
@@ -70,6 +88,16 @@
     {
       "name": "windows-debug",
       "configurePreset": "windows-msvc",
+      "configuration": "Debug"
+    },
+    {
+      "name": "next-release",
+      "configurePreset": "windows-next",
+      "configuration": "Release"
+    },
+    {
+      "name": "next-debug",
+      "configurePreset": "windows-next",
       "configuration": "Debug"
     },
     {
