@@ -1,0 +1,77 @@
+/// What the loader needs from Windows.
+namespace themes
+
+pub shareable extern service Os {
+    @c_symbol("themes_worker")
+    priv fn worker_address() -> std.ffi.CFn<fn(u64) -> u32>
+    priv fn create_thread(attributes: u64, stack: u64, start: std.ffi.CFn<fn(u64) -> u32>, param: u64, flags: u32, id: u64) -> u64 = "CreateThread"
+    priv fn this_thread() -> u64 = "GetCurrentThread"
+    priv fn priority(thread: u64, level: i32) -> i32 = "SetThreadPriority"
+    priv fn wait(handle: u64, ms: u32) -> u32 = "WaitForSingleObject"
+    priv fn close_handle(handle: u64) -> i32 = "CloseHandle"
+    priv fn create_event(attributes: u64, manual: i32, set: i32, name: u64) -> u64 = "CreateEventA"
+    priv fn set_event(event: u64) -> i32 = "SetEvent"
+    priv fn heap() -> u64 = "GetProcessHeap"
+    priv fn allocate(heap: u64, flags: u32, bytes: u64) -> u64 = "HeapAlloc"
+    priv fn free(heap: u64, flags: u32, at: u64) -> i32 = "HeapFree"
+    priv fn lock(at: u64) = "AcquireSRWLockExclusive"
+    priv fn unlock(at: u64) = "ReleaseSRWLockExclusive"
+    priv fn store(to: u64, @ptr from: [u8], bytes: u64) = "RtlMoveMemory"
+    priv fn load(@ptr mut to: [u8], from: u64, bytes: u64) = "RtlMoveMemory"
+    priv fn store_words(to: u64, @ptr from: [u64], bytes: u64) = "RtlMoveMemory"
+    priv fn load_words(@ptr mut to: [u64], from: u64, bytes: u64) = "RtlMoveMemory"
+    /// Moves nothing and gives back the address of its first argument.
+    priv fn address(@ptr of: [u8], from: u64, bytes: u64) -> u64 = "memmove"
+    priv fn open(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    priv fn size(file: u64, mut size: i64) -> i32 = "GetFileSizeEx"
+    priv fn seek(file: u64, to: i64, at: u64, from: u32) -> i32 = "SetFilePointerEx"
+    priv fn read(file: u64, @ptr mut into: [u8], count: u32, mut done: u32, overlapped: u64) -> i32 = "ReadFile"
+    priv fn error() -> u32 = "GetLastError"
+    priv fn memory_status(@ptr mut out: [u64]) -> i32 = "GlobalMemoryStatusEx"
+}
+
+/// How much memory the computer has, for `Memory.of`.
+pub fn ram() -> u64 needs { Os } {
+    let status: [u64; 8] = [0; 8]
+    // MEMORYSTATUSEX starts with its own size.
+    status[0] = 64
+    if Os.memory_status(mut status) == 0 { 2 << 30 } else { status[1] }
+}
+
+priv const NO_FILE: u64 = 0xffff_ffff_ffff_ffff
+/// Nothing decodes a picture or keeps a GIF of this size.
+priv const LARGEST: u64 = 1 << 30
+
+/// Why a file cannot be used, and whether that may pass.
+priv struct Trouble { why: str, later: bool }
+
+priv fn open_file(path: str) -> (u64, u64) needs { Os } fails { Trouble } {
+    // Read, sharing everything: others may write to it, rename it and delete it meanwhile.
+    let file = Os.open(std.sys.to_win32_wide_path(path), 0x8000_0000, 7, 0, 3, 0, 0)
+    if file == NO_FILE { fail Trouble { why: "cannot be opened (Windows error ${Os.error()})", later: true } }
+    let size: i64 = 0
+    if Os.size(file, mut size) == 0 || size <= 0 {
+        let _ = Os.close_handle(file)
+        fail Trouble { why: "is empty", later: false }
+    }
+    (file, size.to_u64())
+}
+
+/// Exactly `len` bytes from `at`.
+priv fn read_at(file: u64, at: u64, len: u64, mut into: Vec<u8>) -> bool needs { Os } {
+    if into.len() != len { into = Vec.zeroed_u8(len) }
+    if Os.seek(file, at.to_i64(), 0, 0) == 0 { return false }
+    let done: u32 = 0
+    len <= LARGEST && Os.read(file, mut into, len.to_u32(), mut done, 0) != 0 && done.to_u64() == len
+}
+
+priv fn read_file(path: str) -> Vec<u8> needs { Os } fails { Trouble } {
+    let (file, size) = open_file(path)?
+    defer shut(file)
+    if size > LARGEST { fail Trouble { why: "is over 1 GB", later: false } }
+    let bytes: Vec<u8> = []
+    if !read_at(file, 0, size, mut bytes) { fail Trouble { why: "cannot be read", later: true } }
+    bytes
+}
+
+priv fn shut(file: u64) needs { Os } { let _ = Os.close_handle(file) }

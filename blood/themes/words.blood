@@ -1,22 +1,81 @@
 namespace themes
 
-/// One line of a words file: an idea, and the ways to put it.
-struct Line { raw: str, wordings: Vec<str>, turn: u64 = 0, lists: Vec<u32> = [] }
+/// A theme's phrases. A line `drift down | sinking | going under` is one phrase in three wordings: each showing has the next.
+struct Words {
+    lines: Vec<str> = []
+    /// For each line, how often it has been said.
+    turns: Vec<u8> = []
+    said: Recent = Recent {}
+}
 
-/// Splits at `|`. `show` has broken a long line in two at the space nearest its middle, which is only right for a line with
-/// one wording, so the parts are broken again here.
-fn wordings(raw: str) -> Vec<str> {
-    if !raw.contains("|") { return [raw.clone()] }
-    let all: Vec<str> = []
+/// Never 0.
+priv fn name_of(line: str) -> u64 {
+    let h: u64 = 0xcbf2_9ce4_8422_2325
+    for i in 0..line.len() { h = (h ^ line.byte(i).to_u64()).wrapping_mul(0x100_0000_01b3) }
+    h | 1
+}
+
+fn Words.replace(mut w: Words, move lines: Vec<str>) -> Vec<str> {
+    w.turns = Vec.filled(lines.len(), 0)
+    std.mem.replace(mut w.lines, move lines)
+}
+
+/// Any line at all.
+fn Words.any(mut w: Words, mut rng: std.rand.Rng) -> str {
+    if w.lines.is_empty() { return "" }
+    w.say(rng.below(w.lines.len()))
+}
+
+/// A line that has not been said lately, neither by this theme nor, if it can be helped, by the `other` one on screen, which
+/// may have the same lines from a folder both inherit.
+fn Words.spaced(mut w: Words, other: Recent, mut rng: std.rand.Rng) -> str {
+    let n = w.lines.len()
+    if n == 0 { return "" }
+    let gap = apart(n)
+    let good: Option<u64> = .None
+    // At least one line in four will do, unless a file repeats itself.
+    for _ in 0..32u64 {
+        let i = rng.below(n)
+        let name = name_of(w.lines[i])
+        if w.said.holds(name, gap) { continue }
+        good = .Some(i)
+        if !other.holds(name, gap) { break }
+    }
+    let i = good ?? rng.below(n)
+    w.said.add(name_of(w.lines[i]))
+    w.say(i)
+}
+
+priv fn Words.say(mut w: Words, i: u64) -> str {
+    let turn = w.turns[i]
+    w.turns[i] = turn.wrapping_add(1)
+    wording(w.lines[i], turn.to_u64())
+}
+
+/// The wording of `line` whose turn it is. `show` has broken a long line in two at the space nearest its middle, which is
+/// right only for a line with one wording, so the parts of the others are broken again here.
+fn wording(line: str, turn: u64) -> str {
+    if !line.contains("|") { return line.clone() }
+    let count: u64 = 0
+    while part(line, count) is .Some(_) { count += 1 }
+    if count == 0 { return line.clone() }
+    let .Some((from, to)) = part(line, turn % count) else { return line.clone() }
+    in_two(line[from..to].trim())
+}
+
+/// Where the `k`th part of `line` that is not empty lies, between its bars.
+priv fn part(line: str, k: u64) -> Option<(u64, u64)> {
+    let left = k
     let from: u64 = 0
-    for i in 0..=raw.len() {
-        if i < raw.len() && raw.byte(i) != '|' { continue }
-        let part = raw[from..i].trim()
-        if !part.is_empty() { all.push(in_two(part)) }
+    for i in 0..=line.len() {
+        if i < line.len() && line.byte(i) != '|' { continue }
+        if !line[from..i].trim().is_empty() {
+            if left == 0 { return .Some((from, i)) }
+            left -= 1
+        }
         from = i + 1
     }
-    if all.is_empty() { all.push(raw.clone()) }
-    all
+    .None
 }
 
 /// `phrase` on two lines, broken at the space nearest its middle; on one if it is a single word.
@@ -41,10 +100,4 @@ priv fn in_two(phrase: str) -> str {
     }
     if best is .Some(i) { out[i] = '\n' }
     out.to_str() ?? phrase.clone()
-}
-
-/// The next way to say it.
-fn Line.say(mut l: Line) -> u64 {
-    l.turn = (l.turn + 1) % l.wordings.len()
-    l.turn
 }

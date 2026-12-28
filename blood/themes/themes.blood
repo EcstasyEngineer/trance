@@ -1,83 +1,165 @@
 /// The theme bank: what is on screen, what comes next, and getting it off the disk in time.
 ///
-/// `Bank` decides and never waits. `Loader` reads and decodes on threads of its own. A player holds one of each:
+/// `Bank` decides and never waits: every call is bookkeeping in memory. `Loader` reads and decodes on threads of its own. A
+/// player holds one of each and gives them a turn in every frame:
 ///
-///     let bank = themes.Bank.new(themes.Options { side: 1920, seed })     // the longest side of the screen
-///     let loader = themes.Loader.start(folder)
-///     // whenever show.Folder.poll gives an Update: files, weights, words and settings
-///     bank.apply(update)
-///     // once a frame, paused or not
-///     bank.update(elapsed_ns)
-///     loader.turn(mut bank)
-///     // once per content tick, not while paused: clips move on
-///     bank.advance_frames()
-///     // the pattern draws: get_image, get_animation, get_text and so on
-///     bank.drain(held, mut ops)                                           // ops go to render, before drawing
-///     // at the end
-///     bank.close(mut ops)
-///     loader.close()                                                      // waits for the file being decoded, if any
+///     let bank = themes.Bank.new(themes.Options { root, width, height, memory: themes.Memory.of(themes.ram()), seed })
+///     let loader = themes.Loader.start()?
+///     loop {
+///         bank.apply(update)                     // whenever show.Folder.poll gave one
+///         bank.update(elapsed_ns)                // real time since the last frame, paused or not
+///         loader.turn(mut bank)
+///         bank.advance_frames()                  // before or after each content tick; not while paused
+///         // the pattern's tick and render: get_image, get_animation, get_text and so on
+///         bank.drops(held, mut ids)              // textures to delete; see below
+///         while spare_time && bank.piece(most) is .Some(p) { .. ; bank.placed(p) }
+///         // draw
+///     }
+///     loader.close()
 ///
-/// **Two sides.** Everything a pattern draws comes from the primary theme or, with `alternate`, the other one. Words and
-/// pictures asked for with the same `alternate` are of the same theme.
+/// # Handing pictures to the graphics card
 ///
-/// **Order.** A picture, a clip, a phrase, a sound or a font comes back only after 16 others of its theme, or after three
-/// quarters of them if there are fewer; see `Deck`. Pictures are drawn that way ahead of time and decoded in that order, so
-/// a large folder is seen whole before anything returns. Only a pattern that cuts faster than pictures can be decoded sees
-/// some again earlier, the one shown longest ago first.
+/// `piece(most)` lends the next rows to send, at most `most` bytes and at least one row. `first_row` 0 is a new picture, whose
+/// texture is made then, RGBA8 and `picture.width` by `picture.height`. The rows are `bytes` bytes at address `at`, tightly
+/// packed, top row first. Another thread may read them. `placed(piece)` says that they have been copied out and that the
+/// graphics card has been told to put them in the texture; every piece must come to that, even if its texture has been
+/// dropped meanwhile, for the memory stays with the renderer until then. Pieces of different pictures may alternate.
 ///
-/// **Phrases.** A line `drift down | sinking | going under` is one phrase in three wordings: each showing has the next one.
-/// `get_text` gives whole phrases; a line break in one is where it is broken on screen, not where it ends.
+/// Ask for pieces in the time a frame has left, and stop when it is up. A picture is offered to the pattern only from the
+/// `update` after its last piece was placed, so nothing drawn is ever still on its way, and a frame with no time to spare
+/// costs nothing but a later picture. Send at least one piece in every frame, or a computer that is always busy would never
+/// get to a new picture at all.
 ///
-/// **Memory.** `Options.memory` bounds the pixels of all pictures and clip frames together, wherever they are. A picture is
-/// decoded no larger than the screen, and smaller if otherwise too few would fit. A clip that fits in its share is decoded
-/// once and loops from memory; a longer one is decoded as it plays, round and round.
+/// `drops(held, mut out)` adds the ids of textures nobody can ask for any more, a few in each call. `held` are the pictures the
+/// pattern's registers still show; those stay until they are let go.
 ///
-/// **Changes.** `apply` touches only what differs. A changed picture is shown as it was until the new one is decoded; a
-/// removed one stays on screen until the pattern moves on. A file that cannot be decoded is dropped with a note, and comes
-/// back when it changes. A theme is out of the rotation while its weight is 0 or it has nothing to show, and is replaced
-/// as soon as another is loaded.
+/// # What is loaded
+///
+/// Two themes are on screen, the primary and the alternate, and a third is made ready. Each holds a bounded number of pictures,
+/// at most `MOST_PICTURES`, one of which is replaced every 1.3 seconds once it has been seen, in an order that goes through the whole folder before
+/// any returns. Each also has a clip, and another ready to follow it. What a theme inherits is drawn, and loaded, by the weight
+/// of the folder it comes from and not by how many files that has.
+///
+/// `Options.memory` bounds the pixels on the graphics card and, apart from it, those in main memory. A picture is decoded no
+/// larger than the screen can show at this zoom, and smaller only if too few would fit. A clip that fits in its share is
+/// decoded once and loops from the graphics card; a longer one is decoded as it plays, a few frames ahead.
+///
+/// # Spacing
+///
+/// A picture, a clip or a phrase waits until 16 others from its theme have been shown, or three quarters of them if there are
+/// fewer: of the pictures, those in memory. A line `drift down | sinking | going under` is one phrase in three wordings.
+///
+/// # Changing themes
+///
+/// `ask_for_themes` is what a pattern's `themes` step does today: nothing before the pair has been on for `theme_seconds`, and
+/// then a refusal one time in four. For a pattern that is to decide by itself: `theme_age`, `can_change_themes` and
+/// `change_themes`, which goes whenever the next theme is ready.
+///
+/// # Changes while it plays
+///
+/// `apply` reloads only what differs. A changed picture or clip plays as it was until the new one is ready; a removed one stays
+/// until the pattern moves on, and so does a theme that is switched off. A long list is taken in over several frames. A file
+/// that cannot be shown is left out until it changes, and `notes` says why.
 namespace themes
 
 pub struct Options {
-    /// The longest side of the screen or window, in pixels.
-    pub side: u32
-    /// Most bytes of pixels to hold.
-    pub memory: u64 = 671_088_640
+    /// The show's folder.
+    pub root: str
+    /// The screen or window, in pixels.
+    pub width: u32
+    pub height: u32
+    pub memory: Memory
     /// For themes with no font of their own; see `system_font`.
     pub system_font: str = ""
     pub seed: u64
-    /// Picture ids start after this. A bank that takes another's place in the same renderer passes `last_id` of the old one.
+    /// Picture ids start after this. A bank that takes another's place in the same renderer passes the old one's `last_id`.
     pub after: u64 = 0
 }
 
-/// One decoded picture: RGBA8, top row first, `width * height * 4` bytes. `delay` is in seconds and only read for clips.
-pub struct Frame { pub width: u32, pub height: u32, pub rgba: Vec<u8>, pub delay: f32 = 0.05 }
+/// Most bytes of pixels to hold: on the graphics card, and in main memory on their way there. A decoder's own workings come
+/// on top, for as long as it works.
+@derive(Copy, Eq)
+pub struct Memory { pub graphics: u64, pub main: u64 }
 
-fn Frame.valid(f: Frame) -> bool { f.width > 0 && f.height > 0 && f.rgba.len() == f.width.to_u64() * f.height.to_u64() * 4 }
+priv const MB: u64 = 1_048_576
 
-/// One step of decoding. `epoch` tells a late answer for a reused slot from a current one. A picture may be decoded a little
-/// smaller or larger than `side`, never much larger.
-pub enum Job {
-    Still { file: u32, rev: u32, path: str, side: u32 }
-    Open { slot: u32, epoch: u32, path: str, side: u32 }
-    /// Gives a frame, or says that the clip is at its end, after which the next one is its first again.
-    Next { slot: u32, epoch: u32 }
-    Close { slot: u32 }
+/// What suits a computer with `ram` bytes of memory: a twelfth of it, for graphics in the processor draw on the same. If
+/// the card has memory of its own, `video` bytes of it, never over half of that.
+pub fn Memory.of(ram: u64, video: u64 = 0) -> Memory {
+    let graphics = std.num.clamp(ram / 12, 96 * MB, 768 * MB)
+    if video > 0 { graphics = std.num.max(std.num.min(graphics, video / 2), 96 * MB) }
+    Memory { graphics, main: std.num.clamp(ram / 48, 32 * MB, 128 * MB) }
 }
 
-pub enum Done {
-    Still { file: u32, rev: u32, side: u32, frame: Frame }
-    /// The file cannot be shown, for the reason given.
-    Bad { file: u32, rev: u32, why: str }
-    Next { slot: u32, epoch: u32, frame: Frame }
-    /// The end of a clip. `why` is what was wrong with it on the way, or empty.
-    End { slot: u32, epoch: u32, why: str }
-    /// The clip cannot be played.
-    Broken { slot: u32, epoch: u32, why: str }
+/// Pictures a theme holds at once, if there is room.
+pub const MOST_PICTURES: u64 = 24
+
+/// Rows to send to the graphics card. See the top of the package.
+@derive(Copy)
+pub struct Piece { pub picture: core.Picture, pub first_row: u32, pub rows: u32, pub at: u64, pub bytes: u64 }
+
+/// A decoded picture, lent by the thread that decoded it: RGBA8, top row first, `width * height * 4` bytes at address `at`.
+@derive(Copy, bind.Pack)
+struct Pixels { at: u64, width: u32, height: u32 }
+
+fn Pixels.bytes(p: Pixels) -> u64 { p.width.to_u64() * p.height.to_u64() * 4 }
+
+/// How large a picture is worth decoding.
+@derive(Copy, bind.Pack)
+struct Fit {
+    /// The screen.
+    width: u32
+    height: u32
+    /// How much larger than fitted to the screen it gets on it.
+    grow: f32
+    /// Bytes it may take to be sharp even then, and to be sharp at the size of the screen.
+    want: u64
+    cap: u64
 }
 
-/// Clips that may be open at once: for each side the one playing and the one to follow it.
-pub const SLOTS: u32 = 4
+/// The longest side to decode a picture of `w` by `h` at. Never more than it has.
+fn Fit.side(f: Fit, w: u32, h: u32) -> u32 {
+    if w == 0 || h == 0 { return std.num.max(f.width, f.height) }
+    let long = std.num.max(w, h).to_f32()
+    let whole = w.to_f32() * h.to_f32() * 4.0
+    let across = f.width.to_f32() / w.to_f32()
+    let down = f.height.to_f32() / h.to_f32()
+    let fit = std.f32.min(std.f32.min(across, down), 1.0)
+    let full = std.f32.min(std.f32.min(across, down) * f.grow, 1.0)
+    let bytes = std.f32.max(f.want.to_f32(), std.f32.min(whole * fit * fit, f.cap.to_f32()))
+    let scale = std.f32.min(full, std.f32.sqrt(bytes / whole))
+    std.f32.max(std.f32.ceil(long * scale - 0.01), 1.0).to_u32()
+}
+
+/// How much larger than fitted to the screen a picture gets, at the depth in the middle of what the built-in patterns use.
+/// `zoom` is the show's.
+fn magnification(zoom: f32) -> f32 { std.f32.min(1.0 / (1.0 - 0.6 * std.f32.max(0.0, std.f32.min(1.0, zoom))), 2.0) }
+
+/// One step for a decoding thread. A clip plays on a track; `epoch` tells an answer to an earlier use of the track from one
+/// to this.
+@derive(bind.Pack)
+enum Job {
+    Still { file: u32, rev: u32, path: str, fit: Fit }
+    Open { track: u32, epoch: u32, path: str, fit: Fit }
+    /// `count` more frames. `first` puts it before the other track of the same thread.
+    More { track: u32, epoch: u32, count: u32, first: bool }
+    /// After an `End`: go on from the start.
+    Again { track: u32, epoch: u32 }
+    Stop { track: u32 }
+    /// The pixels at this address are done with.
+    Free { at: u64 }
+}
+
+@derive(bind.Pack)
+enum Done {
+    Still { file: u32, rev: u32, pixels: Pixels }
+    /// It cannot be shown. `later`: it could not be read just now, and may be when tried again.
+    Bad { file: u32, rev: u32, why: str, later: bool }
+    Frame { track: u32, epoch: u32, pixels: Pixels, delay: f32 }
+    /// All of the clip has been given. `why` is what was wrong with it on the way, or empty.
+    End { track: u32, epoch: u32, why: str }
+    Broken { track: u32, epoch: u32, why: str, later: bool }
+}
 
 /// The font for themes that name none, or "". `is_file` answers for the file system.
 pub fn system_font(is_file: str -> bool) -> str {

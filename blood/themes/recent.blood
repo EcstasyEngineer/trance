@@ -1,0 +1,25 @@
+/// Keeping apart what has just been shown.
+namespace themes
+
+/// How many others come between two showings of the same thing, when there are enough.
+priv const APART: u64 = 16
+
+/// `APART`, or three quarters of them if there are fewer.
+fn apart(count: u64) -> u64 { std.num.min(APART, count * 3 / 4) }
+
+/// The last sixteen things shown. A thing is a number other than 0.
+@derive(Copy)
+struct Recent { last: [u64; 16] = [0; 16], shown: u64 = 0 }
+
+fn Recent.add(mut r: Recent, thing: u64) {
+    r.last[r.shown % APART] = thing
+    r.shown += 1
+}
+
+/// Whether fewer than `gap` others have been shown since `thing` was.
+fn Recent.holds(r: Recent, thing: u64, gap: u64) -> bool {
+    for i in 0..std.num.min(gap, r.shown) {
+        if r.last[(r.shown - 1 - i) % APART] == thing { return true }
+    }
+    false
+}

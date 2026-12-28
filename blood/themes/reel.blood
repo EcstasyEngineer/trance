@@ -1,47 +1,26 @@
-/// One side's clips: the one playing and the one to follow it, each with the frames decoded ahead of it.
+/// One theme's clip: the one playing and the one to follow it, each with its frames decoded ahead.
 namespace themes
 
-/// Decoding steps handed out at once. More would keep finished frames waiting for the rest.
-priv const BATCH: u64 = 4
-/// Fewest frames a clip may have ahead, whatever they weigh.
+/// Fewest frames kept for the clip that plays, whatever they weigh, and most, however little.
 priv const FEWEST: u64 = 3
-/// Most, however little they weigh: some twenty seconds.
 priv const MOST: u64 = 600
+/// Frames a clip has to have before it starts.
+priv const START: u64 = 2
+/// Frames asked of a thread at once. More would only wait in main memory.
+priv const BATCH: u64 = 4
+/// How far ahead a long clip is decoded, in seconds.
+priv const AHEAD: f32 = 0.4
 /// A tick shows one frame at most, so this only stops a nonsense delay walking a whole clip.
 priv const MAX_STEPS: u64 = 8
 priv const MIN_DELAY: f32 = 0.004166667
-/// A clip longer than this may be replaced before its end, in seconds.
-priv const LONG: f32 = 8.0
 
-/// What the renderer is to be told.
-struct Outbox {
-    ops: Vec<core.TextureOp> = []
-    /// Pictures let go, whose textures go once nothing shows them.
-    retired: Vec<u64> = []
-    last_id: u64
-    /// Pixels held for clips.
-    clip_bytes: u64 = 0
-}
-
-/// Hands the pixels to the renderer at once, so that they have reached the graphics card by the time they are drawn.
-fn Outbox.send(mut out: Outbox, move f: Frame) -> core.Picture {
-    out.last_id += 1
-    let Frame { width, height, rgba, .. } = move f
-    let picture = core.Picture { id: out.last_id, width, height }
-    out.ops.push(.Upload { picture, rgba: move rgba })
-    picture
-}
-
-fn weight_of(p: core.Picture) -> u64 { p.width.to_u64() * p.height.to_u64() * 4 }
-
+/// `on`: it is on the graphics card. `first` of its clip.
 @derive(Copy)
-priv struct Shot { picture: core.Picture, delay: f32, first: bool }
+struct Shot { picture: core.Picture, delay: f32, first: bool, on: bool = false }
 
 @derive(Copy, Eq)
-enum TrackState {
+enum State {
     Idle
-    /// Asked for; nothing has come yet.
-    Opening
     /// Decoded as it plays; at the end it starts again.
     Running
     /// All of it is here, and nothing more is decoded.
@@ -49,204 +28,250 @@ enum TrackState {
 }
 
 struct Track {
-    slot: u32
+    number: u32
     epoch: u32 = 0
-    state: TrackState = .Idle
-    /// The theme it was dealt for, and the file.
+    state: State = .Idle
     theme: u32 = 0
     file: u32 = 0
     rev: u32 = 0
-    path: str = ""
-    side: u32 = 0
+    /// The file has changed or gone: another is to take its place as soon as it can.
+    stale: bool = false
     shots: Vec<Shot> = []
-    /// Frames there is room for, known once the first has come.
-    room: u64 = FEWEST
-    /// The one on screen. Always the first unless the clip is whole.
+    /// The one on screen. The first, unless every frame so far is still here.
     at: u64 = 0
+    /// Frames asked for that have not come.
+    asked: u64 = 0
+    /// Bytes of a frame, once one has come.
+    weight: u64 = 0
     /// The next frame to come is the clip's first.
     begins: bool = true
-    /// Whether every frame so far is still here.
+    /// Nothing has been dropped since the start.
     complete: bool = true
-    /// Its decoder has to be closed, and whether it was opened.
-    close: bool = false
-    open: bool = false
 }
 
-priv fn Track.retire(mut t: Track, mut out: Outbox) {
-    for s in t.shots {
-        out.clip_bytes -= weight_of(s.picture)
-        out.retired.push(s.picture.id)
+fn Track.thread(t: Track) -> u32 { t.number / 2 + 1 }
+
+priv fn Track.landed(t: Track) -> u64 {
+    let n: u64 = 0
+    for s in t.shots { if s.on { n += 1 } }
+    n
+}
+
+/// Enough is here to play it.
+fn Track.ready(t: Track) -> bool {
+    match t.state {
+        .Idle => false
+        .Running => t.landed() >= START
+        .Whole => !t.shots.is_empty() && t.landed() == t.shots.len()
     }
-    t.shots.clear()
-    if t.open { t.close = true }
-    t.open = false
-    t.epoch += 1
-    t.state = .Idle
-    t.at = 0
-    t.room = FEWEST
-    t.begins = true
-    t.complete = true
 }
 
-/// Enough is here to play it without a stop.
-fn Track.ready(t: Track) -> bool { t.state == .Whole || t.state == .Running && t.shots.len() >= t.room }
-
-priv fn Track.lacks(t: Track) -> u64 {
-    if t.state == .Opening { return 1 }
-    if t.state == .Running { t.room.saturating_sub(t.shots.len()) } else { 0 }
+fn Track.retire(mut t: Track, mut out: Outbox) {
+    for s in t.shots { out.retire(s.picture) }
+    if t.state == .Running { out.tell(t.thread(), .Stop { track: t.number }) }
+    t = Track { number: t.number, epoch: t.epoch + 1 }
 }
 
-priv fn Track.ask(mut t: Track, most: u64, mut jobs: Vec<Job>) {
-    if t.state == .Opening && !t.open {
-        jobs.push(.Open { slot: t.slot, epoch: t.epoch, path: t.path.clone(), side: t.side })
-        t.open = true
-    }
-    for _ in 0..std.num.min(t.lacks(), most) { jobs.push(.Next { slot: t.slot, epoch: t.epoch }) }
-}
+/// Bytes it holds or is about to.
+fn Track.bytes(t: Track) -> u64 { t.weight * (t.shots.len() + t.asked) }
 
 struct Reel {
-    playing: Track
-    queued: Track
-    /// Steps have been handed out and not all answered.
-    busy: bool = false
+    tracks: [Track; 2]
+    /// Which of the two plays.
+    on: u64 = 0
+    /// How much of the frame on screen has been shown, in seconds.
     priv time: f32 = 0.0
-    /// How long the playing clip has been on, and whether it has come to its end once.
-    priv age: f32 = 0.0
-    priv passed: bool = false
+    /// The clip has come to its end once.
+    passed: bool = false
+    /// Frames that were due and not there.
+    late: u64 = 0
 }
 
-fn Reel.new(first_slot: u32) -> Reel { Reel { playing: Track { slot: first_slot }, queued: Track { slot: first_slot + 1 } } }
+fn Reel.new(n: u32) -> Reel { Reel { tracks: [Track { number: n * 2 }, Track { number: n * 2 + 1 }] } }
 
 /// The current frame if it belongs to `theme`, else the empty picture. Another theme's frame is never handed out.
 fn Reel.frame(r: Reel, theme: u32) -> core.Picture {
-    if r.playing.shots.is_empty() || r.playing.theme != theme { return core.Picture {} }
-    r.playing.shots[r.playing.at].picture
+    let t = r.tracks[r.on]
+    if t.shots.is_empty() || t.theme != theme { return core.Picture {} }
+    t.shots[t.at].picture
 }
 
-/// Starts the queued clip if it is for `theme` and ready, and the playing one is absent, no longer wanted, or done and asked
-/// to change.
-fn Reel.install(mut r: Reel, theme: u32, wanted: bool, change: bool, mut out: Outbox) {
-    let due = r.playing.shots.is_empty() || r.playing.theme != theme || !wanted || change && (r.passed || r.age > LONG)
-    if !due || r.queued.theme != theme || !r.queued.ready() { return }
-    std.mem.swap(mut r.playing, mut r.queued)
-    r.queued.retire(mut out)
+fn Reel.shows(r: Reel, theme: u32) -> bool { !r.tracks[r.on].shots.is_empty() && r.tracks[r.on].theme == theme }
+
+/// Ready to play for `theme`, or already playing for it.
+fn Reel.can_play(r: Reel, theme: u32) -> bool { r.shows(theme) || r.tracks[1 - r.on].ready() && r.tracks[1 - r.on].theme == theme }
+
+/// Starts the waiting clip if it is for `theme` and ready, and the one that plays is absent, not wanted any more, or at its
+/// end with a `change` asked for.
+fn Reel.install(mut r: Reel, theme: u32, change: bool, mut out: Outbox) {
+    let now = r.tracks[r.on]
+    let due = now.shots.is_empty() || now.theme != theme || now.stale || change && r.passed
+    let next = r.tracks[1 - r.on]
+    if !due || next.theme != theme || !next.ready() { return }
+    r.tracks[r.on].retire(mut out)
+    r.on = 1 - r.on
     r.time = 0.0
-    r.age = 0.0
     r.passed = false
 }
 
-/// Moves on by `seconds`. A frame changes when its own delay is paid, so a clip keeps its file's speed. If the next one has
-/// not been decoded in time the clip waits for it, and does not hurry afterwards.
+/// Moves on by `seconds`. A frame changes when its own delay is paid, so a clip keeps its file's speed. If the next one is not
+/// there in time the clip waits for it, and does not hurry afterwards.
 fn Reel.advance(mut r: Reel, seconds: f32, mut out: Outbox) {
-    let n = r.playing.shots.len()
-    if n == 0 { return }
+    let i = r.on
+    if r.tracks[i].shots.is_empty() { return }
     r.time += seconds
-    r.age += seconds
     for _ in 0..MAX_STEPS {
-        let delay = std.num.max(MIN_DELAY, r.playing.shots[r.playing.at].delay)
-        if r.time < delay { return }
-        if r.playing.state == .Whole {
-            r.playing.at = (r.playing.at + 1) % n
-            if r.playing.at == 0 { r.passed = true }
-        } else {
-            if r.playing.shots.len() < 2 {
-                r.time = delay
-                return
-            }
-            let gone = r.playing.shots[0].picture
-            r.playing.shots.drop_front(1)
-            r.playing.complete = false
-            out.clip_bytes -= weight_of(gone)
-            out.retired.push(gone.id)
-            if r.playing.shots[0].first { r.passed = true }
+        let n = r.tracks[i].shots.len()
+        let at = r.tracks[i].at
+        let delay = std.num.max(MIN_DELAY, r.tracks[i].shots[at].delay)
+        // Sums of ticks fall a hair short of the delay they add up to.
+        if r.time < delay - 0.0001 { return }
+        let next = if at + 1 < n { at + 1 } else if r.tracks[i].state == .Whole { 0 } else { n }
+        if next == n || !r.tracks[i].shots[next].on {
+            if r.time < delay + seconds { r.late += 1 }
+            r.time = delay + seconds
+            return
         }
-        r.time -= delay
+        if r.tracks[i].shots[next].first { r.passed = true }
+        if r.tracks[i].complete {
+            r.tracks[i].at = next
+        } else {
+            out.retire(r.tracks[i].shots[at].picture)
+            r.tracks[i].shots.drop_front(1)
+        }
+        r.time = std.f32.max(0.0, r.time - delay)
     }
     // A stall of many frames is not made up for.
     r.time = 0.0
 }
 
-/// Gets a clip ready to follow the one that is on.
-fn Reel.queue(mut r: Reel, theme: u32, file: u32, rev: u32, path: str, side: u32) {
-    r.queued.state = .Opening
-    r.queued.theme = theme
-    r.queued.file = file
-    r.queued.rev = rev
-    r.queued.path = path.clone()
-    r.queued.side = side
+/// Opens a clip to follow the one that plays. `rev` and the rest say which.
+fn Reel.queue(mut r: Reel, theme: u32, file: u32, rev: u32, move path: str, fit: Fit, mut out: Outbox) {
+    let i = 1 - r.on
+    r.tracks[i].retire(mut out)
+    r.tracks[i].state = .Running
+    r.tracks[i].theme = theme
+    r.tracks[i].file = file
+    r.tracks[i].rev = rev
+    let t = r.tracks[i]
+    out.tell(t.thread(), .Open { track: t.number, epoch: t.epoch, path: move path, fit })
 }
 
-/// Drops the queued clip.
-fn Reel.unqueue(mut r: Reel, mut out: Outbox) { r.queued.retire(mut out) }
-
-/// The next steps for this side's decoder, to be done in this order. None while the last ones are not all answered.
-fn Reel.steps(mut r: Reel, mut jobs: Vec<Job>) {
-    if r.busy { return }
-    if std.mem.replace(mut r.playing.close, false) { jobs.push(.Close { slot: r.playing.slot }) }
-    if std.mem.replace(mut r.queued.close, false) { jobs.push(.Close { slot: r.queued.slot }) }
-    // The clip that is on goes first only while it might run dry.
-    let hungry = r.playing.lacks() * 2 >= r.playing.room
-    if hungry { r.playing.ask(BATCH, mut jobs) }
-    if jobs.len() < BATCH { r.queued.ask(BATCH, mut jobs) }
-    if !hungry && jobs.len() < BATCH { r.playing.ask(BATCH, mut jobs) }
-    r.busy = !jobs.is_empty()
+/// Asks for as many frames as there is room for. `share` is the bytes this theme's clips may take, and `spare` what may still be
+/// put in main memory.
+fn Reel.feed(mut r: Reel, share: u64, mut spare: u64, mut out: Outbox) {
+    let playing = r.feed_track(r.on, true, share, mut spare, mut out)
+    // The clip that plays goes first only while it might run dry.
+    if playing { let _ = r.feed_track(1 - r.on, false, share, mut spare, mut out) }
 }
 
-/// Files a frame. `share` is how many bytes this clip may hold.
-fn Reel.receive(mut r: Reel, slot: u32, epoch: u32, move f: Frame, share: u64, mut out: Outbox) {
-    if r.playing.slot == slot { r.playing.receive(epoch, move f, share, mut out) } else { r.queued.receive(epoch, move f, share, mut out) }
+/// Answers whether the track has at least half of what it wants.
+priv fn Reel.feed_track(mut r: Reel, i: u64, first: bool, share: u64, mut spare: u64, mut out: Outbox) -> bool {
+    if r.tracks[i].state != .Running { return true }
+    let n = r.tracks[i].shots.len()
+    let at = r.tracks[i].at
+    let asked = r.tracks[i].asked
+    let known = r.tracks[i].weight > 0
+    let weight = std.num.max(r.tracks[i].weight, 1)
+    let room: u64 = START
+    if !known {
+        room = 1
+    } else if first {
+        room = std.num.clamp(share * 3 / 4 / weight, FEWEST, MOST)
+        // The whole of it will not fit: from here on only what is ahead is kept.
+        if r.tracks[i].complete && n >= room {
+            for k in 0..at { out.retire(r.tracks[i].shots[k].picture) }
+            r.tracks[i].shots.drop_front(at)
+            r.tracks[i].at = 0
+            r.tracks[i].complete = false
+        }
+        if !r.tracks[i].complete {
+            let delay = std.num.max(MIN_DELAY, r.tracks[i].shots[0].delay)
+            room = std.num.clamp((AHEAD / delay).to_u64() + 1, FEWEST, room)
+        }
+    }
+    let have = r.tracks[i].shots.len() + asked
+    if have >= room { return true }
+    let most = if first { BATCH } else { 1 }
+    let count = std.num.min(room - have, most.saturating_sub(asked))
+    // One frame always, or nothing would ever move.
+    while count > 1 && count * weight > spare { count -= 1 }
+    if count > 0 && (count * weight <= spare || first && asked == 0 || !known) {
+        r.tracks[i].asked += count
+        spare = spare.saturating_sub(count * weight)
+        out.tell(r.tracks[i].thread(), .More { track: r.tracks[i].number, epoch: r.tracks[i].epoch, count: count.to_u32(), first })
+    }
+    have * 2 >= room
 }
 
-priv fn Track.receive(mut t: Track, epoch: u32, move f: Frame, share: u64, mut out: Outbox) {
-    if t.epoch != epoch || t.state != .Opening && t.state != .Running || !f.valid() { return }
-    t.state = .Running
-    let delay = f.delay
-    let picture = out.send(move f)
-    if t.shots.is_empty() { t.room = std.num.clamp(share / weight_of(picture), FEWEST, MOST) }
-    out.clip_bytes += weight_of(picture)
-    t.shots.push(Shot { picture, delay, first: t.begins })
-    t.begins = false
+/// Files a frame, or gives it back if it comes too late.
+fn Reel.receive(mut r: Reel, track: u32, epoch: u32, p: Pixels, delay: f32, mut out: Outbox) {
+    let i = (track % 2).to_u64()
+    if r.tracks[i].epoch != epoch || r.tracks[i].state != .Running {
+        out.tell(track / 2 + 1, .Free { at: p.at })
+        return
+    }
+    let picture = out.send(track / 2 + 1, p)
+    r.tracks[i].weight = p.bytes()
+    r.tracks[i].asked = r.tracks[i].asked.saturating_sub(1)
+    r.tracks[i].shots.push(Shot { picture, delay, first: r.tracks[i].begins })
+    r.tracks[i].begins = false
 }
 
-/// The clip has come to its end. True if it had nothing in it.
-fn Reel.ended(mut r: Reel, slot: u32, epoch: u32) -> bool {
-    if r.playing.slot == slot { r.playing.ended(epoch) } else { r.queued.ended(epoch) }
-}
-
-priv fn Track.ended(mut t: Track, epoch: u32) -> bool {
-    if t.epoch != epoch { return false }
-    if t.state == .Opening { return true }
-    if t.state != .Running { return false }
-    t.begins = true
-    if t.complete {
-        t.state = .Whole
-        t.close = t.open
-        t.open = false
-        // Whatever was decoded past the end is a copy of the start.
-        t.epoch += 1
+/// Picture `id` is on the graphics card. False if it is none of these.
+fn Reel.land(mut r: Reel, id: u64) -> bool {
+    for i in 0..2u64 {
+        for s in 0..r.tracks[i].shots.len() {
+            if r.tracks[i].shots[s].picture.id == id {
+                r.tracks[i].shots[s].on = true
+                return true
+            }
+        }
     }
     false
 }
 
-/// The file behind a slot, if the answer is not a late one.
-fn Reel.file_of(r: Reel, slot: u32, epoch: u32) -> Option<u32> {
-    let t = if r.playing.slot == slot { r.playing } else { r.queued }
-    if t.epoch == epoch && t.state != .Idle { .Some(t.file) } else { .None }
-}
-
-/// Gives up the clip in `slot`. If it is on, it stays until another is ready, but nothing more is asked of it.
-fn Reel.fail(mut r: Reel, slot: u32, mut out: Outbox) {
-    if r.queued.slot == slot {
-        r.queued.retire(mut out)
-        return
+/// The clip has come to its end.
+fn Reel.ended(mut r: Reel, track: u32, epoch: u32, mut out: Outbox) {
+    let i = (track % 2).to_u64()
+    if r.tracks[i].epoch != epoch || r.tracks[i].state != .Running { return }
+    r.tracks[i].begins = true
+    if r.tracks[i].complete {
+        r.tracks[i].state = .Whole
+        r.tracks[i].asked = 0
+        out.tell(track / 2 + 1, .Stop { track })
+    } else {
+        out.tell(track / 2 + 1, .Again { track, epoch })
     }
-    r.playing.state = .Whole
-    r.playing.close = r.playing.open
-    r.playing.open = false
-    r.playing.epoch += 1
 }
 
-fn Reel.close(mut r: Reel, mut out: Outbox) {
-    r.playing.retire(mut out)
-    r.queued.retire(mut out)
+/// The clip on `track` cannot go on. If it is playing, what is left of it stays until another is ready. Answers which file it was,
+/// unless this is about an earlier one.
+fn Reel.broke(mut r: Reel, track: u32, epoch: u32, mut out: Outbox) -> Option<(u32, u32)> {
+    let i = (track % 2).to_u64()
+    if r.tracks[i].epoch != epoch || r.tracks[i].state != .Running { return .None }
+    let file = (r.tracks[i].file, r.tracks[i].rev)
+    if i == r.on && !r.tracks[i].shots.is_empty() {
+        r.tracks[i].state = .Whole
+        r.tracks[i].asked = 0
+        r.tracks[i].stale = true
+        // It goes round what there is.
+        r.tracks[i].complete = true
+        out.tell(track / 2 + 1, .Stop { track })
+    } else {
+        r.tracks[i].retire(mut out)
+    }
+    .Some(file)
+}
+
+fn Reel.bytes(r: Reel) -> u64 { r.tracks[0].bytes() + r.tracks[1].bytes() }
+
+/// Bytes it is about to need: at least `FEWEST` frames for the clip that plays.
+fn Reel.needs(r: Reel) -> u64 { std.num.max(r.bytes(), r.tracks[r.on].weight * FEWEST + r.tracks[1 - r.on].weight * START) }
+
+/// The clip that plays has nothing to follow the frame it shows.
+fn Reel.dry(r: Reel) -> bool {
+    let t = r.tracks[r.on]
+    if t.shots.is_empty() || t.state != .Running { return false }
+    t.at + 1 >= t.shots.len() || !t.shots[t.at + 1].on
 }

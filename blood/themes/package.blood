@@ -1,11 +1,20 @@
-/// `themes`: which pictures, clips, words, sounds and fonts come next, and the threads that decode them.
+/// `themes`: which pictures, clips, words, sounds and fonts come next, and the threads that read and decode them.
 Package {
     name: "themes"
-    deps: [Dep { name: "core" }, Dep { name: "live" }, Dep { name: "show", allow_ffi: true }, Dep { name: "media" }, Dep { name: "webm" }]
-    caps: [.Scheduler]
-    test_caps: [.Fs, .Env, .Clock]
+    entry: "themes.probe.main"
+    deps: [
+        Dep { name: "core" }, Dep { name: "live" }, Dep { name: "media" }, Dep { name: "webm" }
+        Dep { name: "show", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Stdio] }
+    ]
+    caps: [.Clock, .Env, .Fs, .Stdio]
     ffi: Ffi {
-        symbols: ["CreateFileW", "CloseHandle", "GetFileSizeEx", "SetFilePointerEx", "ReadFile"]
+        symbols: [
+            "themes_worker", "CreateThread", "SetThreadPriority", "GetCurrentThread", "WaitForSingleObject", "CloseHandle"
+            "CreateEventA", "SetEvent", "GetProcessHeap", "HeapAlloc", "HeapFree", "RtlMoveMemory", "memmove"
+            "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive", "CreateFileW", "GetFileSizeEx", "SetFilePointerEx"
+            "ReadFile", "GetLastError", "GlobalMemoryStatusEx", "K32GetProcessMemoryInfo", "GetCurrentProcess"
+            "GetProcessTimes"
+        ]
         windows: Link { libs: ["kernel32"] }
     }
 }

@@ -1,0 +1,103 @@
+/// Pixels on their way to the graphics card, and how much is there.
+namespace themes
+
+/// Textures given up in one frame. Deleting many at once can hold up a frame.
+priv const DROPS: u64 = 4
+
+/// Decoded pixels, which `thread` lent. `cut` rows of them have been handed out, and `placed` of those have been copied.
+@derive(Copy)
+struct Upload { picture: core.Picture, at: u64, cut: u32 = 0, placed: u32 = 0, thread: u32, dead: bool = false }
+
+@derive(Copy)
+struct Retired { id: u64, bytes: u64 }
+
+struct Outbox {
+    /// Which thread is to do what.
+    jobs: Vec<(u32, Job)> = []
+    uploads: Vec<Upload> = []
+    /// Complete since the last `update`.
+    landed: Vec<u64> = []
+    /// Pictures let go, whose textures go once nothing shows them.
+    retired: Vec<Retired> = []
+    /// Bytes of textures, and of pixels waiting to be sent.
+    on_card: u64 = 0
+    waiting: u64 = 0
+    last_id: u64
+}
+
+fn weight_of(p: core.Picture) -> u64 { p.width.to_u64() * p.height.to_u64() * 4 }
+
+fn Outbox.tell(mut o: Outbox, thread: u32, move job: Job) { o.jobs.push((thread, move job)) }
+
+/// Queues pixels and names the picture they make.
+fn Outbox.send(mut o: Outbox, thread: u32, p: Pixels) -> core.Picture {
+    o.last_id += 1
+    let picture = core.Picture { id: o.last_id, width: p.width, height: p.height }
+    o.uploads.push(Upload { picture, at: p.at, thread })
+    o.waiting += p.bytes()
+    picture
+}
+
+/// Lets go of a picture, sent or not.
+fn Outbox.retire(mut o: Outbox, p: core.Picture) {
+    if p.id == 0 { return }
+    let bytes = weight_of(p)
+    if o.uploads.find_index({ u => u.picture.id == p.id }) is .Some(i) {
+        if o.uploads[i].cut == 0 {
+            o.free(i)
+            return
+        }
+        // Somebody may be copying from it.
+        o.uploads[i].dead = true
+        if o.uploads[i].placed == o.uploads[i].cut { o.free(i) }
+    }
+    o.retired.push(Retired { id: p.id, bytes })
+}
+
+/// The pixels of upload `i` are done with.
+priv fn Outbox.free(mut o: Outbox, i: u64) {
+    let u = o.uploads[i]
+    let _ = o.uploads.try_remove(i)
+    o.waiting -= weight_of(u.picture)
+    o.tell(u.thread, .Free { at: u.at })
+}
+
+/// There are rows of it to hand out.
+fn Upload.open(u: Upload) -> bool { !u.dead && u.cut < u.picture.height }
+
+/// The next rows of upload `i`.
+fn Outbox.cut(mut o: Outbox, i: u64, most: u64) -> Piece {
+    let u = o.uploads[i]
+    let row = u.picture.width.to_u64() * 4
+    let rows = std.num.clamp(most / row, 1, (u.picture.height - u.cut).to_u64()).to_u32()
+    let piece = Piece { picture: u.picture, first_row: u.cut, rows, at: u.at + u.cut.to_u64() * row, bytes: rows.to_u64() * row }
+    if u.cut == 0 { o.on_card += weight_of(u.picture) }
+    o.uploads[i].cut = u.cut + rows
+    piece
+}
+
+fn Outbox.placed(mut o: Outbox, id: u64, rows: u32) {
+    let .Some(i) = o.uploads.find_index({ u => u.picture.id == id }) else { return }
+    o.uploads[i].placed += rows
+    let u = o.uploads[i]
+    if u.placed == u.picture.height && !u.dead { o.landed.push(id) }
+    if u.placed == u.picture.height || u.dead && u.placed == u.cut { o.free(i) }
+}
+
+/// Adds the textures that can go, a few of them, leaving those `kept` answers for.
+fn Outbox.drops(mut o: Outbox, mut out: Vec<u64>, kept: u64 -> bool) {
+    let left: u64 = 0
+    let gone: u64 = 0
+    for i in 0..o.retired.len() {
+        let r = o.retired[i]
+        if gone == DROPS || kept(r.id) {
+            o.retired[left] = r
+            left += 1
+        } else {
+            out.push(r.id)
+            o.on_card -= r.bytes
+            gone += 1
+        }
+    }
+    o.retired.truncate(left)
+}

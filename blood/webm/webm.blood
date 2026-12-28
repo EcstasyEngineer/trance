@@ -124,6 +124,9 @@ pub fn Streamer.close(move s: Streamer) {
     alpha.close()
 }
 
+/// The size the file declares, as it is stored and not as it will come out, or zeros.
+pub fn Streamer.size(s: Streamer) -> (u64, u64) { (s.movie.width, s.movie.height) }
+
 /// Another limit on the size, from the next frame on.
 pub fn Streamer.limit(mut s: Streamer, max_side: u32) { s.painter.limit(max_side) }
 

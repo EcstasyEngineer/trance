@@ -47,6 +47,9 @@ priv struct Window { bytes: Vec<u8>, base: u64 }
 
 pub struct Movie {
     pub codec: Codec
+    /// As the track declares it, or 0. The pictures themselves may differ, and may change size on the way.
+    pub width: u64
+    pub height: u64
     /// 0 when the file does not say.
     pub default_duration_ns: u64
     /// 0 when the file does not say.
@@ -190,7 +193,7 @@ priv fn child(d: [u8], at: u64, stop: u64) -> Option<Element> {
 priv struct Track { number: u64, kind: u64, codec: Result<Codec, Error>, default_duration_ns: u64, video: Video = Video {} }
 
 @derive(Copy)
-priv struct Video { frame_rate: f64 = 0.0, colour: Colour = Colour {}, alpha: bool = false }
+priv struct Video { width: u64 = 0, height: u64 = 0, frame_rate: f64 = 0.0, colour: Colour = Colour {}, alpha: bool = false }
 
 priv fn read_video(d: [u8], video: Element) -> Option<Video> {
     let v = Video {}
@@ -198,7 +201,8 @@ priv fn read_video(d: [u8], video: Element) -> Option<Video> {
     let stop = video.at + video.size
     while at < stop {
         let e = child(d, at, stop)?
-        if e.id == ID_WIDTH || e.id == ID_HEIGHT { let _ = positive(d, e)? }
+        if e.id == ID_WIDTH { v.width = positive(d, e)? }
+        if e.id == ID_HEIGHT { v.height = positive(d, e)? }
         if e.id == ID_FRAME_RATE {
             v.frame_rate = float(d, e)?
             if !(v.frame_rate > 0.0) { return .None }
@@ -458,6 +462,8 @@ pub fn open(size: u64, fetch: (u64, u64, mut Vec<u8>) -> bool) -> Movie fails { 
     let .Some(t) = track else { fail .NoVideo }
     Movie {
         codec: t.codec?
+        width: t.video.width
+        height: t.video.height
         default_duration_ns: t.default_duration_ns
         frame_rate: t.video.frame_rate
         colour: t.video.colour
