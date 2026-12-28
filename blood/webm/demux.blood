@@ -1,17 +1,18 @@
 /// The part of Matroska that playing a WebM needs: the track table, clusters, blocks, lacing, and the second picture that
-/// carries transparency. It accepts and refuses the same files as libwebm, works on borrowed bytes and allocates nothing
-/// per packet.
+/// carries transparency. It accepts and refuses the same files as libwebm. It never holds more of a file than one cluster, some seconds of film, which the
+/// caller's `fetch` reads: `fetch(at, len, mut into)` puts exactly those bytes of the file in `into`, or says it cannot.
 namespace webm.demux
 
 @derive(Copy, Eq)
 pub enum Codec { Vp8, Vp9 }
 
 @derive(Copy, Eq, Show)
-pub enum Error { NotWebm, Damaged, NoVideo, Av1, H264, H265, OtherCodec }
+pub enum Error { Unread, NotWebm, Damaged, NoVideo, Av1, H264, H265, OtherCodec }
 
 /// In words, to follow the name of the file.
 pub fn Error.text(e: Error) -> str {
     match e {
+        .Unread => "cannot be read"
         .NotWebm => "is not a WebM file"
         .Damaged => "is damaged"
         .NoVideo => "has no video in it"
@@ -26,9 +27,23 @@ pub fn Error.text(e: Error) -> str {
 @derive(Copy, Eq)
 pub struct Colour { pub matrix: u64 = 0, pub full: bool = false }
 
-/// A cluster whose size was not `sized` in the file ends at the next cluster or cue table.
+/// No recorder makes one nearly this long; a damaged size can ask for anything.
+priv const LONGEST_CLUSTER: u64 = 1 << 27
+/// How much is read to look at the headers in it.
+priv const GLANCE: u64 = 65536
+
 @derive(Copy)
-priv struct Cluster { start: u64, stop: u64, sized: bool }
+priv struct Cluster {
+    at: u64
+    size: u64
+    /// Not `sized` in the file: it ends at the next cluster or cue table.
+    sized: bool
+    /// When its first block shows, in ticks.
+    time: i64 = 0
+}
+
+/// Bytes of the file from `base` on.
+priv struct Window { bytes: Vec<u8>, base: u64 }
 
 pub struct Movie {
     pub codec: Codec
@@ -57,7 +72,7 @@ pub struct Packet {
 @derive(Copy, Eq)
 priv enum Lacing { None, Xiph, Fixed, Ebml }
 
-/// A playback position. A copy can be sent ahead to see what comes.
+/// A playback position.
 @derive(Copy)
 pub struct Cursor {
     priv cluster: u64 = 0
@@ -299,55 +314,108 @@ priv fn find_segment(d: [u8]) -> Option<Element> {
     .None
 }
 
-/// Where an unsized cluster ends. This walks its blocks, so a bad one refuses the file as it opens.
-priv fn unsized_end(d: [u8], start: u64) -> Option<u64> {
-    let cluster = Cluster { start, stop: d.len(), sized: false }
-    let c = Cursor { at: open_cluster(d, cluster)?.1 }
-    while next_block(d, cluster, mut c)? is .Block(_) {}
-    .Some(c.at)
+/// Makes sure `len` bytes from `at` are in the window, or as many as there are before `stop`.
+priv fn Window.hold(mut w: Window, at: u64, len: u64, stop: u64, fetch: (u64, u64, mut Vec<u8>) -> bool) -> bool {
+    let want = std.num.min(len, stop - at)
+    if at >= w.base && at + want <= w.base + w.bytes.len() { return true }
+    w.base = at
+    if fetch(at, std.num.min(std.num.max(want, GLANCE), stop - at), mut w.bytes) { return true }
+    w.bytes.clear()
+    false
 }
 
-priv fn has_blocks(d: [u8], cluster: Cluster) -> Option<bool> {
-    let at = cluster.start
-    let stop = cluster.stop
+/// The header at `at` of the file.
+priv fn Window.element(mut w: Window, at: u64, stop: u64, fetch: (u64, u64, mut Vec<u8>) -> bool) -> Option<Element> {
+    if !w.hold(at, 12, stop, fetch) { return .None }
+    let e = element(w.bytes, at - w.base, std.num.min(stop - w.base, w.bytes.len()))?
+    .Some(Element { at: e.at + w.base, ..e })
+}
+
+/// `c` with the time of its first block and, if it had no size, where it ends; or `None` inside if it has no blocks. The
+/// outer `None` is a malformed cluster.
+priv fn survey(mut w: Window, c: Cluster, fetch: (u64, u64, mut Vec<u8>) -> bool) -> Option<Option<Cluster>> {
+    let at = c.at
+    let stop = c.at + c.size
+    let time: i64 = 0
+    let first: Option<i64> = .None
     while at < stop {
-        let e = element(d, at, stop)?
-        if e.id == ID_CLUSTER || e.id == ID_CUES { return .Some(false) }
+        let e = w.element(at, stop, fetch)?
+        if !c.sized && (e.id == ID_CLUSTER || e.id == ID_CUES) { break }
         if e.size > 0 {
-            if e.unknown || cluster.sized && e.size > stop - e.at { return .None }
-            if e.id == ID_SIMPLE_BLOCK || e.id == ID_GROUP { return .Some(true) }
+            if e.unknown || c.sized && e.size > stop - e.at { return .None }
             if e.size > stop - e.at { break }
+            if e.id == ID_TIMECODE {
+                if !w.hold(e.at, e.size, stop, fetch) { return .None }
+                time = std.num.min(uint(w.bytes, Element { at: e.at - w.base, ..e })?, LATEST.to_u64()).to_i64()
+            }
+            let block = e.id == ID_SIMPLE_BLOCK || e.id == ID_GROUP
+            if block && first.is_none() {
+                if !w.hold(e.at, 64, stop, fetch) { return .None }
+                first = .Some(time + first_offset(w.bytes[e.at - w.base..], e.id == ID_GROUP))
+            }
+            // The rest only matters for finding the end.
+            if block && c.sized { break }
         }
         at = e.at + e.size
     }
-    .Some(false)
+    let whole = Cluster { size: if c.sized { c.size } else { at - c.at }, time: first ?? 0, ..c }
+    .Some(if first.is_some() { .Some(whole) } else { .None })
+}
+
+/// A block's time against its cluster's, from the first bytes of the block or of the group around it. 0 if it is hidden
+/// behind something else, which costs one frame's length.
+priv fn first_offset(d: [u8], grouped: bool) -> i64 {
+    let at: u64 = 0
+    if grouped {
+        let .Some(e) = element(d, 0, d.len()) else { return 0 }
+        if e.id != ID_BLOCK { return 0 }
+        at = e.at
+    }
+    let .Some(track) = varint(d, at, d.len(), false) else { return 0 }
+    at += track.len
+    if at + 2 > d.len() { return 0 }
+    (d[at].to_u16() << 8 | d[at + 1].to_u16()).to_i16().to_i64()
 }
 
 priv struct Layout { tick_ns: i64, track: Option<Track>, clusters: Vec<Cluster> }
 
-priv fn read_segment(d: [u8], segment: Element) -> Option<Layout> {
+priv fn read_segment(size: u64, segment: Element, mut w: Window, fetch: (u64, u64, mut Vec<u8>) -> bool) -> Option<Layout> {
     // A size that overruns the file is a truncated download: play what is there.
-    let bounded = !segment.unknown && segment.size <= d.len() - segment.at
-    let stop = if bounded { segment.at + segment.size } else { d.len() }
+    let bounded = !segment.unknown && segment.size <= size - segment.at
+    let stop = if bounded { segment.at + segment.size } else { size }
     let tick: Option<i64> = .None
     let tracks: Option<Option<Track>> = .None
     let clusters: Vec<Cluster> = []
     let in_header = true
     let at = segment.at
     while at < stop {
-        let e = element(d, at, stop)?
+        let .Some(e) = w.element(at, stop, fetch) else {
+            // Damage after some film: what came before it plays.
+            if clusters.is_empty() { return .None }
+            break
+        }
         if e.id == ID_CLUSTER { in_header = false }
         if e.size == 0 {
             at = e.at
             continue
         }
         if e.unknown {
-            let cluster = Cluster { start: e.at, stop: d.len(), sized: false }
-            if e.id != ID_CLUSTER { return .None }
-            let played = has_blocks(d, cluster)?
-            cluster.stop = unsized_end(d, e.at)?
-            if played { clusters.push(cluster) }
-            at = cluster.stop
+            if e.id != ID_CLUSTER {
+                if clusters.is_empty() { return .None }
+                break
+            }
+            let .Some(c) = survey(mut w, Cluster { at: e.at, size: stop - e.at, sized: false }, fetch) else {
+                if clusters.is_empty() { return .None }
+                break
+            }
+            // Without blocks its end is found the slow way, header by header.
+            let .Some(found) = c else {
+                at = e.at
+                continue
+            }
+            if found.size > LONGEST_CLUSTER { return .None }
+            clusters.push(found)
+            at = found.at + found.size
             continue
         }
         if e.size > stop - e.at {
@@ -357,23 +425,35 @@ priv fn read_segment(d: [u8], segment: Element) -> Option<Layout> {
         }
         at = e.at + e.size
         if e.id == ID_CLUSTER {
-            let cluster = Cluster { start: e.at, stop: at, sized: true }
-            if has_blocks(d, cluster)? { clusters.push(cluster) }
-        } else if in_header && e.id == ID_INFO {
-            if tick.is_some() { return .None }
-            tick = .Some(read_tick(d, e)?)
-        } else if in_header && e.id == ID_TRACKS {
-            if tracks.is_some() { return .None }
-            tracks = .Some(read_tracks(d, e)?)
+            let .Some(c) = survey(mut w, Cluster { at: e.at, size: e.size, sized: true }, fetch) else {
+                if clusters.is_empty() { return .None }
+                break
+            }
+            if c is .Some(found) {
+                if found.size > LONGEST_CLUSTER { return .None }
+                clusters.push(found)
+            }
+        } else if in_header && (e.id == ID_INFO || e.id == ID_TRACKS) {
+            if e.size > LONGEST_CLUSTER || !w.hold(e.at, e.size, stop, fetch) { return .None }
+            let here = Element { at: e.at - w.base, ..e }
+            if e.id == ID_INFO {
+                if tick.is_some() { return .None }
+                tick = .Some(read_tick(w.bytes, here)?)
+            } else {
+                if tracks.is_some() { return .None }
+                tracks = .Some(read_tracks(w.bytes, here)?)
+            }
         }
     }
     .Some(Layout { tick_ns: tick?, track: tracks?, clusters })
 }
 
-/// Reads the headers and finds every cluster.
-pub fn open(d: [u8]) -> Movie fails { Error } {
-    let .Some(segment) = find_segment(d) else { fail .NotWebm }
-    let .Some(layout) = read_segment(d, segment) else { fail .Damaged }
+/// Reads the headers and finds every cluster of a file `size` bytes long.
+pub fn open(size: u64, fetch: (u64, u64, mut Vec<u8>) -> bool) -> Movie fails { Error } {
+    let w = Window { bytes: [], base: 0 }
+    if !w.hold(0, GLANCE, size, fetch) { fail .Unread }
+    let .Some(segment) = find_segment(w.bytes) else { fail .NotWebm }
+    let .Some(layout) = read_segment(size, segment, mut w, fetch) else { fail .Damaged }
     let Layout { tick_ns, track, clusters } = move layout
     let .Some(t) = track else { fail .NoVideo }
     Movie {
@@ -391,8 +471,8 @@ pub fn open(d: [u8]) -> Movie fails { Error } {
 /// Reads a cluster up to its first block and returns its timecode, which must come first.
 priv fn open_cluster(d: [u8], c: Cluster) -> Option<(i64, u64)> {
     let timecode: Option<u64> = .None
-    let at = c.start
-    let stop = c.stop
+    let at: u64 = 0
+    let stop = d.len()
     while at < stop {
         let e = element(d, at, stop)?
         if !c.sized && (e.id == ID_CLUSTER || e.id == ID_CUES) { break }
@@ -512,7 +592,7 @@ priv enum Step { Block(Block), End }
 
 /// Advances past metadata to the next block of the open cluster. `None` is a malformed cluster.
 priv fn next_block(d: [u8], cluster: Cluster, mut c: Cursor) -> Option<Step> {
-    let stop = cluster.stop
+    let stop = d.len()
     while c.at < stop {
         let e = element(d, c.at, stop)?
         if !cluster.sized && (e.id == ID_CLUSTER || e.id == ID_CUES) { break }
@@ -536,8 +616,40 @@ priv fn next_block(d: [u8], cluster: Cluster, mut c: Cursor) -> Option<Step> {
     .Some(.End)
 }
 
-/// The next packet of the video track, or `None` at the end of the file. `d` must be the bytes `m` was opened from.
-pub fn next(m: Movie, d: [u8], mut c: Cursor) -> Option<Packet> fails { Error } {
+/// The next packet of the video track, or `None` at the end of the file. `d` holds the cluster being played, and is the same
+/// from call to call; the packet's bytes are in it.
+pub fn next(m: Movie, mut d: Vec<u8>, mut c: Cursor, fetch: (u64, u64, mut Vec<u8>) -> bool) -> Option<Packet> fails { Error } {
+    loop {
+        if step(m, d, mut c)? is .Some(p) { return .Some(p) }
+        if c.cluster >= m.clusters.len() { return .None }
+        let cluster = m.clusters[c.cluster]
+        if !fetch(cluster.at, cluster.size, mut d) { fail .Unread }
+        let .Some((timecode, at)) = open_cluster(d, cluster) else { fail .Damaged }
+        c.opened = true
+        c.timecode = timecode
+        c.at = at
+    }
+}
+
+/// When the next packet that `shows` is due, from what is at hand; at the end of a cluster, when the next one begins.
+pub fn due(m: Movie, d: [u8], c: Cursor, shows: [u8] -> bool) -> Option<i64> {
+    let ahead = c
+    // Past this many hidden ones something is wrong.
+    for _ in 0..8u64 {
+        let .Ok(next) = try step(m, d, mut ahead) else { return .None }
+        let .Some(p) = next else {
+            if ahead.cluster >= m.clusters.len() { return .None }
+            return .Some(in_ns(m, m.clusters[ahead.cluster].time))
+        }
+        if shows(d[p.at..p.at + p.len]) { return .Some(p.time_ns) }
+    }
+    .None
+}
+
+priv fn in_ns(m: Movie, ticks: i64) -> i64 { if ticks < 0 { -1 } else { std.num.min(ticks, LATEST / m.tick_ns) * m.tick_ns } }
+
+/// The next packet of the open cluster. `None` once it has no more, with the cursor before the next one.
+priv fn step(m: Movie, d: [u8], mut c: Cursor) -> Option<Packet> fails { Error } {
     while true {
         if c.block.left > 0 {
             let b = c.block
@@ -547,24 +659,19 @@ pub fn next(m: Movie, d: [u8], mut c: Cursor) -> Option<Packet> fails { Error } 
             } else if b.lacing is .Xiph | .Ebml {
                 let _ = next_size(d, mut b)
             }
-            let p = Packet { at: b.at, len: b.size, time_ns: if b.time < 0 { -1 } else { std.num.min(b.time, LATEST / m.tick_ns) * m.tick_ns }, alpha_at: b.alpha_at, alpha_len: b.alpha_len }
+            let p = Packet { at: b.at, len: b.size, time_ns: in_ns(m, b.time), alpha_at: b.alpha_at, alpha_len: b.alpha_len }
             b.at += b.size
             c.block = b
             return .Some(p)
         }
-        if c.cluster >= m.clusters.len() { return .None }
+        if !c.opened { return .None }
         let cluster = m.clusters[c.cluster]
-        if !c.opened {
-            let .Some((timecode, at)) = open_cluster(d, cluster) else { fail .Damaged }
-            c.opened = true
-            c.timecode = timecode
-            c.at = at
-        }
-        let .Some(step) = next_block(d, cluster, mut c) else { fail .Damaged }
-        match step {
+        let .Some(found) = next_block(d, cluster, mut c) else { fail .Damaged }
+        match found {
             .End => {
                 c.cluster += 1
                 c.opened = false
+                return .None
             }
             .Block(b) => {
                 if b.track == m.track {

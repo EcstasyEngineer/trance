@@ -29,6 +29,8 @@ pub struct Painter { priv max_side: u64, priv planes: [Vec<u8>; 3] = [[], [], []
 
 pub fn Painter.new(max_side: u32) -> Painter { Painter { max_side: std.num.max(max_side, 1).to_u64() } }
 
+pub fn Painter.limit(mut p: Painter, max_side: u32) { p.max_side = std.num.max(max_side, 1).to_u64() }
+
 /// How often to halve.
 priv fn Painter.halvings(p: Painter, width: u64, height: u64) -> u64 {
     let side = std.num.max(width, height)

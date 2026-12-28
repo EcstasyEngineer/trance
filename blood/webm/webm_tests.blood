@@ -66,24 +66,27 @@ fn hash(d: [u8]) -> u64 {
 @derive(Copy, Eq, Show)
 struct Shown { width: u32, height: u32, micros: i32, hash: u64 }
 
-fn play(mut s: webm.Streamer) -> Vec<Shown> fails { webm.Error } {
+fn play(mut s: webm.Streamer, d: [u8]) -> Vec<Shown> fails { webm.Error } {
     let out: Vec<Shown> = []
     let rgba: Vec<u8> = []
-    while s.next_frame(mut rgba)? is .Some(f) {
+    while s.next_frame(mut rgba, { at, len, mut into => webm.demux.tests.part(d, at, len, mut into) })? is .Some(f) {
         out.push(Shown { width: f.width, height: f.height, micros: (f.delay * 1e6).to_i32(), hash: hash(rgba) })
     }
     out
 }
 
-fn opened(move bytes: Vec<u8>) -> webm.Streamer fails { webm.Error } { webm.Streamer.open(std.ReadMap.from_vec(bytes))? }
+fn opened(d: [u8]) -> webm.Streamer fails { webm.Error } {
+    webm.Streamer.open(d.len(), 4096, { at, len, mut into => webm.demux.tests.part(d, at, len, mut into) })?
+}
 
 fn plays_twice(file: str, want: Vec<Shown>) needs { std.test.Asserts } fails { webm.Error } {
-    let s = opened(unhex(file))?
+    let d = unhex(file)
+    let s = opened(d)?
     defer webm.Streamer.close(move s)
-    assert play(mut s)? == want
+    assert play(mut s, d)? == want
     assert s.fault().is_none()
     s.reset()
-    assert play(mut s)? == want
+    assert play(mut s, d)? == want
 }
 
 test "VP8 shows each frame until the next, and the last as long as the track says" {
@@ -110,25 +113,28 @@ test "transparency is a second picture" {
 }
 
 @budget(max_heap_allocs: 0)
-fn next_without_heap(mut s: webm.Streamer, mut rgba: Vec<u8>) -> bool fails { webm.Error } { s.next_frame(mut rgba)?.is_some() }
+fn next_without_heap(mut s: webm.Streamer, d: [u8], mut rgba: Vec<u8>) -> bool fails { webm.Error } {
+    s.next_frame(mut rgba, { at, len, mut into => webm.demux.tests.part(d, at, len, mut into) })?.is_some()
+}
 
 test "a clip played again allocates nothing" {
     for file in [VP8_FILE, VP9_FILE, ALPHA_FILE] {
-        let s = opened(unhex(file))?
+        let d = unhex(file)
+        let s = opened(d)?
         defer webm.Streamer.close(move s)
-        let rgba: Vec<u8> = []
-        let _ = play(mut s)?
+        let rgba: Vec<u8> = Vec.with_capacity(1000)
+        let _ = play(mut s, d)?
         s.reset()
-        let _ = s.next_frame(mut rgba)?
-        while next_without_heap(mut s, mut rgba)? {}
+        let _ = s.next_frame(mut rgba, { at, len, mut into => webm.demux.tests.part(d, at, len, mut into) })?
+        while next_without_heap(mut s, d, mut rgba)? {}
     }
 }
 
-fn refusal(move bytes: Vec<u8>) -> str {
+fn refusal(bytes: [u8]) -> str {
     match try {
-        let s = opened(move bytes)?
+        let s = opened(bytes)?
         defer webm.Streamer.close(move s)
-        play(mut s)?
+        play(mut s, bytes)?
     } {
         .Ok(_) => "played"
         .Err(e) => e.text()
@@ -143,7 +149,7 @@ fn film(codec: str, packets: Vec<Vec<u8>>) -> Vec<u8> {
 
 test "a file that cannot play says why" {
     assert refusal([]) == "is not a WebM file"
-    assert refusal(unhex(VP8_FILE)[..100].to_vec()) == "is damaged"
+    assert refusal(unhex(VP8_FILE)[..100]) == "is damaged"
     assert refusal(webm.demux.tests.movie("V_AV1", [])) == "is AV1 video, and trance plays VP8 and VP9"
     assert refusal(webm.demux.tests.movie("V_VP8", [])) == "has no frames in it"
     assert refusal(film("V_VP8", [[0, 2, 3]])) == "cannot be played: the frame is cut short"
@@ -152,14 +158,16 @@ test "a file that cannot play says why" {
 
 test "damage in the middle costs only the frames it touches" {
     let whole = unhex(VP8_FILE)
-    let m = webm.demux.open(whole)?
+    let m = webm.demux.open(whole.len(), { at, len, mut into => webm.demux.tests.part(whole, at, len, mut into) })?
     let c = webm.demux.Cursor.new()
-    let .Some(p) = webm.demux.next(m, whole, mut c)? else { return }
-    let key = whole[p.at..p.at + p.len].to_vec()
+    let chunk: Vec<u8> = []
+    let .Some(p) = webm.demux.next(m, mut chunk, mut c, { at, len, mut into => webm.demux.tests.part(whole, at, len, mut into) })? else { return }
+    let key = chunk[p.at..p.at + p.len].to_vec()
     // A picture, something that is none, and the picture again.
-    let s = opened(film("V_VP8", [key.clone(), [0, 2, 3], key]))?
+    let d = film("V_VP8", [key.clone(), [0, 2, 3], key])
+    let s = opened(d)?
     defer webm.Streamer.close(move s)
-    let shown = play(mut s)?
+    let shown = play(mut s, d)?
     assert shown.len() == 2 && shown[0].hash == shown[1].hash
     assert s.fault().is_some()
 }
@@ -172,7 +180,7 @@ test "damaged files never trap or hang" (seed: u64) {
             let at = rng.below(d.len())
             d[at] = rng.below(256).to_u8()
         }
-        assert !refusal(move d).is_empty()
+        assert !refusal(d).is_empty()
     }
 }
 
