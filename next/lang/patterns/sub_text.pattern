@@ -1,0 +1,11 @@
+# One picture after another, each coming closer, behind faint rows of text that fill the screen.
+pattern sub_text for 8.53s {
+  input depth 0..0.9 = 0.375                  # how close pictures come; 0 is normal size
+  input words 0..1 = 1                        # how often the rows of text show
+  input swirl 0..8 = 4                        # how fast the spiral turns
+  input picture_time 0.13s..2.13s = 0.53s     # how long each picture stays
+
+  every picture_time { image from either theme zoom 0 -> depth anim every 3rd }
+  every 0.27s { subtext from theme 2 chance words }
+  spiral speed swirl
+}

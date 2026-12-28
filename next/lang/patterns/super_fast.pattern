@@ -1,0 +1,17 @@
+# Pictures race past. Now and then one stays, moves and comes closer; then the race goes on.
+pattern super_fast for 17.07s {
+  input depth 0.1..0.9 = 0.7                  # how close the picture that stays comes
+  input words 0..1 = 0.25                     # how often a word shows
+  input swirl 0..8 = 3                        # how fast the spiral turns
+  input picture_time 0.07s..0.53s = 0.07s     # how long each racing picture stays
+  input rarity 0..64 = 12                     # one chance in this many that a picture stays; 0 is never
+
+  usually {
+    every picture_time { image from either theme zoom 0.0625 -> 0.1875 }
+  }
+  sometimes chance 1/rarity every 0.07s for 0.8s apart 0.53s {
+    image from either theme anim zoom 0.1 -> depth
+  }
+  every 0.07s { word from theme 1 chance words }
+  spiral speed swirl
+}

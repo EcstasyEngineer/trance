@@ -3,7 +3,6 @@
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "next/ is for 64-bit Windows, built with MSVC")
 endif()
-enable_testing()
 find_package(unofficial-libvpx CONFIG REQUIRED)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -30,6 +29,20 @@ function(next_part name)
   target_compile_options(next_${name} PRIVATE $<$<CONFIG:Release>:$<IF:$<BOOL:${P_HOT}>,/O2,/O1>>)
 endfunction()
 
+next_part(sched HOT sched/sched.cpp)
+
+set(patterns accelerate slow_flash sub_text flash_text parallel super_parallel animation super_fast)
+foreach(pattern ${patterns})
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS lang/patterns/${pattern}.pattern)
+  file(READ lang/patterns/${pattern}.pattern ${pattern})
+endforeach()
+configure_file(lang/builtins.cpp.in builtins.cpp @ONLY)
+next_part(lang lang/lang.cpp lang/parser.cpp ${CMAKE_CURRENT_BINARY_DIR}/builtins.cpp)
+
+next_part(show show/schema.cpp)
+
+next_part(visual HOT visual/visual.cpp USES next_sched next_lang)
+
 # The hello versions: they show what the runtime, OpenGL, WASAPI and libvpx cost. The real programs take their place.
 add_executable(next_trance WIN32 trance/hello.cpp)
 target_link_libraries(next_trance PRIVATE next_options unofficial::libvpx::libvpx opengl32 gdi32 user32 ole32 avrt)
@@ -45,3 +58,10 @@ foreach(program next_trance next_tist next_render)
 endforeach()
 
 add_test(NAME size COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:next_trance> -DMOST=5000000 -P ${CMAKE_CURRENT_SOURCE_DIR}/checks/size.cmake CONFIGURATIONS Release)
+
+# What Blood does, to the bit: see golden/README.txt.
+add_executable(next_golden checks/golden.cpp)
+target_link_libraries(next_golden PRIVATE next_options next_visual next_show)
+foreach(part random lang lang_fuzz patterns schema)
+  add_test(NAME golden_${part} COMMAND next_golden ${CMAKE_CURRENT_SOURCE_DIR}/golden ${part})
+endforeach()

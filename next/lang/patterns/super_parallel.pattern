@@ -1,0 +1,12 @@
+# Three pictures on top of each other, each fainter than the one below, taking turns to change, with a quick stream of words.
+pattern super_parallel for 9.6s {
+  input depth 0..0.9 = 0.875     # how close pictures come; 0 is normal size
+  input words 0..1 = 1           # how often a word shows
+  input swirl 0..8 = 3           # how fast the spiral turns
+
+  every 0.8s             { image from theme 1 zoom 0 -> depth anim every 2nd }
+  every 0.8s after 0.27s { image from theme 1 zoom 0 -> depth opacity 0.5 }
+  every 0.8s after 0.53s { image from theme 2 zoom 0 -> depth opacity 0.33 }
+  every 0.27s { word from either theme chance words }
+  spiral speed swirl
+}

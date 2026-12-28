@@ -1,0 +1,13 @@
+# One moving picture after another, each coming closer. A still one shows through for a moment as they change.
+pattern animation for 8.53s {
+  input depth 0..0.9 = 0.625     # how close pictures come; 0 is normal size
+  input words 0..1 = 1           # how often a caption shows
+  input swirl 0..8 = 3           # how fast the spiral turns
+
+  every 0.53s { image from either theme zoom 0 -> depth anim }
+  every 0.53s after 0.4s {
+    image from theme 2 zoom [depth * 0.8] -> depth fade in 0.07s hold 0.13s out 0.07s
+  }
+  every 0.27s { caption from either theme chance words }     # small and faint, anywhere on screen
+  spiral speed swirl
+}

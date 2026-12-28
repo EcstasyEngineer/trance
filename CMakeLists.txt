@@ -4,6 +4,7 @@ project(trance VERSION 4.1.0 LANGUAGES CXX)
 # The new C++ version shares nothing with the rest of this file: see next/CMakeLists.txt and the preset windows-next.
 option(TRANCE_NEXT "Build next/ instead of src/" OFF)
 if(TRANCE_NEXT)
+  enable_testing()
   add_subdirectory(next)
   return()
 endif()

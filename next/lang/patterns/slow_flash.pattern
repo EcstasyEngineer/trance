@@ -1,0 +1,17 @@
+# Slow pictures with small captions, then a burst of fast ones that comes closer, with words; and all of it again.
+pattern slow_flash for 25.6s {
+  input depth 0..0.9 = 0.5                    # how close the slow pictures come; the fast ones come closer
+  input words 0..1 = 1                        # how often a word or caption shows
+  input swirl 0..4 = 2                        # how fast the spiral turns; twice that in the fast part
+  input picture_time 0.13s..2.13s = 0.53s     # how long each slow picture stays
+
+  pattern slow for 8.53s {
+    every picture_time { image from theme 1 zoom 0 -> depth anim every 2nd }
+    every 0.53s { caption from theme 1 chance words }     # small and faint, anywhere on screen
+    spiral speed swirl
+  } then pattern fast for 4.27s {
+    every 0.07s { image from theme 2 zoom 0 -> [min(0.9, depth * 1.6)] over fast }     # one long approach, through all of them
+    every 0.13s { word from theme 2 chance words }
+    spiral speed [swirl * 2]
+  }
+}

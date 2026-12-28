@@ -1,0 +1,17 @@
+// Made by CMake from lang/patterns; edit those.
+#include "lang/lang.h"
+
+namespace lang {
+
+const std::array<Builtin, 8> BUILTINS{{
+    {"accelerate", "faster and faster", R"pattern(@accelerate@)pattern"},
+    {"slow_flash", "slow, then fast", R"pattern(@slow_flash@)pattern"},
+    {"sub_text", "pictures behind rows of text", R"pattern(@sub_text@)pattern"},
+    {"flash_text", "pictures that melt together", R"pattern(@flash_text@)pattern"},
+    {"parallel", "two pictures at once", R"pattern(@parallel@)pattern"},
+    {"super_parallel", "three pictures at once", R"pattern(@super_parallel@)pattern"},
+    {"animation", "moving pictures", R"pattern(@animation@)pattern"},
+    {"super_fast", "racing pictures, now and then one stays", R"pattern(@super_fast@)pattern"},
+}};
+
+}  // namespace lang
