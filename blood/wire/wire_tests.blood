@@ -19,9 +19,14 @@ priv fn look() -> live.Reply {
 priv fn serve(mut s: wire.Server) -> Vec<str> needs { wire.Win } {
     let seen: Vec<str> = []
     while s.poll() is .Some(asked) {
-        seen.push(std.json.encode(asked.request))
-        let reply = if asked.request is .Look { look() } else { live.Reply.Ok }
-        s.answer(move asked, reply)
+        if asked.ask is .Do(request) {
+            seen.push(std.json.encode(request))
+            let reply = if request is .Look { look() } else { live.Reply.Ok }
+            s.answer(move asked, reply)
+        } else {
+            seen.push("picture")
+            s.picture(move asked, b"PNG")
+        }
     }
     seen
 }
@@ -166,6 +171,18 @@ test "a big answer arrives whole although the pipe holds far less" {
             if got is .Some(_) { break }
         }
         assert got is .Some(.Reply(reply)) && reply == big
+    }
+}
+
+test "a picture is asked for and comes back whole" {
+    provide { wire.Win } {
+        let s = wire.open_as(number(14))?
+        defer s.close()
+        let c = wire.connect(number(14))?
+        defer c.close()
+        c.send_picture(320)?
+        assert serve(mut s) == ["picture"]
+        assert hear(mut c)? is .Some(.Picture(png)) && png == b"PNG"
     }
 }
 

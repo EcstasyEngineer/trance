@@ -1,0 +1,113 @@
+/// Whether other computers may steer the player on this one, and the code they need. It belongs to the computer and its
+/// user: a show cannot carry it, and nothing a remote or `tist` can ask for changes it.
+namespace wire
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+pub struct Rules {
+    pub allow: bool = false
+    /// Remotes may also write their changes into the show's file.
+    pub save: bool = false
+    /// The pairing code, as `new_code` makes it.
+    pub code: str = ""
+}
+
+/// What the menus show about it.
+@derive(Eq)
+pub struct Sharing {
+    pub rules: Rules
+    /// Remotes connected now.
+    pub remotes: u64
+    /// Where this computer can be reached.
+    pub addresses: Vec<str>
+    /// Why it is not listening although it should, or nothing.
+    pub trouble: str
+}
+
+/// 32 letters and digits that cannot be taken for one another.
+priv const LETTERS: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+/// 80 bits, so trying codes is hopeless even for someone who records a connection and works on it at leisure.
+priv const CODE_LETTERS: u64 = 16
+
+fn random_key() -> [u8; 32] needs { Win } {
+    let k: [u8; 32] = [0; 32]
+    // Windows documents no way for this to fail. Going on with a key of zeroes would be worse than stopping.
+    assert Win.random(0, mut k, 32, 2) == 0
+    k
+}
+
+/// A new pairing code, such as `K7QD-M2XP-9RTW-4HJC`.
+pub fn new_code() -> str needs { Win } {
+    let dice = random_key()
+    let code = ""
+    for i in 0..CODE_LETTERS {
+        if i > 0 && i % 4 == 0 { code.push("-") }
+        let at = (dice[i] & 31).to_u64()
+        code.push(LETTERS[at..at + 1])
+    }
+    code
+}
+
+/// The code in `text`, however it was typed: spaces, dashes and small letters do not matter.
+pub fn code_in(text: str) -> Option<str> {
+    let code = ""
+    let n: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == ' ' || c == '-' { continue }
+        let big = if c >= 'a' && c <= 'z' { c - 32 } else { c }
+        let at = std.bytes.find_byte(std.bytes.of_str(LETTERS), 0, LETTERS.len(), big)
+        if at == LETTERS.len() || n == CODE_LETTERS { return .None }
+        if n > 0 && n % 4 == 0 { code.push("-") }
+        code.push(LETTERS[at..at + 1])
+        n += 1
+    }
+    if n == CODE_LETTERS { .Some(code) } else { .None }
+}
+
+/// The secret both sides prove they know.
+fn secret_of(code: str) -> [u8; 32] { std.crypto.sha256(std.bytes.of_str(code)) }
+
+/// A file of this program's, in this user's part of this computer: `%LOCALAPPDATA%\trance\NAME`.
+pub fn own_file(name: str) -> str needs { Win } {
+    let path = Vec.filled<u16>(32768, 0)
+    let n = Win.environment(wide("LOCALAPPDATA"), mut path, 32768).to_u64()
+    if n == 0 || n >= 32768 { return "" }
+    "${std.utf16.utf16_to_utf8_lossy(path[..n])}\\trance\\$name"
+}
+
+/// Everything in a small file, or nothing.
+pub fn read_own(path: str) -> str needs { Win } {
+    let file = Win.open_wide(wide(path), 0x8000_0000, 1, 0, OPEN_EXISTING, 0, 0)
+    if file == NOWHERE { return "" }
+    let bytes = Vec.filled<u8>(MOST_KEPT, 0)
+    let got: u32 = 0
+    let ok = Win.read(file, mut bytes, MOST_KEPT.to_u32(), mut got, 0)
+    let _ = Win.close_handle(file)
+    if ok == 0 { "" } else { std.text.from_utf8_lossy(bytes[..got.to_u64()]) }
+}
+
+priv const MOST_KEPT: u64 = 65536
+
+/// Replaces it whole, so that a crash leaves the old or the new one.
+pub fn write_own(path: str, text: str) needs { Win } fails { Error } {
+    if path.is_empty() || text.len() > MOST_KEPT { fail .Refused { what: "keep a setting", code: 0 } }
+    let slash = path.len()
+    while slash > 0 && path.byte(slash - 1) != '\\' { slash -= 1 }
+    if slash > 0 { let _ = Win.make_folder(wide(path[..slash - 1]), 0) }
+    let next = "$path.new"
+    let file = Win.open_wide(wide(next), 0x4000_0000, 0, 0, 2, 0, 0)
+    if file == NOWHERE { fail refused("keep a setting") }
+    let sent: u32 = 0
+    let ok = Win.write(file, std.bytes.of_str(text), text.len().to_u32(), mut sent, 0)
+    let _ = Win.close_handle(file)
+    if ok == 0 || sent.to_u64() != text.len() || Win.move_file(wide(next), wide(path), 9) == 0 { fail refused("keep a setting") }
+}
+
+/// The stored rules. What cannot be read counts as off.
+pub fn rules_in(path: str) -> Rules needs { Win } {
+    let r = std.json.decode<Rules>(read_own(path)) ?? Rules {}
+    r.code = code_in(r.code) ?? ""
+    if r.code.is_empty() { r.allow = false }
+    r
+}

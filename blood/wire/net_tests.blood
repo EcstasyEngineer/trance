@@ -1,0 +1,391 @@
+/// Everything here stays on this computer's loopback address, which no firewall asks about and nobody else can reach.
+namespace wire
+
+priv const CODE: str = "K7QD-M2XP-9RTW-4HJC"
+
+priv fn key_from(first: u8) -> [u8; 32] {
+    let k: [u8; 32] = [0; 32]
+    for i in 0..32u64 { k[i] = first + i.to_u8() }
+    k
+}
+
+priv fn hex(bytes: [u8]) -> str {
+    let s = ""
+    for b in bytes {
+        let d = "0123456789abcdef"
+        s.push(d[(b >> 4).to_u64()..(b >> 4).to_u64() + 1])
+        s.push(d[(b & 15).to_u64()..(b & 15).to_u64() + 1])
+    }
+    s
+}
+
+/// The expected bytes come from a separate implementation, in Python, that was itself checked against RFC 7748 and 8439.
+test "the handshake and the messages are the ones Noise describes" {
+    let secret = secret_of(CODE)
+    let (greeting, one) = greet(secret, key_from(1))
+    assert hex(one) == "07a37cbc142093c8b755dc1b10e86cb426374ad16aa853ed0bdfc0b2b86d1c7c22cb000606b693bee2b7de8dfbb18217"
+    let .Some((player, two)) = welcome(secret, key_from(101), one) else { assert false; return }
+    assert hex(two) == "5714769d116bf76436ae74bc793d2c30ad1903c59ac5273805c7e2698b410c36bab6e8d90fb66fe786d711828cb0d383"
+    let .Some(caller) = finish(greeting, two) else { assert false; return }
+    seal(mut caller, "\"look\"\n")
+    seal(mut caller, "\"save\"\n")
+    seal(mut player, "\"ok\"\n")
+    assert hex(caller.raw_out.view_of()) == "001745e7cf18f0b987e3d441554fc7da77191f9b692ad3aa4f0017119e7c77af09b65a87aad8e1b8bf8701a96a378ea07b67"
+    assert hex(player.raw_out.view_of()) == "00150165f54906bacfce86461da2efdbcf919ec8f60a1f"
+    player.raw_in.push_bytes(caller.raw_out.view_of())
+    let plain = std.bytes.Bytes.new()
+    assert unseal(mut player, mut plain) is .Plain && unseal(mut player, mut plain) is .Plain && unseal(mut player, mut plain) is .Wait
+    assert plain.to_str()? == "\"look\"\n\"save\"\n"
+}
+
+test "neither side gets anywhere without the code, or with a message that was changed" {
+    let secret = secret_of(CODE)
+    let (greeting, one) = greet(secret, key_from(1))
+    assert welcome(secret_of("K7QD-M2XP-9RTW-4HJD"), key_from(101), one) is .None
+    let .Some((_, two)) = welcome(secret, key_from(101), one) else { assert false; return }
+    for i in 0..HELLO {
+        let (bad, worse) = (one, two)
+        // The top bit of a public key means nothing, but the hash still covers it.
+        bad[i] = bad[i] ^ 0x80
+        worse[i] = worse[i] ^ 0x80
+        assert welcome(secret, key_from(101), bad) is .None && finish(greeting, worse) is .None
+    }
+}
+
+test "a message that was changed, repeated, swapped or cut does not open" {
+    for damage in 0..4u64 {
+        let a = Sealed { out_key: key_from(7), in_key: key_from(9) }
+        let b = Sealed { out_key: key_from(9), in_key: key_from(7) }
+        seal(mut a, "one")
+        let first = a.raw_out.len()
+        seal(mut a, "two")
+        let sent = a.raw_out.view_of().to_vec()
+        let twice = sent.view_of()[..first].to_vec()
+        match damage {
+            0 => sent[first - 1] = sent[first - 1] ^ 1
+            1 => { for i in 0..first { twice.push(sent[i]) }; sent = twice.clone() }
+            2 => sent = sent.view_of()[first..].to_vec()
+            _ => sent[1] = sent[1] - 1
+        }
+        b.raw_in.push_bytes(sent)
+        let plain = std.bytes.Bytes.new()
+        let opened = unseal(mut b, mut plain)
+        if damage == 1 { assert opened is .Plain; opened = unseal(mut b, mut plain) }
+        assert opened is .Broken
+        assert plain.len() == (if damage == 1 { 3 } else { 0 })
+    }
+}
+
+/// A port of our own for each test.
+priv fn port(k: u16) -> u16 needs { Win } { 20000 + ((Win.process_id() / 4 % 2500) * 10).to_u16() + k }
+
+priv fn house(k: u16, rules: Rules) -> Server needs { Win } fails { Error } {
+    let s = open_as(Win.process_id() * 64 + 2 + k.to_u32() * 4)?
+    s.share_at(rules, LOOPBACK, port(k))
+    s
+}
+
+priv fn place(k: u16) -> str needs { Win } { "127.0.0.1:${port(k)}" }
+
+priv fn on() -> Rules { Rules { allow: true, code: CODE } }
+
+/// Does what `call` does while the player, on the same thread, does its half.
+priv fn come(mut s: Server, k: u16, code: str) -> Client needs { Win } fails { Error } {
+    let socket = dial(place(k), 2000)?
+    let (greeting, hello) = greet(secret_of(code), random_key())
+    let _ = net_write(socket, hello)
+    let answer = Vec.filled<u8>(HELLO, 0)
+    for _ in 0..200 {
+        let _ = work(mut s)
+        match net_read(socket, mut answer) {
+            .None => { hang_up(socket); fail .NotPaired { place: "" } }
+            .Some(n) => if n == HELLO {
+                let .Some(lock) = finish(greeting, answer) else { hang_up(socket); fail .NotPaired { place: "" } }
+                net_up() catch { e => { hang_up(socket); fail e } }
+                return Client { end: End { pipe: socket, lock: .Some(lock) }, scratch: Vec.filled<u8>(CHUNK, 0), changed: false, spoke: Win.ticks() }
+            }
+        }
+        Win.sleep(1)
+    }
+    hang_up(socket)
+    fail .Late
+}
+
+priv fn shown() -> live.Reply {
+    .Look { show: live.Show {}, now: live.Now {
+        folder: "C:\\People\\Somebody\\my show\\", pattern: "drift", held: false, themes: [], found_themes: [], found_patterns: ["drift"], inputs: [], changed: false
+        notes: [live.Note { file: "drift.pattern", line: 2, text: "cannot read c:/people/somebody/MY SHOW/drift.pattern now" }]
+    } }
+}
+
+/// One turn of a player. Says what was asked.
+priv fn work(mut s: Server) -> Vec<str> needs { Win } {
+    let seen: Vec<str> = []
+    while s.poll() is .Some(asked) {
+        if asked.ask is .Do(request) {
+            seen.push(std.json.encode(request))
+            let reply = if request is .Look { shown() } else { live.Reply.Ok }
+            s.answer(move asked, reply)
+        } else {
+            seen.push("picture")
+            s.picture(move asked, Vec.filled<u8>(200000, 7))
+        }
+    }
+    seen
+}
+
+priv fn talk(mut s: Server, mut c: Client, mut seen: Vec<str>) -> Option<Heard> needs { Win } fails { Error } {
+    for _ in 0..400 {
+        for line in work(mut s) { seen.push(line.clone()) }
+        if c.hear()? is .Some(heard) { return .Some(heard) }
+        Win.sleep(1)
+    }
+    .None
+}
+
+priv fn refusal(mut s: Server, mut c: Client, line: str) -> str needs { Win } fails { Error } {
+    let seen: Vec<str> = []
+    c.send_line(line)?
+    let heard = talk(mut s, mut c, mut seen)?
+    if heard is .Some(.Reply(.Error { why })) { why.text.clone() } else { "" }
+}
+
+test "a remote with the code steers and sees, and learns nothing about this computer's disk" {
+    provide { Win } {
+        let s = house(0, on())?
+        defer s.close()
+        let c = come(mut s, 0, "k7qd m2xp 9rtw 4hjc".replace(" ", "-").replace("k7qd-m2xp-9rtw-4hjc", CODE))?
+        defer c.close()
+        let seen: Vec<str> = []
+        c.send(.Change { show: std.json.decode<std.json.Value>("{\"fps\":90}")? })?
+        assert talk(mut s, mut c, mut seen)? is .Some(.Reply(.Ok)) && seen == ["{\"change\":{\"show\":{\"fps\":90}}}"]
+        c.send(.Look)?
+        let looked = talk(mut s, mut c, mut seen)?
+        assert looked is .Some(.Reply(.Look { now, .. })) && now.folder == "my show"
+        assert looked is .Some(.Reply(.Look { now, .. })) && now.notes[0].text == "cannot read my show/drift.pattern now"
+        c.send_picture(9999)?
+        assert talk(mut s, mut c, mut seen)? is .Some(.Picture(png)) && png.len() == 200000
+        assert s.sharing().remotes == 1
+    }
+}
+
+test "a remote cannot open, quit, name a file or save, whatever it sends" {
+    provide { Win } {
+        let s = house(1, on())?
+        defer s.close()
+        let c = come(mut s, 1, CODE)?
+        defer c.close()
+        for line in ["\"quit\"", "{\"open\":{\"folder\":\"C:\\\\\"}}", "{\"see\":{\"path\":\"C:\\\\x.png\"}}", "{\"picture\":{\"side\":9,\"path\":\"x\"}}", "{\"allow\":true}", "\"rules\""] {
+            assert refusal(mut s, mut c, line)?.starts_with("not a request: ")
+        }
+        assert refusal(mut s, mut c, "\"save\"")?.contains("not allowed remotes to save")
+        s.share_at(Rules { save: true, ..on() }, LOOPBACK, port(1))
+        let seen: Vec<str> = []
+        c.send(.Save)?
+        assert talk(mut s, mut c, mut seen)? is .Some(.Reply(.Ok)) && seen == ["\"save\""]
+    }
+}
+
+test "what remotes can pile up is bounded" {
+    provide { Win } {
+        let s = house(2, on())?
+        defer s.close()
+        let c = come(mut s, 2, CODE)?
+        defer c.close()
+        let long = ""
+        for _ in 0..LONGEST_REMOTE_PATTERN + 1 { long.push(" ") }
+        assert refusal(mut s, mut c, "{\"play\":{\"source\":\"$long\"}}")?.contains("at most 32768 bytes")
+        for _ in 0..4 { long.push(long.clone()) }
+        assert refusal(mut s, mut c, "{\"play\":{\"source\":\"$long\"}}")? == "a request can be at most 262144 bytes"
+        let why = ""
+        let taken: u64 = 0
+        for k in 0..20u64 {
+            why = refusal(mut s, mut c, "{\"change\":{\"show\":{\"inputs\":{\"$k${long[..100000]}\":1}}}}")?
+            if !why.is_empty() { break }
+            taken += 1
+        }
+        assert taken == 5 && why.contains("too many different things")
+    }
+}
+
+test "wrong codes are counted, and after five that address has to wait" {
+    provide { Win } {
+        let s = house(3, on())?
+        defer s.close()
+        for _ in 0..5 {
+            match try come(mut s, 3, "K7QD-M2XP-9RTW-4HJD") { .Ok(c) => { c.close(); assert false }, .Err(e) => assert e is .NotPaired { .. } }
+        }
+        // Now even the right one is not looked at.
+        match try come(mut s, 3, CODE) { .Ok(c) => { c.close(); assert false }, .Err(e) => assert e is .NotPaired { .. } }
+        s.guesses[0].at = Win.ticks() - LOCKOUT_MS
+        let c = come(mut s, 3, CODE)?
+        c.close()
+        assert s.sharing().remotes == 0
+    }
+}
+
+test "off means nothing listens, and turning it off or changing the code ends connections" {
+    provide { Win } {
+        let s = house(4, Rules { code: CODE })?
+        defer s.close()
+        match try dial(place(4), 300) { .Ok(open) => { hang_up(open); assert false }, .Err(e) => assert e is .Unreachable { .. } }
+        assert find_at(LOOPBACK, port(4), 50).is_empty()
+        for turn in 0..2u64 {
+            s.share_at(on(), LOOPBACK, port(4))
+            let c = come(mut s, 4, CODE)?
+            defer c.close()
+            s.share_at(if turn == 0 { Rules { code: CODE } } else { Rules { allow: true, code: "K7QD-M2XP-9RTW-4HJD" } }, LOOPBACK, port(4))
+            let seen: Vec<str> = []
+            let _ = try c.send(.Look)
+            assert (try talk(mut s, mut c, mut seen)) is .Err(.Gone)
+            assert seen.is_empty()
+        }
+    }
+}
+
+test "junk, silence, half a greeting and a recorded one get nowhere and leave nothing" {
+    provide { Win } {
+        let s = house(5, on())?
+        defer s.close()
+        let (_, hello) = greet(secret_of(CODE), random_key())
+        let junk = Vec.filled<u8>(5000, 71)
+        let sockets: Vec<u64> = []
+        for bytes in [junk.clone(), hello[..20].to_vec(), hello[..].to_vec()] {
+            let socket = dial(place(5), 2000)?
+            sockets.push(socket)
+            let _ = net_write(socket, bytes)
+        }
+        for _ in 0..30 { assert work(mut s).is_empty(); Win.sleep(1) }
+        // Whoever plays back a greeting is let in no further: without the key, nothing opens.
+        let _ = net_write(sockets[2], junk)
+        for _ in 0..30 { assert work(mut s).is_empty(); Win.sleep(1) }
+        assert s.sharing().remotes == 0
+        for i in 0..s.callers.len() { if s.callers[i].remote is .Some(r) { s.callers[i].remote = .Some(Remote { heard: r.heard - PROVE_MS - 1, ..r }) } }
+        assert work(mut s).is_empty() && work(mut s).is_empty()
+        assert s.callers_now() == 0
+        for socket in sockets { hang_up(socket) }
+        let c = come(mut s, 5, CODE)?
+        c.close()
+    }
+}
+
+test "several remotes and a slow one do not get in each other's way" {
+    provide { Win } {
+        let s = house(6, on())?
+        defer s.close()
+        let a = come(mut s, 6, CODE)?
+        defer a.close()
+        let b = come(mut s, 6, CODE)?
+        defer b.close()
+        let near = connect(s.id)?
+        defer near.close()
+        // Asks for much and never reads it.
+        for _ in 0..200 { a.send_picture(1200)?; a.send(.Look)? }
+        near.send(.Look)?
+        for k in 0..20u64 {
+            b.send(.Change { show: std.json.decode<std.json.Value>("{\"fps\":${60 + k}}")? })?
+            let seen: Vec<str> = []
+            assert talk(mut s, mut b, mut seen)? is .Some(.Reply(.Ok))
+            assert seen.contains("{\"change\":{\"show\":{\"fps\":${60 + k}}}}")
+        }
+        assert near.hear()? is .Some(.Reply(.Look { now, .. })) && now.folder.starts_with("C:")
+    }
+}
+
+test "one address cannot take every place, and a flood of requests is slowed" {
+    provide { Win } {
+        let s = house(7, on())?
+        defer s.close()
+        let sockets: Vec<u64> = []
+        for _ in 0..8 { sockets.push(dial(place(7), 2000)?) }
+        for _ in 0..10 { let _ = work(mut s); Win.sleep(1) }
+        assert s.callers_now() == MOST_FROM_ONE
+        for socket in sockets { hang_up(socket) }
+        for _ in 0..10 { let _ = work(mut s); Win.sleep(1) }
+        let c = come(mut s, 7, CODE)?
+        defer c.close()
+        let many = ""
+        for _ in 0..500 { many.push("\"watch\"\n\"reset\"\n") }
+        c.send_line(many)?
+        let done: u64 = 0
+        let start = Win.ticks()
+        while Win.ticks() - start < 300 { done += work(mut s).len(); let _ = c.hear()?; Win.sleep(1) }
+        assert done >= 40 && done < 150
+    }
+}
+
+test "a player is found by asking, and says no more than was asked" {
+    provide { Win } {
+        let s = house(8, on())?
+        defer s.close()
+        let .Some(street) = s.street else { assert false; return }
+        net_up()?
+        defer net_down()
+        let asker = quiet(Win.socket(2, 2, 17))?
+        defer hang_up(asker)
+        let question: [u8; 64] = [0; 64]
+        for bad in [63u64, 64, 8] { let _ = Win.send_to(asker, question[..bad], bad.to_i32(), 0, at(LOOPBACK, port(8)), 16) }
+        for i in 0..8u64 { question[i] = FIND[i] }
+        let _ = Win.send_to(asker, question, 64, 0, at(LOOPBACK, port(8)), 16)
+        Win.sleep(20)
+        assert work(mut s).is_empty()
+        Win.sleep(20)
+        let reply: [u8; 64] = [0; 64]
+        let from = at(0, 0)
+        let size: i32 = 16
+        assert Win.receive_from(asker, mut reply, 64, 0, mut from, mut size) == 64
+        assert reply[..].starts_with(FOUND) && printable(reply[8..std.bytes.find_byte(reply, 8, 64, 0)]) == street.name
+        assert Win.receive_from(asker, mut reply, 64, 0, mut from, mut size) < 0
+    }
+}
+
+test "damaged and hostile lines through a good lock are answered or dropped, never worse" {
+    provide { Win } {
+        let dice = std.rand.seeded(7)
+        let s = house(9, on())?
+        defer s.close()
+        let c = come(mut s, 9, CODE)?
+        defer c.close()
+        for _ in 0..20 {
+            let line = ""
+            for _ in 0..dice.below(30) { line.push(["{", "}", "\"", "change", ":", "look", "[", "null", "1e999", "\\u0000", "show", ",", "picture", "side", "\n"][dice.below(15)]) }
+            c.send_line(line)?
+        }
+        for _ in 0..50 { let _ = work(mut s); let _ = c.hear()?; Win.sleep(1) }
+        c.send(.Reset)?
+        let seen: Vec<str> = []
+        for _ in 0..100 { let _ = talk(mut s, mut c, mut seen)?; if !seen.is_empty() { break } }
+        assert seen.contains("\"reset\"")
+    }
+}
+
+test "codes are read however they are typed, and made from every letter" {
+    provide { Win } {
+        assert code_in("k7qd m2xp 9rtw 4hjc") == .Some(CODE) && code_in("K7QDM2XP9RTW4HJC") == .Some(CODE)
+        for bad in ["", "K7QD", "K7QD-M2XP-9RTW-4HJ0", "K7QD-M2XP-9RTW-4HJCC", "K7QD-M2XP-9RTW-4HJé"] { assert code_in(bad) is .None }
+        let a = new_code()
+        assert a.len() == 19 && code_in(a) == .Some(a.clone()) && a != new_code()
+    }
+}
+
+test "rules are kept and read back, and anything damaged means off" {
+    provide { Win } {
+        let path = "${own_folder()}rules-test-${Win.process_id()}.json"
+        assert rules_in(path) == Rules {}
+        let r = Rules { allow: true, save: true, code: CODE }
+        write_own(path, std.json.encode(r))?
+        assert rules_in(path) == r
+        write_own(path, "{\"allow\":true}")?
+        assert !rules_in(path).allow
+        write_own(path, "{\"allow\":true,\"code\":\"K7QD-M2XP-9RTW-4HJC\",\"port\":1}")?
+        assert !rules_in(path).allow
+        let _ = Win.delete_file(wide(path))
+    }
+}
+
+/// The folder for temporary files.
+priv fn own_folder() -> str needs { Win } {
+    let path = Vec.filled<u16>(400, 0)
+    let n = Win.environment(wide("TEMP"), mut path, 400).to_u64()
+    "${std.utf16.utf16_to_utf8_lossy(path[..n])}\\"
+}

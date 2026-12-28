@@ -1,5 +1,6 @@
 /// `wire`: how the console, the menus and agents reach a running player. One Windows named pipe per player, one JSON
-/// object per line, and only the same user can open it. Windows is called directly; there is no C.
+/// object per line, and only the same user can open it. Other computers use the same lines over a locked network
+/// connection, once the person at the player allows it. Windows is called directly; there is no C.
 Package {
     name: "wire"
     ffi: Ffi {
@@ -8,9 +9,13 @@ Package {
             "CloseHandle", "GetLastError", "GetCurrentProcessId", "GetCurrentProcess", "Sleep", "GetTickCount64", "LocalFree", "lstrcpynA",
             "GetModuleFileNameW", "CreateProcessW", "WaitForSingleObject",
             "FindFirstFileA", "FindNextFileA", "FindClose", "OpenProcessToken", "GetTokenInformation", "GetSecurityInfo",
+            "BCryptGenRandom", "GetEnvironmentVariableW", "CreateFileW", "CreateDirectoryW", "MoveFileExW", "DeleteFileW", "RtlMoveMemory",
+            "WSAStartup", "WSACleanup", "WSAGetLastError", "socket", "bind", "listen", "accept", "connect", "ioctlsocket",
+            "setsockopt", "getsockopt", "recv", "send", "recvfrom", "sendto", "closesocket", "WSAPoll", "getaddrinfo",
+            "freeaddrinfo", "gethostname",
             "ConvertSidToStringSidA", "ConvertStringSecurityDescriptorToSecurityDescriptorA",
         ]
-        windows: Link { libs: ["kernel32", "advapi32"] }
+        windows: Link { libs: ["kernel32", "advapi32", "bcrypt", "ws2_32"] }
     }
     deps: [Dep { name: "live" }]
 }

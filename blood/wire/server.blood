@@ -1,14 +1,35 @@
-/// The player's side. It belongs to the frame loop, which calls `poll` and `answer`; nothing here waits, and an idle
-/// frame allocates nothing.
+/// The player's side: one door for programs on this computer, and, once the person at the player allows it, for remotes
+/// on other computers. Nothing here waits. It belongs on the thread that answers requests, never on the one that draws.
 namespace wire
 
-/// Programs that can be connected at once.
+/// Programs on this computer that can be connected at once.
 pub const MOST_CALLERS: u64 = 16
-/// The longest request, in bytes.
+/// Remotes that can be connected at once, and from one address, counting those that are still proving themselves.
+pub const MOST_REMOTES: u64 = 8
+priv const MOST_FROM_ONE: u64 = 4
+/// The longest request, in bytes, from here and from a remote.
 pub const LONGEST_REQUEST: u64 = 1048576
+pub const LONGEST_REMOTE_REQUEST: u64 = 262144
+/// The longest pattern a remote may play. The longest built-in one is under 2000 bytes.
+pub const LONGEST_REMOTE_PATTERN: u64 = 32768
+/// All the settings remotes have named together. Without a limit, inventing names would fill the memory.
+priv const MOST_REMOTE_LAYER: u64 = 524288
+/// The largest side of a picture a remote can ask for, and the least time between two.
+pub const LARGEST_PICTURE: u32 = 1200
+priv const PICTURE_REST_MS: u64 = 500
+/// A remote that has not proved itself by now, or that said nothing for so long, is dropped.
+priv const PROVE_MS: u64 = 5000
+priv const SILENCE_MS: u64 = 30000
+/// Requests a second from one remote, and how many of them may come at once.
+priv const REST_MS: u64 = 5
+priv const BURST_MS: u64 = 200
+/// Wrong codes from one address before it has to wait, and for how long.
+priv const WRONG_CODES: u32 = 5
+priv const LOCKOUT_MS: u64 = 60000
 /// A caller sends this instead of a `live.Request` to be told of changes.
 const WATCH: [u8; 7] = b"\"watch\""
 const CHANGED: str = "\"changed\""
+const ASKS_PICTURE: [u8; 11] = b"{\"picture\":"
 
 /// The player's open door. It must be closed.
 pub linear struct Server {
@@ -19,7 +40,25 @@ pub linear struct Server {
     /// Who is looked at first, so one busy caller cannot shut out the rest.
     priv first: u64
     priv scratch: Vec<u8>
+    priv rules: Rules
+    priv secret: [u8; 32]
+    priv street: Option<Street>
+    priv trouble: str
+    /// Where the rules are kept, or empty in tests.
+    priv file: str
+    priv guesses: Vec<Guess>
+    /// What remotes changed so far, to keep its size in check.
+    priv asked_for: std.json.Value
+    /// The show's folder as last told, which no remote needs to know.
+    priv folder: str
 }
+
+/// The network, while remote control is on.
+priv struct Street { listener: u64, finders: u64, name: str }
+
+/// Wrong codes from one address.
+@derive(Copy)
+priv struct Guess { address: u32, count: u32, at: u64 }
 
 struct Caller {
     number: u64
@@ -30,15 +69,54 @@ struct Caller {
     asked: bool = false
     watching: bool = false
     changed: bool = false
+    /// Only for one on another computer.
+    remote: Option<Remote> = .None
+}
+
+struct Remote {
+    address: u32
+    /// Its first message, as far as it has come.
+    hello: [u8; 48] = [0; 48]
+    got: u64 = 0
+    greeted: bool = false
+    /// Something it sent could be opened, so it holds the keys. A recorded greeting played back never gets this far.
+    proven: bool = false
+    /// When it connected, and later when it was last heard.
+    heard: u64
+    rest: u64 = 0
+    /// A picture it asked for before its time, and when the last one went.
+    picture: Option<u32> = .None
+    pictured: u64 = 0
+}
+
+/// What a caller wants.
+@derive(Eq)
+pub enum Ask {
+    Do(live.Request)
+    /// What is on screen, as a PNG at most `side` pixels wide and high. `Server.picture` answers it.
+    Picture { side: u32 }
+}
+
+/// All that a remote can say. Opening folders, naming files and quitting are not in it, so there is nothing to forbid.
+@derive(std.Json)
+@std.Json(rename_all: "lowercase", deny_unknown_fields)
+enum FromAfar {
+    Look
+    Change { show: std.json.Value }
+    Save
+    Reset
+    Play { source: str }
+    Read { pattern: str }
+    Picture { side: u32 }
 }
 
 /// A request that has to be answered: dropping one does not compile.
 pub linear struct Asked {
-    pub request: live.Request
+    pub ask: Ask
     priv number: u64
 }
 
-/// Opens this process's pipe.
+/// Opens this process's pipe. Remote control stays off until `remember` or `set_rules`.
 pub fn open() -> Server needs { Win } fails { Error } { open_as(Win.process_id())? }
 
 /// Opens under another number, for tests.
@@ -50,18 +128,82 @@ pub fn open_as(id: u32) -> Server needs { Win } fails { Error } {
     } }
     let callers: Vec<Caller> = []
     callers.push(Caller { number: 0, end: End { pipe } })
-    Server { id, descriptor, callers: move callers, next_number: 1, first: 0, scratch: Vec.filled<u8>(CHUNK, 0) }
+    Server {
+        id, descriptor, callers: move callers, next_number: 1, first: 0, scratch: Vec.filled<u8>(CHUNK, 0)
+        rules: Rules {}, secret: [0; 32], street: .None, trouble: "", file: "", guesses: [], asked_for: .Null, folder: ""
+    }
 }
 
-/// The next request, if one has arrived. Call it until it answers `.None`, or a few times a frame.
+/// Goes by the rules this computer has kept, and keeps later changes there. Call it once at the start.
+pub fn Server.remember(mut s: Server) needs { Win } {
+    s.file = own_file("remote.json")
+    let kept = rules_in(s.file)
+    share(mut s, kept, 0, PORT)
+}
+
+/// Follows new rules at once and keeps them. Only the person at the player may cause this: the tray and the menus.
+/// Turning it off, or a new code, ends every remote's connection.
+pub fn Server.set_rules(mut s: Server, rules: Rules) needs { Win } {
+    share(mut s, rules, 0, PORT)
+    if s.file.is_empty() { return }
+    if (try write_own(s.file, std.json.encode(s.rules))) is .Err(e) { s.trouble = "This will be forgotten when trance ends: $e" }
+}
+
+/// The same without keeping it, at another place: for tests, which must neither touch the owner's settings nor be
+/// reachable.
+pub fn Server.share_at(mut s: Server, rules: Rules, address: u32, port: u16) needs { Win } { share(mut s, rules, address, port) }
+
+pub fn Server.rules(s: Server) -> view Rules { s.rules }
+
+/// Everything the menus show about remote control.
+pub fn Server.sharing(s: Server) -> Sharing needs { Win } {
+    let n: u64 = 0
+    for c in s.callers { if c.remote is .Some(r) { if r.proven { n += 1 } } }
+    Sharing { rules: s.rules.clone(), remotes: n, addresses: if s.street.is_none() { [] } else { own_addresses() }, trouble: s.trouble.clone() }
+}
+
+priv fn share(mut s: Server, rules: Rules, address: u32, port: u16) needs { Win } {
+    let same = s.rules.code == rules.code && rules.allow
+    s.rules = rules.clone()
+    if s.rules.allow && s.rules.code.is_empty() { s.rules.code = new_code() }
+    s.secret = secret_of(s.rules.code)
+    s.trouble = ""
+    if !same { for i in 0..s.callers.len() { if s.callers[i].remote is .Some(_) { s.callers[i].end.gone = true; s.callers[i].asked = true } } }
+    if s.rules.allow && s.street.is_none() {
+        match try new_street(address, port) {
+            .Ok(street) => s.street = .Some(street)
+            .Err(e) => s.trouble = "$e"
+        }
+    }
+    if !s.rules.allow {
+        if std.mem.replace(mut s.street, .None) is .Some(street) { close_street(street) }
+    }
+}
+
+priv fn new_street(address: u32, port: u16) -> Street needs { Win } fails { Error } {
+    net_up()?
+    let listener = listen_at(address, port) catch { e => { net_down(); fail e } }
+    // Being found is a convenience, so its port may be taken.
+    let finders = listen_for_finders(address, port) ?? NOWHERE
+    Street { listener, finders, name: this_computer() }
+}
+
+priv fn close_street(street: Street) needs { Win } {
+    hang_up(street.listener)
+    if street.finders != NOWHERE { hang_up(street.finders) }
+    net_down()
+}
+
+/// The next request, if one has arrived. Call it until it answers `.None`.
 pub fn Server.poll(mut s: Server) -> Option<Asked> needs { Win } {
     tidy(mut s)
+    let now = Win.ticks()
     let n = s.callers.len()
     for k in 0..n {
         let i = (s.first + k) % n
-        if next_request(mut s.callers[i], mut s.scratch) is .Some(request) {
+        if next_ask(mut s, i, now) is .Some(ask) {
             s.first = i + 1
-            return .Some(Asked { request, number: s.callers[i].number })
+            return .Some(Asked { ask, number: s.callers[i].number })
         }
     }
     // Somebody may have just taken the last free place.
@@ -72,16 +214,81 @@ pub fn Server.poll(mut s: Server) -> Option<Asked> needs { Win } {
 /// Answers. If the caller has left meanwhile, the answer goes nowhere.
 pub fn Server.answer(mut s: Server, move asked: Asked, reply: live.Reply) needs { Win } {
     let Asked { number, .. } = move asked
+    if reply is .Look { now, .. } { if s.folder != now.folder { s.folder = now.folder.clone() } }
     for i in 0..s.callers.len() {
-        if s.callers[i].number == number {
-            s.callers[i].asked = false
-            put(mut s.callers[i].end, std.json.encode(reply))
-            flush(mut s.callers[i].end)
-        }
+        if s.callers[i].number != number { continue }
+        let line = if s.callers[i].remote is .None { std.json.encode(reply) } else { std.json.encode(from_afar(reply, s.folder)) }
+        deliver(mut s.callers[i], line)
+        return
     }
 }
 
-/// Tells callers that asked to be told that something about the show is different. Cheap, and safe to call every frame:
+/// Answers `Ask.Picture` with a PNG.
+pub fn Server.picture(mut s: Server, move asked: Asked, png: [u8]) needs { Win } {
+    let Asked { number, .. } = move asked
+    for i in 0..s.callers.len() {
+        if s.callers[i].number == number { deliver(mut s.callers[i], "{\"picture\":\"${std.enc.base64_str(png, .Standard)}\"}") }
+    }
+}
+
+priv fn deliver(mut c: Caller, line: str) needs { Win } {
+    c.asked = false
+    put(mut c.end, line)
+    flush(mut c.end)
+}
+
+/// What a remote gets to see: where things are on this computer's disk is none of its business.
+priv fn from_afar(reply: live.Reply, folder: str) -> live.Reply {
+    match reply {
+        .Look { show, now } => {
+            let n = now.clone()
+            n.folder = last_part(folder)
+            for i in 0..n.notes.len() { n.notes[i] = without(n.notes[i], folder) }
+            .Look { show: show.clone(), now: move n }
+        }
+        .Error { why } => .Error { why: without(why, folder) }
+        .Ok | .Source { .. } => reply.clone()
+    }
+}
+
+priv fn last_part(folder: str) -> str {
+    let end = folder.len()
+    while end > 0 && slash(folder.byte(end - 1)) { end -= 1 }
+    let from = end
+    while from > 0 && !slash(folder.byte(from - 1)) { from -= 1 }
+    folder[from..end].clone()
+}
+
+priv fn slash(b: u8) -> bool { b == '\\' || b == '/' }
+
+priv fn without(n: live.Note, folder: str) -> live.Note {
+    live.Note { file: cut(n.file, folder), text: cut(n.text, folder), line: n.line, col: n.col }
+}
+
+/// `text` where `folder`, however its slashes lean and whatever its capitals, is only its last part.
+priv fn cut(text: str, folder: str) -> str {
+    let end = folder.len()
+    while end > 0 && slash(folder.byte(end - 1)) { end -= 1 }
+    if end == 0 { return text.clone() }
+    let out = ""
+    let at: u64 = 0
+    let kept: u64 = 0
+    while at + end <= text.len() {
+        let same = for i in 0..end {
+            let (a, b) = (text.byte(at + i), folder.byte(i))
+            if a != b && !(slash(a) && slash(b)) && std.text.ascii_lower(a) != std.text.ascii_lower(b) { break false }
+        } else { true }
+        if !same { at += 1; continue }
+        out.push(text[kept..at])
+        out.push(last_part(folder))
+        at += end
+        kept = at
+    }
+    out.push(text[kept..])
+    out
+}
+
+/// Tells callers that asked to be told that something about the show is different. Cheap, and safe to call every turn:
 /// a caller that has not read the last notice yet gets one more, however often this is called.
 pub fn Server.changed(mut s: Server) {
     for i in 0..s.callers.len() {
@@ -89,7 +296,7 @@ pub fn Server.changed(mut s: Server) {
     }
 }
 
-/// How many programs are connected.
+/// How many programs are connected, near and far.
 pub fn Server.callers_now(s: Server) -> u64 {
     let n: u64 = 0
     for c in s.callers { if !c.open { n += 1 } }
@@ -98,66 +305,189 @@ pub fn Server.callers_now(s: Server) -> u64 {
 
 /// Closes, after giving callers a quarter of a second to take answers that did not fit in the pipe.
 pub fn Server.close(move s: Server) needs { Win } {
-    let Server { callers, descriptor, .. } = move s
+    let Server { callers, descriptor, street, .. } = move s
     for _ in 0..50 {
         let waiting = false
         for c in mut callers {
             flush(mut c.end)
-            if c.end.outbox.len() > 0 { waiting = true }
+            if owes(c.end) { waiting = true }
         }
         if !waiting { break }
         Win.sleep(5)
     }
-    for c in callers { let _ = Win.close_handle(c.end.pipe) }
+    for c in callers { close_end(c.end) }
+    if street is .Some(open) { close_street(open) }
     let _ = Win.local_free(descriptor)
 }
 
-/// Drops callers that left and keeps one place open for the next.
+/// Drops callers that left, keeps one place open for the next, and lets remotes in.
 priv fn tidy(mut s: Server) needs { Win } {
     let open = false
+    let near: u64 = 0
     let i: u64 = 0
     while i < s.callers.len() {
         if s.callers[i].end.gone && (s.callers[i].asked || line_end(mut s.callers[i].end) is .None) {
-            let _ = Win.close_handle(s.callers[i].end.pipe)
+            close_end(s.callers[i].end)
             let _ = s.callers.swap_remove(i) catch { std.NotFound { .. } => break }
         } else {
             if s.callers[i].open { open = true }
+            if s.callers[i].remote is .None { near += 1 }
             i += 1
         }
     }
-    if open || s.callers.len() >= MOST_CALLERS { return }
-    // Without a place the player still plays and present callers still work, so try again next frame.
-    if (try new_place(s.id, s.descriptor, false)) is .Ok(pipe) {
+    // Without a place the player still plays and present callers still work, so try again next time.
+    if !open && near < MOST_CALLERS && (try new_place(s.id, s.descriptor, false)) is .Ok(pipe) {
         s.callers.push(Caller { number: s.next_number, end: End { pipe } })
+        s.next_number += 1
+    }
+    let (listener, finders) = if s.street is .Some(street) { (street.listener, street.finders) } else { return }
+    if finders != NOWHERE { if s.street is .Some(street) { answer_finders(finders, street.name) } }
+    for _ in 0..4 {
+        let .Some((socket, address)) = next_caller(listener) else { return }
+        let far: u64 = 0
+        let twins: u64 = 0
+        for c in s.callers { if c.remote is .Some(r) { far += 1; if r.address == address { twins += 1 } } }
+        let now = Win.ticks()
+        if far >= MOST_REMOTES || twins >= MOST_FROM_ONE || locked_out(s.guesses, address, now) { hang_up(socket); continue }
+        s.callers.push(Caller {
+            // The lock is there from the start, with keys nobody uses, because it says that this is a socket.
+            number: s.next_number, end: End { pipe: socket, lock: .Some(Sealed { out_key: [0; 32], in_key: [0; 32] }) }
+            open: false, remote: .Some(Remote { address, heard: now })
+        })
         s.next_number += 1
     }
 }
 
-priv fn next_request(mut c: Caller, mut scratch: Vec<u8>) -> Option<live.Request> needs { Win } {
+priv fn locked_out(guesses: Vec<Guess>, address: u32, now: u64) -> bool {
+    for g in guesses { if g.address == address { return g.count >= WRONG_CODES && now - g.at < LOCKOUT_MS } }
+    false
+}
+
+/// Counts a wrong code. Old ones are forgotten, and with many addresses the oldest makes room.
+priv fn wrong_code(mut guesses: Vec<Guess>, address: u32, now: u64) {
+    let oldest: u64 = 0
+    for i in 0..guesses.len() {
+        if guesses[i].address == address {
+            let again = now - guesses[i].at < LOCKOUT_MS
+            guesses[i].count = if again { guesses[i].count + 1 } else { 1 }
+            guesses[i].at = now
+            return
+        }
+        if guesses[i].at < guesses[oldest].at { oldest = i }
+    }
+    let new = Guess { address, count: 1, at: now }
+    if guesses.len() < 64 { guesses.push(new) } else { guesses[oldest] = new }
+}
+
+/// Moves a new remote through the handshake. True once it may speak.
+priv fn greeted(mut s: Server, i: u64, mut r: Remote, now: u64) -> bool needs { Win } {
+    if r.greeted { return true }
+    let want = Vec.filled<u8>(HELLO - r.got, 0)
+    match net_read(s.callers[i].end.pipe, mut want) {
+        .None => { s.callers[i].end.gone = true; return false }
+        .Some(n) => for k in 0..n { r.hello[r.got] = want[k]; r.got += 1 }
+    }
+    if r.got < HELLO { return false }
+    let .Some((lock, reply)) = welcome(s.secret, random_key(), r.hello) else {
+        wrong_code(mut s.guesses, r.address, now)
+        s.callers[i].end.gone = true
+        return false
+    }
+    lock.raw_out.push_bytes(reply)
+    s.callers[i].end.lock = .Some(lock)
+    r.greeted = true
+    true
+}
+
+/// What caller `i` wants next.
+priv fn next_ask(mut s: Server, i: u64, now: u64) -> Option<Ask> needs { Win } {
+    let .Some(r) = s.callers[i].remote.clone() else {
+        return next_line(mut s.callers[i], mut s.scratch, LONGEST_REQUEST)
+    }
+    if s.callers[i].end.gone && s.callers[i].asked { return .None }
+    let ask = remote_ask(mut s, i, mut r, now)
+    if now - r.heard > (if r.proven { SILENCE_MS } else { PROVE_MS }) {
+        // Whatever it still had to say does not matter any more.
+        s.callers[i].end.gone = true
+        s.callers[i].asked = true
+        return .None
+    }
+    s.callers[i].remote = .Some(r)
+    move ask
+}
+
+priv fn remote_ask(mut s: Server, i: u64, mut r: Remote, now: u64) -> Option<Ask> needs { Win } {
+    if !greeted(mut s, i, mut r, now) { return .None }
+    // Waiting for the player is not silence.
+    if s.callers[i].asked { r.heard = now }
+    let before = opened(s.callers[i].end)
+    if r.picture is .Some(side) {
+        flush(mut s.callers[i].end)
+        if now - r.pictured < PICTURE_REST_MS { return .None }
+        r.picture = .None
+        r.pictured = now
+        return .Some(.Picture { side })
+    }
+    if r.rest > now { flush(mut s.callers[i].end); return .None }
+    let ask = next_line(mut s.callers[i], mut s.scratch, LONGEST_REMOTE_REQUEST)
+    if opened(s.callers[i].end) != before { r.heard = now; r.proven = true }
+    let .Some(wanted) = move ask else { return .None }
+    r.rest = std.num.max(r.rest, if now > BURST_MS { now - BURST_MS } else { 0 }) + REST_MS
+    if wanted is .Picture { side } && now - r.pictured < PICTURE_REST_MS { r.picture = .Some(side); return .None }
+    if wanted is .Picture { .. } { r.pictured = now }
+    let no = forbidden(mut s, wanted)
+    if !no.is_empty() {
+        deliver(mut s.callers[i], std.json.encode(live.Reply.Error { why: live.Note { text: no } }))
+        return .None
+    }
+    .Some(wanted)
+}
+
+/// Messages opened so far.
+priv fn opened(e: End) -> u64 { if e.lock is .Some(lock) { lock.in_count } else { 0 } }
+
+/// Why a remote may not do this now, or nothing.
+priv fn forbidden(mut s: Server, ask: Ask) -> str {
+    let .Do(request) = ask else { return "" }
+    match request {
+        .Save => if s.rules.save { "" } else { "the person at the player has not allowed remotes to save" }
+        .Play { source } => if source.len() <= LONGEST_REMOTE_PATTERN { "" } else { "a pattern from a remote can be at most $LONGEST_REMOTE_PATTERN bytes" }
+        .Reset => { s.asked_for = .Null; "" }
+        .Change { show } => {
+            let all = live.overlay(s.asked_for.clone(), show)
+            if all.encode().len() > MOST_REMOTE_LAYER { return "remotes have changed too many different things; reset first" }
+            s.asked_for = move all
+            ""
+        }
+        _ => ""
+    }
+}
+
+priv fn next_line(mut c: Caller, mut scratch: Vec<u8>, most: u64) -> Option<Ask> needs { Win } {
     if c.open {
         if Win.accept(c.end.pipe, 0) != 0 || Win.last_error() == STILL_LISTENING { return .None }
         c.open = false
     }
     flush(mut c.end)
-    if c.changed && c.end.outbox.is_empty() {
+    if c.changed && !owes(c.end) {
         c.changed = false
         put(mut c.end, CHANGED)
         flush(mut c.end)
     }
     // A caller that does not read its answers gets no more of them.
-    if c.asked || !c.end.outbox.is_empty() { return .None }
+    if c.asked || owes(c.end) { return .None }
     for _ in 0..VISITS {
-        if !fill(mut c.end, mut scratch, LONGEST_REQUEST) {
-            refuse(mut c.end, "a request can be at most $LONGEST_REQUEST bytes")
+        if !fill(mut c.end, mut scratch, most) {
+            refuse(mut c.end, "a request can be at most $most bytes")
         }
         let .Some(end) = line_end(mut c.end) else { return .None }
-        let line = read_line(c.end.inbox.view_of()[..end])
+        let line = read_line(c.end.inbox.view_of()[..end], c.remote is .Some(_))
         drop_line(mut c.end, end)
         match move line {
             .Blank => {}
-            .Ask(request) => {
+            .Ask(ask) => {
                 c.asked = true
-                return .Some(request)
+                return .Some(ask)
             }
             .Bad(why) => refuse(mut c.end, "not a request: $why")
             .Watch => {
@@ -170,13 +500,28 @@ priv fn next_request(mut c: Caller, mut scratch: Vec<u8>) -> Option<live.Request
     .None
 }
 
-enum Line { Blank, Watch, Ask(live.Request), Bad(str) }
+enum Line { Blank, Watch, Ask(Ask), Bad(str) }
 
-priv fn read_line(line: [u8]) -> Line {
+priv fn read_line(line: [u8], remote: bool) -> Line {
     let from = std.json.skip_ws(line, 0)
     if from == line.len() { return .Blank }
     if line[from..].starts_with(WATCH) { return .Watch }
-    try { Line.Ask(std.json.decode_bytes<live.Request>(line)?) } catch { bad => .Bad(bad.format()) }
+    if remote || line[from..].starts_with(ASKS_PICTURE) {
+        return try { Line.Ask(plainly(std.json.decode_bytes<FromAfar>(line)?)) } catch { bad => .Bad(bad.format()) }
+    }
+    try { Line.Ask(.Do(std.json.decode_bytes<live.Request>(line)?)) } catch { bad => .Bad(bad.format()) }
+}
+
+priv fn plainly(move r: FromAfar) -> Ask {
+    match move r {
+        .Look => .Do(.Look)
+        .Change { show } => .Do(.Change { show })
+        .Save => .Do(.Save)
+        .Reset => .Do(.Reset)
+        .Play { source } => .Do(.Play { source })
+        .Read { pattern } => .Do(.Read { pattern })
+        .Picture { side } => .Picture { side: std.num.clamp(side, 16, LARGEST_PICTURE) }
+    }
 }
 
 priv fn refuse(mut e: End, why: str) needs { Win } {

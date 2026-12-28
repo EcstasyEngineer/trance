@@ -1,0 +1,190 @@
+/// The lock on a network connection: the handshake `Noise_NNpsk0_25519_ChaChaPoly_SHA256` of the Noise protocol
+/// framework, revision 34, and its transport messages. The pairing code is the shared secret, so whoever finishes the
+/// handshake knows it, on both sides. The keys last for one connection: a code that leaks later does not open what was
+/// recorded before.
+///
+/// The parts come from `std.crypto`, which nobody has audited.
+namespace wire
+
+const PROTOCOL: [u8; 36] = b"Noise_NNpsk0_25519_ChaChaPoly_SHA256"
+/// Both sides mix this in, so that another version's handshake fails instead of being misread.
+const PROLOGUE: [u8; 13] = b"trance remote"
+/// Bytes of each of the two handshake messages: a public key and a tag.
+const HELLO: u64 = 48
+const TAG: u64 = 16
+/// Plain bytes in one transport message.
+const SEALED_CHUNK: u64 = 16384
+
+/// Noise's symmetric state.
+struct Mixer { chain: [u8; 32], hash: [u8; 32], key: [u8; 32], count: u64 }
+
+priv fn mixer() -> Mixer {
+    let hash = std.crypto.sha256(PROTOCOL)
+    let m = Mixer { chain: hash, hash, key: [0; 32], count: 0 }
+    mix_hash(mut m, PROLOGUE)
+    m
+}
+
+priv fn mix_hash(mut m: Mixer, data: [u8]) {
+    let h = std.crypto.Sha256.new()
+    h.update(m.hash)
+    h.update(data)
+    m.hash = h.finish()
+}
+
+/// Noise's HKDF: the next chain, and one or two outputs.
+priv fn derive(chain: [u8; 32], input: [u8]) -> ([u8; 32], [u8; 32], [u8; 32]) {
+    let secret = std.crypto.hmac_sha256(chain, input)
+    let block: [u8; 33] = [0; 33]
+    block[0] = 1
+    let a = std.crypto.hmac_sha256(secret, block[..1])
+    for i in 0..32u64 { block[i] = a[i] }
+    block[32] = 2
+    let b = std.crypto.hmac_sha256(secret, block)
+    for i in 0..32u64 { block[i] = b[i] }
+    block[32] = 3
+    let c = std.crypto.hmac_sha256(secret, block)
+    std.mem.volatile_zero_slice(mut secret)
+    std.mem.volatile_zero_slice(mut block)
+    (a, b, c)
+}
+
+priv fn mix_key(mut m: Mixer, input: [u8]) {
+    let (chain, key, _) = derive(m.chain, input)
+    m.chain = chain
+    m.key = key
+    m.count = 0
+}
+
+priv fn mix_secret(mut m: Mixer, secret: [u8]) {
+    let (chain, hash, key) = derive(m.chain, secret)
+    m.chain = chain
+    mix_hash(mut m, hash)
+    m.key = key
+    m.count = 0
+}
+
+priv fn nonce(count: u64) -> [u8; 12] {
+    let n: [u8; 12] = [0; 12]
+    for i in 0..8u64 { n[4 + i] = (count >> (i * 8)).to_u8() }
+    n
+}
+
+/// Adds the tag of an empty payload, which proves everything mixed in so far.
+priv fn sign(mut m: Mixer, mut to: [u8; 48]) {
+    let tag: [u8; 16] = [0; 16]
+    assert (try std.crypto.chacha20_poly1305_seal_into(m.key, nonce(m.count), m.hash, "", mut tag)) is .Ok(_)
+    for i in 0..TAG { to[32 + i] = tag[i] }
+    mix_hash(mut m, tag)
+    m.count += 1
+}
+
+priv fn signed(mut m: Mixer, tag: [u8]) -> bool {
+    let none: [u8; 0] = []
+    if (try std.crypto.chacha20_poly1305_open_into(m.key, nonce(m.count), m.hash, tag, mut none)) is .Err(_) { return false }
+    mix_hash(mut m, tag)
+    m.count += 1
+    true
+}
+
+priv fn public_part(message: [u8]) -> [u8; 32] {
+    let k: [u8; 32] = [0; 32]
+    for i in 0..32u64 { k[i] = message[i] }
+    k
+}
+
+/// The keys of a finished handshake, and what has not been opened or sent yet.
+struct Sealed {
+    out_key: [u8; 32]
+    out_count: u64 = 0
+    in_key: [u8; 32]
+    in_count: u64 = 0
+    raw_in: std.bytes.Bytes = std.bytes.Bytes.new()
+    raw_out: std.bytes.Bytes = std.bytes.Bytes.new()
+    raw_sent: u64 = 0
+}
+
+/// The caller's half, between its message and the answer.
+struct Greeting { mix: Mixer, mine: [u8; 32] }
+
+/// What the caller sends first. `mine` has to be 32 random bytes that are used once.
+fn greet(secret: [u8; 32], mine: [u8; 32]) -> (Greeting, [u8; 48]) {
+    let m = mixer()
+    let out: [u8; 48] = [0; 48]
+    mix_secret(mut m, secret)
+    push_public(mut m, mine, mut out)
+    sign(mut m, mut out)
+    (Greeting { mix: move m, mine }, out)
+}
+
+priv fn push_public(mut m: Mixer, mine: [u8; 32], mut to: [u8; 48]) {
+    let key = std.crypto.x25519_public(mine)
+    for i in 0..32u64 { to[i] = key[i] }
+    mix_hash(mut m, key)
+    mix_key(mut m, key)
+}
+
+/// The player's half. `.None` means the caller does not know the secret; nothing costly was done for it.
+fn welcome(secret: [u8; 32], mine: [u8; 32], message: [u8]) -> Option<(Sealed, [u8; 48])> {
+    if message.len() != HELLO { return .None }
+    let m = mixer()
+    mix_secret(mut m, secret)
+    let theirs = public_part(message)
+    mix_hash(mut m, theirs)
+    mix_key(mut m, theirs)
+    if !signed(mut m, message[32..]) { return .None }
+    let out: [u8; 48] = [0; 48]
+    push_public(mut m, mine, mut out)
+    if !agree(mut m, mine, theirs) { return .None }
+    sign(mut m, mut out)
+    let (from_caller, to_caller, _) = derive(m.chain, "")
+    .Some((Sealed { out_key: to_caller, in_key: from_caller }, out))
+}
+
+/// The caller's end of it. `.None` means whoever answered does not know the secret either.
+fn finish(g: Greeting, message: [u8]) -> Option<Sealed> {
+    if message.len() != HELLO { return .None }
+    let m = g.mix.clone()
+    let theirs = public_part(message)
+    mix_hash(mut m, theirs)
+    mix_key(mut m, theirs)
+    if !agree(mut m, g.mine, theirs) || !signed(mut m, message[32..]) { return .None }
+    let (to_player, from_player, _) = derive(m.chain, "")
+    .Some(Sealed { out_key: to_player, in_key: from_player })
+}
+
+priv fn agree(mut m: Mixer, mine: [u8; 32], theirs: [u8; 32]) -> bool {
+    let both: [u8; 32] = [0; 32]
+    // It fails for a key chosen to make the result known.
+    if (try std.crypto.x25519_shared_into(mine, theirs, mut both)) is .Err(_) { return false }
+    mix_key(mut m, both)
+    std.mem.volatile_zero_slice(mut both)
+    true
+}
+
+/// Adds one message to `raw_out`: two bytes of length, then the sealed bytes.
+fn seal(mut s: Sealed, plain: [u8]) {
+    let n = plain.len() + TAG
+    s.raw_out.push_byte((n >> 8).to_u8())
+    s.raw_out.push_byte((n & 255).to_u8())
+    // Only gigabytes at once could fail. Sending nothing instead would be a silent loss.
+    assert (try std.crypto.chacha20_poly1305_seal(s.out_key, nonce(s.out_count), "", plain, mut s.raw_out)) is .Ok(_)
+    s.out_count += 1
+}
+
+@derive(Copy)
+enum Opened { Plain, Wait, Broken }
+
+/// Opens the next whole message in `raw_in` into `plain`. `.Broken` means it was changed on the way, or is not ours.
+fn unseal(mut s: Sealed, mut plain: std.bytes.Bytes) -> Opened {
+    let have = s.raw_in.len()
+    if have < 2 { return .Wait }
+    let head = s.raw_in.view_of()
+    let n = (head[0].to_u64() << 8) | head[1].to_u64()
+    if n < TAG || n > SEALED_CHUNK + TAG { return .Broken }
+    if have < n + 2 { return .Wait }
+    let good = (try std.crypto.chacha20_poly1305_open(s.in_key, nonce(s.in_count), "", s.raw_in.view_of()[2..n + 2], mut plain)) is .Ok(_)
+    s.raw_in.consume(n + 2)
+    s.in_count += 1
+    if good { .Plain } else { .Broken }
+}
