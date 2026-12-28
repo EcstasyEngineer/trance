@@ -227,14 +227,14 @@ Still png_still(std::span<uint8_t> d, const Wish& wish) {
         return row;
     };
     if (!p.interlaced) {
-        Canvas c(p.w, p.h, side, wish.memory);
+        Canvas c(p.w, p.h, side, wish.memory, p.way);
         for (size_t y = 0; y < p.h; ++y) {
             const uint8_t* const row = next_row(most);
             if (!row) break;
             expand(p, row, c.row(), p.w, 4);
             c.next();
         }
-        return upright(c.finish(), p.way);
+        return c.finish();
     }
     // Each pass fills in a finer grid, so a shrunk picture needs only the first few.
     const size_t step = spare_scale(p.w, p.h, side);

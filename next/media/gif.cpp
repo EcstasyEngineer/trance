@@ -174,15 +174,17 @@ std::optional<Gif> Gif::open(std::uint64_t size, const Wish& wish, const Fetch& 
     return std::nullopt;
 }
 
-std::uint32_t Gif::at_least() const {
+std::uint32_t Gif::about() const {
     uint32_t n = 0;
     if (base_ > 0 || bytes_.size() < start_) return 1;
-    for (size_t at = static_cast<size_t>(start_);;) {
+    size_t at = static_cast<size_t>(start_);
+    for (;; ++n) {
         const auto end = end_of(bytes_, at);
         if (!end || *end <= at) break;
-        ++n;
         at = *end;
     }
+    // The others are likely to be as long, but are not counted in full.
+    if (n > 0 && size_ > bytes_.size()) n = static_cast<uint32_t>(std::max<uint64_t>(n, std::min<uint64_t>(n * (size_ - start_) / (at - start_) * 3 / 4, 1'000'000)));
     return std::max(n, 1u);
 }
 

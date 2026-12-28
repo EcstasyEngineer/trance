@@ -37,6 +37,7 @@ public:
     std::uint8_t* data() { return at_.get(); }
     const std::uint8_t* data() const { return at_.get(); }
     std::size_t size() const { return size_; }
+    operator Bytes() const { return {at_.get(), size_}; }
     bool empty() const { return size_ == 0; }
     std::uint8_t operator[](std::size_t i) const { return at_[i]; }
     void clear() { at_.reset(), size_ = 0; }
@@ -88,8 +89,9 @@ struct Wish {
 };
 
 // Decodes JPEG, PNG, GIF, WebP and BMP by content, never by name; of an animation, the first frame. Turned upright if its EXIF data
-// says it is not. Larger pictures than wished for are shrunk, and smaller ones left alone. `file` is worked in, and lost.
-std::optional<Still> load(std::span<std::uint8_t> file, const Wish& wish, Error& why);
+// says it is not. Larger pictures than wished for are shrunk, and smaller ones left alone. The file's bytes are let go as soon as
+// they are not needed any more.
+std::optional<Still> load(Buffer file, const Wish& wish, Error& why);
 
 // A PNG of a picture of the screen, `width * height * 4` bytes of RGBA8. Alpha is dropped.
 std::vector<std::uint8_t> png(std::uint32_t width, std::uint32_t height, Bytes rgba);
@@ -113,8 +115,8 @@ public:
     const std::uint8_t* rgba() const { return small_.empty() ? canvas_.data() : small_.data(); }
     // Seconds to show it; never zero.
     float delay() const { return delay_; }
-    // It has at least this many frames: those that are in memory now, which is all of a small file.
-    std::uint32_t at_least() const;
+    // It has at least about this many frames: all of a small file are counted before the first `next`, and the rest of a large one guessed.
+    std::uint32_t about() const;
 
 private:
     struct Rect { std::size_t x = 0, y = 0, w = 0, h = 0; };
