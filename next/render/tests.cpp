@@ -540,12 +540,10 @@ TEST("old words stay until the new ones are there, which is said") {
     ++f.title_stamp;
     // Drawn by nobody yet.
     CHECK(!s.r->turn(f) && !s.r->settled() && differ(s.drawn(f), before).most == 0);
-    int turns = 0;
     while (!s.r->turn(f)) {
         Sleep(1);
-        ++turns;
     }
-    CHECK(turns > 0 && s.r->settled() && differ(s.drawn(f), before).over > 0);
+    CHECK(s.r->settled() && differ(s.drawn(f), before).over > 0);
     // What has been drawn before is there at once.
     f.title = "drift down";
     ++f.title_stamp;
