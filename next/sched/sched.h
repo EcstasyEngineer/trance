@@ -33,6 +33,14 @@ public:
     // Runs one tick. Appends to `entered` each block that starts with it and has something to choose, owners first.
     void advance(std::vector<u32>& entered, Answers& answers) { step(0, entered, answers); }
 
+    // Takes over from `old` in the middle of its cycle. This is a fresh tree; `twins[i]` is the block of `old` that block `i` stands
+    // for, or `core::NONE`, and a block has a twin only if its owner has one.
+    //
+    // The new tree goes on from the same tick, or ends its cycle there if it is not that long. Every clock then reads what it would
+    // after running that far from the start. Chance and pace have no such answer, so those blocks go on from where their twins are,
+    // as long as the clocks around both agree.
+    void resume(const Tree& old, std::span<const u32> twins);
+
     u32 length(u32 at) const { return cells_[at].length; }
     // Ticks run of the present turn: 0 before the first, `length` on the last.
     u32 position(u32 at) const { return cells_[at].pos; }
@@ -45,6 +53,9 @@ public:
     float progress(u32 at) const { return static_cast<float>(frame(at)) / static_cast<float>(length(at)); }
 
 private:
+    // The tests go through every state there is.
+    friend struct Inspect;
+
     struct Cell {
         core::BlockKind kind;
         bool enters;
@@ -67,10 +78,10 @@ private:
     };
 
     void step(u32 at, std::vector<u32>& entered, Answers& answers);
-    void rewind(u32 at);
-    void rewind_inside(u32 at);
     void place(u32 at, u32 pos, u32 length);
     void seek(u32 at, u32 n);
+    void seek_inside(u32 at, u32 n);
+    void carry(const Tree& old, std::span<const u32> twins, u32 at);
     void light(u32 at, bool on);
 
     std::vector<Cell> cells_;
