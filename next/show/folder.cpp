@@ -113,7 +113,7 @@ std::optional<Update> Folder::poll() {
     const std::uint64_t now = options_.clock();
     listen(now);
     while (next_ < queue_.size()) {
-        const Job job = queue_[next_++];
+        const Job job = std::move(queue_[next_++]);
         look(job, now);
         // The first thing that can be shown is worth telling at once.
         if (!started_ && !dirs_[job.dir].entries.empty()) break;
@@ -124,6 +124,7 @@ std::optional<Update> Folder::poll() {
         next_ = 0;
         if (opening_ && !missing_) {
             opening_ = false;
+            ahead_.reset();
             news_ = true;
         }
     }
@@ -183,18 +184,21 @@ void Folder::touch(std::uint32_t id, bool deep, std::uint64_t when) {
 }
 
 // Lists one folder and works out what is different.
-void Folder::look(Job job, std::uint64_t now) {
+void Folder::look(const Job& job, std::uint64_t now) {
     if (!dirs_[job.dir].here || (missing_ && job.dir != ROOT)) return;
     const string name = dirs_[job.dir].name;
     const string place = path_of(name);
-    std::vector<Found> found;
-    if (const Error why = options_.disk->list(place, found)) {
+    Listing own;
+    Listing& listing = job.ahead ? *job.ahead : own;
+    if (!job.ahead) own.place = place;
+    listing.need(*options_.disk);
+    std::vector<Found>& found = listing.found;
+    if (const Error why = listing.error) {
         // If the whole show has just gone, this folder is not deleted, and neither is what was loaded from it.
         const bool gone = job.dir != ROOT && !options_.disk->there(root_);
         unlisted(gone ? ROOT : job.dir, why, now);
         return;
     }
-    std::sort(found.begin(), found.end(), [](const Found& a, const Found& b) { return a.name < b.name; });
     if (job.dir == ROOT && missing_) {
         missing_ = false;
         news_ = true;
@@ -239,10 +243,9 @@ void Folder::look(Job job, std::uint64_t now) {
             entries.push_back(std::move(x));
             continue;
         }
-        const string path = under(place, e.name);
         // Half a file is worse than the old one, or none. During the first look there is no old one to keep and there are thousands to
         // ask about, and a file still being written then is seen to change when it is done.
-        if (!opening_ && !options_.disk->finished(path)) {
+        if (!opening_ && !options_.disk->finished(under(place, e.name))) {
             again = RETRY;
             if (known) entries.push_back(std::move(x));
             continue;
@@ -257,10 +260,13 @@ void Folder::look(Job job, std::uint64_t now) {
             x.kind = kind;
             x.name = std::move(e.name);
         }
-        if ((kind == Kind::Words || kind == Kind::Pattern) && !keep_text(x, path)) {
-            // Different from any real time, so the next look reads it again.
-            x.time = 0;
-            if (!again) again = BEAT;
+        if (kind == Kind::Words || kind == Kind::Pattern) {
+            if (!x.text) x.text = std::make_unique<Entry::Text>();
+            if (!keep_text(*x.text, kind == Kind::Words, under(place, x.name))) {
+                // Different from any real time, so the next look reads it again.
+                x.time = 0;
+                if (!again) again = BEAT;
+            }
         }
         entries.push_back(std::move(x));
     }
@@ -274,6 +280,7 @@ void Folder::look(Job job, std::uint64_t now) {
         news_ = true;
     }
     d.entries = std::move(entries);
+    d.patterns = std::any_of(d.entries.begin(), d.entries.end(), [](const Entry& e) { return e.kind == Kind::Pattern; });
     d.links = std::move(links);
     d.strange = std::move(strange);
     d.fault.clear();
@@ -282,7 +289,7 @@ void Folder::look(Job job, std::uint64_t now) {
 }
 
 // The folder `name` is in this one.
-void Folder::enter(Job parent_job, string name) {
+void Folder::enter(const Job& parent_job, string name) {
     const auto [at, fresh] = ids_.try_emplace(name, static_cast<std::uint32_t>(dirs_.size()));
     const std::uint32_t id = at->second;
     if (fresh) dirs_.push_back({.name = name, .up = parent_job.dir});
@@ -290,7 +297,8 @@ void Folder::enter(Job parent_job, string name) {
     d.seen = pass_;
     if (d.here && !parent_job.deep) return;
     d.here = true;
-    queue_.push_back({id, parent_job.deep});
+    if (opening_ && options_.helpers && !ahead_) ahead_ = std::make_unique<Ahead>(*options_.disk, options_.helpers);
+    queue_.push_back({id, parent_job.deep, ahead_ ? ahead_->begin(path_of(name)) : nullptr});
     // If only some themes play, they are looked for first.
     if (!opening_) return;
     for (const auto& [theme, s] : show_.themes) {
@@ -337,7 +345,7 @@ void Folder::unlisted(std::uint32_t id, Error error, std::uint64_t now) {
 }
 
 // Fills in the phrases of a text file or the source of a pattern. False when it could not be read this time.
-bool Folder::keep_text(Entry& x, const string& path) {
+bool Folder::keep_text(Entry::Text& x, bool words, const string& path) {
     string bytes;
     if (const Error e = options_.disk->read(path, LONGEST_TEXT, bytes)) {
         x.fault = {0, 0, e == TOO_LONG ? "is over 1 MB" : "cannot be read: " + in_words(e)};
@@ -346,7 +354,7 @@ bool Folder::keep_text(Entry& x, const string& path) {
     }
     string text = text_of(bytes).value_or("");
     x.fault = {};
-    if (x.kind == Kind::Words) {
+    if (words) {
         std::size_t cut = 0;
         x.lines = phrases(text, cut);
         if (cut) {
@@ -428,6 +436,8 @@ std::optional<Theme> Folder::theme_of(std::uint32_t id, bool only) const {
 // Adds what a folder holds itself, except what the theme or that folder leaves out.
 void Folder::gather(std::uint32_t id, const core::Theme& own, const core::Theme* from, Theme& t) const {
     const Dir& d = dirs_[id];
+    t.pictures.reserve(t.pictures.size() + d.entries.size());
+    const string prefix = d.name + "/";
     bool words = false;
     for (const Entry& e : d.entries) {
         if (e.kind == Kind::Pattern || skipped(e.name, own.skip) || (from && skipped(e.name, from->skip))) continue;
@@ -435,11 +445,11 @@ void Folder::gather(std::uint32_t id, const core::Theme& own, const core::Theme*
             if (!words) t.words.push_back({.home = id});
             words = true;
             auto& lines = t.words.back().lines;
-            lines.insert(lines.end(), e.lines.begin(), e.lines.end());
+            lines.insert(lines.end(), e.text->lines.begin(), e.text->lines.end());
             continue;
         }
         auto& all = e.kind == Kind::Picture ? t.pictures : e.kind == Kind::Clip ? t.clips : t.fonts;
-        all.push_back({e.id, e.rev, id, id == ROOT ? e.name : under(d.name, e.name)});
+        all.push_back({e.id, e.rev, id, id == ROOT ? e.name : prefix + e.name});
     }
 }
 
@@ -451,11 +461,11 @@ void Folder::settle_patterns(Update& u) {
     };
     std::vector<Named> now;
     for (const Dir& d : dirs_) {
-        if (!d.here) continue;
+        if (!d.here || !d.patterns) continue;
         for (const Entry& e : d.entries) {
-            if (e.kind != Kind::Pattern || e.lines.empty()) continue;
+            if (e.kind != Kind::Pattern || e.text->lines.empty()) continue;
             const string_view stem = string_view(e.name).substr(0, e.name.size() - PATTERN.size());
-            now.push_back({e.id, d.name.empty() ? string(stem) : under(d.name, stem), e.lines[0]});
+            now.push_back({e.id, d.name.empty() ? string(stem) : under(d.name, stem), e.text->lines[0]});
         }
     }
     std::uint32_t id = 0;
@@ -512,7 +522,7 @@ std::vector<core::Note> Folder::all_notes() const {
         if (!d.fault.empty() && !d.name.empty()) notes.push_back(plain(d.fault));
         const string folder = d.name.empty() ? "" : d.name + "/";
         for (const Entry& e : d.entries) {
-            if (!e.fault.why.empty()) blamed(folder + e.name, e.fault, e.kind == Kind::Pattern && !e.lines.empty() ? " (the last good version still plays)" : "");
+            if (e.text && !e.text->fault.why.empty()) blamed(folder + e.name, e.text->fault, e.kind == Kind::Pattern && !e.text->lines.empty() ? " (the last good version still plays)" : "");
         }
         for (const string& l : d.links) notes.push_back(plain(folder + l + " is a link to another folder. Links are not followed."));
         for (const string& s : d.strange) {

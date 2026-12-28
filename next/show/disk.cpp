@@ -35,8 +35,14 @@ wstring wide_path(string_view path) {
 }
 
 bool narrow(std::wstring_view text, string& into) {
-    into.clear();
-    if (text.empty()) return true;
+    // Most names are plain.
+    into.resize(text.size());
+    wchar_t any = 0;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        any |= text[i];
+        into[i] = static_cast<char>(text[i]);
+    }
+    if (any < 0x80) return true;
     const int size = static_cast<int>(text.size());
     const int need = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), size, nullptr, 0, nullptr, nullptr);
     into.resize(static_cast<std::size_t>(need));
@@ -150,28 +156,23 @@ private:
 class WindowsDisk final : public Disk {
 public:
     Error list(const string& folder, std::vector<Found>& into) override {
-        WIN32_FIND_DATAW data;
-        const string all = folder + (folder.ends_with('/') ? "*" : "/*");
-        // Basic information, large fetch: no short names, and fewer trips to the disk.
-        const HANDLE find = FindFirstFileExW(wide_path(all).c_str(), FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
-        if (find == INVALID_HANDLE_VALUE) return last();
-        do {
-            // A leading dot is `.`, `..`, or how tools hide files on any system.
-            if (data.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN || data.cFileName[0] == L'.') continue;
-            Found f;
-            // A name that is no valid Unicode could not be opened by the name kept here.
-            if (!narrow(data.cFileName, f.name)) continue;
-            const bool folder_there = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-            // The tags of links say so, and those of cloud files, which are ordinary files here, do not.
-            const bool link = data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT && IsReparseTagNameSurrogate(data.dwReserved0);
-            f.what = !folder_there ? What::File : link ? What::Link : What::Folder;
-            f.size = std::uint64_t{data.nFileSizeHigh} << 32 | data.nFileSizeLow;
-            f.time = std::uint64_t{data.ftLastWriteTime.dwHighDateTime} << 32 | data.ftLastWriteTime.dwLowDateTime;
-            into.push_back(std::move(f));
-        } while (FindNextFileW(find, &data));
+        // By handle rather than with FindFirstFile, which hands on each name in 600 bytes.
+        const Handle dir(CreateFileW(wide_path(folder).c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                     FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+        if (!dir.good()) return last();
+        std::vector<std::uint64_t> buffer(65536 / 8);
+        while (GetFileInformationByHandleEx(dir.h, FileFullDirectoryInfo, buffer.data(), 65536)) {
+            const char* at = reinterpret_cast<const char*>(buffer.data());
+            for (;;) {
+                const auto& data = *reinterpret_cast<const FILE_FULL_DIR_INFO*>(at);
+                take(data, into);
+                if (!data.NextEntryOffset) break;
+                at += data.NextEntryOffset;
+            }
+        }
         const DWORD why = GetLastError();
-        FindClose(find);
-        return why == ERROR_NO_MORE_FILES ? 0 : why;
+        // An empty root of a drive has not even `.`.
+        return why == ERROR_NO_MORE_FILES || why == ERROR_FILE_NOT_FOUND ? 0 : why;
     }
 
     bool there(const string& path) override { return GetFileAttributesW(wide_path(path).c_str()) != INVALID_FILE_ATTRIBUTES; }
@@ -222,6 +223,19 @@ public:
     }
 
 private:
+    static void take(const FILE_FULL_DIR_INFO& data, std::vector<Found>& into) {
+        // A leading dot is `.`, `..`, or how tools hide files on any system.
+        if (data.FileAttributes & FILE_ATTRIBUTE_HIDDEN || data.FileName[0] == L'.') return;
+        string name;
+        // A name that is no valid Unicode could not be opened by the name kept here.
+        if (!narrow({data.FileName, data.FileNameLength / sizeof(wchar_t)}, name)) return;
+        const bool folder = (data.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        // The tags of links say so, and those of cloud files, which are ordinary files here, do not. The tag is where the size of
+        // extended attributes is otherwise.
+        const bool link = data.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT && IsReparseTagNameSurrogate(data.EaSize);
+        into.push_back({std::move(name), !folder ? What::File : link ? What::Link : What::Folder, static_cast<std::uint64_t>(data.EndOfFile.QuadPart),
+                        static_cast<std::uint64_t>(data.LastWriteTime.QuadPart)});
+    }
     static Error last() {
         const DWORD e = GetLastError();
         return e ? e : ERROR_GEN_FAILURE;

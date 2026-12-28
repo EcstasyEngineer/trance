@@ -130,7 +130,7 @@ struct Fake {
     string why;
     void open(string_view path = "/s") {
         test_time = 1;
-        f = Folder::open(path, {.check = picky, .builtin = {{"simple", "built in"}}, .disk = &disk, .clock = [] { return test_time; }}, why);
+        f = Folder::open(path, {.check = picky, .builtin = {{"simple", "built in"}}, .disk = &disk, .clock = [] { return test_time; }, .helpers = 0}, why);
         if (f) news();
     }
     // Everything there is to hear.
@@ -366,7 +366,7 @@ TEST("the end of the first look is told even if the last folders are empty") {
     s.disk.make("/s/b");
     s.disk.make("/s/c");
     test_time = 1;
-    s.f = Folder::open("/s", {.check = picky, .builtin = {}, .disk = &s.disk, .clock = [] { return test_time; }}, s.why);
+    s.f = Folder::open("/s", {.check = picky, .builtin = {}, .disk = &s.disk, .clock = [] { return test_time; }, .helpers = 0}, s.why);
     int turns = 0;
     do s.f->poll();
     while (s.f->more() && ++turns < 100);
@@ -669,6 +669,7 @@ static int measure(const char* folder) {
         std::puts(why.c_str());
         return 1;
     }
+    const double opened = ms();
     double first = 0, turn = 0;
     std::size_t files = 0;
     do {
@@ -679,7 +680,7 @@ static int measure(const char* folder) {
     } while (f->more());
     const double all = ms();
     for (const auto& t : f->themes()) files += t ? t->pictures.size() : 0;
-    std::printf("first theme %.2f ms, everything %.2f ms, longest turn %.2f ms, %zu pictures\n", first, all, turn, files);
+    std::printf("open %.2f ms, first theme %.2f ms, everything %.2f ms, longest turn %.2f ms, %zu pictures\n", opened, first, all, turn, files);
     return 0;
 }
 

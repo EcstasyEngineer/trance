@@ -17,6 +17,7 @@
 #include "core/catalog.h"
 #include "core/clock.h"
 #include "core/codec.h"
+#include "show/ahead.h"
 #include "show/disk.h"
 #include "show/kinds.h"
 
@@ -44,6 +45,8 @@ struct Options {
     std::vector<Builtin> builtin;
     Disk* disk = &windows();
     std::uint64_t (*clock)() = core::now_ns;
+    // That help with the first look, and are gone after it.
+    int helpers = 3;
 };
 
 class Folder {
@@ -89,9 +92,13 @@ private:
         Kind kind = Kind::Junk;
         std::uint64_t size = 0, time = 0;
         std::uint32_t id = 0, rev = 1;
-        // The phrases of a text file, or the last good source of a pattern.
-        std::vector<std::string> lines;
-        Fault fault;
+        // Only for word lists and patterns: most files are neither, and there may be very many.
+        struct Text {
+            // The phrases, or the last good source.
+            std::vector<std::string> lines;
+            Fault fault;
+        };
+        std::unique_ptr<Text> text;
     };
     struct Dir {
         std::string name;
@@ -100,6 +107,8 @@ private:
         bool here = false;
         bool dirty = false;
         bool deep = false;
+        // Whether there are pattern files in it.
+        bool patterns = false;
         std::vector<Entry> entries;
         // Links to folders, and the endings of files that cannot be read.
         std::vector<std::string> links, strange;
@@ -117,6 +126,8 @@ private:
     struct Job {
         std::uint32_t dir;
         bool deep;
+        // While the first look lasts.
+        std::shared_ptr<Listing> ahead = {};
     };
 
     explicit Folder(Options options) : options_(std::move(options)) {}
@@ -125,11 +136,11 @@ private:
     void touch(std::uint32_t id, bool deep, std::uint64_t when);
     std::optional<std::uint32_t> id_of(std::string_view name) const;
 
-    void look(Job job, std::uint64_t now);
-    void enter(Job parent, std::string name);
+    void look(const Job& job, std::uint64_t now);
+    void enter(const Job& parent, std::string name);
     void leave(std::uint32_t id);
     void unlisted(std::uint32_t id, Error why, std::uint64_t now);
-    bool keep_text(Entry& x, const std::string& path);
+    bool keep_text(Entry::Text& x, bool words, const std::string& path);
     std::string path_of(std::string_view name) const;
 
     std::optional<core::catalog::Update> settle();
@@ -152,6 +163,7 @@ private:
     // By theme id. The first is the show's own folder.
     std::vector<Dir> dirs_;
     std::unordered_map<std::string, std::uint32_t> ids_;
+    std::unique_ptr<Ahead> ahead_;
     std::vector<Job> queue_;
     std::size_t next_ = 0;
     std::vector<std::uint32_t> touched_;
