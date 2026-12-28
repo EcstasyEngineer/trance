@@ -50,3 +50,15 @@ test "a show that says nothing about sound has the drone, and an empty list sile
     assert s.sound.bed.len() == 2 && s.sound.bed[0] == live.Tone { hz: live.Pitch(312.0), binaural: live.Beat(3.0), pulse: live.Beat(5.0) }
     assert live.resolve("{\"sound\":{\"bed\":[]}}", json("{}")?)?.sound.bed.is_empty()
 }
+
+test "every drone offered exists, and the first is the default" {
+    for name in live.DRONES { assert live.drone(name) is .Some(_) }
+    assert (live.drone(live.DRONES[0]) ?? []) == live.Sound {}.bed && live.drone("hum") is .None
+}
+
+test "themes change every 20 seconds unless the show says otherwise" {
+    let s = live.Show {}
+    assert s.theme_change == .Time && s.theme_seconds == live.Seconds(20.0) && s.theme_chance == live.Share(0.25)
+    assert live.resolve("{\"theme_change\":\"off\"}", json("{}")?)?.theme_change == .Off
+    assert std.json.decode<live.Request>("\"next\"")? == .Next
+}

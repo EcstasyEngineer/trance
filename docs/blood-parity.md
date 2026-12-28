@@ -4,6 +4,12 @@ Checked on 27 December 2026 at `e7287f9`, with a look at the branches that moved
 was run for this page, and the throwaway tests were deleted. Everything else was read in the code. The new player is not
 built yet, so "working" means a part that works, not a player that does.
 
+**Since this was written** (same day): the current C++ is merged in, and [since-october.md](since-october.md) says what Blood
+takes from it. The language question is settled in [v4-review.md](v4-review.md). The default colours are fixed. The settings
+now have the eight drones, theme changes by time, by chance or off, and a request for the next theme; the player that obeys
+them is not built yet. The headset no longer needs a loader DLL. Version 4 patterns cannot play theme sounds either, so that
+gap is in both programs.
+
 ## The biggest one: this is the wrong C++ to compare with
 
 The Blood work started from `0822c53` (15 October). The C++ on `origin/main` is 27 commits newer, about 17,000 lines, and

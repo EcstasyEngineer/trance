@@ -12,13 +12,62 @@ pub type Pitch = f32 where self >= 20.0 && self <= 1000.0
 pub type Beat = f32 where self >= 0.0 && self <= 40.0
 pub type Balance = f32 where self >= -24.0 && self <= 0.0
 
-/// The drone.
-priv fn drone() -> Vec<Tone> {
-    [
-        Tone { hz: Pitch(312.0), binaural: Beat(3.0), pulse: Beat(5.0) }
-        Tone { hz: Pitch(60.0), binaural: Beat(3.0), pulse: Beat(3.25), db: Balance(-6.0) }
-    ]
+/// The drones by name, in the order they are offered. The first is what a show has unless it says otherwise.
+pub const DRONES: [str; 8] = ["bimbo-drone", "reactor", "descent", "dreamy", "celestial", "warm", "floating", "sacred"]
+
+/// The tones of a named drone, to put into `sound.bed`.
+pub fn drone(name: str) -> Option<Vec<Tone>> {
+    match name {
+        "bimbo-drone" => .Some([
+            Tone { hz: Pitch(312.0), binaural: Beat(3.0), pulse: Beat(5.0), db: Balance(0.0) }
+            Tone { hz: Pitch(60.0), binaural: Beat(3.0), pulse: Beat(3.25), db: Balance(-6.0) }
+        ])
+        "reactor" => .Some([
+            Tone { hz: Pitch(300.0), binaural: Beat(4.0), pulse: Beat(7.0), db: Balance(0.0) }
+            Tone { hz: Pitch(225.0), binaural: Beat(3.5), pulse: Beat(4.6), db: Balance(-4.0) }
+            Tone { hz: Pitch(165.0), binaural: Beat(3.0), pulse: Beat(3.3), db: Balance(-8.0) }
+            Tone { hz: Pitch(90.0), binaural: Beat(2.5), pulse: Beat(2.55), db: Balance(-14.0) }
+        ])
+        "descent" => .Some([
+            Tone { hz: Pitch(200.0), binaural: Beat(4.0), pulse: Beat(5.0), db: Balance(0.0) }
+            Tone { hz: Pitch(120.0), binaural: Beat(3.0), pulse: Beat(3.25), db: Balance(-3.0) }
+            Tone { hz: Pitch(55.0), binaural: Beat(2.0), pulse: Beat(2.55), db: Balance(-6.0) }
+        ])
+        "dreamy" => .Some([
+            Tone { hz: Pitch(200.0), binaural: Beat(4.0), pulse: Beat(6.0), db: Balance(-2.0) }
+            Tone { hz: Pitch(250.0), binaural: Beat(3.5), pulse: Beat(4.5), db: Balance(-4.0) }
+            Tone { hz: Pitch(300.0), binaural: Beat(3.0), pulse: Beat(3.4), db: Balance(-2.0) }
+            Tone { hz: Pitch(375.0), binaural: Beat(2.5), pulse: Beat(2.6), db: Balance(-8.0) }
+        ])
+        "celestial" => .Some([
+            Tone { hz: Pitch(200.0), binaural: Beat(4.0), pulse: Beat(6.0), db: Balance(0.0) }
+            Tone { hz: Pitch(250.0), binaural: Beat(3.5), pulse: Beat(4.5), db: Balance(-4.0) }
+            Tone { hz: Pitch(281.25), binaural: Beat(3.0), pulse: Beat(3.4), db: Balance(-9.0) }
+            Tone { hz: Pitch(400.0), binaural: Beat(2.5), pulse: Beat(2.6), db: Balance(-9.0) }
+        ])
+        "warm" => .Some([
+            Tone { hz: Pitch(200.0), binaural: Beat(4.0), pulse: Beat(6.0), db: Balance(-2.0) }
+            Tone { hz: Pitch(250.0), binaural: Beat(3.5), pulse: Beat(4.5), db: Balance(-4.0) }
+            Tone { hz: Pitch(300.0), binaural: Beat(3.0), pulse: Beat(3.4), db: Balance(-2.0) }
+            Tone { hz: Pitch(350.0), binaural: Beat(2.5), pulse: Beat(2.6), db: Balance(-7.0) }
+        ])
+        "floating" => .Some([
+            Tone { hz: Pitch(200.0), binaural: Beat(4.0), pulse: Beat(6.0), db: Balance(-2.0) }
+            Tone { hz: Pitch(250.0), binaural: Beat(3.5), pulse: Beat(4.5), db: Balance(-4.0) }
+            Tone { hz: Pitch(312.5), binaural: Beat(3.0), pulse: Beat(3.4), db: Balance(-4.0) }
+            Tone { hz: Pitch(390.625), binaural: Beat(2.5), pulse: Beat(2.6), db: Balance(-9.0) }
+        ])
+        "sacred" => .Some([
+            Tone { hz: Pitch(180.0), binaural: Beat(4.0), pulse: Beat(6.0), db: Balance(0.0) }
+            Tone { hz: Pitch(270.0), binaural: Beat(3.5), pulse: Beat(4.5), db: Balance(-4.0) }
+            Tone { hz: Pitch(360.0), binaural: Beat(3.0), pulse: Beat(3.4), db: Balance(-6.0) }
+            Tone { hz: Pitch(450.0), binaural: Beat(2.5), pulse: Beat(2.6), db: Balance(-10.0) }
+        ])
+        _ => .None
+    }
 }
+
+priv fn usual() -> Vec<Tone> { drone(DRONES[0]) ?? [] }
 
 priv const PITCH: Pitch = Pitch(200.0)
 priv const NO_BEAT: Beat = Beat(0.0)
@@ -27,7 +76,8 @@ priv const FULL: Share = Share(1.0)
 priv const FAINT: Share = Share(0.35)
 priv const HALF: Share = Share(0.5)
 priv const BED: BedLevel = BedLevel(-28.0)
-priv const STAY: Seconds = Seconds(17.0)
+priv const STAY: Seconds = Seconds(20.0)
+priv const QUARTER: Share = Share(0.25)
 
 /// One folder of media, named by its path from the show's root, such as `coast/night`. Loose files in the root are `/`.
 @derive(std.Json, std.JsonSchema, Eq)
@@ -94,18 +144,24 @@ pub struct Tone {
 @std.Json(deny_unknown_fields)
 pub struct Sound {
     pub mute: bool = false
+    /// Off silences the tones under the show and leaves its other sounds.
+    pub drone: bool = true
     /// Everything together, 0 to 1.
     pub volume: Share = FULL
     /// Loudness of the tones under the show, -60 to -6 dB.
     pub bed_db: BedLevel = BED
     /// Tones that play under the show: the drone. Each is split between the ears for headphones and pulsed for
     /// speakers. Empty is none.
-    pub bed: Vec<Tone> = drone()
+    pub bed: Vec<Tone> = usual()
 }
 
 @derive(std.Json, std.JsonSchema, Eq)
 @std.Json(rename_all: "lowercase")
 pub enum Screen { Full, Window, Overlay, Hidden }
+
+@derive(std.Json, std.JsonSchema, Copy, Eq)
+@std.Json(rename_all: "lowercase")
+pub enum Turn { Time, Chance, Off }
 
 @derive(std.Json, std.JsonSchema, Eq)
 @std.Json(deny_unknown_fields)
@@ -118,8 +174,12 @@ pub struct Show {
     pub opacity: Share = FAINT
     /// Speed of everything, in ticks a second, 1 to 240. Patterns are written for 120.
     pub fps: Fps = 120
-    /// How long a pair of themes stays at least, in seconds, before a pattern may bring in another. 0 to 3600.
+    /// What brings in another theme: time, chance or off. A request for the next one works in all three.
+    pub theme_change: Turn = .Time
+    /// By time: how long a pair of themes stays, in seconds of play, 0 to 3600.
     pub theme_seconds: Seconds = STAY
+    /// By chance: how likely a change is each time a pattern starts again, 0 to 1.
+    pub theme_chance: Share = QUARTER
     /// How deep pictures move in, 0 to 1.
     pub zoom: Share = HALF
     /// Arm colours and direction.
@@ -150,6 +210,8 @@ pub enum Request {
     Reset
     /// Play this grammar until something else is asked for. Empty goes back to the show's own choice.
     Play { source: str }
+    /// Bring in the next theme, as soon as it is loaded.
+    Next
     /// Write the picture on screen to a PNG file.
     See { path: str }
     /// Switch to another folder.

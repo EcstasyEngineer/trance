@@ -192,7 +192,8 @@ fn load_docks() -> Docks needs { Win32 } {
 fn Gl.compile(g: Gl, kind: u32, source: str) -> u32 needs { GlCall } fails { Error } {
     let id = GlCall.u32_u32(g.create_shader, kind)
     provide { std.mem.Arena } {
-        let text = std.ffi.CStr.from_str(source) catch { std.Malformed {} => fail .Shader { log: "source contains NUL" } }
+        // Strict drivers refuse GLSL that does not name its version.
+        let text = std.ffi.CStr.from_str("#version 120\n$source") catch { std.Malformed {} => fail .Shader { log: "source contains NUL" } }
         let at = text.as_ptr()
         let len = text.len().to_i32()
         GlCall.shader_source(g.shader_source, id, 1, mut at, mut len)
