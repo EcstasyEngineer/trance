@@ -1,7 +1,7 @@
-# Can the Blood version become master?
+# Can the Blood version become the main branch?
 
 Each line is a yes or a no, answered by running it. All of them have to be yes. Anything answered no stays no, with a
-reason, until it is tried again.
+reason, until it is tried again. "The C++ version" is `main`, now v4.0, not the older `master`.
 
 | # | Question | Now |
 |---|---|---|
@@ -17,6 +17,7 @@ reason, until it is tried again.
 | 10 | Can someone run a session from another computer with `tist.exe`, and is it off until allowed? | no: being built |
 | 11 | Does `trance-render.exe` make an MP4 that looks and sounds like the show? | no: being built |
 | 12 | Does everything it needs come with it or with Windows? | no: the menus still ask for a runtime DLL |
-| 13 | Has the owner used it for a week and not gone back? | no |
+| 13 | Does it have what `main` has: v4 pattern files, theme changes by time, by chance or off, and the eight drones? | no: built from the older `master`, so none of these yet |
+| 14 | Has the owner used it for a week and not gone back? | no |
 
-Gates 2, 5, 9 and 13 need a person.
+Gates 2, 5, 9 and 14 need a person.

@@ -111,7 +111,7 @@ test "a setting is shown the way it can be typed" {
     let s = a_show()
     assert setting_text(s, s.place("fps")?) == "fps  90\n"
     assert setting_text(s, s.place("themes.coast.weight")?) == "themes.coast.weight  1\n"
-    assert setting_text(s, s.place("spiral")?) == "spiral.a        #C81E78\nspiral.b        #000000\nspiral.reverse  false\n"
+    assert setting_text(s, s.place("spiral")?) == "spiral.a        #FF96C832\nspiral.b        #00000032\nspiral.reverse  false\n"
     assert setting_text(s, s.place("inputs")?) == "inputs.depth  0.5\ninputs.speed  (not set)\n"
 }
 

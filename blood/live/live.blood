@@ -32,9 +32,9 @@ pub struct Pattern {
 @std.Json(deny_unknown_fields)
 pub struct Spiral {
     /// First arm colour, `#RRGGBB` or `#RRGGBBAA`.
-    pub a: str = "#C81E78"
+    pub a: str = "#FF96C832"
     /// Second arm colour, `#RRGGBB` or `#RRGGBBAA`.
-    pub b: str = "#000000"
+    pub b: str = "#00000032"
     /// Turn the other way.
     pub reverse: bool = false
 }
@@ -43,7 +43,7 @@ pub struct Spiral {
 @std.Json(deny_unknown_fields)
 pub struct Words {
     /// `#RRGGBB` or `#RRGGBBAA`.
-    pub colour: str = "#FF96C8"
+    pub colour: str = "#FF96C8E0"
     /// Colour of the shadow and edge that keep words readable, `#RRGGBB` or `#RRGGBBAA`.
     pub shadow: str = "#000000C0"
     /// Shown instead of the themes' own words while it is not empty.
