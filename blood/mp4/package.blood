@@ -9,7 +9,7 @@ Package {
             "@indirect", "RtlMoveMemory", "CoIncrementMTAUsage", "CoDecrementMTAUsage", "MFStartup", "MFShutdown",
             "MFCreateFile", "MFCreateAttributes", "MFCreateMediaType", "MFCreateSinkWriterFromURL", "MFCreateSourceReaderFromURL",
             "MFCreateMemoryBuffer", "MFCreateSample", "CreateFileW", "CloseHandle", "GetLastError", "MoveFileExW",
-            "DeleteFileW", "WriteFile", "CreateWaitableTimerExW", "SetWaitableTimer", "WaitForSingleObject",
+            "DeleteFileW", "WriteFile", "ReadFile", "SetFilePointerEx", "CreateWaitableTimerExW", "SetWaitableTimer", "WaitForSingleObject",
         ]
         windows: Link { libs: ["kernel32", "ole32", "mfplat", "mfreadwrite", "mfuuid"] }
     }

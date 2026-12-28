@@ -21,6 +21,8 @@ pub shareable extern service Win {
     priv fn mf_sample(mut out: u64) -> i32 = "MFCreateSample"
     priv fn file_open(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
     priv fn file_write(file: u64, @ptr from: [u8], count: u32, mut done: u32, overlapped: u64) -> i32 = "WriteFile"
+    priv fn file_read(file: u64, @ptr mut into: [u8], count: u32, mut done: u32, overlapped: u64) -> i32 = "ReadFile"
+    priv fn file_seek(file: u64, to: i64, now: u64, from: u32) -> i32 = "SetFilePointerEx"
     priv fn close_handle(handle: u64) -> i32 = "CloseHandle"
     priv fn file_move(@ptr from: [u16], @ptr to: [u16], flags: u32) -> i32 = "MoveFileExW"
     priv fn file_delete(@ptr path: [u16]) -> i32 = "DeleteFileW"
@@ -94,13 +96,16 @@ priv const BY_QUALITY: u32 = 3
 priv const AAC_BYTES: u32 = 24000
 
 priv const FILE_WRITE: u32 = 0x4000_0000
+priv const FILE_READ: u32 = 0x8000_0000
 priv const FILE_DELETE: u32 = 0x0001_0000
 priv const CREATE_ALWAYS: u32 = 2
 priv const OPEN_EXISTING: u32 = 3
+priv const SHARE_ALL: u32 = 7
 priv const NO_FILE: u64 = 0xffff_ffff_ffff_ffff
 priv const REPLACE: u32 = 1
 priv const FILE_NOT_FOUND: u32 = 2
 priv const FILE_EXISTS: u32 = 80
+priv const ALREADY_EXISTS: u32 = 183
 priv const HANDLE_DISK_FULL: u32 = 39
 priv const DISK_FULL: u32 = 112
 priv const PRECISE_TIMER: u32 = 2

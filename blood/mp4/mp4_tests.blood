@@ -81,6 +81,16 @@ test "a film that is there already is only replaced if that is wanted" {
         assert std.sys.Fs.read_text(path)? == "another film" && std.sys.Fs.exists("$path.part")?
         assert refusal(path, o) == .Some(.CannotWrite { code: 80 })
         assert std.sys.Fs.read_text(path)? == "another film"
+        // With that out of the way, trying again leaves the whole film from before alone, however often.
+        std.sys.Fs.remove(path)?
+        let whole = std.sys.Fs.read("$path.part")?
+        std.sys.write_text("$path.1.part", "one from before that")?
+        assert refusal(path, o) is .None
+        assert std.sys.Fs.read("$path.2.part")? == whole && std.sys.Fs.read_text("$path.1.part")? == "one from before that"
+        // What a render that was cut short left behind is worth nothing.
+        std.sys.write_text("$path.part", "half a film")?
+        assert refusal(path, o) is .None
+        assert std.sys.Fs.list(dir.path())?.len() == 2
     } }
 }
 

@@ -21,7 +21,7 @@ pub enum Kind {
 pub fn kind_of(name: str) -> Kind {
     if name.ends_with("~") { return .Junk }
     match extension(name) {
-        "jpg" | "jpeg" | "jpe" | "jfif" | "png" | "bmp" | "dib" | "webp" | "tga" | "qoi" | "psd" | "hdr" | "ppm" | "pgm" | "pnm" => .Picture,
+        "jpg" | "jpeg" | "jpe" | "jfif" | "png" | "bmp" | "dib" | "webp" => .Picture,
         "gif" | "webm" => .Clip,
         "ttf" | "otf" => .Font,
         "txt" => .Words,

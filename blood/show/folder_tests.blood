@@ -48,6 +48,8 @@ test "a folder becomes themes by name, and only its own changes are reported" {
         file("/s/coast/words.txt", "let go\ncafé")?
         file("/s/deep/er/x.webm", "1")?
         file("/s/coast/film.mp4", "1")?
+        // `media` has no decoder for these.
+        for name in ["a.tga", "a.qoi", "a.psd", "a.hdr", "a.ppm", "a.pgm", "a.pnm"] { assert kind_of(name) is .Unreadable }
         file("/s/coast/.hidden/x.png", "1")?
         file("/s/coast/slow.pattern", "good")?
         let f = open("/s", plain())?
