@@ -31,7 +31,7 @@ test "capitals agree with Unicode in the scripts people write" {
 
 test "kinds go by the last ending, whatever its case" {
     assert kind_of("A.JPG") is .Picture && kind_of("a.b.gif") is .Clip && kind_of("Notes.TXT") is .Words
-    assert kind_of("x.mp4") is .Unreadable && kind_of("x.heic") is .Unreadable && kind_of("x.aiff") is .Unreadable
+    assert kind_of("x.mp4") is .Unreadable && kind_of("x.heic") is .Unreadable && kind_of("x.aiff") is .Unreadable && kind_of("x.mp3") is .Unreadable
     assert kind_of("README") is .Junk && kind_of("x.png.crdownload") is .Junk && kind_of("x.png~") is .Junk && kind_of("Thumbs.db") is .Junk
     assert kind_of("") is .Junk && kind_of("x.") is .Junk
 }

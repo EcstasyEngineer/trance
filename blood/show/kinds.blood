@@ -6,14 +6,13 @@ pub enum Kind {
     Picture
     /// Pictures that move: GIF and WebM.
     Clip
-    Sound
     Font
     /// A `.txt` file: one phrase a line.
     Words
     Pattern
     /// Never content: settings, notes, backups, half-finished downloads. Passed over in silence.
     Junk
-    /// Everything else: this player has no way to show or play it. Reported.
+    /// Everything else, sound files too: this player has no way to show or play it. Reported.
     Unreadable
 }
 
@@ -24,13 +23,20 @@ pub fn kind_of(name: str) -> Kind {
     match extension(name) {
         "jpg" | "jpeg" | "jpe" | "jfif" | "png" | "bmp" | "dib" | "webp" | "tga" | "qoi" | "psd" | "hdr" | "ppm" | "pgm" | "pnm" => .Picture,
         "gif" | "webm" => .Clip,
-        "mp3" | "ogg" | "flac" | "wav" => .Sound,
         "ttf" | "otf" => .Font,
         "txt" => .Words,
         "pattern" => .Pattern,
         "" | "json" | "session" | "cfg" | "ini" | "log" | "db" | "md" | "markdown" | "url" | "lnk" => .Junk,
         "bak" | "tmp" | "temp" | "swp" | "swx" | "part" | "partial" | "crdownload" | "download" => .Junk,
         _ => .Unreadable,
+    }
+}
+
+/// Whether files with this ending hold only sound. They get a sentence of their own: trance's one sound is the drone.
+priv fn is_sound(ending: str) -> bool {
+    match ending {
+        "mp3" | "ogg" | "oga" | "opus" | "flac" | "wav" | "aif" | "aiff" | "m4a" | "aac" | "wma" | "mid" | "midi" => true,
+        _ => false,
     }
 }
 

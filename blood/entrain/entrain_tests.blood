@@ -15,11 +15,11 @@ priv fn RefGlide.advance(mut g: RefGlide) {
 
 priv fn still(x: f64) -> RefGlide { RefGlide { current: x, target: x } }
 
-priv fn RefGlide.to(mut g: RefGlide, x: f64) {
+priv fn RefGlide.to(mut g: RefGlide, x: f64, rate: u32) {
     g.target = x
     g.from = g.current
     g.done = 0.0
-    g.step = (x - g.current) / (0.3 * 44100.0)
+    g.step = (x - g.current) / (rate / 10 * 3).to_f64()
     if g.step == 0.0 { g.current = x }
 }
 
@@ -35,23 +35,27 @@ priv struct RefLayer {
     pulse_phase: f64 = 0.0
 }
 
-priv struct RefBed { layers: Vec<RefLayer>, master: RefGlide, playing: bool = false }
+priv struct RefBed { layers: Vec<RefLayer> = [], master: RefGlide = RefGlide {}, playing: bool = false, rate: u32 }
 
 priv const PI: f64 = 3.14159265358979323846
 priv const REF_TAU: f64 = 6.283185307179586
 
-priv fn ref_layer(l: core.EntrainmentLayer) -> RefLayer {
+priv fn ref_layer(t: live.Tone) -> RefLayer {
+    let hz: f32 = t.hz
+    let binaural: f32 = t.binaural
+    let pulse: f32 = t.pulse
+    let db: f32 = t.db
     RefLayer {
-        left_hz: still(l.center_hz.to_f64() - l.binaural_hz.to_f64() / 2.0),
-        right_hz: still(l.center_hz.to_f64() + l.binaural_hz.to_f64() / 2.0),
-        pulse_hz: still(l.pulse_hz.to_f64()),
-        depth: still(if l.pulse_hz > 0.0 { 1.0 } else { 0.0 }),
-        gain: still(std.f64.pow(10.0, l.amplitude_db.to_f64() / 20.0)),
+        left_hz: still(hz.to_f64() - binaural.to_f64() / 2.0),
+        right_hz: still(hz.to_f64() + binaural.to_f64() / 2.0),
+        pulse_hz: still(pulse.to_f64()),
+        depth: still(if pulse > 0.0 { 1.0 } else { 0.0 }),
+        gain: still(std.f64.pow(10.0, db.to_f64() / 20.0)),
     }
 }
 
-priv fn ref_frame(mut layers: Vec<RefLayer>) -> (f64, f64) {
-    let step = REF_TAU / 44100.0
+priv fn ref_frame(mut layers: Vec<RefLayer>, rate: u32) -> (f64, f64) {
+    let step = REF_TAU / rate.to_f64()
     let left: f64 = 0.0
     let right: f64 = 0.0
     for l in mut layers {
@@ -87,21 +91,22 @@ priv fn ref_calibrate(targets: Vec<RefLayer>, master_db: f64) -> f64 {
     let square: f64 = 0.0
     let peak: f64 = 0.0
     for _ in 0..88200u64 {
-        let (l, r) = ref_frame(mut layers)
+        let (l, r) = ref_frame(mut layers, 44100)
         square += l * l + r * r
         peak = peak.max(l.abs().max(r.abs()))
     }
     let rms = (square / 176400.0).sqrt()
-    let target = std.f64.pow(10.0, (if master_db != 0.0 { master_db } else { -28.0 }) / 20.0)
+    let target = std.f64.pow(10.0, master_db / 20.0)
     let by_rms = if rms > 0.000000001 { target / rms } else { 0.0 }
     by_rms.min(if peak > 0.000000001 { 0.8 / peak } else { by_rms })
 }
 
-priv fn RefBed.configure(mut b: RefBed, config: core.Entrainment) {
-    let targets: Vec<RefLayer> = [ref_layer(l) for l in config.layers]
-    let master = ref_calibrate(targets, config.master_db.to_f64())
+priv fn RefBed.set(mut b: RefBed, sound: live.Sound) {
+    let targets: Vec<RefLayer> = [ref_layer(t) for t in sound.bed]
+    let db: f32 = sound.bed_db
+    let master = ref_calibrate(targets, db.to_f64())
     if !b.playing {
-        b.playing = !targets.is_empty() && master > 0.0
+        b.playing = true
         b.layers = move targets
         b.master = still(master)
         return
@@ -111,33 +116,33 @@ priv fn RefBed.configure(mut b: RefBed, config: core.Entrainment) {
         if i < b.layers.len() {
             let l = b.layers[i].clone()
             l.dying = false
-            l.left_hz.to(t.left_hz.target)
-            l.right_hz.to(t.right_hz.target)
+            l.left_hz.to(t.left_hz.target, b.rate)
+            l.right_hz.to(t.right_hz.target, b.rate)
             if t.depth.target > 0.0 && l.depth.current <= 0.0 {
                 l.pulse_hz = still(t.pulse_hz.target)
             } else if t.depth.target > 0.0 {
-                l.pulse_hz.to(t.pulse_hz.target)
+                l.pulse_hz.to(t.pulse_hz.target, b.rate)
             }
-            l.depth.to(t.depth.target)
-            l.gain.to(t.gain.target)
+            l.depth.to(t.depth.target, b.rate)
+            l.gain.to(t.gain.target, b.rate)
             b.layers[i] = move l
         } else {
             t.gain = RefGlide {}
-            t.gain.to(targets[i].gain.target)
+            t.gain.to(targets[i].gain.target, b.rate)
             b.layers.push(move t)
         }
     }
     for i in targets.len()..b.layers.len() {
         b.layers[i].dying = true
-        b.layers[i].gain.to(0.0)
+        b.layers[i].gain.to(0.0, b.rate)
     }
-    b.master.to(master)
+    b.master.to(master, b.rate)
 }
 
 /// One mastered frame.
 priv fn RefBed.frame(mut b: RefBed) -> (f64, f64) {
     if b.layers.is_empty() { return (0.0, 0.0) }
-    let (l, r) = ref_frame(mut b.layers)
+    let (l, r) = ref_frame(mut b.layers, b.rate)
     let gain = b.master.current
     b.master.advance()
     (l * gain, r * gain)
@@ -151,11 +156,33 @@ priv fn RefBed.prune(mut b: RefBed) {
     }
 }
 
-priv fn layer(center: f32, binaural: f32, pulse: f32, db: f32) -> core.EntrainmentLayer {
-    core.EntrainmentLayer { center_hz: center, binaural_hz: binaural, pulse_hz: pulse, amplitude_db: db }
+priv fn tone(hz: f32, binaural: f32, pulse: f32, db: f32) -> live.Tone {
+    live.Tone { hz: live.Pitch(hz), binaural: live.Beat(binaural), pulse: live.Beat(pulse), db: live.Balance(db) }
 }
 
-priv fn bed(move layers: Vec<core.EntrainmentLayer>, master_db: f32) -> core.Entrainment { core.Entrainment { layers: move layers, master_db } }
+priv fn tones(move bed: Vec<live.Tone>, db: f32) -> live.Sound { live.Sound { bed: move bed, bed_db: live.BedLevel(db) } }
+
+priv fn drone(name: str) -> live.Sound { live.Sound { bed: live.drone(name) ?? [] } }
+
+/// The next `n` frames, in blocks of 10 ms and a rest, as the audio thread asks for them.
+priv fn next(mut b: Bed, n: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(2 * n, 9.0)
+    let at: u64 = 0
+    while at < n {
+        let to = std.num.min(at + b.rate.to_u64() / 100, n)
+        b.fill(mut out[2 * at..2 * to])
+        at = to
+    }
+    out
+}
+
+/// One that has come all the way up. The tones start at phase 0 when it is heard, so 10 ms of them have gone by.
+priv fn playing(sound: live.Sound, rate: u32) -> Bed {
+    let b = Bed.new(rate)
+    b.set(sound, false)
+    let _ = next(mut b, rate.to_u64() / 100)
+    b
+}
 
 /// Runs both beds through `frames` in blocks of `block` and returns the largest difference.
 priv fn drift(mut fast: Bed, mut slow: RefBed, frames: u64, block: u64) -> f64 {
@@ -181,74 +208,58 @@ priv fn drift(mut fast: Bed, mut slow: RefBed, frames: u64, block: u64) -> f64 {
     worst
 }
 
-priv fn random_bed(mut rng: std.rand.Rng) -> core.Entrainment {
-    let layers: Vec<core.EntrainmentLayer> = []
+priv fn random_bed(mut rng: std.rand.Rng) -> live.Sound {
+    let bed: Vec<live.Tone> = []
     for _ in 0..rng.below(5) {
-        layers.push(layer(
-            rng.range_f32(20.0, 1200.0), rng.range_f32(0.0, 40.0),
-            if rng.below(3) == 0 { 0.0 } else { rng.range_f32(0.1, 40.0) }, rng.range_f32(-40.0, 6.0),
+        bed.push(tone(
+            rng.range_f32(20.0, 1000.0), rng.range_f32(0.0, 40.0),
+            if rng.below(3) == 0 { 0.0 } else { rng.range_f32(0.1, 40.0) }, rng.range_f32(-24.0, 0.0),
         ))
     }
-    bed(move layers, if rng.below(4) == 0 { 0.0 } else { rng.range_f32(-50.0, -6.0) })
+    tones(move bed, rng.range_f32(-60.0, -6.0))
 }
 
-test "a steady bed stays within 1e-10 of the direct synthesis for ten seconds" {
-    let fast = Bed.new()
-    let slow = RefBed { layers: [], master: RefGlide {} }
-    assert fast.configure(default_bed(), false)
-    slow.configure(default_bed())
-    let worst = drift(mut fast, mut slow, 441000, 22050)
-    assert worst < 0.0000000001
+/// Before the drone was made at the device's rate it was made at 44100 and resampled. This is what says it is the same
+/// drone: the C++ arithmetic, at either rate.
+test "the drones stay within 1e-10 of the C++ synthesis, at the rate of any device" {
+    for (name, rate) in [("bimbo-drone", 44100u32), ("bimbo-drone", 48000), ("reactor", 48000), ("descent", 96000)] {
+        let fast = Bed.new(rate)
+        let slow = RefBed { rate }
+        fast.set(drone(name), false)
+        slow.set(drone(name))
+        assert drift(mut fast, mut slow, rate.to_u64() * 3, 4800) < 0.0000000001
+    }
 }
 
-test "random configurations and morphs track the direct synthesis" (seed: u64) {
+test "random tones and changes track the C++ synthesis" (seed: u64) {
     let rng = std.rand.seeded(seed)
-    let fast = Bed.new()
-    let slow = RefBed { layers: [], master: RefGlide {} }
+    let rate: u32 = if rng.below(2) == 0 { 44100 } else { 48000 }
+    let fast = Bed.new(rate)
+    let slow = RefBed { rate }
     for _ in 0..4u64 {
-        let config = random_bed(mut rng)
-        let started = fast.configure(config, slow.playing)
-        let was = slow.playing
-        slow.configure(config)
-        assert started == (slow.playing && !was)
-        // Often shorter than a glide, so the next morph starts mid-flight.
-        let worst = drift(mut fast, mut slow, 1 + rng.below(20000), 1 + rng.below(3000))
-        assert worst < 0.0000000001
+        let sound = random_bed(mut rng)
+        fast.set(sound, false)
+        slow.set(sound)
+        // Changes glide only while something can be heard.
+        fast.level = 1.0
+        // Often shorter than a glide, so the next change starts mid-flight.
+        assert drift(mut fast, mut slow, 1 + rng.below(20000), 1 + rng.below(3000)) < 0.0000000001
         assert fast.layers.len() == slow.layers.len()
     }
 }
 
-test "integer output matches the direct synthesis to one step" {
-    let fast = Bed.new()
-    let slow = RefBed { layers: [], master: RefGlide {} }
-    let _ = fast.configure(default_bed(), false)
-    slow.configure(default_bed())
-    let out: Vec<i16> = Vec.filled(2 * 22050, 0)
-    fast.fill_i16(mut out)
-    let worst: i32 = 0
-    for i in 0..22050u64 {
-        let (l, r) = slow.frame()
-        let a = out[2 * i].to_i32() - (l * 32767.0).to_i32()
-        let b = out[2 * i + 1].to_i32() - (r * 32767.0).to_i32()
-        worst = std.num.max(worst, std.num.max(std.num.max(a, -a), std.num.max(b, -b)))
-    }
-    assert worst <= 1
-}
-
 test "block size does not change the sound" {
-    let whole = Bed.new()
-    let parts = Bed.new()
-    let _ = whole.configure(default_bed(), false)
-    let _ = parts.configure(default_bed(), false)
-    let next = bed([layer(200.0, 6.0, 0.0, 0.0)], -20.0)
-    let _ = whole.configure(next, true)
-    let _ = parts.configure(next, true)
+    let whole = playing(drone("bimbo-drone"), 48000)
+    let parts = playing(drone("bimbo-drone"), 48000)
+    let after = tones([tone(200.0, 6.0, 0.0, 0.0)], -20.0)
+    whole.set(after, false)
+    parts.set(after, false)
     let a: Vec<f32> = Vec.filled(2 * 15000, 0.0)
-    whole.fill_f32(mut a)
+    whole.fill(mut a)
     let b: Vec<f32> = Vec.filled(2 * 125, 0.0)
     let worst: f32 = 0.0
     for k in 0..120u64 {
-        parts.fill_f32(mut b)
+        parts.fill(mut b)
         for i in 0..250u64 { worst = worst.max((a[250 * k + i] - b[i]).abs()) }
     }
     assert worst < 0.0000001
@@ -260,27 +271,43 @@ priv fn rms(xs: [f32]) -> f64 {
     (sum / xs.len().to_f64()).sqrt()
 }
 
-test "master_db sets the level, 0 means the default, and peaks are capped" {
-    let two_seconds: Vec<f32> = Vec.filled(4 * 44100, 0.0)
-    for (db, want) in [(-20.0f32, -20.0f64), (0.0f32, -28.0f64)] {
-        let b = Bed.new()
-        assert b.configure(bed([layer(312.0, 3.0, 5.0, 0.0)], db), false)
-        b.fill_f32(mut two_seconds)
-        assert (rms(two_seconds) - std.f64.pow(10.0, want / 20.0)).abs() < 0.000001
+test "bed_db sets the level at any rate, and peaks are capped" {
+    for rate in [44100u32, 48000] {
+        let b = playing(tones([tone(312.0, 3.0, 5.0, 0.0)], -20.0), rate)
+        assert (rms(next(mut b, 2 * rate.to_u64())) - 0.1).abs() < 0.00001
     }
-    let hot = Bed.new()
-    assert hot.configure(bed([layer(100.0, 0.0, 0.0, 0.0), layer(100.0, 0.0, 0.0, 0.0)], -1.0), false)
-    hot.fill_f32(mut two_seconds)
+    let hot = playing(tones([tone(100.0, 0.0, 0.5, 0.0), tone(100.0, 0.0, 0.5, 0.0)], -6.0), 44100)
     let peak: f32 = 0.0
-    for x in two_seconds { peak = peak.max(x.abs()) }
+    for x in next(mut hot, 88200) { peak = peak.max(x.abs()) }
     assert peak > 0.799 && peak < 0.801
 }
 
-test "the ears pulse in opposite phase" {
-    let b = Bed.new()
-    let _ = b.configure(bed([layer(441.0, 0.0, 1.0, 0.0)], -20.0), false)
-    let out: Vec<f32> = Vec.filled(2 * 44100, 0.0)
-    b.fill_f32(mut out)
+/// How strongly one ear holds `hz`: the length of its correlation with a turning vector, 1 for a full sine.
+priv fn strength(out: Vec<f32>, ear: u64, hz: f64, rate: f64) -> f64 {
+    let (c, s): (f64, f64) = (0.0, 0.0)
+    let n = out.len() / 2
+    for i in 0..n {
+        let (a, b) = std.f64.sin_cos(TAU * hz * i.to_f64() / rate)
+        s += a * out[2 * i + ear].to_f64()
+        c += b * out[2 * i + ear].to_f64()
+    }
+    2.0 * (s * s + c * c).sqrt() / n.to_f64()
+}
+
+test "each ear has its own pitch: the split without the pulses" {
+    // Two whole seconds, over which 310.5 and 313.5 Hz are both exact and do not leak into each other.
+    let b = playing(tones([tone(312.0, 3.0, 0.0, 0.0)], -20.0), 48000)
+    let out = next(mut b, 96000)
+    let full = 0.1 * std.f64.sqrt(2.0)
+    assert (strength(out, 0, 310.5, 48000.0) - full).abs() < 0.0001 && strength(out, 0, 313.5, 48000.0) < 0.0001
+    assert (strength(out, 1, 313.5, 48000.0) - full).abs() < 0.0001 && strength(out, 1, 310.5, 48000.0) < 0.0001
+}
+
+test "the ears pulse in opposite phase: the pulses without the split" {
+    let b = Bed.new(44100)
+    b.set(tones([tone(441.0, 0.0, 1.0, 0.0)], -20.0), false)
+    b.level = 1.0
+    let out = next(mut b, 44100)
     // Peak level of each ear over one carrier cycle, at the start and half a pulse later.
     let level = [0.0f32, 0.0, 0.0, 0.0]
     for i in 0..100u64 {
@@ -293,108 +320,159 @@ test "the ears pulse in opposite phase" {
     assert level[2] > 0.2 && level[3] < 0.001
 }
 
-test "a morph is free of clicks" {
-    let b = Bed.new()
-    let _ = b.configure(default_bed(), false)
-    let out: Vec<f32> = Vec.filled(2 * 22050, 0.0)
-    b.fill_f32(mut out)
-    let last = out[out.len() - 1]
-    assert !b.configure(bed([layer(90.0, 8.0, 0.0, -3.0), layer(500.0, 1.0, 9.0, 0.0), layer(220.0, 0.0, 2.0, 0.0)], -28.0), true)
-    b.fill_f32(mut out)
-    let jump: f32 = 0.0
-    for i in 0..22050u64 {
-        jump = jump.max((out[2 * i + 1] - last).abs())
-        last = out[2 * i + 1]
+/// The largest step between neighbouring frames in either ear, starting from the frame `last`.
+priv fn steepest(out: Vec<f32>, mut last: (f32, f32)) -> f32 {
+    let worst: f32 = 0.0
+    for i in 0..out.len() / 2 {
+        worst = worst.max((out[2 * i] - last.0).abs()).max((out[2 * i + 1] - last.1).abs())
+        last = (out[2 * i], out[2 * i + 1])
     }
-    // A 500 Hz sine moves 7% of its peak per frame; the bed peaks near 0.15.
-    assert jump < 0.015
+    worst
 }
 
-test "an emptied bed fades out, drops its layers, idles at zero and comes back" {
-    let b = Bed.new()
-    let _ = b.configure(default_bed(), false)
-    assert !b.configure(bed([], 0.0), true)
-    let out: Vec<i16> = Vec.filled(2 * 13230, 1)
-    b.fill_i16(mut out)
-    assert b.layers.is_empty()
-    b.fill_i16(mut out)
-    let silent = true
-    for x in out { silent = silent && x == 0 }
-    assert silent
-    assert !b.configure(default_bed(), true)
-    let back: Vec<f32> = Vec.filled(2 * 88200, 0.0)
-    b.fill_f32(mut back)
+/// A step of the waveform itself: what 5 seconds of `sound` do at most when nothing is changed.
+priv fn natural(sound: live.Sound, rate: u32) -> f32 {
+    let b = playing(sound, rate)
+    let out = next(mut b, rate.to_u64() * 5)
+    steepest(out, mut (out[0], out[1]))
+}
+
+test "nothing clicks: tones, loudness, volume, mute, pause, start and end" {
+    for rate in [44100u32, 48000] {
+        let from = drone("bimbo-drone")
+        let steady = natural(from, rate)
+        // The fade adds a hundredth of a peak below 0.16 over a hundredth of a second.
+        let fade = 0.16 / (rate / 100).to_f32()
+        let all = drone("reactor")
+        let changes: Vec<live.Sound> = [
+            live.Sound { mute: true, ..from.clone() }, live.Sound { volume: live.Share(0.3), ..from.clone() },
+            live.Sound { volume: live.Share(0.0), ..from.clone() }, live.Sound { bed_db: live.BedLevel(-40.0), ..from.clone() },
+            move all, tones([tone(90.0, 8.0, 0.0, -3.0)], -28.0), tones([], -28.0), from.clone(),
+        ]
+        for k in 0..changes.len() {
+            let limit = std.f32.max(steady, natural(changes[k], rate)) + fade
+            // Wherever in the wave and the pulse it falls.
+            for lead in [0u64, 37, 2000, 4801] {
+                let b = Bed.new(rate)
+                b.set(from, false)
+                let last: (f32, f32) = (0.0, 0.0)
+                // The start.
+                assert steepest(next(mut b, 480 + lead), mut last) <= limit
+                b.set(changes[k], false)
+                assert steepest(next(mut b, 300), mut last) <= limit
+                // Back before it is done, and there again.
+                b.set(from, false)
+                assert steepest(next(mut b, 1000), mut last) <= limit
+                b.set(changes[k], false)
+                assert steepest(next(mut b, 15000), mut last) <= limit
+                b.set(changes[k], true)
+                assert steepest(next(mut b, 700), mut last) <= limit && b.silent() && last == (0.0f32, 0.0f32)
+                b.set(from, false)
+                assert steepest(next(mut b, 3000), mut last) <= limit
+                b.leave()
+                assert steepest(next(mut b, 700), mut last) <= limit && b.silent() && last == (0.0f32, 0.0f32)
+                b.cut()
+                assert steepest(next(mut b, 700), mut last) <= limit && !b.silent()
+            }
+        }
+    }
+}
+
+test "volume, mute, pause and the end reach their level in 10 ms and no sooner" {
+    let b = playing(drone("bimbo-drone"), 48000)
+    assert b.level == 1.0
+    let quiet = live.Sound { mute: true, ..drone("bimbo-drone") }
+    b.set(quiet, false)
+    let _ = next(mut b, 240)
+    assert b.level > 0.49 && b.level < 0.51 && !b.silent()
+    let _ = next(mut b, 241)
+    assert b.level == 0.0 && b.silent()
+    // Still muted when the pause ends, and paused when the mute does.
+    b.set(quiet, true)
+    b.set(drone("bimbo-drone"), true)
+    assert b.silent()
+    b.set(live.Sound { volume: live.Share(0.25), ..drone("bimbo-drone") }, false)
+    assert !b.silent()
+    let _ = next(mut b, 480)
+    assert b.level == 0.25
+    b.leave()
+    let _ = next(mut b, 121)
+    assert b.silent()
+}
+
+test "a pause goes on from where it stopped" {
+    let b = playing(drone("bimbo-drone"), 48000)
+    b.set(drone("bimbo-drone"), true)
+    let _ = next(mut b, 960)
+    let phase = b.layers[0].left_phase
+    for x in next(mut b, 5000) { assert x == 0.0 }
+    assert b.layers[0].left_phase == phase
+}
+
+test "a change of rate goes on in the middle of a change of tones" {
+    let b = playing(drone("bimbo-drone"), 48000)
+    b.set(drone("reactor"), false)
+    let _ = next(mut b, 7200)
+    let (hz, phase) = (b.layers[0].left_hz.current, b.layers[0].left_phase)
+    b.set_rate(96000)
+    assert b.layers[0].left_hz.current == hz && b.layers[0].left_phase == phase && b.layers[0].left_hz.left == 14400
+    let _ = next(mut b, 14400)
+    assert b.layers[0].left_hz.current == 298.0 && b.layers[0].left_hz.left == 0 && b.master.left == 0
+}
+
+test "an emptied bed fades out, drops its tones, stands still and comes back" {
+    let b = playing(drone("bimbo-drone"), 44100)
+    b.set(tones([], -28.0), false)
+    let _ = next(mut b, 13230)
+    assert b.layers.is_empty() && b.silent()
+    for x in next(mut b, 1000) { assert x == 0.0 }
+    b.set(drone("bimbo-drone"), false)
+    assert !b.silent()
+    let back = next(mut b, 88200)
     assert (rms(back[2 * 13230..]) - std.f64.pow(10.0, -28.0 / 20.0)).abs() < 0.002
 }
 
-test "configure ignores repeats and reports when to start" {
-    let b = Bed.new()
-    assert !b.configure(bed([], 0.0), false)
-    assert !b.configure(bed([], -20.0), false)
-    assert b.configure(default_bed(), false)
-    assert !b.configure(default_bed(), false)
-    // The same bed again while sounding starts no glide.
-    assert !b.configure(default_bed(), true)
-    assert b.master.left == 0
-}
-
-test "the default bed is the one new programs get" {
-    let d = default_bed()
-    assert d.layers == [layer(312.0, 3.0, 5.0, 0.0), layer(60.0, 3.0, 3.25, -6.0)]
-    assert d.master_db == -28.0
+test "the same again changes nothing" {
+    let b = playing(drone("bimbo-drone"), 44100)
+    b.set(drone("bimbo-drone"), false)
+    assert b.master.left == 0 && b.layers[0].gain.left == 0 && b.level == 1.0
+    // Volume alone does not touch the tones.
+    b.set(live.Sound { volume: live.Share(0.5), ..drone("bimbo-drone") }, false)
+    assert b.master.left == 0 && b.layers[0].gain.left == 0
 }
 
 @budget(max_heap_allocs: 0)
-priv fn fill_budgeted(mut b: Bed, mut floats: [f32], mut ints: [i16]) {
-    for _ in 0..4u64 {
-        b.fill_f32(mut floats)
-        b.fill_i16(mut ints)
-    }
-}
+priv fn fill_budgeted(mut b: Bed, mut out: [f32]) { for _ in 0..4u64 { b.fill(mut out) } }
 
 test "filling a block allocates nothing, gliding or not" {
-    let b = Bed.new()
-    let _ = b.configure(default_bed(), false)
-    let floats: Vec<f32> = Vec.filled(2 * 4410, 0.0)
-    let ints: Vec<i16> = Vec.filled(2 * 4410, 0)
-    fill_budgeted(mut b, mut floats, mut ints)
-    let _ = b.configure(bed([layer(90.0, 8.0, 0.0, -3.0)], -20.0), true)
-    fill_budgeted(mut b, mut floats, mut ints)
+    let b = playing(drone("bimbo-drone"), 44100)
+    let out: Vec<f32> = Vec.filled(2 * 4410, 0.0)
+    fill_budgeted(mut b, mut out)
+    b.set(tones([tone(90.0, 8.0, 0.0, -3.0)], -20.0), false)
+    fill_budgeted(mut b, mut out)
     assert b.layers.len() == 1
 }
 
-/// Half a second of the default bed per step, the C++ chunk.
-pub fn bench_fill_direct(mut b: std.perf.Bencher) -> u64 {
-    let slow = RefBed { layers: [], master: RefGlide {} }
-    slow.configure(default_bed())
-    let out: Vec<i16> = Vec.filled(2 * 22050, 0)
-    while b.step() {
-        for i in 0..22050u64 {
-            let (l, r) = slow.frame()
-            out[2 * i] = (l.max(-1.0).min(1.0) * 32767.0).to_i16()
-            out[2 * i + 1] = (r.max(-1.0).min(1.0) * 32767.0).to_i16()
-        }
-    }
-    out[1001].to_u64().black_box()
+/// A second of the default drone at 48 kHz.
+pub fn bench_second(mut b: std.perf.Bencher) -> u64 {
+    let bed = playing(drone("bimbo-drone"), 48000)
+    let out: Vec<f32> = Vec.filled(960, 0.0)
+    while b.step() { for _ in 0..100u64 { bed.fill(mut out) } }
+    out[101].to_u64().black_box()
 }
 
-pub fn bench_fill_fast(mut b: std.perf.Bencher) -> u64 {
-    let fast = Bed.new()
-    let _ = fast.configure(default_bed(), false)
-    let out: Vec<i16> = Vec.filled(2 * 22050, 0)
-    while b.step() { fast.fill_i16(mut out) }
-    out[1001].to_u64().black_box()
-}
-
-pub fn bench_calibrate_direct(mut b: std.perf.Bencher) -> u64 {
-    let layers: Vec<RefLayer> = [ref_layer(l) for l in default_bed().layers]
+/// The same with the C++ arithmetic.
+pub fn bench_second_direct(mut b: std.perf.Bencher) -> u64 {
+    let slow = RefBed { rate: 48000 }
+    slow.set(drone("bimbo-drone"))
     let sum: f64 = 0.0
-    while b.step() { sum += ref_calibrate(layers, -28.0) }
+    while b.step() { for _ in 0..48000u64 { sum += slow.frame().0 } }
     sum.to_u64().black_box()
 }
 
-pub fn bench_calibrate_fast(mut b: std.perf.Bencher) -> u64 {
-    let layers: Vec<Layer> = [layer_of(l) for l in default_bed().layers]
+/// Measuring the loudness of the default drone, once for each change of tones.
+pub fn bench_measure(mut b: std.perf.Bencher) -> u64 {
+    let layers: Vec<Layer> = [layer_of(t) for t in drone("bimbo-drone").bed]
     let sum: f64 = 0.0
     while b.step() { sum += calibrate(layers, -28.0) }
     sum.to_u64().black_box()

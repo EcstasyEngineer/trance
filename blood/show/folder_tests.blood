@@ -31,7 +31,7 @@ priv fn all_news(mut f: Folder, mut copy: Catalog) -> Vec<Update> needs { std.sy
 
 priv fn named(c: Catalog, name: str) -> Theme {
     for t in c.themes { if t.name == name { return t.clone() } }
-    Theme { id: 9999, name: "", weight: 0, pictures: [], clips: [], sounds: [], fonts: [], words: [] }
+    Theme { id: 9999, name: "", weight: 0, pictures: [], clips: [], fonts: [], words: [] }
 }
 
 priv fn paths(files: Vec<File>) -> str { std.text.join(files.map({ x => x.path.clone() }), " ") }
@@ -43,6 +43,8 @@ test "a folder becomes themes by name, and only its own changes are reported" {
         file("/s/coast/a.JPG", "1")?
         file("/s/coast/night/n.gif", "1")?
         file("/s/coast/night/hum.ogg", "1")?
+        file("/s/coast/night/rain.MP3", "1")?
+        file("/s/voices/a.wav", "1")?
         file("/s/coast/words.txt", "let go\ncafé")?
         file("/s/deep/er/x.webm", "1")?
         file("/s/coast/film.mp4", "1")?
@@ -58,10 +60,14 @@ test "a folder becomes themes by name, and only its own changes are reported" {
         assert names == ["/", "coast", "coast/night", "deep/er"]
         assert paths(named(copy, "coast").pictures) == "coast/a.JPG coast/b.jpg"
         assert named(copy, "coast").words == ["LET\nGO", "CAFÉ"]
-        assert paths(named(copy, "coast/night").clips) == "coast/night/n.gif" && paths(named(copy, "coast/night").sounds) == "coast/night/hum.ogg"
+        assert paths(named(copy, "coast/night").clips) == "coast/night/n.gif"
         assert copy.patterns.map({ p => p.name.clone() }) == ["simple", "coast/slow"]
-        assert f.notes() == ["1 .mp4 file is left out: trance cannot read that kind."]
+        assert f.notes() == ["trance plays no sound files; 3 left out in 2 folders.", "1 .mp4 file is left out: trance cannot read that kind."]
         assert all_news(mut f, mut copy).is_empty()
+        std.sys.Fs.remove("/s/voices/a.wav")?
+        let quieter = all_news(mut f, mut copy)
+        assert quieter.len() == 1 && quieter[0].themes.is_empty() && quieter[0].added.is_empty()
+        assert f.notes()[0] == "trance plays no sound files; 2 left out in coast/night."
 
         let before = named(copy, "coast")
         file("/s/coast/b.jpg", "22")?

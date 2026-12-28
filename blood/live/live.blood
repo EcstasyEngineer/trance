@@ -144,13 +144,11 @@ pub struct Tone {
 @std.Json(deny_unknown_fields)
 pub struct Sound {
     pub mute: bool = false
-    /// Off silences the tones under the show and leaves its other sounds.
-    pub drone: bool = true
-    /// Everything together, 0 to 1.
+    /// 0 to 1.
     pub volume: Share = FULL
-    /// Loudness of the tones under the show, -60 to -6 dB.
+    /// Loudness of the tones together at full volume, -60 to -6 dB.
     pub bed_db: BedLevel = BED
-    /// Tones that play under the show: the drone. Each is split between the ears for headphones and pulsed for
+    /// The drone: tones that play under the show, the only sound there is. Each is split between the ears for headphones and pulsed for
     /// speakers. Empty is none.
     pub bed: Vec<Tone> = usual()
 }

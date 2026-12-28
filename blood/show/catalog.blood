@@ -23,7 +23,6 @@ pub struct Theme {
     pub weight: u32
     pub pictures: Vec<File>
     pub clips: Vec<File>
-    pub sounds: Vec<File>
     pub fonts: Vec<File>
     pub words: Vec<str>
 }

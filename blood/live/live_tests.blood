@@ -49,6 +49,8 @@ test "a show that says nothing about sound has the drone, and an empty list sile
     let s = live.resolve("", json("{}")?)?
     assert s.sound.bed.len() == 2 && s.sound.bed[0] == live.Tone { hz: live.Pitch(312.0), binaural: live.Beat(3.0), pulse: live.Beat(5.0) }
     assert live.resolve("{\"sound\":{\"bed\":[]}}", json("{}")?)?.sound.bed.is_empty()
+    // Mute is the one switch.
+    assert (try std.json.decode<live.Show>("{\"sound\":{\"drone\":false}}")) is .Err(_)
 }
 
 test "every drone offered exists, and the first is the default" {

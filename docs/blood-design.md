@@ -1,7 +1,7 @@
 # The Blood version: design
 
 This is a refactor around what Blood does well, not a port. The C++ is a source of ideas and tested numbers, not a
-feature list. The purpose is patterned images, words, motion and sound that hold attention without wearing out. What
+feature list. The purpose is patterned images, words, motion and a drone that hold attention without wearing out. What
 serves that stays; the rest has to justify itself.
 
 Status: being built. `blood/live/live.blood` is the contract; this page explains it.
@@ -12,8 +12,9 @@ Status: being built. `blood/live/live.blood` is the contract; this page explains
 trance C:\path\to\show
 ```
 
-- Every subfolder is a theme, named by its path. Files are sorted by what they are: pictures, clips, sounds, fonts, and
-  words from `.txt` files. Every `.pattern` file is a pattern.
+- Every subfolder is a theme, named by its path. Files are sorted by what they are: pictures, clips, fonts, and words
+  from `.txt` files. Every `.pattern` file is a pattern. Trance plays no sound files; a folder that holds some gets one
+  note saying so.
 - `show.json` is optional and names only what differs from the defaults. With no file, everything found plays.
 - Everything on disk is live. Adding, changing or removing a file takes effect while it plays. A file that is broken
   halfway through an edit keeps the last good version playing and leaves a note saying what is wrong and where.
@@ -36,7 +37,7 @@ Changes made while it runs form a layer over the file: JSON merge patch, where `
 |---|---|
 | `trance.exe` | Plays a show. The menus (F2) are part of it. |
 | `tist.exe` | The remote control: the same menus for someone running the session from another computer, like a DJ. The same program works from a command line (`tist fps 90`, `tist themes.coast.on false`) and serves an agent (`tist mcp`: `look`, `change`, `see`). |
-| `trance-render.exe` | Turns a show into an MP4, with sound. |
+| `trance-render.exe` | Turns a show into an MP4, with the drone. |
 
 The menus are one package behind one small service, `Player`, which takes a `Request` and gives a `Reply`. In
 `trance.exe` that service is a direct call; nothing goes over a network to change a setting on the same machine. In
@@ -64,14 +65,16 @@ running pattern follows, gliding instead of jumping. Editing a pattern file swap
   source's weight, not by how many files it has, so a small folder is not swamped by a large parent.
 - **Little memory.** Two themes ready and a third loading, a bounded set of each held at a time, however large the
   library. It has to be comfortable on a computer with 2 GB.
-- **The drone.** Each tone is both split between the ears and pulsed, so it works on headphones and on speakers. The
-  default is 312 Hz and 60 Hz, as before.
+- **The drone, the only sound.** There are no sound files and no sound effects. Each tone is both split between the ears
+  and pulsed, so it works on headphones and on speakers. The default is 312 Hz and 60 Hz at -28 dB, as before. It fades
+  in and out and never clicks.
 
 ## Cut, and why
 
 | Cut | Instead |
 |---|---|
 | Playlists, sub-playlists, variables, conditions | A script or an agent steering the show, which can do all of that and react as well |
+| Sound files: music, voices and effects from themes, patterns and playlists | The drone |
 | Several programs in one session | Several shows: a folder can hold `night.json` beside `show.json` |
 | 30 MCP tools, the old line protocol, most options | Above |
 | Export to zip, `.trance` archives | A show is already a folder |

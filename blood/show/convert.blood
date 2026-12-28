@@ -71,6 +71,7 @@ priv fn place_themes(s: std.json.Value, mut words: Vec<Made>, mut lost: Vec<str>
         let settings = std.json.object()
         let folder: Option<str> = .None
         let listed = folders_of(t)
+        if !list(t, "audio_path").is_empty() { lost.push("The sounds of the theme \"$name\" are not carried over. $NO_SOUNDS") }
         if t.get_view("scan") is .Some(scan) {
             folder = tidy(if scan is .Str(dir) { dir.clone() } else { text_in(scan, "dir") })
             if flag(scan, "inherit") { settings.push("inherit", yes(true)) }
@@ -125,10 +126,12 @@ priv fn word_list(folder: str, name: str, lines: [std.json.Value], mut lost: Vec
     Made { path, text }
 }
 
-/// Every folder that holds a file the theme lists.
+priv const NO_SOUNDS: str = "Trance plays no sound files: its only sound is the drone."
+
+/// Every folder that holds a file the theme shows.
 priv fn folders_of(theme: std.json.Value) -> Vec<str> {
     let all: Vec<str> = []
-    for kind in ["image_path", "animation_path", "font_path", "audio_path"] {
+    for kind in ["image_path", "animation_path", "font_path"] {
         for path in list(theme, kind) {
             let (at, _) = split(tidy(path.as_str() ?? "") ?? "")
             let folder = if at == "" { "/" } else { at }
@@ -151,7 +154,7 @@ priv fn say_what_plays(s: std.json.Value, mut lost: Vec<str>) -> str {
         }
     })
     if names.len() > 1 { lost.push("The playlist (${std.text.join(names, ", ")}) is not carried over. A script or an agent can change shows, and react as well.") }
-    if sounds.len() > 0 { lost.push("Sounds started by the playlist are not carried over: ${std.text.join(sounds, ", ")}. A sound plays with the theme whose folder it is in.") }
+    if sounds.len() > 0 { lost.push("Sounds started by the playlist are not carried over: ${std.text.join(sounds, ", ")}. $NO_SOUNDS") }
     let variables: Vec<str> = []
     each(part(s, "variable_map"), { name, _ => variables.push(name.clone()) })
     if variables.len() > 0 { lost.push("Variables are not carried over: ${std.text.join(variables, ", ")}.") }

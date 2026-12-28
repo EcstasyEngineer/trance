@@ -1,31 +1,19 @@
-/// Proves the device path without a sound: a silent file loops while the calling thread is busy for 50 ms at a
-/// time, as a slow frame would be. Exits 1 if the device ever ran dry, 2 if there was no device.
+/// Proves the device path without a sound: plays at a volume so low that every sample comes out as 0, while the calling
+/// thread is busy for 50 ms at a time, as a slow frame would be. Then mutes, and sees the device closed. Exits 1 if the
+/// device ever ran dry, 2 if there was no device.
 namespace sound.probe
 
-@derive(Copy)
-priv struct Silence { hz: u32 }
+/// The smallest number above 0. The drone is made and played as at any volume, but its peaks, below 0.16, times this are 0.
+const INAUDIBLE: live.Share = live.Share(1.0e-45)
 
-impl sound.Source for Silence {
-    fn rate(s: Self) -> u32 { s.hz }
-    fn fill(mut s: Self, mut out: [f32]) -> u64 {
-        for x in mut out { x = 0.0 }
-        out.len() / 2
-    }
-    fn rewind(mut s: Self) {}
-}
-
-const EVENTS: [core.AudioEvent; 2] = [
-    core.AudioEvent { kind: .Play, path: "silence", loops: true, volume: 100 },
-    core.AudioEvent { kind: .Fade, volume: 10, time_seconds: 1 },
-]
-
-priv fn slow_frames(s: view sound.Sound<Silence, Silence>, n: u64) -> u64 needs { std.sys.Clock } {
+priv fn slow_frames(s: view sound.Sound, n: u64) -> u64 needs { std.sys.Clock } {
     let worst: u64 = 0
-    for _ in 0..n {
+    for i in 0..n {
         let start = std.sys.Clock.now()
         while std.sys.Clock.now() - start < 50_000_000 {}
         let asked = std.sys.Clock.now()
-        let _ = s.muted()
+        // Another drone every time.
+        s.set(live.Sound { volume: INAUDIBLE, bed: live.drone(live.DRONES[i % 8]) ?? [] }, false)
         worst = std.num.max(worst, std.sys.Clock.now() - asked)
     }
     worst
@@ -33,20 +21,19 @@ priv fn slow_frames(s: view sound.Sound<Silence, Silence>, n: u64) -> u64 needs 
 
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Stdio } {
     provide { std.Unsafe } { provide { std.tasks.PoolTasks, sound.Wasapi } {
-        let s: sound.Sound<Silence, Silence> = sound.Sound.new("probe", Silence { hz: 44100 })
-        s.with { mut m => m.configure_bed({ mut _bed, _live => true }) }
-        s.trigger(EVENTS, { _ => .Some(Silence { hz: 44100 }) })
         // Twice, so closing and reopening the device is covered too.
         let status: u8 = 0
         for _ in 0..2u64 {
-            let (stats, worst) = s.play_while() {
+            sound.play { s =>
                 let worst = slow_frames(s, 24)
-                (s.stats(), worst)
+                let on = s.stats()
+                s.set(live.Sound { mute: true }, false)
+                std.sys.Clock.sleep(std.time.Duration { ns: 1_500_000_000 })
+                let off = s.stats()
+                std.sys.Stdio.eprintln("rate ${on.rate}, muted ${off.rate}, underruns ${off.underruns}, error ${off.error}, longest set ${worst / 1000} us")
+                if off.underruns > 0 { status = 1 } else if on.rate == 0 { status = 2 }
             }
-            std.sys.Stdio.eprintln("rate ${stats.rate} blocks ${stats.blocks} underruns ${stats.underruns} error ${stats.error} longest lock wait ${worst / 1000} us")
-            if stats.underruns > 0 { status = 1 } else if stats.rate == 0 { status = 2 }
         }
-        s.close()
         status
     } }
 }
