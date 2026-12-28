@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(trance VERSION 0.5.0 LANGUAGES CXX)
+project(trance VERSION 4.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -190,13 +190,17 @@ add_executable(trance
   src/trance/render/openxr.cpp
   src/trance/render/render.cpp
   src/trance/theme_bank.cpp
+  src/trance/theme_rotation.cpp
   src/trance/ui/app_ui.cpp
   src/trance/visual/api.cpp
-  src/trance/visual/builtin_patterns_v3.cpp
+  src/trance/visual/builtin_patterns_v4.cpp
   src/trance/visual/compiled_visual.cpp
   src/trance/visual/cyclers.cpp
   src/trance/visual/pattern_compiler.cpp
-  src/trance/visual/pattern_parser_v3.cpp
+  src/trance/visual/pattern_parser_v4.cpp
+  src/trance/visual/pattern_parser.cpp
+  src/trance/visual/pattern_preview.cpp
+  src/trance/visual/pattern_text_v4.cpp
   src/trance/visual/render_eval.cpp
   src/trance/visual/visual.cpp)
 

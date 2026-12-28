@@ -44,7 +44,10 @@ public:
 
   // Called from play_session() in main.cpp.
   void set_program(const trance_pb::Program& program);
-  void update();
+  // allow_theme_rotation is true for at most the first content tick of an outer
+  // loop iteration, and false for that whole iteration when a pin swap was already
+  // attempted. Catch-up drains must not rotate once per drained tick.
+  void update(bool allow_theme_rotation);
   // One presented frame: the render-mutation epoch, then every pass of it (headset eyes
   // when attached, then always the desktop).
   // `elapsed_seconds` is the PLAYBACK time this frame covers -- wall-clock excluding
@@ -133,6 +136,8 @@ public:
   double render_mutation_frames() const;
 
   sf::Vector2f text_size(const Font& font, const std::string& text, bool large) const;
+  // The same for bounds already measured, in font pixels.
+  sf::Vector2f text_size(const sf::Vector2f& size) const;
   void render_text(const Font& font, const std::string& text, bool large, const sf::Color& colour,
                    float scale, const sf::Vector2f& offset, float zoom_origin, float zoom) const;
 
@@ -159,6 +164,19 @@ private:
   GLuint _new_program;
   GLuint _spiral_program;
   GLuint _quad_buffer;
+  // Refilled by every image and text draw rather than created and deleted per draw.
+  GLuint _position_buffer;
+  GLuint _texture_buffer;
+  struct ImageLocations {
+    GLint texture, near_plane, far_plane, eye_offset, colour;
+    GLint warp_amp, warp_wavelength, warp_speed, warp_time;
+    GLint virtual_position, texture_coord;
+  } _image_locations{};
+  struct SpiralLocations {
+    GLint near_plane, far_plane, eye_offset, aspect_ratio, width, spiral_type, time;
+    GLint acolour, bcolour;
+    GLint device_position;
+  } _spiral_locations{};
 
   // v3 wave-warp state (set per frame by set_warp; read by render_image). 0 amp = disabled.
   float _warp_amp = 0.f;
@@ -188,6 +206,8 @@ private:
   };
   std::vector<ProgressNode> _progress_nodes;
   std::string _progress_name;
+  // The playing visual's section_changes() as last reported to theme rotation.
+  uint64_t _section_changes_seen = 0;
   bool _progress_new_traversal = false;
   uint64_t _progress_traversal = 0;
   uint32_t _progress_pending_traversals = 0;
@@ -209,6 +229,12 @@ private:
   // _custom_visual_name feeds the overlay's "visual:" line for customs.
   std::vector<pattern::Parsed> _custom_patterns;
   int _last_custom_index;
+  // Snapshot of the fields rebuild_custom_patterns actually compiles. The F2
+  // panel mutates the live Program before set_program, so comparing the argument
+  // with *_program compares an object to itself. Theme weights, colours and the
+  // rotation interval are absent: those edits must not reparse custom patterns.
+  std::string _compile_stamp;
+  std::string compile_stamp(const trance_pb::Program& program) const;
   std::string _custom_visual_name;
 
   // The program's visual solo set. Empty: weighted lottery. One entry: that

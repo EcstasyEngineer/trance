@@ -3,9 +3,11 @@
 #include <common/util.h>
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
@@ -203,14 +205,29 @@ namespace
     return v->get<std::string>();
   }
 
-  uint32_t get_uint(const json& obj, const std::string& key, const std::string& json_path)
+  // Read before any narrowing. A value above uint32 max must not pass through
+  // get<uint32_t>() first: that conversion is 0 for 4294967296, and a rotation
+  // interval of 0 means off.
+  uint64_t get_wide_uint(const json& obj, const std::string& key, const std::string& json_path)
   {
     const json* v = find(obj, key);
     if (!v) return 0;
-    if (!v->is_number_unsigned() && !(v->is_number_integer() && v->get<int64_t>() >= 0)) {
+    if (v->is_number_unsigned()) {
+      return v->get<uint64_t>();
+    }
+    if (v->is_number_integer() && v->get<int64_t>() >= 0) {
+      return static_cast<uint64_t>(v->get<int64_t>());
+    }
+    throw std::runtime_error(json_path + "/" + key + ": expected a non-negative integer");
+  }
+
+  uint32_t get_uint(const json& obj, const std::string& key, const std::string& json_path)
+  {
+    const uint64_t wide = get_wide_uint(obj, key, json_path);
+    if (wide > std::numeric_limits<uint32_t>::max()) {
       throw std::runtime_error(json_path + "/" + key + ": expected a non-negative integer");
     }
-    return v->get<uint32_t>();
+    return static_cast<uint32_t>(wide);
   }
 
   bool get_bool(const json& obj, const std::string& key, const std::string& json_path)
@@ -361,15 +378,66 @@ namespace
     }
   }
 
+  const char* theme_rotation_mode_name(trance_pb::Program::ThemeRotationMode mode)
+  {
+    switch (mode) {
+    case trance_pb::Program_ThemeRotationMode_CHANCE:
+      return "chance";
+    case trance_pb::Program_ThemeRotationMode_OFF:
+      return "off";
+    default:
+      return "timed";
+    }
+  }
+
+  void load_theme_rotation(const json& obj, trance_pb::Program& program,
+                           const std::string& json_path)
+  {
+    // Clamp the wide values first: a number that does not fit in uint32_t is still
+    // just "above the maximum".
+    uint64_t seconds = kDefaultThemeRotationSeconds;
+    if (find(obj, "theme_rotation_seconds")) {
+      seconds = get_wide_uint(obj, "theme_rotation_seconds", json_path);
+    }
+    uint64_t chance = kDefaultThemeRotationChance;
+    if (find(obj, "theme_rotation_chance")) {
+      chance = get_wide_uint(obj, "theme_rotation_chance", json_path);
+    }
+    auto mode = trance_pb::Program_ThemeRotationMode_TIMED;
+    if (find(obj, "theme_rotation_mode")) {
+      const auto name = get_string(obj, "theme_rotation_mode", json_path);
+      if (name == "chance") {
+        mode = trance_pb::Program_ThemeRotationMode_CHANCE;
+      } else if (name == "off") {
+        mode = trance_pb::Program_ThemeRotationMode_OFF;
+      } else if (name != "timed") {
+        throw std::runtime_error(json_path + "/theme_rotation_mode: unknown mode '" + name +
+                                 "' (expected timed, chance or off)");
+      }
+    } else if (seconds == 0) {
+      // A file from before the mode existed, where 0 seconds meant off. Keep it off,
+      // and give the timed control a usable value to come back to.
+      mode = trance_pb::Program_ThemeRotationMode_OFF;
+      seconds = kDefaultThemeRotationSeconds;
+    }
+    program.set_theme_rotation_mode(mode);
+    program.set_theme_rotation_seconds(static_cast<uint32_t>(
+        std::max<uint64_t>(kMinThemeRotationSeconds,
+                           std::min<uint64_t>(kMaxThemeRotationSeconds, seconds))));
+    program.set_theme_rotation_chance(
+        static_cast<uint32_t>(std::min<uint64_t>(kMaxThemeRotationChance, chance)));
+  }
+
   void load_program(const json& obj, trance_pb::Program& program, const std::string& program_name,
                      const std::string& json_path, const std::string& root,
                      SessionJsonSidecar& sidecar)
   {
     check_unknown_keys(obj,
                         {"enabled_theme", "visual_type", "custom_visual_pattern", "global_fps",
-                         "zoom_intensity", "spiral_colour_a", "spiral_colour_b",
-                         "reverse_spiral_direction", "main_text_colour", "shadow_text_colour",
-                         "entrainment"},
+                         "theme_rotation_mode", "theme_rotation_seconds", "theme_rotation_chance",
+                         "zoom_intensity", "spiral_colour_a",
+                         "spiral_colour_b", "reverse_spiral_direction", "main_text_colour",
+                         "shadow_text_colour", "entrainment"},
                         json_path);
 
     if (const json* themes = find(obj, "enabled_theme")) {
@@ -445,6 +513,7 @@ namespace
     if (find(obj, "global_fps")) {
       program.set_global_fps(get_uint(obj, "global_fps", json_path));
     }
+    load_theme_rotation(obj, program, json_path);
     if (find(obj, "zoom_intensity")) {
       program.set_zoom_intensity(get_float(obj, "zoom_intensity", json_path));
     }
@@ -873,6 +942,12 @@ namespace
       // pool rather than two shapes to branch on.
       sidecar.theme_tiers[pair.first] = {
           {pair.first, static_cast<uint32_t>(pair.second.image_path_size())}};
+      sidecar.text_tiers[pair.first] = {
+          {pair.first, static_cast<uint32_t>(pair.second.text_line_size())}};
+      sidecar.animation_tiers[pair.first] = {
+          {pair.first, static_cast<uint32_t>(pair.second.animation_path_size())}};
+      sidecar.audio_tiers[pair.first] = {
+          {pair.first, static_cast<uint32_t>(pair.second.audio_path_size())}};
     }
     if (sidecar.theme_inherit.empty()) {
       return;
@@ -927,10 +1002,11 @@ namespace
       // those spans in the same order -- so the child's layout is its own tier followed
       // by the parent's, which is exactly the ancestor chain. Recorded before the copy so
       // the counts describe the spans being appended, not the merged result.
-      auto& self_tiers = sidecar.theme_tiers[name];
-      const auto parent_tiers = sidecar.theme_tiers[parent_it->first];
-      for (const auto& tier : parent_tiers) {
-        self_tiers.push_back(tier);
+      for (auto* tiers : {&sidecar.theme_tiers, &sidecar.text_tiers, &sidecar.animation_tiers,
+                          &sidecar.audio_tiers}) {
+        const auto parent_tiers = (*tiers)[parent_it->first];
+        auto& self_tiers = (*tiers)[name];
+        self_tiers.insert(self_tiers.end(), parent_tiers.begin(), parent_tiers.end());
       }
       for (const auto& p : from.image_path()) {
         self_theme.add_image_path(p);
@@ -1098,6 +1174,12 @@ namespace
     }
 
     if (program.global_fps()) obj["global_fps"] = program.global_fps();
+    // Always written. The mode has to be explicit so a file saved here is never read
+    // through the "0 seconds is off" rule for files that predate it, and a 0 percent
+    // chance must not load back as the default.
+    obj["theme_rotation_mode"] = theme_rotation_mode_name(program.theme_rotation_mode());
+    obj["theme_rotation_seconds"] = program.theme_rotation_seconds();
+    obj["theme_rotation_chance"] = program.theme_rotation_chance();
     if (program.zoom_intensity()) obj["zoom_intensity"] = program.zoom_intensity();
     if (!colour_is_default(program.spiral_colour_a())) {
       obj["spiral_colour_a"] = save_colour(program.spiral_colour_a());

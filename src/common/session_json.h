@@ -69,6 +69,10 @@ struct SessionJsonSidecar
   // swamped regardless of how the weights are set. Not persisted -- it is re-derived on
   // every load, like the union itself.
   std::map<std::string, std::vector<std::pair<std::string, uint32_t>>> theme_tiers;
+  // The same spans for the text_line, animation_path and audio_path pools.
+  std::map<std::string, std::vector<std::pair<std::string, uint32_t>>> text_tiers;
+  std::map<std::string, std::vector<std::pair<std::string, uint32_t>>> animation_tiers;
+  std::map<std::string, std::vector<std::pair<std::string, uint32_t>>> audio_tiers;
   // theme name -> how much media the theme had BEFORE inheritance was folded in. Not
   // persisted; recorded during load purely so the UI can show "304 -> 484 (+180)"
   // against a pool that has already been unioned.

@@ -17,10 +17,14 @@ see [engine-today.md](engine-today.md).
    authoring information such as pattern file paths and theme scan roots.
 2. `play_session()` creates `ThemeBank`, `Audio`, `ScreenRenderer`, `Director`,
    `PlaylistRunner`, and the UI/control surfaces.
+   `ThemeBank` decodes only a few stills before the window opens. A loader thread
+   with its own shared OpenGL context fills the rest of the cache, reduces stills
+   much larger than the display can show at the deepest zoom, and uploads
+   textures so that the render thread rarely has to.
 3. `PlaylistRunner` selects programs and playlist transitions. The main loop
    applies their media/audio effects and reconciles runtime control requests.
-4. `Director` parses built-in and custom v3 sources. A selected source becomes a
-   `CompiledVisual`: a schedule tree, registers, and an ordered render block.
+4. `Director` compiles built-in and custom patterns. A selected source becomes a
+   `CompiledVisual`: an occurrence schedule, private image captures, and an ordered render block.
 5. Content ticks call `Director::update()` and advance animation playback.
    Presentation calls `Director::render()`, which evaluates the render block for
    each output pass.
@@ -36,7 +40,7 @@ session JSON + pattern files
             |
             v
          Director -----> CompiledVisual
-            |             | schedule + registers + render expressions
+            |             | occurrences + output state + render expressions
             |             v
             |          VisualApiImpl <---- ThemeBank
             |             |               images / text / fonts / theme audio
@@ -57,6 +61,8 @@ There are several time domains:
 
 - **Content ticks:** wall-clock elapsed time is converted into integer frames at
   the program's `global_fps`. Each tick advances the visual's schedule once.
+  `FramePacer` keeps the ticks per displayed frame even when the display rate is
+  a near multiple, and drops all but the first quarter second of a stall.
 - **Playlist time:** wall-clock milliseconds determine item changes. Pause/hide
   shifts the playlist's clock so hidden time does not consume an item.
 - **Media time:** animation playback uses each file's frame delays, accumulated
@@ -67,8 +73,7 @@ There are several time domains:
   spiral rates expressed relative to 60 Hz. Multiple eye/desktop passes reuse
   that frame's state.
 - **Audio time:** playback and synthesis have their own audio-stream timing.
-  Grammar beat lengths are a frame-count snapshot derived from the program's
-  pulsed entrainment layer, not sample-accurate audio callbacks.
+  Pattern timing is expressed in integer content frames, not sample-accurate audio callbacks.
 
 These distinctions matter when investigating a stall: a held image, a stalled
 schedule, a non-advancing render expression, and an animation waiting for a

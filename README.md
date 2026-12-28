@@ -10,7 +10,7 @@ is the primary platform; Linux/WSL is experimental.
 
 ## Start playing
 
-1. Download and extract a [release](../../releases/latest).
+1. Download and extract a [release](https://github.com/EcstasyEngineer/trance/releases/latest).
 2. Run `trance.exe path/to/my.session.json`, or launch with no session argument
    to create `default.json` from media in the working directory.
 3. Press **F2** to edit, **M** to mute, or **Escape** to quit.
@@ -28,12 +28,19 @@ changes, cues, branches, and subroutines). Media paths resolve relative to the
 session file. Scan themes include added files on the next load. Legacy upstream
 `.session` files migrate to JSON without replacing the original.
 
-All eight built-ins use the v3 pattern language available to custom patterns.
-It composes timed effects, nested schedules, curves, and burst interruptions.
-See the [authoring guide](docs/authoring-v3-patterns.md).
+Built-ins and custom visuals are the same kind of pattern. Write
+[pattern text](docs/v4-text-grammar.md) or edit its JSON form. Parallel,
+sequential, and random composition combine timed images, animation accents,
+text and spirals. Use the [visual composer](https://ecstasyengineer.github.io/trance/)
+to edit and export patterns, or read the [pattern grammar](docs/spec-grammar-v4.md).
+
+The composer includes a frame timeline with an overview, zoom, pan and selectable
+nested lanes. Use **Inherit** or fixed frames for duration, and **Loop subpatterns**
+to repeat subpatterns to the parent boundary. Diagnostics identify inactive spans and
+clipping; uncertain schedules remain labeled rather than guessed.
 
 ```powershell
-# Play, force a built-in, or force a custom source.
+# Play, hold one built-in, or play one pattern file.
 .\trance.exe .\my.session.json
 .\trance.exe --visual=super_fast .\my.session.json
 .\trance.exe --pattern=.\my.pattern .\my.session.json
@@ -41,13 +48,16 @@ See the [authoring guide](docs/authoring-v3-patterns.md).
 # Validate built-ins and session custom patterns without a window.
 .\trance.exe --lint .\my.session.json
 
+# Print every effect and draw for 600 frames, repeatably, without a window.
+.\trance.exe --pattern=.\my.pattern --preview_frames=600 --preview_seed=1
+
 # Bundle session and referenced assets as a standard ZIP.
 .\trance.exe --export_archive=.\portable.trance .\my.session.json
 ```
 
 `--visual` accepts `accelerate`, `slow_flash`, `sub_text`, `flash_text`,
-`simple`, `super_parallel`, `animation`, and `super_fast`. It cannot be combined
-with `--pattern`. In session JSON, `simple` uses enum name `parallel`.
+`parallel`, `super_parallel`, `animation`, and `super_fast`. It cannot be combined
+with `--pattern`. Session JSON uses the same name, `parallel`.
 
 ## Desktop control and automation
 
@@ -56,8 +66,9 @@ Use Shift+F11, the Windows tray icon, or external controls to leave it.
 See [controls](docs/controls.md).
 
 `--command_port=9191` opens a loopback line-protocol socket.
-`--mcp --hidden` lets an MCP host launch the binary as a stdio server, initially
-hidden, paused, and muted. Add `--muted` to remain muted after showing.
+`--mcp` lets an MCP host launch the binary as a stdio server and starts it
+hidden, paused, and muted (`--hidden` is implied; it remains for socket-only
+launches). Add `--muted` to remain muted after `show`.
 See [MCP setup](docs/mcp-install.md) and the
 [command reference](docs/spec-mcp-ambient-daemon.md).
 
@@ -82,10 +93,11 @@ checks. Attachment, pacing, colors, and recovery are not hardware-verified.
 | Built-ins and selection | [Visuals](docs/visuals.md) |
 | What each pattern is for, evidence and proposed changes | [Pattern design](docs/pattern-design.md) |
 | Music, theme audio, synthesis | [Audio](docs/audio.md) |
-| Write patterns | [Authoring](docs/authoring-v3-patterns.md), [grammar](docs/spec-grammar-v3.md) |
-| Planned authoring improvements | [Roadmap](docs/authoring-roadmap.md), [tracking issue #66](https://github.com/EcstasyEngineer/trance/issues/66) |
+| Compose patterns | [Composer](docs/exploration/authoring/README.md), [Pattern grammar](docs/spec-grammar-v4.md) |
+| Release changes | [Release notes](RELEASE_NOTES.md) |
 | Implementation | [Architecture](docs/architecture.md), [engine](docs/engine-today.md) |
 | Guarantees and gaps | [Architecture maturity](docs/architecture-maturity.md) |
+| Historical investigations | [Archive index](docs/archive/README.md) |
 
 ## Build and test
 
@@ -112,7 +124,8 @@ Linux also needs development packages for X11/Xext, OpenGL, and the vcpkg ports.
 Outputs are under `build/<configure-preset>/`.
 
 Build all test targets before CTest. `grammar_lint` and
-`phase_execution_test` cover pattern compilation and execution;
+`v4_parser_test`, `v4_runtime_test` and `v4_native_execution_test` cover
+pattern compilation and execution;
 `session_json_test` and `playlist_runner_test` cover session behavior.
 `theme_bank_test` requires an OpenGL context and is labeled `gpu`
 (`ctest -LE gpu` excludes it). The live command-channel harness is separate:

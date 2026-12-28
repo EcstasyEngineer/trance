@@ -1,4 +1,5 @@
 #include <trance/theme_bank.h>
+#include <common/session.h>
 #include <common/util.h>
 #include <algorithm>
 #include <filesystem>
@@ -97,18 +98,70 @@ namespace
     }
     return static_cast<std::size_t>(-1);
   }
+
+  // Picks a source by weight, then a member of it evenly. Sources with nothing `eligible`
+  // are skipped. A member of `avoid` (the text shown last) is only repeated when its
+  // source has nothing else.
+  template <typename Tiers, typename Eligible>
+  std::size_t pick_media_tier(const Tiers& tiers, const Eligible& eligible,
+                              const std::vector<std::size_t>* avoid = nullptr)
+  {
+    std::vector<uint32_t> weights;
+    std::vector<char> usable;
+    for (const auto& tier : tiers) {
+      weights.push_back(tier.weight);
+      usable.push_back(std::any_of(tier.members.begin(), tier.members.end(), eligible));
+    }
+    const auto chosen = weighted_tier(weights, usable);
+    if (chosen == static_cast<std::size_t>(-1)) {
+      return chosen;
+    }
+    std::vector<std::size_t> pool;
+    std::vector<std::size_t> fresh;
+    for (auto member : tiers[chosen].members) {
+      if (!eligible(member)) {
+        continue;
+      }
+      pool.push_back(member);
+      if (avoid && std::find(avoid->begin(), avoid->end(), member) == avoid->end()) {
+        fresh.push_back(member);
+      }
+    }
+    const auto& from = fresh.empty() ? pool : fresh;
+    return from[random(from.size())];
+  }
 }
 
 ThemeBank::ThemeBank(const std::string& root_path, const trance_pb::Session& session,
                      const trance_pb::System& system, const trance_pb::Program& program,
                      const std::map<std::string, std::vector<std::pair<std::string, uint32_t>>>&
-                         theme_tiers)
+                         theme_tiers,
+                     const std::map<std::string, std::vector<std::pair<std::string, uint32_t>>>&
+                         text_tiers,
+                     const std::map<std::string, std::vector<std::pair<std::string, uint32_t>>>&
+                         animation_tiers,
+                     const std::map<std::string, std::vector<std::pair<std::string, uint32_t>>>&
+                         audio_tiers,
+                     const ThemeLoadOptions& options)
 : _root_path{root_path}
 , _image_cache_size{system.image_cache_size()}
 , _swaps_to_match_theme{0}
 , _updates{0}
 , _cooldown{switch_cooldown}
 {
+  // Decide how large a still can be drawn. The perspective zoom magnifies an image by less
+  // than 1 / (1 - zoom * intensity), and authored zooms run from 0 to 1, so twice the
+  // display at the default intensity and no limit at full intensity. Taken over every
+  // program since the cache outlives a program change.
+  float intensity = program.zoom_intensity();
+  for (const auto& pair : session.program_map()) {
+    intensity = std::max(intensity, pair.second.zoom_intensity());
+  }
+  if (intensity < 1.f) {
+    const float zoom = 1.f / (1.f - std::max(0.f, intensity));
+    _image_size_limit = {zoom * options.display_width, zoom * options.display_height};
+  }
+
   // Find all images in all themes and set up data for each.
   std::unordered_set<std::string> all_image_paths;
   std::unordered_set<std::string> all_animation_paths;
@@ -132,6 +185,10 @@ ThemeBank::ThemeBank(const std::string& root_path, const trance_pb::Session& ses
   _all_animations.insert(_all_animations.begin(), all_animation_paths.begin(),
                          all_animation_paths.end());
   _animation_dead.assign(_all_animations.size(), false);
+  std::unordered_map<std::string, std::size_t> animation_index;
+  for (std::size_t i = 0; i < _all_animations.size(); ++i) {
+    animation_index[_all_animations[i]] = i;
+  }
 
   // Set up data for each theme.
   for (const auto& pair : session.theme_map()) {
@@ -232,6 +289,34 @@ ThemeBank::ThemeBank(const std::string& root_path, const trance_pb::Session& ses
         theme_info.animation_members.insert(i);
       }
     }
+    auto build_media_tiers = [&](const auto& definitions, const auto& pool, auto& output,
+                                 const auto& index_of) {
+      const auto found = definitions.find(pair.first);
+      if (found == definitions.end()) {
+        return;
+      }
+      int offset = 0;
+      for (const auto& definition : found->second) {
+        ThemeInfo::MediaTier tier{definition.first, 1, {}};
+        std::unordered_set<std::string> seen;
+        for (uint32_t n = 0; n < definition.second && offset < pool.size(); ++n, ++offset) {
+          if (seen.insert(pool.Get(offset)).second) {
+            tier.members.push_back(index_of(offset));
+          }
+        }
+        if (!tier.members.empty()) {
+          output.push_back(std::move(tier));
+        }
+      }
+      if (output.size() < 2) {
+        output.clear();
+      }
+    };
+    auto same_index = [](int offset) { return static_cast<std::size_t>(offset); };
+    build_media_tiers(text_tiers, theme.text_line(), theme_info.text_tiers, same_index);
+    build_media_tiers(audio_tiers, theme.audio_path(), theme_info.audio_tiers, same_index);
+    build_media_tiers(animation_tiers, theme.animation_path(), theme_info.animation_tiers,
+                      [&](int offset) { return animation_index.at(theme.animation_path(offset)); });
     for (std::size_t i = 0; i < _themes.back()->text_lines.size(); ++i) {
       _themes.back()->text_lookup[_themes.back()->text_lines[i]].push_back(i);
     }
@@ -242,16 +327,25 @@ ThemeBank::ThemeBank(const std::string& root_path, const trance_pb::Session& ses
     _active_themes[i] = nullptr;
   }
   set_program(program);
-  // Choose the initial active themes and load them up.
+  // Choose the initial active themes and load them up. set_program runs before
+  // any slot is filled, so it must not schedule corrective swaps against nulls.
+  // The second apply, after the fill, is the one that may.
   for (std::size_t i = 0; i < _active_themes.size(); ++i) {
+    if (!rotation_has_candidate()) {
+      install_empty_fallback();
+      break;
+    }
     advance_theme();
-    if (i) {
+    // The last theme is only being preloaded, so a limited start leaves it to the loader.
+    if (i && (i + 1 < _active_themes.size() || !options.initial_images)) {
       auto& theme = *_active_themes.back().load();
-      while (!all_loaded()) {
+      while (!all_loaded() &&
+             (!options.initial_images || theme.loaded_size < options.initial_images)) {
         do_reconcile(theme);
       }
     }
   }
+  apply_theme_selection();
 
   _streamer.reset(new AsyncStreamer{[this] { return do_load_animation(false); },
                                     system.animation_buffer_size()});
@@ -308,7 +402,101 @@ void ThemeBank::set_program(const trance_pb::Program& program)
 {
   _program = &program;
   _global_fps = program.global_fps();
+  const auto mode = program.theme_rotation_mode();
+  set_rotation(mode == trance_pb::Program_ThemeRotationMode_OFF ? ThemeRotationClock::Mode::Off
+                   : mode == trance_pb::Program_ThemeRotationMode_CHANCE
+                   ? ThemeRotationClock::Mode::Chance
+                   : ThemeRotationClock::Mode::Timed,
+               program.theme_rotation_seconds(), program.theme_rotation_chance());
   apply_theme_selection();
+}
+
+void ThemeBank::set_rotation(ThemeRotationClock::Mode mode, uint32_t seconds, uint32_t percent)
+{
+  _rotation.configure(mode, seconds, percent);
+}
+
+void ThemeBank::rotation_section_changed()
+{
+  if (_rotation.mode == ThemeRotationClock::Mode::Chance) {
+    _rotation.section_changed(random(kMaxThemeRotationChance));
+  }
+}
+
+void ThemeBank::advance_rotation_ms(uint64_t ms)
+{
+  _rotation.advance_ms(ms);
+}
+
+bool ThemeBank::rotation_due() const
+{
+  return _rotation.due();
+}
+
+void ThemeBank::acknowledge_rotation()
+{
+  _rotation.acknowledge();
+  const auto line = _rotation.take_log(true);
+  if (!line.empty()) {
+    std::cerr << line << std::flush;
+  }
+}
+
+void ThemeBank::note_rotation(ThemeRotationClock::Last blocked)
+{
+  _rotation.note(blocked);
+  const auto line = _rotation.take_log(false);
+  if (!line.empty()) {
+    std::cerr << line << std::flush;
+  }
+}
+
+void ThemeBank::note_rotation_waiting()
+{
+  note_rotation(ThemeRotationClock::Last::WaitingOnCache);
+}
+
+void ThemeBank::note_rotation_empty()
+{
+  note_rotation(ThemeRotationClock::Last::EmptyPool);
+}
+
+uint64_t ThemeBank::rotation_remaining_ms() const
+{
+  return _rotation.remaining_ms();
+}
+
+std::string ThemeBank::rotation_status() const
+{
+  return _rotation.status();
+}
+
+void ThemeBank::request_advance()
+{
+  _advance_requested = true;
+}
+
+bool ThemeBank::advance_requested() const
+{
+  return _advance_requested;
+}
+
+void ThemeBank::clear_advance_request()
+{
+  _advance_requested = false;
+}
+
+bool ThemeBank::rotation_has_candidate() const
+{
+  if (!_pinned_themes.empty()) {
+    return true;
+  }
+  for (const auto& pair : _enabled_theme_weights) {
+    if (pair.second) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void ThemeBank::apply_theme_selection()
@@ -357,6 +545,14 @@ void ThemeBank::apply_theme_selection()
           ? weight_it->second
           : 1;
     }
+    for (auto* tiers : {&theme->text_tiers, &theme->animation_tiers, &theme->audio_tiers}) {
+      for (auto& tier : *tiers) {
+        auto weight_it = _enabled_theme_weights.find(tier.source);
+        tier.weight = weight_it != _enabled_theme_weights.end() && weight_it->second
+            ? weight_it->second
+            : 1;
+      }
+    }
   }
   // Runtime overlay (`theme pin`, #59) applied LAST, on top of everything the program
   // said, and deliberately AFTER the tier refresh above: tier weights are about how an
@@ -364,9 +560,10 @@ void ThemeBank::apply_theme_selection()
   // reading the session's own numbers. The overlay replaces the program's solo set and
   // rotation weights; it does not write the proto.
   //
-  //   one name   -> that theme on both lanes (no roommate weights).
-  //   two names  -> those two ARE the live pair; they alternate.
-  //   three+     -> the two live slots lottery among the set.
+  //   one runtime name -> that theme on both lanes (weights are cleared).
+  //   one saved pin    -> that theme stays; the other occupant is a positive weight.
+  //   two names        -> those two ARE the live pair; they alternate.
+  //   three+           -> the two live slots lottery among the set.
   if (!_runtime_theme_pin.empty()) {
     _enabled_theme_weights.clear();
     for (auto& theme : _themes) {
@@ -377,34 +574,134 @@ void ThemeBank::apply_theme_selection()
       _themes[_theme_map[name]]->enabled = true;
     }
   }
-  for (uint32_t i = 1; i < _active_themes.size(); ++i) {
-    auto theme = _active_themes[i].load();
-    if (theme && !theme->enabled) {
-      _swaps_to_match_theme = std::max(_swaps_to_match_theme, i);
+  // A saved pin list can name the same theme twice. Policy is by distinct names.
+  // Runtime pins are already unique.
+  {
+    std::vector<std::string> unique;
+    unique.reserve(_pinned_themes.size());
+    for (const auto& name : _pinned_themes) {
+      if (std::find(unique.begin(), unique.end(), name) == unique.end()) {
+        unique.push_back(name);
+      }
+    }
+    _pinned_themes = std::move(unique);
+  }
+  recompute_theme_swaps();
+}
+
+bool ThemeBank::queue_occupants_ready() const
+{
+  for (uint32_t i = 1; i <= 3 && i < _active_themes.size(); ++i) {
+    if (!_active_themes[i].load()) {
+      return false;
     }
   }
-  if (!_pinned_themes.empty()) {
-    std::unordered_set<std::string> solo(_pinned_themes.begin(), _pinned_themes.end());
-    if (_pinned_themes.size() == 1) {
-      auto pinned_index = _theme_map[_pinned_themes.front()];
-      uint32_t count = 0;
-      for (uint32_t i = 1; i < _active_themes.size(); ++i) {
-        if (_themes[pinned_index].get() == _active_themes[i]) {
-          ++count;
-        }
-      }
-      if (count < 2) {
-        _swaps_to_match_theme = std::max(_swaps_to_match_theme, 3u);
-      }
-    } else {
-      const auto* primary = _active_themes[1].load();
-      const auto* alternate = _active_themes[2].load();
-      const bool both_solo = primary && alternate && solo.count(primary->name) &&
-                             solo.count(alternate->name);
-      if (!both_solo) {
-        _swaps_to_match_theme = std::max(_swaps_to_match_theme, 3u);
+  return true;
+}
+
+void ThemeBank::install_empty_fallback()
+{
+  std::lock_guard<std::recursive_mutex> queue{_active_queue_mutex};
+  if (!_empty_fallback) {
+    _empty_fallback.reset(new ThemeInfo{0, false, {}, 0, {}, {0}, {0}, {0}, {}, {}, {}, {}, {0}});
+    _empty_fallback->drawable = false;
+  }
+  for (auto& slot : _active_themes) {
+    if (!slot.load()) {
+      slot.store(_empty_fallback.get());
+    }
+  }
+}
+
+void ThemeBank::recompute_theme_swaps()
+{
+  // Assign, do not accumulate. Once both adjacent pairs match the policy the
+  // corrective work is over, including work left by an older program.
+  if (!queue_occupants_ready() || !rotation_has_candidate()) {
+    _swaps_to_match_theme = 0;
+    return;
+  }
+
+  const bool runtime = !_runtime_theme_pin.empty();
+  const auto* s1 = _active_themes[1].load();
+  const auto* s2 = _active_themes[2].load();
+  const auto* s3 = _active_themes[3].load();
+
+  auto positive = [&](const ThemeInfo* theme) {
+    if (!theme) {
+      return false;
+    }
+    auto it = _enabled_theme_weights.find(theme->name);
+    return it != _enabled_theme_weights.end() && it->second > 0;
+  };
+  auto pinned = [&](const ThemeInfo* theme) {
+    return theme && std::find(_pinned_themes.begin(), _pinned_themes.end(), theme->name) !=
+                        _pinned_themes.end();
+  };
+  auto positive_count = [&] {
+    uint32_t count = 0;
+    for (const auto& pair : _enabled_theme_weights) {
+      if (pair.second) {
+        ++count;
       }
     }
+    return count;
+  };
+
+  bool pair12 = false;
+  bool pair23 = false;
+  if (_pinned_themes.empty()) {
+    const uint32_t themes = positive_count();
+    auto ok = [&](const ThemeInfo* a, const ThemeInfo* b) {
+      if (!positive(a) || !positive(b)) {
+        return false;
+      }
+      return themes < 2 || a->name != b->name;
+    };
+    pair12 = ok(s1, s2);
+    pair23 = ok(s2, s3);
+  } else if (_pinned_themes.size() == 1 && runtime) {
+    const auto& pin = _pinned_themes.front();
+    auto is_pin = [&](const ThemeInfo* theme) { return theme && theme->name == pin; };
+    pair12 = is_pin(s1) && is_pin(s2);
+    pair23 = is_pin(s2) && is_pin(s3);
+  } else if (_pinned_themes.size() == 1) {
+    const auto& pin = _pinned_themes.front();
+    bool partner = false;
+    for (const auto& pair : _enabled_theme_weights) {
+      if (pair.second && pair.first != pin) {
+        partner = true;
+      }
+    }
+    auto ok = [&](const ThemeInfo* a, const ThemeInfo* b) {
+      if (!a || !b) {
+        return false;
+      }
+      const bool a_pin = a->name == pin;
+      const bool b_pin = b->name == pin;
+      if (!partner) {
+        return a_pin && b_pin;
+      }
+      const bool a_ok = a_pin || positive(a);
+      const bool b_ok = b_pin || positive(b);
+      return a_ok && b_ok && (a_pin != b_pin);
+    };
+    pair12 = ok(s1, s2);
+    pair23 = ok(s2, s3);
+  } else {
+    auto ok = [&](const ThemeInfo* a, const ThemeInfo* b) {
+      return a && b && a->name != b->name && pinned(a) && pinned(b);
+    };
+    pair12 = ok(s1, s2);
+    pair23 = ok(s2, s3);
+  }
+
+  if (pair12 && pair23) {
+    _swaps_to_match_theme = 0;
+  } else if (pair12) {
+    _swaps_to_match_theme = 2;
+  } else {
+    _swaps_to_match_theme = 3;
   }
 }
 
@@ -417,8 +714,17 @@ std::vector<ThemeBank::ThemeListing> ThemeBank::list_themes() const
   for (const auto& theme : _themes) {
     ThemeListing listing;
     listing.name = theme->name;
-    auto weight = _enabled_theme_weights.find(theme->name);
-    listing.weight = weight == _enabled_theme_weights.end() ? 0 : weight->second;
+    // Configured program weight, not the effective map. A runtime pin clears that
+    // map, and `themes` would otherwise report every weight as 0.
+    listing.weight = 0;
+    if (_program) {
+      for (const auto& row : _program->enabled_theme()) {
+        if (row.theme_name() == theme->name) {
+          listing.weight = row.random_weight();
+          break;
+        }
+      }
+    }
     listing.live = theme.get() == primary || theme.get() == alternate;
     listing.pinned = std::find(_pinned_themes.begin(), _pinned_themes.end(), theme->name) !=
                      _pinned_themes.end();
@@ -484,6 +790,7 @@ void ThemeBank::set_pinned_text(std::vector<std::string> words)
 {
   _pinned_text = std::move(words);
   _pinned_text_index = 0;
+  _pinned_text_started = false;
 }
 
 const std::vector<std::string>& ThemeBank::pinned_text() const
@@ -496,6 +803,35 @@ void ThemeBank::advance_frames()
   _streamer->advance_frame(_global_fps, _change_animation, _active_themes[1].load());
   _alt_streamer->advance_frame(_global_fps, _alt_change_animation, _active_themes[2].load());
   _change_animation = _alt_change_animation = false;
+
+  // See begin_loader_uploads(). The size check rules out an unrelated texture that has the
+  // same name in this context.
+  if (const auto probe = _upload_probe.exchange(0)) {
+    GLint width = 0;
+    glBindTexture(GL_TEXTURE_2D, probe);
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &width);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    if (width == upload_probe_width) {
+      glDeleteTextures(1, &probe);
+      _loader_uploads = true;
+    }
+  }
+}
+
+void ThemeBank::begin_loader_uploads()
+{
+  static const std::vector<uint8_t> pixels(upload_probe_width * 4);
+  GLuint probe = 0;
+  glGenTextures(1, &probe);
+  if (!probe) {
+    return;
+  }
+  glBindTexture(GL_TEXTURE_2D, probe);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, upload_probe_width, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+               pixels.data());
+  glBindTexture(GL_TEXTURE_2D, 0);
+  glFinish();
+  _upload_probe = probe;
 }
 
 Image ThemeBank::get_image(bool alternate, bool* from_current_theme)
@@ -683,6 +1019,7 @@ Image ThemeBank::get_still_image(bool alternate)
         !theme.loaded_index.empty()) {
       index = theme.loaded_index[random(theme.loaded_index.size())];
     }
+    std::lock_guard<std::mutex> resident_lock{_resident_mutex};
     if (index < _all_images.size() && _all_images[index].image) {
       do_video_upload(*_all_images[index].image);
       image = *_all_images[index].image;
@@ -726,7 +1063,14 @@ const std::string& ThemeBank::get_text(bool alternate, bool exclusive)
   // theme with a large pool. Both lanes read the same list: the words are the CALLER's, so
   // there is nothing thematic about them to keep on one side.
   if (!_pinned_text.empty()) {
-    _pinned_text_index = (_pinned_text_index + 1) % _pinned_text.size();
+    // Only the main text moves the round-robin, starting at the first entry. Captions and
+    // subtext echo the entry on screen; if they advanced it, the main text would skip.
+    if (exclusive) {
+      if (_pinned_text_started) {
+        _pinned_text_index = (_pinned_text_index + 1) % _pinned_text.size();
+      }
+      _pinned_text_started = true;
+    }
     return _pinned_text[_pinned_text_index];
   }
   auto& theme = *_active_themes[alternate ? 2 : 1].load();
@@ -734,10 +1078,18 @@ const std::string& ThemeBank::get_text(bool alternate, bool exclusive)
     const static std::string none;
     return none;
   }
-  if (!exclusive) {
-    return theme.text_lines[theme.text_shuffler.next()];
+  std::size_t index;
+  if (theme.text_tiers.empty()) {
+    index = theme.text_shuffler.next();
+  } else {
+    const auto last = theme.text_lookup.find(_last_text);
+    index = pick_media_tier(theme.text_tiers, [](std::size_t) { return true; },
+                            exclusive && last != theme.text_lookup.end() ? &last->second : nullptr);
   }
-  auto text = theme.text_lines[theme.text_shuffler.next()];
+  if (!exclusive) {
+    return theme.text_lines[index];
+  }
+  auto text = theme.text_lines[index];
   for (auto& other_theme : _themes) {
     auto it = other_theme->text_lookup.find(text);
     if (it != other_theme->text_lookup.end()) {
@@ -773,7 +1125,9 @@ const std::string& ThemeBank::get_audio(bool alternate)
     const static std::string none;
     return none;
   }
-  auto r = random(theme.audio_paths.size());
+  auto r = theme.audio_tiers.empty()
+      ? random(theme.audio_paths.size())
+      : pick_media_tier(theme.audio_tiers, [](std::size_t) { return true; });
   return theme.audio_paths[r];
 }
 
@@ -792,14 +1146,18 @@ void ThemeBank::change_animation(bool alternate)
 
 bool ThemeBank::change_themes()
 {
-  if (!all_loaded() || !all_unloaded()) {
+  if (!rotation_has_candidate()) {
+    _swaps_to_match_theme = 0;
+    return false;
+  }
+  const auto* next = _active_themes.back().load();
+  const auto* prev = _active_themes.front().load();
+  if (!next || !prev || !all_loaded() || !all_unloaded()) {
     return false;
   }
   _cooldown = switch_cooldown;
   advance_theme();
-  if (_swaps_to_match_theme) {
-    --_swaps_to_match_theme;
-  }
+  recompute_theme_swaps();
   return true;
 }
 
@@ -816,9 +1174,22 @@ uint32_t ThemeBank::cache_per_theme() const
       ++enabled_themes;
     }
   }
-  return enabled_themes == 0
-      ? 0
-      : _image_cache_size / uint32_t(std::min<std::size_t>(3, enabled_themes));
+  // Nothing enabled used to return 0, and the async thread then evicted whatever
+  // the queue was still holding. Keep a budget for the themes actually resident.
+  if (enabled_themes == 0) {
+    std::unordered_set<const ThemeInfo*> resident;
+    for (const auto& slot : _active_themes) {
+      const auto* theme = slot.load();
+      if (theme && theme != _empty_fallback.get() && theme->size) {
+        resident.insert(theme);
+      }
+    }
+    enabled_themes = resident.empty() ? 1 : resident.size();
+  }
+  if (_image_cache_size == 0) {
+    return 0;
+  }
+  return _image_cache_size / uint32_t(std::min<std::size_t>(3, enabled_themes));
 }
 
 void ThemeBank::async_update()
@@ -826,7 +1197,7 @@ void ThemeBank::async_update()
   do_purge();
   auto callback = [&](const Image& image) {
     _purge_mutex.lock();
-    _purgeable_images.push_back(image.get_sf_image());
+    _purgeable_images.push_back(image.pixels());
     _purge_mutex.unlock();
   };
   // The streamers pump on EVERY tick, cooldown or not. The cooldown paces the image
@@ -834,27 +1205,68 @@ void ThemeBank::async_update()
   // animation needs replacing (its streamer was loaded for the outgoing theme), and
   // sitting behind the cooldown guaranteed 500 ticks (~5s) of the wrong theme's
   // animation on any animation-backed lane before the reload could even start.
-  _streamer->async_update(_active_themes[1].load(), callback);
-  _alt_streamer->async_update(_active_themes[2].load(), callback);
+  _streamer->async_update(_active_themes[1].load(), callback, _loader_uploads);
+  _alt_streamer->async_update(_active_themes[2].load(), callback, _loader_uploads);
+  // The 500-tick cooldown paces optional image churn (do_swap) after a theme
+  // change. It must not postpone the preload the next rotation is waiting on.
+  const bool cooling = _cooldown.load() > 0;
   if (_cooldown) {
     --_cooldown;
-    return;
   }
-
-  ++_updates;
-  // Swap some images from the active themes in and out every so often.
-  if (_updates == 128) {
-    do_swap(1);
-    do_swap(2);
+  if (!cooling) {
+    ++_updates;
+  }
+  const bool swap_tick = !cooling && _updates == 128;
+  if (swap_tick) {
+    if (auto* primary = _active_themes[1].load()) {
+      do_swap(1);
+    }
+    if (auto* alternate = _active_themes[2].load()) {
+      do_swap(2);
+    }
     _updates = 0;
   } else {
-    do_reconcile(*_active_themes[1].load());
-    do_reconcile(*_active_themes[2].load());
-    if (!all_unloaded()) {
-      do_unload(*_active_themes.front().load());
+    // One view of the queue. Reading the front, then all_unloaded(), then
+    // unloading that first pointer lets a shift authorize B and unload A.
+    std::array<ThemeInfo*, 4> slots{};
+    for (std::size_t i = 0; i < slots.size(); ++i) {
+      slots[i] = _active_themes[i].load();
     }
-    if (!all_loaded()) {
-      do_load(*_active_themes.back().load());
+    if (slots[1]) {
+      // At most one decode per update: a large photo takes a tenth of a second or more, and
+      // the animations above must not run dry behind several of them. The live theme with
+      // less to show goes first, then the other, then the preload.
+      ThemeInfo* first = slots[1];
+      ThemeInfo* second = slots[2] ? slots[2] : slots[1];
+      if (second->loaded_size < first->loaded_size) {
+        std::swap(first, second);
+      }
+      const bool loaded = do_reconcile(*first) || do_reconcile(*second);
+      // Held across the decision and the eviction. advance_theme publishes
+      // the shift under the same mutex, so the front cannot move onto a live
+      // slot between the check and do_unload.
+      std::lock_guard<std::recursive_mutex> queue{_active_queue_mutex};
+      for (std::size_t i = 0; i < slots.size(); ++i) {
+        slots[i] = _active_themes[i].load();
+      }
+      if (ThemeInfo* outgoing = slots[0]) {
+        std::size_t count = 0;
+        for (ThemeInfo* slot : slots) {
+          if (slot == outgoing) {
+            ++count;
+          }
+        }
+        if (outgoing->loaded_size && count == 1) {
+          do_unload(*outgoing);
+        }
+      }
+      if (ThemeInfo* incoming = slots[3]) {
+        const bool needs_load = !loaded && incoming->loaded_size < incoming->available_size &&
+            incoming->loaded_size < cache_per_theme();
+        if (needs_load) {
+          do_load(*incoming);
+        }
+      }
     }
   }
 }
@@ -870,27 +1282,42 @@ std::size_t ThemeBank::pick_next_theme_index()
   };
 
   if (_pinned_themes.empty()) {
-    uint32_t total = 0;
+    // uint32 sums wrap. Two weights of 2147483648 add to 0 and then look like
+    // an empty pool, or a saved pin with no partner.
+    uint64_t total = 0;
+    uint64_t other = 0;
     for (const auto& pair : _enabled_theme_weights) {
       total += pair.second;
+      if (pair.first != last) {
+        other += pair.second;
+      }
     }
+    // Nothing enabled: do not pick. Theme vector order is protobuf map order,
+    // not a meaningful fallback, and advancing would cycle a disabled theme.
     if (!total) {
-      return random(_themes.size());
+      return static_cast<std::size_t>(-1);
     }
-    auto r = random(total);
-    uint32_t t = 0;
+    // Exclude the current tail when any other positive-weight theme exists, so
+    // consecutive queue entries differ. A one-theme pool cannot do that.
+    const bool exclude = !last.empty() && other > 0;
+    const uint64_t span = exclude ? other : total;
+    auto r = random(span);
+    uint64_t t = 0;
     for (const auto& pair : _enabled_theme_weights) {
+      if (exclude && pair.first == last) {
+        continue;
+      }
       t += pair.second;
       if (r < t) {
         return index_of(pair.first);
       }
     }
-    return 0;
+    return static_cast<std::size_t>(-1);
   }
 
   if (_pinned_themes.size() == 1) {
     const auto& solo = _pinned_themes.front();
-    uint32_t roommate_total = 0;
+    uint64_t roommate_total = 0;
     for (const auto& pair : _enabled_theme_weights) {
       if (pair.first != solo) {
         roommate_total += pair.second;
@@ -900,7 +1327,7 @@ std::size_t ThemeBank::pick_next_theme_index()
       return index_of(solo);
     }
     auto r = random(roommate_total);
-    uint32_t t = 0;
+    uint64_t t = 0;
     for (const auto& pair : _enabled_theme_weights) {
       if (pair.first == solo) {
         continue;
@@ -938,7 +1365,16 @@ std::size_t ThemeBank::pick_next_theme_index()
 
 void ThemeBank::advance_theme()
 {
+  std::lock_guard<std::recursive_mutex> queue{_active_queue_mutex};
+  if (!rotation_has_candidate()) {
+    install_empty_fallback();
+    return;
+  }
   std::size_t random_theme_index = pick_next_theme_index();
+  if (random_theme_index >= _themes.size()) {
+    install_empty_fallback();
+    return;
+  }
 
   for (std::size_t i = 0; 1 + i < _active_themes.size(); ++i) {
     _active_themes[i].store(_active_themes[1 + i].load());
@@ -959,14 +1395,22 @@ void ThemeBank::advance_theme()
 
 bool ThemeBank::all_loaded() const
 {
-  const auto& next_theme = *_active_themes.back().load();
+  const auto* next = _active_themes.back().load();
+  if (!next) {
+    return false;
+  }
+  const auto& next_theme = *next;
   return next_theme.loaded_size >= next_theme.available_size ||
       next_theme.loaded_size >= cache_per_theme();
 }
 
 bool ThemeBank::all_unloaded() const
 {
-  const auto& prev_theme = *_active_themes.front().load();
+  const auto* prev = _active_themes.front().load();
+  if (!prev) {
+    return false;
+  }
+  const auto& prev_theme = *prev;
   std::size_t count = 0;
   for (const auto& active_theme : _active_themes) {
     if (active_theme.load() == &prev_theme) {
@@ -991,14 +1435,17 @@ void ThemeBank::do_swap(std::size_t active_theme_index)
   }
 }
 
-void ThemeBank::do_reconcile(ThemeInfo& theme)
+bool ThemeBank::do_reconcile(ThemeInfo& theme)
 {
-  if (theme.loaded_size < cache_per_theme()) {
+  const bool load =
+      theme.loaded_size < theme.available_size && theme.loaded_size < cache_per_theme();
+  if (load) {
     do_load(theme);
   }
   if (theme.loaded_size > cache_per_theme()) {
     do_unload(theme);
   }
+  return load;
 }
 
 void ThemeBank::do_load(ThemeInfo& theme)
@@ -1034,15 +1481,22 @@ void ThemeBank::do_load(ThemeInfo& theme)
   // Could store spare capacity due to duplicated images and load more. Might
   // get a bit confusing though.
   if (!image.use_count && !image.failed) {
-    image.image.reset(new Image{load_image(_root_path + "/" + image.path)});
-    if (!*image.image) {
+    auto loaded = std::make_unique<Image>(
+        load_image(_root_path + "/" + image.path, _image_size_limit));
+    if (*loaded) {
+      if (_loader_uploads) {
+        loaded->upload_on_loader_thread();
+        loaded->clear_pixels();
+      }
+      std::lock_guard<std::mutex> lock{_resident_mutex};
+      image.image = std::move(loaded);
+    } else {
       // Mark it dead: never retry the file, and never put the blank image in
       // the draw shuffler.
       // Also strip the base priority every theme image gets in image_shuffler
       // at construction -- otherwise the dead index still competes with
       // recently-drawn healthy images and starves rotation on small themes.
       image.failed = true;
-      image.image.reset();
       for (auto& other_theme : _themes) {
         if (!other_theme->image_members.count(index)) {
           continue;
@@ -1128,11 +1582,10 @@ void ThemeBank::do_unload(ThemeInfo& theme)
       }
     }
   }
-  if (!--image.use_count && image.image) {
-    _purge_mutex.lock();
-    _purgeable_images.push_back(image.image->get_sf_image());
-    _purge_mutex.unlock();
-    image.image.reset();
+  if (!--image.use_count) {
+    std::unique_ptr<Image> unloaded;
+    std::lock_guard<std::mutex> lock{_resident_mutex};
+    unloaded.swap(image.image);
   }
   --theme.loaded_size;
 }
@@ -1159,7 +1612,15 @@ StreamerLoad ThemeBank::do_load_animation(bool alternate)
   if (theme.animation_members.empty()) {
     return {nullptr, theme_ptr};
   }
-  auto index = theme.animation_shuffler.next();
+  std::size_t index;
+  if (theme.animation_tiers.empty()) {
+    index = theme.animation_shuffler.next();
+  } else {
+    // Tier weights are rewritten by the render thread (apply_theme_selection).
+    std::lock_guard<std::mutex> lock{theme.load_mutex};
+    index = pick_media_tier(theme.animation_tiers,
+                            [&](std::size_t member) { return !_animation_dead[member]; });
+  }
   if (!theme.animation_members.count(index) || index >= _all_animations.size() ||
       _animation_dead[index]) {
     return {nullptr, theme_ptr};
@@ -1184,18 +1645,20 @@ StreamerLoad ThemeBank::do_load_animation(bool alternate)
 void ThemeBank::do_video_upload(const Image& image) const
 {
   if (image.ensure_texture_uploaded()) {
-    // Swap the sf::Image pointer so we can delete it on the async thread (see
+    // Swap the pixel pointer so we can delete it on the async thread (see
     // do_purge() below).
     _purge_mutex.lock();
-    _purgeable_images.push_back(image.get_sf_image());
+    _purgeable_images.push_back(image.pixels());
     _purge_mutex.unlock();
-    image.clear_sf_image();
+    image.clear_pixels();
   }
 }
 
 void ThemeBank::do_purge()
 {
-  _purge_mutex.lock();
-  _purgeable_images.clear();
-  _purge_mutex.unlock();
+  // Freed outside the lock: returning many megabytes to the system takes milliseconds,
+  // and the render thread needs the lock to upload.
+  std::vector<std::shared_ptr<const uint8_t>> purging;
+  std::lock_guard<std::mutex> lock{_purge_mutex};
+  purging.swap(_purgeable_images);
 }

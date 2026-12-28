@@ -8,7 +8,8 @@
 #include <trance/theme_bank.h>
 #include <trance/visual/builtin_patterns.h>
 #include <trance/visual/builtin_visuals.h>
-#include <trance/visual/pattern_parser_v3.h>
+#include <trance/visual/pattern_parser.h>
+#include <trance/visual/pattern_text_v4.h>
 #include <algorithm>
 #include <cctype>
 #include <iostream>
@@ -16,6 +17,7 @@
 #include <cstdio>
 #include <string>
 #include <utility>
+#include <unordered_map>
 #include <vector>
 
 #pragma warning(push, 0)
@@ -239,7 +241,16 @@ void AppUi::update(sf::RenderWindow& window, sf::Time dt, Director& director, Au
     draw_program_section();
   }
   if (ImGui::CollapsingHeader("Themes")) {
-    draw_themes_section(themes);
+    // Mouse-down on this header deactivates the number box while the section
+    // is still open (the header toggles on mouse-up). That must abandon the
+    // interval, not commit it.
+    const ImVec2 header_min = ImGui::GetItemRectMin();
+    const ImVec2 header_max = ImGui::GetItemRectMax();
+    const bool abandon_rotation = ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+        ImGui::IsMouseHoveringRect(header_min, header_max, true);
+    draw_themes_section(themes, abandon_rotation);
+  } else {
+    _rotation_edit = -1;
   }
   if (ImGui::CollapsingHeader("Overlay")) {
     draw_overlay_section();
@@ -313,7 +324,20 @@ void AppUi::render(sf::RenderWindow& window)
   }
 }
 
-void AppUi::draw_status_section(Director& director, Audio& audio, const ThemeBank& themes)
+void AppUi::note_frame_late(bool late, double cpu_ms, double gpu_ms, double gap_ms,
+                            double budget_ms)
+{
+  if (!late) {
+    return;
+  }
+  _frame_late_until = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  _frame_cpu_ms = cpu_ms;
+  _frame_gpu_ms = gpu_ms;
+  _frame_gap_ms = gap_ms;
+  _frame_budget_ms = budget_ms;
+}
+
+void AppUi::draw_status_section(Director& director, Audio& audio, ThemeBank& themes)
 {
   // Reuses the same accessors draw_debug_overlay() (director.cpp, F1) reads --
   // no new Director surface added for this section. ThemeBank is passed in directly
@@ -341,6 +365,19 @@ void AppUi::draw_status_section(Director& director, Audio& audio, const ThemeBan
   };
   theme_line("theme primary  ", snap.slots[1]);
   theme_line("theme alternate", snap.slots[2]);
+  if (ImGui::Button("next")) {
+    themes.request_advance();
+  }
+  ImGui::SameLine();
+  ImGui::TextUnformatted(themes.rotation_status().c_str());
+  if (themes.advance_requested()) {
+    ImGui::TextDisabled("next: waiting on the theme cache");
+  }
+  if (std::chrono::steady_clock::now() < _frame_late_until) {
+    ImGui::TextColored(kWarnAmber,
+                       "frame late: %.0f ms after the last, frame is %.0f ms (CPU %.0f, GPU %.0f)",
+                       _frame_gap_ms, _frame_budget_ms, _frame_cpu_ms, _frame_gpu_ms);
+  }
 
   const auto& entrainment = program.entrainment();
   if (entrainment.layer().empty()) {
@@ -577,12 +614,22 @@ void AppUi::draw_builtin_body(Director& director, uint32_t type, const char* blu
     director.force_builtin_visual(type);
   }
   ImGui::SameLine();
-  // Built-in sources are compile-time constants (builtin_patterns_v3.cpp) -- shown
+  // Built-in sources are compile-time constants (builtin_patterns_v4.cpp) -- shown
   // read-only, as the modding-language reference for writing a custom pattern. Copy
   // is the intended path to editing one: paste into a new custom pattern below.
   // Returned by value; ReadOnly means InputTextMultiline never writes through the
   // pointer, so handing it this frame-local buffer is safe.
-  std::string source = builtin::pattern_source_v3(type);
+  static std::unordered_map<uint32_t, std::string> source_cache;
+  auto cached = source_cache.try_emplace(type);
+  if (cached.second) {
+    cached.first->second = builtin::pattern_source_v4(type);
+    try {
+      cached.first->second = patternv4::format_text_json(cached.first->second);
+    } catch (const std::exception&) {
+      // Retain the exact JSON if a future built-in exceeds the small text subset.
+    }
+  }
+  std::string source = cached.first->second;
   if (ImGui::Button("Copy")) {
     ImGui::SetClipboardText(source.c_str());
   }
@@ -810,13 +857,9 @@ void AppUi::draw_visuals_section(Director& director)
   if (ImGui::Button("+ New pattern")) {
     auto* added = program->add_custom_visual_pattern();
     added->set_name(unique_pattern_name(*program));
-    // Minimal valid v3 source: one pattern span with one cadence drawing a primary
-    // image. Named to match so `pattern NAME` and the proto name agree on sight
-    // (Director carries the proto's name as authoritative either way).
-    added->set_source_text("pattern " + added->name() + " for 1024f {\n"
-                           "  every 64f { image primary zoom (curve 0 -> 0.375) }\n"
-                           "  spiral speed 2\n"
-                           "}\n");
+    added->set_source_text("v4;\nparallel for 1024 every 64 {\n"
+                           "  image primary zoom 0 -> 0.375;\n"
+                           "  spiral speed 2;\n}\n");
     added->set_random_weight(1);
     added->set_enabled(true);
     // New rows compile immediately so the lint line starts out truthful, and the
@@ -884,7 +927,7 @@ void AppUi::draw_visuals_section(Director& director)
       }
     }
 
-    // Live lint: patternv3::parse is pure and cheap enough to run on edit, but not
+    // Live lint: V4 parsing is pure and cheap enough to run on edit, but not
     // per frame for every row -- cache the diagnostic and only re-parse when the row
     // changed (or was never linted). Parsed with locked_period_frames 0: the beat
     // period is Director's to supply, and a `locked` length would report a spurious
@@ -903,7 +946,7 @@ void AppUi::draw_visuals_section(Director& director)
         message = "empty name (a load-time error)";
       }
       if (message.empty()) {
-        auto parsed = patternv3::parse(pattern->source_text(), 0);
+        auto parsed = pattern::parse_source(pattern->source_text(), 0);
         if (!parsed.ok) {
           message = parsed.error;
         }
@@ -1248,7 +1291,7 @@ void AppUi::draw_media_preview(const std::string& path)
   ImGui::EndTooltip();
 }
 
-void AppUi::draw_themes_section(ThemeBank& themes)
+void AppUi::draw_themes_section(ThemeBank& themes, bool abandon_rotation_edit)
 {
   // ThemeBank is built once at startup and has no live-rebuild path; image_path edits
   // are saved immediately like everything else but only take effect on the next
@@ -1309,6 +1352,108 @@ void AppUi::draw_themes_section(ThemeBank& themes)
       ImGui::TextColored(kWarnAmber, "new folders will not become themes while this is off");
     }
     ImGui::Separator();
+  }
+
+  if (program) {
+    if (program != _rotation_edit_program) {
+      _rotation_edit_program = program;
+      _rotation_edit = -1;
+    }
+    using Program = trance_pb::Program;
+    auto mode_button = [&](const char* label, Program::ThemeRotationMode mode, const char* tip) {
+      if (ImGui::RadioButton(label, program->theme_rotation_mode() == mode) &&
+          program->theme_rotation_mode() != mode) {
+        program->set_theme_rotation_mode(mode);
+        // A number half-typed for the old mode must not land in the new one.
+        _rotation_edit = -1;
+        changed = true;
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", tip);
+      }
+    };
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("theme advance");
+    ImGui::SameLine();
+    mode_button("timed", trance_pb::Program_ThemeRotationMode_TIMED,
+                "Advance the theme queue every so many seconds of playback.\n"
+                "Paused and hidden time do not count.");
+    ImGui::SameLine();
+    mode_button("chance", trance_pb::Program_ThemeRotationMode_CHANCE,
+                "Each time a pattern moves to its next section, or the next pattern\n"
+                "starts, roll this percent chance to advance the theme queue.");
+    ImGui::SameLine();
+    mode_button("off", trance_pb::Program_ThemeRotationMode_OFF,
+                "Never advance on its own. The next button in Status still works.");
+
+    // One edit buffer serves both numbers: only the selected mode's is on screen.
+    const bool chance = program->theme_rotation_mode() == trance_pb::Program_ThemeRotationMode_CHANCE;
+    if (program->theme_rotation_mode() == trance_pb::Program_ThemeRotationMode_OFF) {
+      _rotation_edit = -1;
+    } else {
+      const int lowest = chance ? 0 : static_cast<int>(kMinThemeRotationSeconds);
+      const int highest = static_cast<int>(chance ? kMaxThemeRotationChance
+                                                  : kMaxThemeRotationSeconds);
+      const int saved = static_cast<int>(chance ? program->theme_rotation_chance()
+                                                : program->theme_rotation_seconds());
+      int value = _rotation_edit >= 0 ? _rotation_edit : saved;
+      auto clamp_value = [&](int typed) { return std::max(lowest, std::min(highest, typed)); };
+      // The knob reads _rotation_edit so it does not snap back. The proto, the
+      // clock, and the autosave wait until the edit is released.
+      bool commit_rotation = false;
+      bool rotation_active = false;
+      ImGui::PushID(chance ? "chance" : "timed");
+      if (ImGui::SliderInt(chance ? "per section" : "every", &value, lowest, highest,
+                           chance ? "%d%%" : "%d s", ImGuiSliderFlags_AlwaysClamp)) {
+        _rotation_edit = clamp_value(value);
+        value = _rotation_edit;
+      }
+      commit_rotation = ImGui::IsItemDeactivatedAfterEdit();
+      rotation_active = ImGui::IsItemActive();
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "%s",
+            chance ? "Chance of an advance at each section change. Cuts inside a section do\n"
+                     "not roll. Most built-ins are one section, so they roll when they end.\n"
+                     "A pin still wins: the queue catches up to the solo set first."
+                   : "How often the theme queue advances, in seconds of playback.\n"
+                     "This is not global fps, and it does not wait for the visual to end.\n"
+                     "A pin still wins: the queue catches up to the solo set first.");
+      }
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(52.f);
+      int typed = value;
+      if (ImGui::InputInt("##rotation_value", &typed, 0, 0,
+                          ImGuiInputTextFlags_AutoSelectAll | ImGuiInputTextFlags_CharsDecimal)) {
+        _rotation_edit = clamp_value(typed);
+        value = _rotation_edit;
+      }
+      commit_rotation = commit_rotation || ImGui::IsItemDeactivatedAfterEdit();
+      rotation_active = rotation_active || ImGui::IsItemActive();
+      ImGui::PopID();
+      if (abandon_rotation_edit) {
+        _rotation_edit = -1;
+        commit_rotation = false;
+      }
+      if (commit_rotation) {
+        const int committed = clamp_value(value);
+        _rotation_edit = -1;
+        if (committed != saved) {
+          if (chance) {
+            program->set_theme_rotation_chance(static_cast<uint32_t>(committed));
+          } else {
+            program->set_theme_rotation_seconds(static_cast<uint32_t>(committed));
+          }
+          changed = true;
+        }
+      } else if (!rotation_active) {
+        _rotation_edit = -1;
+      }
+      if (!chance) {
+        ImGui::TextDisabled("next advance in %.0f s",
+                            static_cast<double>(themes.rotation_remaining_ms()) / 1000.0);
+      }
+    }
   }
 
   // Inherit-all / inherit-none. Per-theme inheritance composes transitively (a theme
@@ -1440,10 +1585,14 @@ void AppUi::draw_themes_section(ThemeBank& themes)
       const uint32_t before_weight = weight;
       auto row = draw_weight_row("", "t" + name, &weight, &pinned, theme_pool_total,
                                  theme_stash,
-                                 "Rotation weight: each theme swap picks the next theme with\n"
-                                 "chance weight/total across enabled themes. 0 = never picked.\n"
-                                 "Solo is the live set: 1 stays resident (weights pick the\n"
-                                 "other slot), 2 are the pair, 3+ lottery among themselves.\n"
+                                 "Configured weight share: weight/total of the enabled rows.\n"
+                                 "The queue will not repeat the theme it just picked while another\n"
+                                 "theme has weight, so two themes alternate even at 99 and 1.\n"
+                                 "Solos and undrawable themes also change what actually plays.\n"
+                                 "0 = never picked.\n"
+                                 "A saved solo stays resident and weights pick the other slot.\n"
+                                 "A runtime solo of one theme occupies both slots.\n"
+                                 "Two pins are the pair. Three or more lottery.\n"
                                  "(The bank still only keeps its 4-slot window loaded.)",
                                  // Themes never pass a solo_count: one theme solo holds
                                  // one slot, it does not own the other.
@@ -1712,10 +1861,9 @@ void AppUi::draw_overlay_section()
   ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, 0.75f, 0.3f, 1.f));
   ImGui::TextWrapped(
       "Turning the overlay on makes the window click-through and closes this panel. "
-      "To come back: the tray icon's Show control panel (Windows), `overlay off` or "
-      "`show` over the command channel (--command_port), or Ctrl+C. Shift+F11 is the "
-      "global hide-everything toggle (window hidden + paused + muted; press again to "
-      "restore).");
+      "To come back: the tray icon's Show control panel (Windows), or `overlay off` "
+      "or `ui on` on the command channel. Shift+F11 hides everything (window hidden, "
+      "paused, and muted; press again to restore). The tray Quit item exits.");
   ImGui::PopStyleColor();
 
   bool on = _command_state.overlay_on;
@@ -1734,9 +1882,17 @@ void AppUi::draw_entrainment_section(Audio& audio)
   // One mute, one scope: the same Audio::ToggleMute the M key and the Shift+F11 hide
   // path drive, over ALL audio (bed + music channels), not just the bed. Reading
   // Muted() fresh each frame is what keeps the checkbox and the M key aligned.
-  bool muted = audio.Muted();
+  bool muted = _command_state.requested_mute;
   if (ImGui::Checkbox("mute all audio (M)", &muted)) {
-    audio.ToggleMute();
+    _command_state.requested_mute = muted;
+    const bool effective = _command_state.hidden || _command_state.requested_mute;
+    if (audio.Muted() != effective) {
+      audio.ToggleMute();
+    }
+  }
+  bool bed_muted = audio.bed_muted();
+  if (ImGui::Checkbox("mute bed", &bed_muted)) {
+    audio.set_bed_muted(bed_muted);
   }
   ImGui::Separator();
 
@@ -1749,6 +1905,31 @@ void AppUi::draw_entrainment_section(Audio& audio)
   // Absent/empty entrainment block = no bed (the JSON contract, session_json.cpp).
   // "Enable bed" is what keeps that contract from locking new users out: it writes
   // the stock default bed into the program, no hand-edited JSON required.
+  // The preset combo is the same overwrite the `bed preset` verb does: clear the
+  // layers, write that preset's numbers, leave master dB alone. Role names are
+  // not stored; they show only while the live layers still match.
+  bool commit = false;
+  const bool has_layers = program->entrainment().layer_size() > 0;
+  const BedPreset* matched = has_layers ? match_bed_preset(program->entrainment()) : nullptr;
+  const char* preview = matched ? matched->name : (has_layers ? "custom" : "none");
+  ImGui::SetNextItemWidth(180.f);
+  if (ImGui::BeginCombo("bed preset", preview)) {
+    for (int i = 0; i < bed_preset_count(); ++i) {
+      const BedPreset& preset = bed_preset_at(i);
+      const bool selected = matched == &preset;
+      if (ImGui::Selectable(preset.name, selected) && !selected) {
+        apply_bed_preset(*program->mutable_entrainment(), preset);
+        matched = &bed_preset_at(i);
+        commit = true;
+      }
+      if (selected) {
+        ImGui::SetItemDefaultFocus();
+      }
+    }
+    ImGui::EndCombo();
+  }
+  ImGui::TextDisabled("Replaces every layer. Master level stays.");
+
   const bool bed_on = program->entrainment().layer_size() > 0;
   if (!bed_on) {
     ImGui::TextUnformatted("bed: off");
@@ -1781,7 +1962,6 @@ void AppUi::draw_entrainment_section(Audio& audio)
   // Sliders write the proto per drag tick (no side effects) and COMMIT on release:
   // the commit reconfigures the live stream (stop, recalibrate, play) and re-pushes
   // the program for the `locked` beat clock, neither of which belongs on every tick.
-  bool commit = false;
 
   // Display the effective master (0 in the proto means the -28 default); the first
   // edit writes an explicit value, so UI-touched beds never rely on the sentinel.
@@ -1798,7 +1978,11 @@ void AppUi::draw_entrainment_section(Audio& audio)
     auto* layer = entrainment->mutable_layer(i);
     ImGui::PushID(i);
     ImGui::Separator();
-    ImGui::Text("layer %d", i);
+    if (matched && i < matched->layer_count) {
+      ImGui::Text("layer %d  %s", i, matched->layers[i].role);
+    } else {
+      ImGui::Text("layer %d", i);
+    }
     ImGui::SameLine();
     if (ImGui::SmallButton("remove")) {
       remove_index = i;

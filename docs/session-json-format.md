@@ -14,7 +14,7 @@ behavior, including limitations; future model replacement is not assumed.
 | `*.session.json` | Session; any `.json` basename is accepted. |
 | `./default.json` | Default session, created from the working directory on a no-argument cold start. |
 | `./system.json` | Default machine settings path; an optional second positional argument selects another. |
-| `*.pattern` | Plain-text v3 pattern source, referenced by the session. |
+| `*.pattern` | Pattern file, text or JSON, referenced by the session. |
 | `*.trance` | Exported standard ZIP with `session.json` at its root. |
 
 The session file's parent is the media root. Media, audio, pattern, and scan paths
@@ -34,8 +34,8 @@ overwritten with generated content.
 - Keys use the field names below. Unknown non-comment keys are errors.
 - Keys starting with `_` are ignored, including in named maps. Avoid using such
   names for programs, themes, playlist items, or variables.
-- Enums are lowercase strings. JSON uses `parallel`; CLI `--visual` calls that
-  same built-in `simple`.
+- Enums are lowercase strings. The two-lane built-in is `parallel` in JSON and
+  on the CLI.
 - Colors are `"#RRGGBB"` or `"#RRGGBBAA"`. Missing alpha means FF. Saving converts
   float components to rounded/clamped bytes.
 - Omitted fields initially have protobuf defaults: zero, false, empty string,
@@ -117,7 +117,10 @@ Deprecated flat item-level `program` and `play_time_seconds` are rejected.
 | `custom_visual_pattern[].random_weight` | Unsigned selection weight |
 | `custom_visual_pattern[].enabled` | Boolean; omitted means disabled |
 | `custom_visual_pattern[].pinned` | Boolean; cleared if disabled |
-| `global_fps` | Unsigned content tick rate; validation clamps 1–240 |
+| `global_fps` | Unsigned content tick rate; validation clamps 1–240. This is not theme pacing |
+| `theme_rotation_mode` | `timed`, `chance` or `off`: when the theme queue advances on its own. Omitted loads as `timed`, except that a file with no mode and an explicit `theme_rotation_seconds` of 0 loads as `off` (how older files spelled it). Always written |
+| `theme_rotation_seconds` | Timed mode: unsigned seconds of active playback between advances. Omitted loads as 20; clamps 1–600. Paused and hidden time do not count. Independent of `global_fps`. Kept in every mode |
+| `theme_rotation_chance` | Chance mode: percent rolled at each [section change](visuals.md#themes). Omitted loads as 25; clamps to 100. Kept in every mode |
 | `zoom_intensity` | Number; validation clamps 0–1 |
 | `spiral_colour_a`, `spiral_colour_b` | Hex colors |
 | `reverse_spiral_direction` | Boolean |
@@ -144,10 +147,10 @@ exists. Visual fallback specifically checks built-in weights and enabled pins:
 custom weights alone do not suppress default built-ins. Invalid custom source
 may still be skipped by the director.
 
-Inherited image selection picks a source tier by that source theme's rotation
-weight, then an image in the tier. A source without positive rotation weight
-gets tier weight 1. File counts do not determine relative tier share. Loading
-uses the same weighting. Animations, text, and audio use flat merged pools.
+Inherited selection picks a source tier by that source theme's rotation weight,
+then an item in the tier, for images, animations, text and audio. A source without
+positive rotation weight gets tier weight 1. File counts do not determine relative
+tier share. Image loading uses the same weighting. Fonts use a flat merged pool.
 
 ### 3.3 Themes
 
@@ -236,13 +239,13 @@ as needed; omitted numeric/color settings use validated protobuf defaults.
 
 ## 4. Pattern files
 
-Custom patterns use external plain-text v3 files. JSON has no inline
+Custom patterns are external pattern files. Session JSON has no inline
 `source_text` key. Identity comes from `name`, not the filename, and multiple
 entries may reference the same file.
 
-A missing/unreadable file fails session loading. Invalid source syntax is a
+A missing or unreadable file fails session loading. Invalid source syntax is a
 different error: the director skips that custom visual and surfaces a warning.
-See [authoring](authoring-v3-patterns.md) and [grammar](spec-grammar-v3.md).
+See the [pattern grammar](spec-grammar-v4.md).
 
 ## 5. Saving
 

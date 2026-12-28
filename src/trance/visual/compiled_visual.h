@@ -15,14 +15,14 @@ class CompiledVisual : public Visual
 {
 public:
   // `render_block` is the data-driven render (run by render_eval.cpp). An empty block
-  // falls back to pattern::default_render_block().
+  // draws nothing, matching a document with no output nodes.
   CompiledVisual(VisualControl& api, const pattern::Node& root,
                  const std::vector<pattern::RenderStmt>& render_block);
 
 private:
   // Re-pull image registers whose lane has changed theme since they were captured, so a
   // captured frame of an unloaded theme doesn't sit on screen until its effect happens to
-  // fire again. Skips `copy` snapshots, and only accepts an image the CURRENT theme
+  // fire again. Only accepts an image the CURRENT theme
   // actually produced. Run once per frame from the render lambda; see the definition.
   void refresh_stale_registers(VisualControl& api);
 

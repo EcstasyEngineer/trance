@@ -910,6 +910,7 @@ void XrOutput::render(const std::function<void(ScreenRenderer::State)>& render_f
     request_detach("frame wait failed");
     return;
   }
+  _frame_period_ms = double(frame_state.predictedDisplayPeriod) / 1e6;
   // xrWaitFrame blocks to the runtime's pacing point -- it replaces WaitGetPoses
   // as the frame governor, including while SYNCHRONIZED/VISIBLE-but-unfocused.
   XrFrameBeginInfo begin_info{XR_TYPE_FRAME_BEGIN_INFO};

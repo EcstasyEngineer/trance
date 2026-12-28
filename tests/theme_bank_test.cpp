@@ -33,6 +33,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #pragma warning(push, 0)
@@ -715,10 +716,9 @@ namespace
     for (int i = 0; i < 16000; ++i) {
       fx.bank->async_update();
       fx.bank->advance_frames();
-      // Paced, mirroring the engine: VisualApiImpl::change_themes only fires at visual
-      // boundaries (hundreds of updates apart). Calling it every iteration would swap
-      // the lane constantly and the settled-state window this case is about would never
-      // exist. 500 apart keeps 300 settled iterations per period past the grace window.
+      // Paced so a settled window exists. The engine's own clock is ThemeBank's
+      // playback interval, consumed from Director::update; this case calls the bank
+      // directly and only needs the swaps to be far apart.
       if (i % 500 == 499) {
         fx.bank->change_themes();
       }
@@ -1009,10 +1009,428 @@ namespace
     }
     check(blank == 0, "an exhausted failed tier never starves the healthy inherited tier");
   }
+
+  // The clock, the anti-repeat property, the empty-weight stay-put, and the two-pin
+  // A/A reconciliation. None of these assert one random sequence. Director::update is
+  // what asks for the swap once rotation_due() is true; if that call is removed, a
+  // playing session never advances and this clock still becomes due -- the due check
+  // is the predicate that call uses, and the swap loop below fails if change_themes
+  // stops changing the queue when another theme has weight.
+  void test_theme_rotation_policy()
+  {
+    auto fx = make_fixture("rotation", 2, 2, 8, enabled_theme_json(1, 1));
+    check(fx.bank->rotation_status() ==
+              "rotation=20s rotation_remaining_ms=20000 rotation_last=none",
+          "a loaded program with no key starts at 20s (" + fx.bank->rotation_status() + ")");
+    fx.bank->advance_rotation_ms(19999);
+    check(!fx.bank->rotation_due(), "19999ms of playback is not due");
+    fx.bank->advance_rotation_ms(1);
+    check(fx.bank->rotation_due(), "20000ms of active playback is due");
+    fx.bank->set_rotation(ThemeRotationClock::Mode::Timed, 20, 25);
+    check(fx.bank->rotation_due(), "re-setting the same interval does not postpone the swap");
+    fx.bank->note_rotation_waiting();
+    check(fx.bank->rotation_due() &&
+              fx.bank->rotation_status().find("rotation_last=waiting-on-cache") != std::string::npos,
+          "a cache miss stays due (" + fx.bank->rotation_status() + ")");
+    fx.bank->acknowledge_rotation();
+    check(!fx.bank->rotation_due() &&
+              fx.bank->rotation_status() ==
+                  "rotation=20s rotation_remaining_ms=20000 rotation_last=advanced",
+          "an accepted rotation starts a fresh interval (" + fx.bank->rotation_status() + ")");
+    fx.bank->set_rotation(ThemeRotationClock::Mode::Off, 20, 25);
+    fx.bank->advance_rotation_ms(100000);
+    check(!fx.bank->rotation_due() &&
+              fx.bank->rotation_status() ==
+                  "rotation=off rotation_remaining_ms=0 rotation_last=off",
+          "off is off (" + fx.bank->rotation_status() + ")");
+    fx.bank->rotation_section_changed();
+    check(!fx.bank->rotation_due(), "a section change does nothing while off");
+    fx.bank->request_advance();
+    check(fx.bank->advance_requested(), "next still asks for an advance while off");
+    fx.bank->clear_advance_request();
+    {
+      auto& p = (*fx.session.mutable_program_map())["p"];
+      p.set_theme_rotation_mode(trance_pb::Program_ThemeRotationMode_CHANCE);
+      p.set_theme_rotation_chance(100);
+      fx.bank->set_program(p);
+      check(!fx.bank->rotation_due(), "chance waits for a section change");
+      fx.bank->rotation_section_changed();
+      check(fx.bank->rotation_due(), "100% advances on a section change");
+      fx.bank->acknowledge_rotation();
+      p.set_theme_rotation_chance(0);
+      fx.bank->set_program(p);
+      for (int i = 0; i < 1000; ++i) {
+        fx.bank->rotation_section_changed();
+      }
+      check(!fx.bank->rotation_due(), "0% never advances and is still chance mode (" +
+                                          fx.bank->rotation_status() + ")");
+      p.set_theme_rotation_mode(trance_pb::Program_ThemeRotationMode_TIMED);
+      fx.bank->set_program(p);
+    }
+    fx.bank->request_advance();
+    check(fx.bank->advance_requested(), "next asks for the same advance the clock uses");
+    fx.bank->clear_advance_request();
+    check(!fx.bank->advance_requested(), "a finished advance clears the request");
+
+    auto start = fx.bank->debug_snapshot();
+    check(start.slots[1].valid && start.slots[2].valid &&
+              start.slots[1].name != start.slots[2].name,
+          "two weighted themes do not start on the same live pair");
+    int swaps = 0;
+    int repeats = 0;
+    for (int i = 0; i < 40; ++i) {
+      for (int u = 0; u < 20; ++u) {
+        fx.bank->async_update();
+      }
+      if (!fx.bank->change_themes()) {
+        continue;
+      }
+      auto snap = fx.bank->debug_snapshot();
+      ++swaps;
+      if (snap.slots[1].name == snap.slots[2].name || snap.slots[2].name == snap.slots[3].name) {
+        ++repeats;
+      }
+    }
+    check(swaps >= 5, "swaps landed often enough to see a repeat if the exclusion was gone (" +
+                          std::to_string(swaps) + ")");
+    check(repeats == 0, "consecutive queue entries differ while another theme has weight (" +
+                            std::to_string(repeats) + ")");
+
+    auto& program = (*fx.session.mutable_program_map())["p"];
+    for (auto& theme : *program.mutable_enabled_theme()) {
+      if (theme.theme_name() == "media") {
+        theme.set_random_weight(99);
+      } else {
+        theme.set_random_weight(1);
+      }
+    }
+    fx.bank->set_program(program);
+    repeats = 0;
+    swaps = 0;
+    for (int i = 0; i < 30; ++i) {
+      for (int u = 0; u < 20; ++u) {
+        fx.bank->async_update();
+      }
+      if (!fx.bank->change_themes()) {
+        continue;
+      }
+      auto snap = fx.bank->debug_snapshot();
+      ++swaps;
+      if (snap.slots[1].name == snap.slots[2].name || snap.slots[2].name == snap.slots[3].name) {
+        ++repeats;
+      }
+    }
+    check(swaps >= 5 && repeats == 0,
+          "99 and 1 still alternate consecutive entries (swaps " + std::to_string(swaps) +
+              ", repeats " + std::to_string(repeats) + ")");
+
+    for (auto& theme : *program.mutable_enabled_theme()) {
+      theme.set_random_weight(theme.theme_name() == "media" ? 1 : 0);
+      theme.set_pinned(false);
+    }
+    fx.bank->set_program(program);
+    int solo_swaps = 0;
+    int solo_repeats = 0;
+    int solo_other = 0;
+    for (int i = 0; i < 12; ++i) {
+      for (int u = 0; u < 20; ++u) {
+        fx.bank->async_update();
+      }
+      if (!fx.bank->change_themes()) {
+        continue;
+      }
+      ++solo_swaps;
+      auto snap = fx.bank->debug_snapshot();
+      if (snap.slots[3].name != "media") {
+        ++solo_other;
+      }
+      if (snap.slots[3].name == "media" && snap.slots[2].name == "media") {
+        ++solo_repeats;
+      }
+    }
+    check(solo_swaps >= 3 && solo_other == 0 && solo_repeats >= 1,
+          "one positive-weight theme may repeat (" + std::to_string(solo_repeats) + "/" +
+              std::to_string(solo_swaps) + ", other " + std::to_string(solo_other) + ")");
+
+    const auto occupied = fx.bank->debug_snapshot().slots[3].name;
+    for (auto& theme : *program.mutable_enabled_theme()) {
+      theme.set_random_weight(0);
+      theme.set_pinned(false);
+    }
+    fx.bank->set_program(program);
+    check(!fx.bank->swaps_to_match_theme(), "an empty pool does not schedule corrective swaps");
+    int refused = 0;
+    for (int i = 0; i < 8; ++i) {
+      for (int u = 0; u < 20; ++u) {
+        fx.bank->async_update();
+      }
+      if (!fx.bank->change_themes()) {
+        ++refused;
+      }
+    }
+    check(refused == 8 && fx.bank->debug_snapshot().slots[3].name == occupied,
+          "zero weights do not advance onto a disabled theme");
+    int blank = 0;
+    for (int i = 0; i < 400; ++i) {
+      fx.bank->async_update();
+      if (!fx.bank->get_current_theme_image(false)) {
+        ++blank;
+      }
+    }
+    check(blank == 0, "an empty pool does not evict the themes the queue is holding");
+    fx.bank->advance_rotation_ms(20000);
+    fx.bank->note_rotation_empty();
+    check(fx.bank->rotation_due() &&
+              fx.bank->rotation_status().find("rotation_last=empty-pool") != std::string::npos,
+          "an empty pool stays due (" + fx.bank->rotation_status() + ")");
+
+    auto pinned = make_fixture("rotation_pin", 2, 2, 8, enabled_theme_json(1, 1));
+    auto& pin_program = (*pinned.session.mutable_program_map())["p"];
+    for (auto& theme : *pin_program.mutable_enabled_theme()) {
+      theme.set_pinned(theme.theme_name() == "media");
+      if (theme.theme_name() == "media") {
+        theme.set_random_weight(0);
+      }
+    }
+    pinned.bank->set_program(pin_program);
+    for (int i = 0; i < 40 && pinned.bank->swaps_to_match_theme(); ++i) {
+      for (int u = 0; u < 30; ++u) {
+        pinned.bank->async_update();
+      }
+      pinned.bank->change_themes();
+    }
+    auto saved = pinned.bank->debug_snapshot();
+    const bool saved_pair =
+        (saved.slots[1].name == "media" && saved.slots[2].name == "media/own") ||
+        (saved.slots[1].name == "media/own" && saved.slots[2].name == "media");
+    check(!pinned.bank->swaps_to_match_theme() && saved_pair &&
+              (saved.slots[2].name == "media" ? saved.slots[3].name == "media/own"
+                                              : saved.slots[3].name == "media"),
+          "a saved solo stays resident and the other slot is the weighted partner");
+
+    for (auto& theme : *pin_program.mutable_enabled_theme()) {
+      if (theme.theme_name() == "media") {
+        theme.set_random_weight(7);
+      }
+    }
+    pinned.bank->set_program(pin_program);
+    auto err = pinned.bank->set_runtime_theme_pin({"media"});
+    check(err.empty(), "single runtime pin accepted (" + err + ")");
+    uint32_t listed_weight = 0;
+    for (const auto& row : pinned.bank->list_themes()) {
+      if (row.name == "media") {
+        listed_weight = row.weight;
+      }
+    }
+    check(listed_weight == 7,
+          "themes reports the configured weight under a runtime pin (" +
+              std::to_string(listed_weight) + ")");
+    for (int i = 0; i < 40 && pinned.bank->swaps_to_match_theme(); ++i) {
+      for (int u = 0; u < 30; ++u) {
+        pinned.bank->async_update();
+      }
+      pinned.bank->change_themes();
+    }
+    auto solo = pinned.bank->debug_snapshot();
+    check(!pinned.bank->swaps_to_match_theme() && solo.slots[1].name == "media" &&
+              solo.slots[2].name == "media" && solo.slots[3].name == "media",
+          "one runtime pin occupies both live slots and the prefetched next");
+    err = pinned.bank->set_runtime_theme_pin({"media", "media/own"});
+    check(err.empty(), "two-pin accepted (" + err + ")");
+    check(pinned.bank->swaps_to_match_theme() != 0,
+          "A/A is not already the pair when two distinct themes are pinned");
+    for (int i = 0; i < 40 && pinned.bank->swaps_to_match_theme(); ++i) {
+      for (int u = 0; u < 30; ++u) {
+        pinned.bank->async_update();
+      }
+      pinned.bank->change_themes();
+    }
+    auto pair = pinned.bank->debug_snapshot();
+    const bool live_pair = pair.slots[1].name != pair.slots[2].name &&
+                           (pair.slots[1].name == "media" || pair.slots[1].name == "media/own") &&
+                           (pair.slots[2].name == "media" || pair.slots[2].name == "media/own");
+    const bool next_pair = pair.slots[2].name != pair.slots[3].name &&
+                           (pair.slots[3].name == "media" || pair.slots[3].name == "media/own");
+    check(!pinned.bank->swaps_to_match_theme() && live_pair && next_pair,
+          "two pins repair a stale next into exactly that pair");
+  }
+
+  // One own gif (2x1) inheriting twenty (1x1), weighted 4:1. A pick over the merged pool
+  // plays the own gif about 5% of the time. All files last equally long, so the share of
+  // frames is the share of picks.
+  void test_inherited_animation_weights()
+  {
+    AnimFixture fx;
+    fx.root = scratch_root() / "anim_weights";
+    std::filesystem::remove_all(fx.root);
+    for (int i = 0; i < 20; ++i) {
+      write_file(fx.root / "media" / ("p" + std::to_string(i) + ".gif"),
+                 std::string{reinterpret_cast<const char*>(kGif2Frame), sizeof(kGif2Frame)});
+    }
+    write_file(fx.root / "media" / "own" / "o.gif",
+               std::string{reinterpret_cast<const char*>(kGif2Frame2x1), sizeof(kGif2Frame2x1)});
+    write_file(fx.root / "s.session.json", std::string{R"json({
+  "format": "trance-session", "format_version": 1,
+  "first_playlist_item": "main",
+  "playlist": { "main": { "standard": { "program": "p" } } },
+  "program_map": { "p": { "global_fps": 120, "enabled_theme": [
+    { "theme_name": "media/own", "random_weight": 4 },
+    { "theme_name": "media", "random_weight": 1 } ] } },
+  "theme_scan_root": { "dir": ".", "auto_rescan": false },
+  "theme_map": {
+    "media": { "scan": "media" },
+    "media/own": { "scan": { "dir": "media/own", "inherit": true } }
+  }
+})json"});
+    fx.session =
+        load_session_json((fx.root / "s.session.json").string(), fx.root.string(), fx.sidecar);
+    fx.system = get_default_system();
+    fx.bank = std::make_unique<ThemeBank>(
+        fx.root.string(), fx.session, fx.system, fx.session.program_map().at("p"),
+        fx.sidecar.theme_tiers, fx.sidecar.text_tiers, fx.sidecar.animation_tiers,
+        fx.sidecar.audio_tiers);
+    const bool lane = fx.bank->debug_snapshot().slots[1].name != "media/own";
+    int own = 0, frames = 0;
+    for (int i = 0; i < 60000; ++i) {
+      fx.bank->async_update();
+      fx.bank->change_animation(lane);
+      fx.bank->advance_frames();
+      if (auto frame = fx.bank->get_animation(lane)) {
+        ++frames;
+        own += frame.width() == kOwnWidth;
+      }
+    }
+    const double share = frames ? double(own) / frames : 0.;
+    check(share > .7 && share < .9,
+          "inherited animations follow 4:1 weights, not file counts: " + std::to_string(share));
+  }
+
+  // Text and audio come from theme files listed in a real session, so the spans are the
+  // loader's own. 1 own entry against 100 inherited: an unweighted pick gives own ~1%.
+  // The player's arrangement: a small start, then a loader thread with its own context that
+  // fills the cache and uploads what it loads.
+  void test_loader_thread()
+  {
+    auto fx = make_fixture("loader_thread", 6, 6, 12,
+                           enabled_theme_json(1, 1));
+    ThemeLoadOptions options;
+    options.initial_images = 2;
+    ThemeBank bank{fx.root.string(), fx.session, fx.system, fx.session.program_map().at("p"),
+                   fx.sidecar.theme_tiers, {}, {}, {}, options};
+    auto slots = bank.debug_snapshot().slots;
+    check(slots[1].loaded == 2 && slots[2].loaded == 2 && slots[3].loaded <= 2,
+          "a limited start decodes only the first stills of the live themes");
+    check(bool(bank.get_image(false)) && bool(bank.get_image(true)),
+          "and both lanes can already draw");
+
+    auto* render_context = sf::Context::getActiveContext();
+    sf::Context loader_context;
+    check(loader_context.setActive(false) &&
+              const_cast<sf::Context*>(render_context)->setActive(true),
+          "a second context is available for the loader");
+    auto on_loader = [&](int updates, bool begin) {
+      std::thread{[&] {
+        (void) loader_context.setActive(true);
+        if (begin) {
+          bank.begin_loader_uploads();
+        }
+        for (int i = 0; i < updates; ++i) {
+          bank.async_update();
+        }
+        (void) loader_context.setActive(false);
+      }}.join();
+    };
+    on_loader(1, true);
+    // Confirms the shared context; until then nothing may rely on the loader's textures.
+    bank.advance_frames();
+    on_loader(100, false);
+    slots = bank.debug_snapshot().slots;
+    check(slots[1].loaded == 6 && slots[2].loaded == 6 && slots[3].loaded == 6,
+          "the loader thread fills the rest of the cache");
+
+    // The render context has to see what the loader's context uploaded, at the right size.
+    bool all_present = true;
+    std::set<uint32_t> textures;
+    for (int i = 0; i < 40; ++i) {
+      const auto image = bank.get_image(i % 2);
+      GLint width = 0;
+      glBindTexture(GL_TEXTURE_2D, image.texture());
+      glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &width);
+      all_present &= image && width == GLint(image.width()) && !image.pixels();
+      textures.insert(image.texture());
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
+    check(all_present && textures.size() > 4,
+          "textures uploaded by the loader thread are drawable on the render thread");
+  }
+
+  void test_text_and_audio_selection()
+  {
+    std::cout << "text and audio pools\n";
+    const auto root = scratch_root() / "text_audio";
+    std::filesystem::remove_all(root);
+    write_file(root / "media/own/own.txt", "OWN\n");
+    write_file(root / "media/own/own.wav", "x");
+    std::string lines;
+    for (int i = 0; i < 100; ++i) {
+      lines += "PARENT" + std::to_string(i) + "\n";
+      write_file(root / "media" / ("p" + std::to_string(i) + ".wav"), "x");
+    }
+    write_file(root / "media/parent.txt", lines);
+    write_file(root / "s.session.json", std::string{R"json({
+  "format": "trance-session", "format_version": 1,
+  "first_playlist_item": "main",
+  "playlist": { "main": { "standard": { "program": "p" } } },
+  "program_map": { "p": { "global_fps": 120, "enabled_theme": [
+    { "theme_name": "media/own", "random_weight": 4 },
+    { "theme_name": "media", "random_weight": 1 } ] } },
+  "theme_scan_root": { "dir": ".", "auto_rescan": false },
+  "theme_map": {
+    "media": { "scan": "media" },
+    "media/own": { "scan": { "dir": "media/own", "inherit": true } }
+  }
+})json"});
+    SessionJsonSidecar sidecar;
+    auto session = load_session_json((root / "s.session.json").string(), root.string(), sidecar);
+    ThemeBank bank{root.string(), session, get_default_system(), session.program_map().at("p"),
+                   sidecar.theme_tiers, sidecar.text_tiers, sidecar.animation_tiers,
+                   sidecar.audio_tiers};
+
+    const bool lane = bank.debug_snapshot().slots[1].name != "media/own";
+    int own_text = 0, own_hero = 0, own_audio = 0;
+    const int picks = 10000;
+    for (int i = 0; i < picks; ++i) {
+      own_text += bank.get_text(lane, false) == "OWN";
+      own_hero += bank.get_text(lane, true) == "OWN";
+      own_audio += bank.get_audio(lane).find("own.wav") != std::string::npos;
+    }
+    auto near_80 = [&](int n) { return n > picks * 74 / 100 && n < picks * 86 / 100; };
+    check(near_80(own_text), "caption text follows 4:1 weights: " + std::to_string(own_text));
+    check(near_80(own_hero), "main text follows 4:1 weights: " + std::to_string(own_hero));
+    check(near_80(own_audio), "audio follows 4:1 weights: " + std::to_string(own_audio));
+
+    bank.set_pinned_text({"red", "blue fish", "green"});
+    check(bank.get_text(false, false) == "red", "a caption before any main text shows entry one");
+    bool order = true, echo = true;
+    for (const auto* expected : {"red", "blue fish", "green", "red"}) {
+      order &= bank.get_text(false, true) == expected;
+      for (int i = 0; i < 16; ++i) {
+        echo &= bank.get_text(true, false) == expected;
+      }
+    }
+    check(order, "pinned main text starts at entry one and visits each in order");
+    check(echo, "captions echo the pinned entry without advancing it");
+    bank.set_pinned_text({"new first", "new second"});
+    check(bank.get_text(false, true) == "new first", "a new pin restarts at its first entry");
+  }
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+  if (argc == 2 && std::string{argv[1]} == "--headless") {
+    test_text_and_audio_selection();
+    return g_fail ? 1 : 0;
+  }
   // A GL CONTEXT is all ThemeBank needs -- no window. get_image -> do_video_upload ->
   // Image::ensure_texture_uploaded issues glGenTextures/glTexImage2D against whatever
   // context is current, and nothing in this test draws.
@@ -1033,9 +1451,12 @@ int main()
   test_weight_change_moves_the_mix();
   test_animations_stay_in_their_theme();
   test_theme_change_is_detectable();
+  test_inherited_animation_weights();
   test_lane_animation_follows_theme_swap();
   test_anim_fallback_latch();
   test_failed_images_do_not_fill_the_cache();
+  test_theme_rotation_policy();
+  test_loader_thread();
 
   if (g_fail) {
     std::cout << g_fail << " check(s) failed\n";

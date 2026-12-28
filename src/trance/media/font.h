@@ -28,24 +28,38 @@ public:
     float v;
   };
 
+  // Running bounds of a line of text, so appending to it costs only the new characters.
+  struct extent {
+    sf::Vector2f pos;
+    sf::Vector2f min = {256.f, 256.f};
+    sf::Vector2f max = {-256.f, -256.f};
+    uint32_t prev = 0;
+
+    sf::Vector2f size() const { return {max.x - min.x, max.y - min.y}; }
+  };
+
   const std::string& get_path() const;
   void bind_texture(bool large) const;
   sf::Vector2f get_size(const std::string& text, bool large) const;
-  std::vector<vertex> get_vertices(const std::string& text, bool large) const;
+  void extend(extent& bounds, const std::string& text, bool large) const;
+  const std::vector<vertex>& get_vertices(const std::string& text, bool large) const;
 
 private:
-  struct rectangle {
-    sf::Vector2f min;
-    sf::Vector2f max;
-  };
-
   uint32_t char_size(bool large) const;
-  rectangle compute_size(const std::string& text, bool large) const;
+  extent compute_size(const std::string& text, bool large) const;
 
   std::string _path;
   uint32_t _large_char_size;
   uint32_t _small_char_size;
   std::unique_ptr<sf::Font> _font;
+
+  // Text on screen repeats from frame to frame, so keep what was laid out. Texture
+  // coordinates are fractions of the glyph atlas, so a layout is good until that grows.
+  struct layout {
+    std::vector<vertex> vertices;
+    sf::Vector2u atlas_size;
+  };
+  mutable std::unordered_map<std::string, layout> _layouts[2];
 };
 
 // An LRU cache for font objects.

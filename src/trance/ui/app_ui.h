@@ -18,7 +18,7 @@
 //     same shape as a Themes row: a weight row (on/off, pin, weight, effective share)
 //     followed by the name as an expander. A built-in's expander holds Force now, Copy
 //     and its read-only v3 grammar source (the modding-language reference); a custom
-//     pattern's holds its editable name + word-wrapped source, live patternv3::parse
+//     pattern's holds its editable name + word-wrapped source, live native V4 parse
 //     lint, Apply/Force now/Remove. A built-in with no visual_type row at all still
 //     draws (at weight 0) and materializes its entry on first touch, so a session that
 //     omits one can still force it and add it back. Forcing goes through
@@ -55,7 +55,10 @@
 //     editing Program::entrainment in place. "Enable bed" writes the stock default
 //     bed (default_entrainment_bed) into a program whose JSON has no entrainment
 //     block -- absent block = no bed, and this button is what keeps that from
-//     locking the feature behind hand-edited JSON. Slider edits write the proto per
+//     locking the feature behind hand-edited JSON. A bed-preset combo overwrites
+//     the layers with one conditioner preset (apply_bed_preset) and does not
+//     change master dB. Role names are UI-only and show only while the layers
+//     still match that preset. Slider edits write the proto per
 //     drag tick but commit (fire on_program_change, which also refreshes the live
 //     bed via Audio::SetEntrainment) on RELEASE, so the stream isn't restarted per
 //     tick. Persisted by the autosave, same as every other program edit.
@@ -87,6 +90,7 @@
 // can't truncate the session.
 //
 // TODO: persist last-forced-visual / mute state / UI-open once JSON settings land.
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -160,7 +164,14 @@ public:
   bool visible() const { return _visible; }
   void toggle() { _visible = !_visible; }
   // Remote-controlled visibility (the `ui on|off` verbs) -- same state F2 toggles.
-  void set_visible(bool visible) { _visible = visible; }
+  void set_visible(bool visible)
+  {
+    if (!visible) {
+      // A half-typed rotation number is not a session edit.
+      _rotation_edit = -1;
+    }
+    _visible = visible;
+  }
 
   // True while an ImGui text field is active (io.WantTextInput). handle_events()
   // checks this before the Escape/F2 panel toggle: Escape's standard ImGui meaning
@@ -172,6 +183,11 @@ public:
   // main.cpp's loop, which flips `running` -- the same clean exit path as the tray
   // Quit / window close.
   bool quit_requested() const { return _quit_requested; }
+  // Set from the playback loop after a content frame is drawn. Late means CPU or GPU work
+  // took more than half of budget_ms, or gap_ms since the last frame passed one and a half.
+  // Shown for a second, because a single late frame is gone before it can be read.
+  void note_frame_late(bool late, double cpu_ms, double gpu_ms, double gap_ms,
+                       double budget_ms);
 
   // Forwarded from handle_events() so ImGui can see keyboard/mouse input while open.
   void process_event(sf::RenderWindow& window, const sf::Event& event);
@@ -188,14 +204,14 @@ public:
   void render(sf::RenderWindow& window);
 
 private:
-  void draw_status_section(Director& director, Audio& audio, const ThemeBank& themes);
+  void draw_status_section(Director& director, Audio& audio, ThemeBank& themes);
   void draw_visuals_section(Director& director);
   // The body of one built-in's expander: Force now, Copy, and its read-only v3 source
   // (word-wrapped). Shared by the editable path and the read-only one taken when the
   // active program is the built-in default.
   void draw_builtin_body(Director& director, uint32_t type, const char* blurb);
   void draw_program_section();
-  void draw_themes_section(ThemeBank& themes);
+  void draw_themes_section(ThemeBank& themes, bool abandon_rotation_edit);
   // The theme named by `name`'s parent DIRECTORY, skipping directories that have no
   // theme of their own; "" when nothing is above it. Mirrors the loader's rule
   // (resolve_theme_inheritance, session_json.cpp) so the panel and the next load agree.
@@ -325,12 +341,17 @@ private:
   bool _window_focused = false;  // Last focus state delivered to imgui-SFML.
   bool _init_failed = false;
   bool _quit_requested = false;
+  std::chrono::steady_clock::time_point _frame_late_until{};
+  double _frame_cpu_ms = 0;
+  double _frame_gpu_ms = 0;
+  double _frame_gap_ms = 0;
+  double _frame_budget_ms = 0;
   // An ImGui frame is open (update() ran, render() hasn't) -- pairs Update/Render.
   bool _frame_started = false;
   // Last force_pattern_from_source() parse error, shown inline in the Visuals section
   // until the next click. Empty when nothing failed.
   std::string _last_pattern_error;
-  // Per-custom-pattern-row lint, keyed by row index: "" = OK, else the patternv3
+  // Per-custom-pattern-row lint, keyed by row index: "" = OK, else the V4 parser
   // "line:col: message" (or a duplicate/empty-name complaint). Cached so parse only
   // runs when a row's name/source actually changed, not every frame; invalidated by
   // erasing the row's entry, and cleared wholesale when row indices shift.
@@ -410,6 +431,12 @@ private:
   // playlist can advance under us -- same idiom as _weight_stash_program).
   std::string _bed_stash;
   const trance_pb::Program* _bed_stash_program = nullptr;
+
+  // The theme-advance number (seconds or percent, whichever mode is selected) while
+  // the slider or the number box is active. -1 means the widgets show the Program's. The Program proto is written on
+  // release, so a bed command or closing the panel cannot publish a partial value.
+  int _rotation_edit = -1;
+  const trance_pb::Program* _rotation_edit_program = nullptr;
 };
 
 #endif

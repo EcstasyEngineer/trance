@@ -26,6 +26,10 @@ public:
   void TriggerEvent(const trance_pb::AudioEvent& event);
   // Set the entrainment bed for the active program (preset or explicit layers).
   void SetEntrainment(const trance_pb::Entrainment& config);
+  // Silence only the entrainment bed. Theme and playlist audio keep playing,
+  // and the program's layers stay where they are.
+  void set_bed_muted(bool muted);
+  bool bed_muted() const { return _bed_muted; }
   void Update();
 
   // Toggle a global mute over every channel and the entrainment bed (bound to
@@ -77,6 +81,7 @@ private:
 
   std::string _root_path;
   bool _muted = false;
+  bool _bed_muted = false;
   // Whether PauseAll() is in effect, and when it started -- ResumeAll() slides every
   // live fade's start point forward by that span so the fade continues from exactly
   // where it stopped being audible.

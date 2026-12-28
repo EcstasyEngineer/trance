@@ -3,6 +3,7 @@
 #include <common/media/image.h>
 #include <common/util.h>
 #include <trance/media/async_streamer.h>
+#include <trance/theme_rotation.h>
 #include <array>
 #include <atomic>
 #include <map>
@@ -26,6 +27,17 @@ namespace trance_pb
   class Theme;
 }
 
+struct ThemeLoadOptions {
+  // How many stills to decode for each live theme before the constructor returns. The
+  // default, zero, fills the cache. A caller that runs async_update() on its own thread
+  // can ask for a few, and let that thread load the rest while it opens a window.
+  std::size_t initial_images = 0;
+  // Display size in pixels. Stills much larger than it can show are reduced as they
+  // load. Zero keeps them whole.
+  uint32_t display_width = 0;
+  uint32_t display_height = 0;
+};
+
 // ThemeBank keeps two Themes active at all times with a number of images
 // in memory each so that a variety of these images can be displayed with no
 // load delay. It also asynchronously loads a third theme into memory so that
@@ -36,11 +48,19 @@ public:
   // `theme_tiers` (from SessionJsonSidecar) describes how each theme's image pool splits
   // into its own content plus inherited ancestor content, as contiguous {source, count}
   // spans in pool order. Pass an empty map for the flat behaviour: every pool is then one
-  // tier and selection is a plain shuffle over the union.
+  // tier and selection is a plain shuffle over the union. The other three describe the
+  // text, animation and audio pools the same way.
   ThemeBank(const std::string& root_path, const trance_pb::Session& session,
             const trance_pb::System& system, const trance_pb::Program& program,
             const std::map<std::string, std::vector<std::pair<std::string, uint32_t>>>&
-                theme_tiers = {});
+                theme_tiers = {},
+            const std::map<std::string, std::vector<std::pair<std::string, uint32_t>>>&
+                text_tiers = {},
+            const std::map<std::string, std::vector<std::pair<std::string, uint32_t>>>&
+                animation_tiers = {},
+            const std::map<std::string, std::vector<std::pair<std::string, uint32_t>>>&
+                audio_tiers = {},
+            const ThemeLoadOptions& options = {});
 
   const std::string& get_root_path() const;
   void set_program(const trance_pb::Program& program);
@@ -150,8 +170,41 @@ public:
   bool change_themes();
   bool swaps_to_match_theme() const;
 
+  // Scheduled theme rotation. Milliseconds of ACTIVE playback: the main loop calls
+  // advance_rotation_ms only while not paused and not hidden, and the interval does
+  // not scale with global_fps. The director calls rotation_section_changed when the
+  // pattern moves to its next section; in chance mode that is one roll. set_rotation
+  // leaves the clock alone when the setting is unchanged, so a weight edit that
+  // re-pushes the program cannot postpone a swap. acknowledge_rotation runs only after a scheduled
+  // change_themes succeeds and resets the clock to zero. A cache miss or an empty
+  // pool stays due. Director::update is the production caller for those notes.
+  // request_advance is the F2 "next" button: the same change_themes attempt, kept
+  // until the cache can take it, in every mode, off included.
+  void set_rotation(ThemeRotationClock::Mode mode, uint32_t seconds, uint32_t percent);
+  void rotation_section_changed();
+  void advance_rotation_ms(uint64_t ms);
+  bool rotation_due() const;
+  void acknowledge_rotation();
+  void note_rotation_waiting();
+  void note_rotation_empty();
+  uint64_t rotation_remaining_ms() const;
+  // "rotation=20s rotation_remaining_ms=20000 rotation_last=none"
+  // or "rotation=25% rotation_remaining_ms=0 rotation_last=none"
+  // or "rotation=off rotation_remaining_ms=0 rotation_last=off".
+  std::string rotation_status() const;
+  // False when nothing pinned and nothing has positive weight. A scheduled
+  // rotation then stays due with last=empty-pool and does not advance.
+  bool rotation_has_candidate() const;
+  void request_advance();
+  bool advance_requested() const;
+  void clear_advance_request();
+
   // Called from separate update thread to perform async loading/unloading.
   void async_update();
+  // Called once from that thread if it has a current GL context of its own, before the
+  // first async_update(). Textures are then uploaded there instead of on the render thread,
+  // once advance_frames() has confirmed that the two contexts really share them.
+  void begin_loader_uploads();
 
   // Read-only snapshot of the bank's internal state for the debug overlay.
   // Slots map to the active-theme queue: [0] unloading, [1] primary (used by
@@ -279,6 +332,18 @@ private:
     // nor a load target; atomic because the render thread gates theme swaps on it.
     std::atomic<std::size_t> available_size{0};
     std::vector<std::size_t> tier_failed_count;
+
+    // Weighted sources for the pools that have no residency to track. `members` index
+    // text_lines / _all_animations / audio_paths. Left empty when a pool has fewer than
+    // two non-empty sources, which is then the plain pick over the whole pool.
+    struct MediaTier {
+      std::string source;
+      uint32_t weight = 1;
+      std::vector<std::size_t> members;
+    };
+    std::vector<MediaTier> text_tiers;
+    std::vector<MediaTier> animation_tiers;
+    std::vector<MediaTier> audio_tiers;
   };
 
   // Data for each possible image.
@@ -296,6 +361,10 @@ private:
   void advance_theme();
   bool all_loaded() const;
   bool all_unloaded() const;
+  bool queue_occupants_ready() const;
+  void install_empty_fallback();
+  void recompute_theme_swaps();
+  void note_rotation(ThemeRotationClock::Last blocked);
   // Recomputes which themes are enabled, their rotation weights and the effective
   // solo set, from the active program and then from the runtime overlay on top of
   // it. Called by set_program and by every runtime-pin change.
@@ -317,7 +386,8 @@ private:
   // Called from the async_update thread and can load images from files
   // into RAM as necessary.
   void do_swap(std::size_t active_theme_index);
-  void do_reconcile(ThemeInfo& theme);
+  // Returns whether it had an image to load.
+  bool do_reconcile(ThemeInfo& theme);
   void do_load(ThemeInfo& theme);
   void do_unload(ThemeInfo& theme);
   // The returned tag is the lane's ThemeInfo* at pick time (read once, so the pick and
@@ -383,20 +453,40 @@ private:
   // Round-robin rather than shuffled -- "display exactly these words" wants each of them
   // shown, predictably, and a single pinned word must read as a constant.
   std::vector<std::string> _pinned_text;
+  // The word on screen, and whether the main text has drawn since the pin was set.
   std::size_t _pinned_text_index = 0;
+  bool _pinned_text_started = false;
   // Vector of themes.
   std::vector<std::unique_ptr<ThemeInfo>> _themes;
   // Currently-active themes in queue.
   std::array<std::atomic<ThemeInfo*>, 4> _active_themes;
+  // Covers a whole queue shift and the async thread's decision to unload the
+  // front. The four atomics are published one store at a time; without this,
+  // the worker can authorize the front it snapped and unload that theme after
+  // a later shift has put it on a live slot.
+  std::recursive_mutex _active_queue_mutex;
 
   const uint32_t _image_cache_size;
   uint32_t _swaps_to_match_theme;
+  bool _advance_requested = false;
+  ThemeRotationClock _rotation;
+  // Used only when the program enables nothing drawable, so the four slots are
+  // never null and image reads have an inert theme to land on.
+  std::unique_ptr<ThemeInfo> _empty_fallback;
   uint32_t _updates;
   uint32_t _global_fps;
   std::atomic<uint32_t> _cooldown;
 
   mutable std::mutex _purge_mutex;
-  mutable std::vector<std::shared_ptr<sf::Image>> _purgeable_images;
+  mutable std::vector<std::shared_ptr<const uint8_t>> _purgeable_images;
+
+  // Guards ImageInfo::image. Two themes can share a file, so neither theme's load_mutex
+  // stops the loader from replacing it under a reader.
+  std::mutex _resident_mutex;
+  ImageSizeLimit _image_size_limit;
+  static const int upload_probe_width = 7;
+  std::atomic<uint32_t> _upload_probe{0};
+  std::atomic<bool> _loader_uploads{false};
 };
 
 #endif
