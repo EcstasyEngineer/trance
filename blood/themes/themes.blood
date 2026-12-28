@@ -155,7 +155,8 @@ enum Done {
     Still { file: u32, rev: u32, pixels: Pixels }
     /// It cannot be shown. `later`: it could not be read just now, and may be when tried again.
     Bad { file: u32, rev: u32, why: str, later: bool }
-    Frame { track: u32, epoch: u32, pixels: Pixels, delay: f32 }
+    /// The clip has at least `count` frames, as far as is known.
+    Frame { track: u32, epoch: u32, pixels: Pixels, delay: f32, count: u32 }
     /// All of the clip has been given. `why` is what was wrong with it on the way, or empty.
     End { track: u32, epoch: u32, why: str }
     Broken { track: u32, epoch: u32, why: str, later: bool }

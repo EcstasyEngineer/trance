@@ -22,6 +22,28 @@ fn measure(d: [u8]) -> Option<(u32, u32)> {
     .None
 }
 
+/// How many frames a GIF has, without unpacking any.
+fn gif_frames(d: [u8]) -> u32 {
+    if d.len() < 13 { return 0 }
+    let at: u64 = 13 + (if d[10] & 0x80 == 0 { 0 } else { 6u64 << (d[10] & 7) })
+    let count: u32 = 0
+    while at + 10 < d.len() {
+        if d[at] == 0x2C {
+            count += 1
+            let flags = d[at + 9]
+            at += 11 + (if flags & 0x80 == 0 { 0 } else { 6u64 << (flags & 7) })
+        } else if d[at] == 0x21 {
+            at += 2
+        } else {
+            break
+        }
+        // A chain of blocks, each with its length before it.
+        while at < d.len() && d[at] != 0 { at += 1 + d[at].to_u64() }
+        at += 1
+    }
+    count
+}
+
 priv fn little16(d: [u8], at: u64) -> u32 { std.bytes.load_u16_le(d, at).to_u32() }
 priv fn big16(d: [u8], at: u64) -> u32 { d[at].to_u32() << 8 | d[at + 1].to_u32() }
 priv fn big32(d: [u8], at: u64) -> u32 { big16(d, at) << 16 | big16(d, at + 2) }

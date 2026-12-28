@@ -4,7 +4,7 @@ namespace themes
 /// Two frames of 2 by 1, a tenth of a second each, from the C++ test.
 const GIF: str = """
     47494638396102000100810000000000ffffff00000000000021ff0b4e45545343415045322e30030100000021f904000a0000002c0000000002
-    000100000805000100080800210ff904010a0001002c000000000200010081ffffff0000000000000000000805000100080800003b
+    00010000080500010008080021f904010a0001002c000000000200010081ffffff0000000000000000000805000100080800003b
     """
 
 priv fn picture(w: u32, h: u32) -> Vec<u8> {
@@ -91,4 +91,36 @@ test "the size of a picture is found in its first bytes" {
     let jpeg = std.text.from_hex("ffd8ffe10022457869660000 4d4d002a00000008 0001 0112 0003 00000001 0006 0000 00000000 ffc0 0011 08 0bb8 0fa0 03".replace(" ", "")) ?? []
     assert measure(jpeg) == .Some((3000, 4000))
     assert measure(b"far too short") == .None
+}
+
+test "a GIF's frames are counted without unpacking them" {
+    let gif = std.text.from_hex(GIF.replace("\n", "")) ?? []
+    assert gif_frames(gif) == 2
+    // Cut anywhere, it is counted as far as it goes.
+    for n in 0..gif.len() { assert gif_frames(gif[..n]) <= 2 }
+    assert gif_frames(picture(10, 10)) == 0
+}
+
+test "messages come out of a ring as they went in, and none is lost when it is full" {
+    provide { Os } {
+        let desk = Os.allocate(Os.heap(), 8, DESK)
+        assert desk != 0
+        let rng = std.rand.seeded(4)
+        let sent: Vec<Vec<u8>> = []
+        let bytes: Vec<u8> = []
+        let full: u64 = 0
+        for _ in 0..20_000u64 {
+            if rng.below(100) < 55 {
+                let m: Vec<u8> = Vec.filled(rng.below(2000), rng.below(256).to_u8())
+                if post(desk, JOBS, m) { sent.push(move m) } else { full += 1 }
+            } else if collect(desk, JOBS, mut bytes) {
+                assert bytes == sent[0]
+                let _ = sent.try_remove(0)
+            } else {
+                assert sent.is_empty()
+            }
+        }
+        assert full > 100
+        let _ = Os.free(Os.heap(), 0, desk)
+    }
 }

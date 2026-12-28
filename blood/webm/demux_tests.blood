@@ -228,3 +228,10 @@ test "damaged files never trap, loop or point outside the file" (seed: u64, mut 
     d.truncate(d.len() - t.pick(d.len()) / 4)
     assert stays_inside(d)
 }
+
+test "a film says about how long it is before any of it is decoded" {
+    let one = simple(1, 0, 0, [1, 2, 3])
+    assert opened(movie("V_VP8", cluster(0, one)))?.least_ns() == 0
+    // Ticks of half a millisecond.
+    assert opened(movie("V_VP8", join([cluster(10, one), cluster(90, one), cluster(210, one)])))?.least_ns() == 100_000_000
+}

@@ -15,6 +15,7 @@ fn shape(path: str) -> Option<(u32, u32, u32)> {
     if n[0] == 0 || n[1] == 0 { .None } else { .Some((n[0], n[1], std.num.max(n[2], 1))) }
 }
 
+@derive(Copy)
 struct FakeClip { track: u32, epoch: u32, width: u32, height: u32, frames: u32, at: u32 = 0, wanted: u32 = 0, ended: bool = false }
 
 struct Stage {
@@ -89,7 +90,7 @@ priv fn Stage.decode(mut s: Stage) {
             s.clips[i].at += 1
             s.clips[i].wanted -= 1
             let pixels = s.lend(s.clips[i].width, s.clips[i].height)
-            s.waiting.push(.Frame { track, epoch, pixels, delay: s.delay })
+            s.waiting.push(.Frame { track, epoch, pixels, delay: s.delay, count: if s.clips[i].frames > 100 { s.clips[i].frames } else { 0 } })
         }
     }
 }

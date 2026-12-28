@@ -1,20 +1,26 @@
 /// The threads that read and decode: one for pictures and one for the clips of each theme, so that a large photograph never
 /// holds up a film, nor one film another.
 ///
-/// A thread and the frame loop share nothing but a desk: a block of Windows' own memory with a lock, an event and two queues
-/// of letters. Pixels are not copied into it. A thread keeps what it has decoded and passes on the address, until it hears
-/// that the pixels are done with; so the frame loop never frees a picture either, which can take a millisecond.
+/// A thread and the frame loop share nothing but a desk: a block of Windows' own memory with an event and two rings of
+/// messages, one for each way. One side only writes a ring and the other only reads it, so there is no lock, and a thread that
+/// is held up in the middle of something never holds up the frame loop. Pixels are not copied into it. A thread keeps what it
+/// has decoded and passes on the address, until it hears that the pixels are done with; so the frame loop never frees a
+/// picture either, which can take a millisecond.
 namespace themes
 
-// A desk, in words: the lock, the event that wakes the thread, two queues of a head and a tail address, whether to stop,
-// and the event that tells the loader of an answer.
+// A desk, in words of eight bytes: a lock for leaving it, the event that wakes the thread, the event that tells the loader of an
+// answer, whether to stop, whether this is the picture thread, and how much has been written to and read from each ring.
 priv const LOCK: u64 = 0
 priv const WAKE: u64 = 8
-priv const JOBS: u64 = 16
-priv const DONE: u64 = 32
-priv const STOP: u64 = 48
-priv const NEWS: u64 = 56
-priv const DESK: u64 = 64
+priv const NEWS: u64 = 16
+priv const STOP: u64 = 24
+priv const PATIENT_ONE: u64 = 32
+priv const JOBS: u64 = 40
+priv const DONE: u64 = 56
+priv const RINGS: u64 = 72
+/// Bytes of one ring: hundreds of messages. A path may take up to 96 KB of them.
+priv const RING: u64 = 131_072
+priv const DESK: u64 = 72 + 2 * RING
 
 /// Values of `STOP`. The last one to leave the desk clears it away.
 priv const STOPPING: u64 = 1
@@ -33,49 +39,50 @@ priv fn word(at: u64) -> u64 needs { Os } {
 
 priv fn put_word(at: u64, v: u64) needs { Os } { Os.store_words(at, [v], 8) }
 
-/// Adds a letter to the queue at `queue`: the next letter's address, the length, and the bytes.
-priv fn post(desk: u64, queue: u64, bytes: [u8]) needs { Os } {
-    let letter = Os.allocate(Os.heap(), 0, bytes.len() + 16)
-    if letter == 0 { return }
-    Os.store_words(letter, [0, bytes.len()], 16)
-    Os.store(letter + 16, bytes, bytes.len())
-    Os.lock(desk)
-    let tail = word(desk + queue + 8)
-    put_word(if tail == 0 { desk + queue } else { tail }, letter)
-    put_word(desk + queue + 8, letter)
-    Os.unlock(desk)
+priv fn ring_at(desk: u64, way: u64) -> u64 { desk + RINGS + (if way == JOBS { 0 } else { RING }) }
+
+/// Writes a message: its length and its bytes. False, and nothing written, while there is no room. Processors of this kind
+/// show writes to others in the order they were made, so whoever sees the new count sees the message.
+fn post(desk: u64, way: u64, bytes: [u8]) -> bool needs { Os } {
+    let written = word(desk + way)
+    let size = 8 + (bytes.len() + 7) / 8 * 8
+    if written + size - word(desk + way + 8) > RING { return false }
+    let ring = ring_at(desk, way)
+    put_word(ring + written % RING, bytes.len())
+    let at = (written + 8) % RING
+    let first = std.num.min(bytes.len(), RING - at)
+    Os.store(ring + at, bytes[..first], first)
+    if first < bytes.len() { Os.store(ring, bytes[first..], bytes.len() - first) }
+    put_word(desk + way, written + size)
+    true
 }
 
-/// Takes every letter off a queue at once and returns the first.
-priv fn take_all(desk: u64, queue: u64) -> u64 needs { Os } {
-    Os.lock(desk)
-    let first = word(desk + queue)
-    if first != 0 { Os.store_words(desk + queue, [0, 0], 16) }
-    Os.unlock(desk)
-    first
-}
-
-/// Reads a letter into `bytes`, frees it, and returns the next.
-priv fn open_letter(letter: u64, mut bytes: Vec<u8>) -> u64 needs { Os } {
-    let head: [u64; 2] = [0; 2]
-    Os.load_words(mut head, letter, 16)
-    if bytes.len() != head[1] { bytes = Vec.zeroed_u8(head[1]) }
-    Os.load(mut bytes, letter + 16, head[1])
-    let _ = Os.free(Os.heap(), 0, letter)
-    head[0]
+/// Reads the next message into `bytes`, if there is one.
+fn collect(desk: u64, way: u64, mut bytes: Vec<u8>) -> bool needs { Os } {
+    let read = word(desk + way + 8)
+    if read == word(desk + way) { return false }
+    let ring = ring_at(desk, way)
+    let size = word(ring + read % RING)
+    if bytes.len() != size { bytes = Vec.zeroed_u8(size) }
+    let at = (read + 8) % RING
+    let first = std.num.min(size, RING - at)
+    Os.load(mut bytes, ring + at, first)
+    if first < size {
+        let rest: Vec<u8> = Vec.zeroed_u8(size - first)
+        Os.load(mut rest, ring, size - first)
+        bytes.copy_from_slice(first, rest, 0, size - first)
+    }
+    put_word(desk + way + 8, read + 8 + (size + 7) / 8 * 8)
+    true
 }
 
 priv fn clear_away(desk: u64) needs { Os } {
-    let bytes: Vec<u8> = []
-    for queue in [JOBS, DONE] {
-        let letter = take_all(desk, queue)
-        while letter != 0 { letter = open_letter(letter, mut bytes) }
-    }
     let _ = Os.close_handle(word(desk + WAKE))
     let _ = Os.free(Os.heap(), 0, desk)
 }
 
 /// Windows would not start a thread.
+@derive(Copy)
 pub struct NoThreads {}
 
 /// The frame loop's end of the threads. Linear, so they cannot be forgotten.
@@ -86,7 +93,7 @@ pub fn Loader.start() -> Loader needs { Os } fails { NoThreads } {
     let l = Loader { desks: [0; 4], threads: [0; 4], news: Os.create_event(0, 0, 0, 0), bytes: [] }
     let good = l.news != 0
     for i in 0..THREADS {
-        // 8 asks for zeroes: an unlocked lock and two empty queues.
+        // 8 asks for zeroes: an unlocked lock and two empty rings.
         let desk = Os.allocate(Os.heap(), 8, DESK)
         if desk == 0 {
             good = false
@@ -95,6 +102,7 @@ pub fn Loader.start() -> Loader needs { Os } fails { NoThreads } {
         l.desks[i] = desk
         put_word(desk + WAKE, Os.create_event(0, 0, 0, 0))
         put_word(desk + NEWS, l.news)
+        put_word(desk + PATIENT_ONE, if i == 0 { 1 } else { 0 })
         // 0x10000: the size is what may be used, not what is used from the start.
         l.threads[i] = Os.create_thread(0, 4 << 20, Os.worker_address(), desk, 0x10000, 0)
         if l.threads[i] == 0 {
@@ -112,20 +120,22 @@ pub fn Loader.start() -> Loader needs { Os } fails { NoThreads } {
 /// Hands the bank what is finished and the threads what it wants next. Never waits.
 pub fn Loader.turn(mut l: Loader, mut bank: Bank) needs { Os } {
     for i in 0..THREADS {
-        let letter = take_all(l.desks[i], DONE)
-        while letter != 0 {
-            letter = open_letter(letter, mut l.bytes)
+        while collect(l.desks[i], DONE, mut l.bytes) {
             if decode_done(l.bytes) is .Some(done) { bank.deliver(move done) }
         }
     }
     if bank.out.jobs.is_empty() { return }
     let told: [bool; 4] = [false; 4]
+    let full = false
     for (thread, job) in move std.mem.take(mut bank.out.jobs) {
-        l.bytes.clear()
-        job.pack(mut l.bytes.items)
-        post(l.desks[thread.to_u64()], JOBS, l.bytes)
-        // Memory to be given back can wait for the next real work, unless a film is waiting for it.
-        told[thread.to_u64()] = true
+        if !full {
+            l.bytes.clear()
+            job.pack(mut l.bytes.items)
+            full = !post(l.desks[thread.to_u64()], JOBS, l.bytes)
+            told[thread.to_u64()] = true
+        }
+        // In the next frame, then, and those after it too, for the order matters.
+        if full { bank.out.tell(thread, move job) }
     }
     for i in 0..THREADS { if told[i] { let _ = Os.set_event(word(l.desks[i] + WAKE)) } }
 }
@@ -139,9 +149,9 @@ pub fn Loader.close(move l: Loader) needs { Os } {
     let Loader { desks, threads, news, .. } = move l
     for desk in desks {
         if desk == 0 { continue }
-        Os.lock(desk)
+        Os.lock(desk + LOCK)
         put_word(desk + STOP, STOPPING)
-        Os.unlock(desk)
+        Os.unlock(desk + LOCK)
         let _ = Os.set_event(word(desk + WAKE))
     }
     let abandoned = false
@@ -154,10 +164,10 @@ pub fn Loader.close(move l: Loader) needs { Os } {
         if Os.wait(threads[i], if abandoned { 0 } else { GRACE_MS }) == 0 {
             clear_away(desks[i])
         } else {
-            Os.lock(desks[i])
+            Os.lock(desks[i] + LOCK)
             let gone = word(desks[i] + STOP) == LEFT
             put_word(desks[i] + STOP, LEFT)
-            Os.unlock(desks[i])
+            Os.unlock(desks[i] + LOCK)
             if gone { clear_away(desks[i]) } else { abandoned = true }
         }
         let _ = Os.close_handle(threads[i])
@@ -179,7 +189,9 @@ priv fn decode_job(bytes: [u8]) -> Option<Job> {
 // The threads
 
 /// One of the two is there. A linear value cannot be in an `Option` that is looked into, hence the lists.
-priv linear struct Film { gif: Vec<media.Gif>, webm: Vec<webm.Streamer>, file: u64, size: u64 }
+///
+/// `count` is how many frames a GIF has.
+priv linear struct Film { gif: Vec<media.Gif>, webm: Vec<webm.Streamer>, file: u64, count: u32 }
 
 priv linear struct Show {
     track: u32
@@ -206,14 +218,12 @@ fn worker(desk: u64) -> u32 {
 }
 
 priv fn work(desk: u64) needs { Os } {
-    // Below the frame loop: on a computer with two cores, decoding must not take its place.
-    let _ = Os.priority(Os.this_thread(), -1)
+    // Pictures can wait; the next frame of a film cannot. The frame loop itself should be above both.
+    if word(desk + PATIENT_ONE) != 0 { let _ = Os.priority(Os.this_thread(), -1) }
     let w = Worker { desk, shows: Vec.new_linear<Show>(), lent: [], spare: [], jobs: [], bytes: [] }
     let wake = word(desk + WAKE)
     while word(desk + STOP) == 0 {
-        let letter = take_all(desk, JOBS)
-        while letter != 0 {
-            letter = open_letter(letter, mut w.bytes)
+        while collect(desk, JOBS, mut w.bytes) {
             if decode_job(w.bytes) is .Some(job) { w.jobs.push(move job) }
         }
         for job in move std.mem.take(mut w.jobs) {
@@ -221,21 +231,23 @@ priv fn work(desk: u64) needs { Os } {
             if word(desk + STOP) != 0 { break }
             w.obey(move job)
         }
-        if !w.step() { let _ = Os.wait(wake, std.u32.MAX) }
+        // Looked at last of all: a message posted after this rings.
+        if !w.step() && word(desk + JOBS) == word(desk + JOBS + 8) { let _ = Os.wait(wake, std.u32.MAX) }
     }
     let Worker { shows, .. } = move w
     shows.drain_with { move s => close_show(move s) }
-    Os.lock(desk)
+    Os.lock(desk + LOCK)
     let alone = word(desk + STOP) == LEFT
     put_word(desk + STOP, LEFT)
-    Os.unlock(desk)
+    Os.unlock(desk + LOCK)
     if alone { clear_away(desk) }
 }
 
 priv fn Worker.answer(mut w: Worker, done: Done) needs { Os } {
     w.bytes.clear()
     done.pack(mut w.bytes.items)
-    post(w.desk, DONE, w.bytes)
+    // The frame loop may be held up for a while, but not for good.
+    while !post(w.desk, DONE, w.bytes) && word(w.desk + STOP) == 0 { let _ = Os.wait(word(w.desk + WAKE), 5) }
     let _ = Os.set_event(word(w.desk + NEWS))
 }
 
@@ -312,7 +324,9 @@ priv fn Worker.step(mut w: Worker) -> bool needs { Os } {
             w.shows[i].wanted -= 1
             w.shows[i].any = true
             let pixels = w.lend(f.width, f.height, move rgba)
-            w.answer(.Frame { track, epoch, pixels, delay: f.delay })
+            let film = w.shows[i].film
+            let count = if film.count > 0 { film.count } else { (film.webm[0].at_least() / f.delay).to_u32() }
+            w.answer(.Frame { track, epoch, pixels, delay: f.delay, count })
         }
         .Ok(.None) => {
             let any = w.shows[i].any
@@ -354,14 +368,15 @@ priv fn open_film(path: str, fit: Fit) -> Film needs { Os } fails { Trouble } {
         shut(file)
         let bytes = read_file(path)?
         let (w, h) = measure(bytes) ?? (0, 0)
+        let count = std.num.max(gif_frames(bytes), 1)
         let gif = media.Gif.open(move bytes, fit.side(w, h)) catch { e => fail Trouble { why: e.message("").trim().clone(), later: false } }
-        return Film { gif: [move gif], webm: Vec.new_linear<webm.Streamer>(), file: 0, size: 0 }
+        return Film { gif: [move gif], webm: Vec.new_linear<webm.Streamer>(), file: 0, count }
     }
     match try { webm.Streamer.open(size, std.num.max(fit.width, fit.height), { at, len, mut into => read_at(file, at, len, mut into) })? } {
         .Ok(s) => {
             let (w, h) = s.size()
             s.limit(fit.side(w.to_u32(), h.to_u32()))
-            let film = Film { gif: [], webm: Vec.new_linear<webm.Streamer>(), file, size }
+            let film = Film { gif: [], webm: Vec.new_linear<webm.Streamer>(), file, count: 0 }
             film.webm.push_linear(move s)
             film
         }

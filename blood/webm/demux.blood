@@ -474,6 +474,12 @@ pub fn open(size: u64, fetch: (u64, u64, mut Vec<u8>) -> bool) -> Movie fails { 
     }
 }
 
+/// Nanoseconds from the first picture to the start of the last cluster: the film is longer than that by some seconds at most.
+pub fn Movie.least_ns(m: Movie) -> i64 {
+    let n = m.clusters.len()
+    if n < 2 { 0 } else { std.num.max(in_ns(m, m.clusters[n - 1].time) - in_ns(m, m.clusters[0].time), 0) }
+}
+
 /// Reads a cluster up to its first block and returns its timecode, which must come first.
 priv fn open_cluster(d: [u8], c: Cluster) -> Option<(i64, u64)> {
     let timecode: Option<u64> = .None

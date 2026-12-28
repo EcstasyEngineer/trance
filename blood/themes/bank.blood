@@ -24,6 +24,7 @@ priv const RETRY_NS: u64 = 10 * SECOND
 /// The primary theme, the alternate, and the one that comes next.
 priv const NEXT: u64 = 2
 
+@derive(Copy)
 priv struct Side {
     generation: u32 = 0
     change: bool = false
@@ -640,7 +641,7 @@ fn Bank.deliver(mut b: Bank, move done: Done) {
             let .Some(load) = b.loads.try_remove(l) else { return }
             b.unfit(file, rev, load.path, why, later)
         }
-        .Frame { track, epoch, pixels, delay } => b.reels[(track / 2).to_u64()].receive(track, epoch, pixels, delay, mut b.out)
+        .Frame { track, epoch, pixels, delay, count } => b.reels[(track / 2).to_u64()].receive(track, epoch, pixels, delay, count.to_u64(), mut b.out)
         .End { track, epoch, why } => {
             let t = b.reels[(track / 2).to_u64()].tracks[(track % 2).to_u64()]
             if !why.is_empty() && t.epoch == epoch {
@@ -686,12 +687,19 @@ priv fn Bank.turn_reel(mut b: Bank, slot: u64) {
     if b.reels[r].on != before { b.themes[i].clips_spent = false }
     if b.reels[r].tracks[1 - b.reels[r].on].state == .Idle && !b.themes[i].clips_spent && !b.themes[i].clips.is_empty() {
         // The next theme needs one clip and no more.
-        if slot != NEXT || !b.reels[r].shows(theme) { b.queue_clip(i, r) }
+        if (if slot == NEXT { !b.reels[r].shows(theme) } else { b.reels[r].wants_next(theme) }) { b.queue_clip(i, r) }
     }
     if slot < 2 && b.sides[slot].idle > FORGOTTEN && b.reels[r].shows(theme) { return }
     let spare = b.memory.main.saturating_sub(b.out.waiting)
     if slot == NEXT && b.reels[r].shows(theme) { return }
-    let share = if b.themes[i].pictures.is_empty() { b.share() } else { b.share() / 2 }
+    let share = b.share() / 2
+    if b.themes[i].pictures.is_empty() {
+        share = b.share()
+        // If the next theme has only clips too, it needs no more than the start of one.
+        if slot != NEXT && b.in_slot(NEXT) is .Some(n) && b.themes[n].pictures.is_empty() {
+            share += share.saturating_sub(b.reels[b.reel_of[NEXT]].needs()) / 2
+        }
+    }
     b.reels[r].feed(share, mut spare, mut b.out)
 }
 
