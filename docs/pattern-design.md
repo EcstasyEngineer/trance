@@ -4,6 +4,11 @@ What the built-in patterns are for, how well each does it, what is missing, and 
 Nothing here is in the player yet: proposed patterns are files in [patterns/](patterns/), and the
 built-ins are unchanged.
 
+> **Decided since.** The eight originals stay the defaults and keep their look. There is no flash guard: flashing is
+> part of what this is, and the warning belongs in the README. Words that pass too fast to read are intended. The files
+> in [patterns/](patterns/) are suggestions to try, nothing more. What the player takes from this study is the spacing of
+> repeats.
+
 **The goal**, in the owner's words: "patternings and images in ways that maximize absorption in a
 way that doesn't have … semantic satiation".
 

@@ -71,8 +71,9 @@ pub struct Sound {
     pub volume: f32 = 1.0
     /// Loudness of the tones under the show, -60 to -6 dB.
     pub bed_db: f32 = -28.0
-    /// Tones that play under the show. Empty is none.
-    pub bed: Vec<Tone> = []
+    /// Tones that play under the show: the drone. Each is split between the ears for headphones and pulsed for
+    /// speakers. Empty is none.
+    pub bed: Vec<Tone> = [Tone { hz: 312.0, binaural: 3.0, pulse: 5.0 }, Tone { hz: 60.0, binaural: 3.0, pulse: 3.25, db: -6.0 }]
 }
 
 @derive(std.Json, std.JsonSchema, Eq)
@@ -90,6 +91,8 @@ pub struct Show {
     pub opacity: f32 = 0.35
     /// Speed of everything, in ticks a second, 1 to 240. Patterns are written for 120.
     pub fps: u32 = 120
+    /// How long a pair of themes stays at least, in seconds, before a pattern may bring in another. 0 to 3600.
+    pub theme_seconds: f32 = 17.0
     /// How deep pictures move in, 0 to 1.
     pub zoom: f32 = 0.5
     /// Arm colours and direction.
@@ -210,6 +213,7 @@ fn empty() -> std.json.Value { .Object { keys: std.buf.new<str>(), values: std.b
 pub fn wrong_with(s: Show) -> Option<str> {
     if s.fps < 1 || s.fps > 240 { return .Some("fps must be 1 to 240") }
     if !within(s.opacity, 0.0, 1.0) { return .Some("opacity must be 0 to 1") }
+    if !within(s.theme_seconds, 0.0, 3600.0) { return .Some("theme_seconds must be 0 to 3600") }
     if !within(s.zoom, 0.0, 1.0) { return .Some("zoom must be 0 to 1") }
     if !within(s.sound.volume, 0.0, 1.0) { return .Some("sound.volume must be 0 to 1") }
     if !within(s.sound.bed_db, -60.0, -6.0) { return .Some("sound.bed_db must be -60 to -6") }

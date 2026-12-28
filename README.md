@@ -4,6 +4,10 @@ trance is a native visual and audio player for self-hypnosis sessions. It combin
 images, GIF/WebM animations, text, spirals, and optional synthesized audio. Windows
 is the primary platform; Linux/WSL is experimental.
 
+> [!WARNING]
+> **Do not use this if you or anyone who can see the screen has epilepsy or is sensitive to flashing light.** It shows
+> fast full-screen flashing, spirals and high-contrast changes on purpose, and nothing in it limits them.
+
 ## Start playing
 
 1. Download and extract a [release](../../releases/latest).

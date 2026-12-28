@@ -33,3 +33,9 @@ test "the defaults are in range and nonsense is not" {
     assert live.wrong_with(live.Show { spiral: live.Spiral { a: "red" } }) is .Some
     assert live.wrong_with(live.Show { sound: live.Sound { bed: [live.Tone { hz: 5.0 }] } }) is .Some
 }
+
+test "a show that says nothing about sound has the drone, and an empty list silences it" {
+    let s = live.resolve("", json("{}")?)?
+    assert s.sound.bed.len() == 2 && s.sound.bed[0] == live.Tone { hz: 312.0, binaural: 3.0, pulse: 5.0 }
+    assert live.resolve("{\"sound\":{\"bed\":[]}}", json("{}")?)?.sound.bed.is_empty()
+}
