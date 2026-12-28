@@ -9,11 +9,13 @@ const WIDE: u32 = 4000
 const HIGH: u32 = 3000
 const EVERY: u64 = 6
 
-/// Timer queries, which only this program needs.
+/// Calls that only this program needs.
 pub extern service Timer {
     @indirect fn gen(fp: u64, n: i32, mut id: u32)
     @indirect fn begin(fp: u64, target: u32, id: u32)
     @indirect fn end(fp: u64, target: u32)
+    /// `DwmGetCompositionTimingInfo`, for the display's exact period.
+    @indirect fn timing(fp: u64, window: u64, @ptr mut info: [u8]) -> i32
     @indirect fn result(fp: u64, id: u32, name: u32, mut ns: u64)
 }
 
@@ -48,9 +50,9 @@ fn play(seconds: u64, arrivals: std.sync.Channel<Vec<u8>>, porter: render.Porter
         Timer.gen(gen, 1, mut id)
         queries[i] = id
     }
-    let period = 1.0e9 / 59.94
+    let period = refresh_ns()
     let warm: u64 = 120
-    let frames = warm + (seconds.to_f64() * 59.94).to_u64()
+    let frames = warm + (seconds.to_f64() * 1.0e9 / period).to_u64()
     let cpu: Vec<u64> = Vec.with_capacity(frames)
     let gpu: Vec<u64> = Vec.with_capacity(frames)
     let gaps: Vec<u64> = Vec.with_capacity(frames)
@@ -58,7 +60,6 @@ fn play(seconds: u64, arrivals: std.sync.Channel<Vec<u8>>, porter: render.Porter
     let shown: u64 = 0
     let lines = render.scene.lines()
     let last = std.perf.now_ns()
-    let began = last
     for i in 0..frames {
         let a = std.perf.now_ns()
         Timer.begin(begin, 0x88BF, queries[i % 8])
@@ -84,7 +85,6 @@ fn play(seconds: u64, arrivals: std.sync.Channel<Vec<u8>>, porter: render.Porter
         let b = std.perf.now_ns()
         screen.present()
         let now = std.perf.now_ns()
-        if i == warm { began = now }
         if i > warm {
             cpu.push(b - a)
             gaps.push(now - last)
@@ -94,21 +94,42 @@ fn play(seconds: u64, arrivals: std.sync.Channel<Vec<u8>>, porter: render.Porter
         }
         last = now
     }
-    let missed: u64 = 0
+    // Present returns a frame or two ahead of the display, so one late return is not a late frame: the queue covers it.
+    // What cannot be caught up is falling behind the display's own count, which is what a missed blank does.
+    let behind: Vec<f64> = []
+    let elapsed: u64 = 0
     for i in 0..gaps.len() {
-        let lost = (gaps[i].to_f64() / period + 0.4).to_u64().saturating_sub(1)
-        // Whether it was us: another program's work shows up in the wait, not in our part of the frame.
-        if lost > 0 && missed < 40 { std.sys.Stdio.eprintln("missed $lost at ${(i.to_f64() / 59.94).to_u64()} s: ${ms(gaps[i])} ms from present to present, of which ours ${ms(cpu[i])} CPU, ${ms(gpu[std.num.min(i + 7, gpu.len() - 1)])} GPU") }
-        missed += lost
+        elapsed += gaps[i]
+        behind.push(elapsed.to_f64() / period - (i + 1).to_f64())
     }
-    let whole = ((last - began).to_f64() / period + 0.5).to_u64()
+    let ahead = std.f64.INFINITY
+    let left = std.f64.INFINITY
+    for i in 0..60u64 {
+        ahead = std.f64.min(ahead, behind[i])
+        left = std.f64.min(left, behind[behind.len() - 1 - i])
+    }
+    let missed = std.f64.max(0.0, std.f64.floor(left - ahead + 0.5)).to_u64()
     say("CPU a frame", mut cpu)
     say("GPU a frame", mut gpu)
     say("from one present to the next", mut gaps)
-    std.sys.Stdio.eprintln("$newest pictures of 48 MB arrived; ${gaps.len()} frames in $whole refreshes; $missed vertical blanks missed")
+    std.sys.Stdio.eprintln("$newest pictures of 48 MB arrived; ${behind.len()} frames, $missed vertical blanks missed")
     r.drop_canvas(canvas)
     r.close()
     if missed > 0 { 1 } else { 0 }
+}
+
+/// The time between two vertical blanks, or a sixtieth of a second if Windows will not say.
+fn refresh_ns() -> f64 needs { stage.Win32, Timer } {
+    let fp = stage.Win32.proc_address(stage.Win32.module_handle(.Some(c"dwmapi.dll")), c"DwmGetCompositionTimingInfo")
+    // DWM_TIMING_INFO is packed: its size, a ratio of two words, then the period in ticks.
+    let info: Vec<u8> = Vec.zeroed_u8(292)
+    info[0] = 0x24
+    info[1] = 1
+    if fp == 0 || Timer.timing(fp, 0, mut info) != 0 { return 1.0e9 / 60.0 }
+    let ticks: u64 = 0
+    for i in 0..8u64 { ticks |= info[12 + i].to_u64() << (i * 8) }
+    // Windows has counted in 100 ns since version 10.
+    ticks.to_f64() * 100.0
 }
 
 fn layer(id: u64, alpha: f32, zoom: f32) -> render.Command { .Picture { picture: core.Picture { id, width: WIDE, height: HIGH }, alpha, origin: 0.0, zoom, slot: .Primary } }
