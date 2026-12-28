@@ -73,12 +73,12 @@ test "a film that is there already is only replaced if that is wanted" {
         let path = dir.join("film.mp4")?
         let o = Options { replace: false, sample_rate: 0, ..SMALL }
         let m = open(path, o)?
-        let fed = try { m.picture(draw(o, 0))? }
         // Somebody else's comes in the meantime.
-        std.sys.write_text(path, "another film")?
-        let end = try finish(move m)
-        assert fed is .Ok(_) && end is .Err(.CannotWrite { .. })
-        assert std.sys.Fs.read_text(path)? == "another film" && std.sys.Fs.exists("$path.part")
+        let other = try { std.sys.write_text(path, "another film")? }
+        let fed = try { m.picture(draw(o, 0))? }
+        let end = try { finish(move m)? }
+        assert other is .Ok(_) && fed is .Ok(_) && end is .Err(.CannotWrite { .. })
+        assert std.sys.Fs.read_text(path)? == "another film" && std.sys.Fs.exists("$path.part")?
         assert refusal(path, o) == .Some(.CannotWrite { code: 80 })
         assert std.sys.Fs.read_text(path)? == "another film"
     } }

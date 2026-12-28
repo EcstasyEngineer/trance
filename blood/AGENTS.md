@@ -16,6 +16,7 @@ One directory is one package.
 | Decoding and encoding | `media`, `webm`, `vp8`, `vp9`, `mp4` |
 | Drawing | `stage` (window, tray, OpenGL), `render`, `glyphs`, `xr` |
 | Sound | `entrain` (makes the drone), `sound` (plays it). The drone is the only sound |
+| Films | `film` (`trance-render.exe`: a show into an MP4) |
 | Control | `wire` (the network door), `menu` (menus), `tist` (the remote) |
 | Checks | `flash` (tests a film for flashing, changes nothing), `joined` (measures bank and renderer together) |
 
@@ -36,6 +37,7 @@ Blood 0.0.25 and Clang 16+ with `lld-link` have to be on `PATH`. From this direc
 blood check engine
 blood test engine
 blood build tist.main --opt z -o tist.exe
+blood build film.main --opt z --lto full -o trance-render.exe
 ```
 
 After a change to `workspace.blood`, run `blood pkg lock`. The comment at the top of `themes/themes.blood` shows how the bank,

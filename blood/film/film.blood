@@ -7,13 +7,14 @@ namespace film
 
 pub struct Failed { pub why: str }
 
-/// Called before each picture, and while waiting for one, with the pictures done so far. True stops the film.
+/// Steps a second of the bank and the engine, at least.
 priv const STEPS: u32 = 120
 /// Pictures, clips and themes that have not moved at all for this long are not waited for any more.
 priv const STUCK_NS: u64 = 60_000_000_000
 priv const RATE: u64 = 48_000
 
-/// Makes the film, and gives back what is worth telling the owner. After a failure, or a stop, nothing of it is left.
+/// Makes the film, and gives back what is worth telling the owner. After a failure, or a stop, nothing of it is left. `stop` is called
+/// for each picture, and while waiting for one, with the pictures done so far. True stops the film, with an empty `why`.
 pub fn make(p: Plan, stop: u64 -> bool from { stop }) -> Vec<str> needs { stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, themes.Os, show.Native, mp4.Win, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Failed } {
     if !p.replace && (std.sys.Fs.exists(p.film) ?? false) { fail Failed { why: "${p.film} is there already. Add \"replace\" to write over it." } }
     let what = read(p.show)?
@@ -71,7 +72,7 @@ priv fn perform(p: Plan, move what: Read, mut movie: mp4.Movie, stop: u64 -> boo
     let loader = themes.Loader.start() catch { _ => fail Failed { why: "Windows starts no more threads." } }
     let Read { root, updates, patterns, show: settings, notes } = move what
     let system_font = themes.system_font({ path => std.sys.Fs.exists(path) ?? false })
-    let bank = themes.Bank.new(themes.Options { root, width: p.width, height: p.height, memory: themes.Memory.of(themes.ram()), system_font, seed: p.seed, film: true })
+    let bank = themes.Bank.new(themes.Options { root: root.clone(), width: p.width, height: p.height, memory: themes.Memory.of(themes.ram()), system_font, seed: p.seed, film: true })
     for u in move updates { bank.apply(move u) }
     let e = engine.Engine.new(move bank, p.seed)
     e.apply(settings)
@@ -79,8 +80,12 @@ priv fn perform(p: Plan, move what: Read, mut movie: mp4.Movie, stop: u64 -> boo
     let c = Camera { e: move e, loader: move loader, patterns: move patterns, letters: Letters.new(p.height), notes: move notes }
     let end = try c.film(p, settings, mut movie, stop)
     let Camera { e, loader, letters, notes, .. } = move c
-    for n in e.scene.bank.notes() { notes.push(if n.file.is_empty() { n.text.clone() } else { "${n.file} ${n.text}" }) }
-    for path in letters.bad { notes.push("$path cannot be read as a font, so its words are missing") }
+    for n in e.scene.bank.notes() {
+        let line = if n.file.is_empty() { n.text.clone() } else { "${n.file} ${n.text}" }
+        // A clip can have been tried for more than one theme.
+        if !notes.contains(line) { notes.push(move line) }
+    }
+    for path in letters.bad { notes.push("${if path.starts_with("$root/") { path[root.len() + 1..] } else { path }} cannot be read as a font, so its words are missing") }
     let bank = move e.scene.bank
     loader.close(move bank)
     end?

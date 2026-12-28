@@ -17,11 +17,11 @@ pub fn main() -> u8 {
 
 priv fn run(words: Vec<str>) -> u8 needs { stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, themes.Os, show.Native, mp4.Win, Console, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     if words.is_empty() || words[0] == "help" || words[0] == "--help" || words[0] == "/?" {
-        say(HELP)
+        say("$HELP\n")
         return 0
     }
     let p = plan(words) catch { Wrong { why } => {
-        std.sys.Stdio.eprintln("$why\n\n$HELP")
+        std.sys.Stdio.eprintln("$why\nWith nothing after it, trance-render says how it is used.")
         return 2
     } }
     let event = listen()
