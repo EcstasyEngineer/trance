@@ -1,4 +1,5 @@
-/// The layouts, checked against numbers printed by a C program over openxr.h 1.1.60 (`sizeof` and `offsetof`,
+/// The layouts, checked against numbers printed by C programs over openxr.h and
+/// openxr_loader_negotiation.h 1.1.60, and tlhelp32.h (`sizeof` and `offsetof`,
 /// compiled by the toolchain's clang for x86-64 Windows).
 namespace xr
 
@@ -33,15 +34,14 @@ test "every structure has the size and offsets of the Khronos headers" {
         })
         assert i.size == 328
         assert i.has([(0, 1), (8, 2), (16, 3), (24, 0x04040404), (24 + 128, 5), (24 + 132, 0x06060606), (24 + 260, 7), (24 + 264, 8), (296, 9), (304, 10), (312, 11), (320, 12)])
-        let p = lay(InstanceProperties { kind: 1, pad: 0, next: 2, version: 3, name: [4; 128] })
-        assert p.size == 152 && p.has([(0, 1), (8, 2), (16, 3), (24, 0x04040404)])
         let g = lay(SystemGetInfo { kind: 1, pad: 0, next: 2, form_factor: 3, pad2: 0 })
         assert g.size == 24 && g.has([(0, 1), (8, 2), (16, 3)])
-        let s = lay(SystemProperties {
-            kind: 1, pad: 0, next: 2, system: 3, vendor: 4, name: [5; 256]
-            max_height: 6, max_width: 7, max_layers: 8, orientation: 9, position: 10
-        })
-        assert s.size == 304 && s.has([(0, 1), (8, 2), (16, 3), (24, 4), (28, 0x05050505), (284, 6), (288, 7), (292, 8), (296, 9), (300, 10)])
+        let li = lay(LoaderInfo { kind: 1, version: 2, size: 3, min_interface: 4, max_interface: 5, min_api: 6, max_api: 7 })
+        assert li.size == 40 && li.has([(0, 1), (4, 2), (8, 3), (16, 4), (20, 5), (24, 6), (32, 7)])
+        let rr = lay(RuntimeRequest { kind: 1, version: 2, size: 3, interface: 4, pad: 0, api: 5, get_proc: 6 })
+        assert rr.size == 40 && rr.has([(0, 1), (4, 2), (8, 3), (16, 4), (24, 5), (32, 6)])
+        let pe = lay(ProcessEntry { size: 1, usage: 2, id: 3, pad: 0, heap: 4, module: 5, threads: 6, parent: 7, priority: 8, flags: 9, name: [0x0A0A; 260] })
+        assert pe.size == 568 && pe.has([(0, 1), (4, 2), (8, 3), (16, 4), (24, 5), (28, 6), (32, 7), (36, 8), (40, 9), (44, 0x0A0A0A0A), (560, 0x0A0A0A0A)])
         let r = lay(GraphicsRequirements { kind: 1, pad: 0, next: 2, min: 3, max: 4 })
         assert r.size == 32 && r.has([(0, 1), (8, 2), (16, 3), (24, 4)])
         let b = lay(GraphicsBinding { kind: 1, pad: 0, next: 2, dc: 3, rc: 4 })
@@ -80,6 +80,6 @@ test "every structure has the size and offsets of the Khronos headers" {
         assert ev.size == 4016 && ev.has([(0, 1), (8, 2), (16, 3), (24, 4), (32, 5), (40, 0x06060606), (4012, 0x06060606)])
         // Submitted by address, so the quads must be a plain C array with the pointers after them.
         assert std.mem.size_of<Layers>() == 240
-        for x in [e.at, i.at, p.at, g.at, s.at, r.at, b.at, c.at, sp.at, v.at, w.at, im.at, n.at, iw.at, sb.at, fs.at, fe.at, q.at, ev.at] { native_free(x) }
+        for x in [e.at, i.at, g.at, li.at, rr.at, pe.at, r.at, b.at, c.at, sp.at, v.at, w.at, im.at, n.at, iw.at, sb.at, fs.at, fe.at, q.at, ev.at] { native_free(x) }
     } }
 }
