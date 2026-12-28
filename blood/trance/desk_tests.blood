@@ -145,3 +145,25 @@ test "patterns are read, refused with their place, and other folders opened" {
         assert o.replies[6] is .Look { now, .. } && now.folder == "C:/Windows/Fonts" && now.pattern == "drift"
     }
 }
+
+test "Escape and the tray hide everything, which is no change of the settings, and the code is there only while it is allowed" {
+    let play: std.sync.Channel<ToStage> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move play)
+    let keeper: std.sync.Channel<ToKeeper> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move keeper)
+    provide { wire.Win, menu.Wall, stage.Win32, std.sys.Host } {
+        let d = Desk.open(Manner { alone: true, pipe: wire.test_number() ^ 0x4000_0000 })
+        d.facts.show.screen = .Overlay
+        assert d.covers()
+        d.hear(.Hide, play, keeper)
+        assert d.hidden && !d.covers()
+        assert play.try_recv().ok() is .Some(.Hide { on: true })
+        // Again changes nothing: it is not a toggle, for nobody can press it in a window that is gone.
+        d.hear(.Hide, play, keeper)
+        assert d.hidden && play.try_recv().ok() is .None && keeper.try_recv().ok() is .None
+        assert d.code() is .None
+        d.door[0].share_at(wire.Rules { allow: true, code: "K7QD-M2XP-9RTW-4HJC" }, 0x0100_007F, 0)
+        assert d.code() == Option.Some("K7QD-M2XP-9RTW-4HJC")
+        d.close()
+    }
+}

@@ -23,6 +23,7 @@ pub enum Ask {
     /// The menus are a window of their own, so whatever the show does stays as it is.
     OpenMenus
     AllowRemote { on: bool }
+    CopyCode
     Quit
 }
 
@@ -38,6 +39,7 @@ pub fn Wanted.ask(mut w: Wanted, r: Request) -> Ask {
             w.reassert = true
         }
         .Remote { on } => return .AllowRemote { on }
+        .CopyCode => return .CopyCode
         .Menus => return .OpenMenus
         .Quit => return .Quit
     }
@@ -61,6 +63,8 @@ pub struct Change {
     /// The overlay was just put up.
     pub engaged: bool = false
     pub focused: bool = false
+    /// The overlay went above all other windows, so what has to be seen over it must go there again.
+    pub raised: bool = false
     priv reframe: bool = false
     priv assert_on: bool = false
     priv assert_off: bool = false
@@ -86,6 +90,7 @@ priv fn plan(mut w: Wanted, mut a: Applied) -> Change {
         if w.overlay {
             c.assert_on = true
             c.engaged = !a.overlay
+            c.raised = c.engaged || w.reassert
             w.focus = false
         } else {
             c.assert_off = true
@@ -99,7 +104,7 @@ priv fn plan(mut w: Wanted, mut a: Applied) -> Change {
         a.windowed = framed && !w.overlay
         c.reframe = true
         // Another style makes the window forget its place among the others.
-        if w.overlay { c.assert_on = true }
+        if w.overlay { c.assert_on = true; c.raised = true }
     }
     if w.focus && !w.hidden {
         // An overlay cannot take it, and a request must not wait for a later moment.
@@ -119,7 +124,7 @@ pub fn Screen.reconcile(mut s: Screen, mut w: Wanted) -> Change needs { Win32, s
     if c.assert_off { s.overlay_off() }
     if c.reframe { s.frame(s.applied.windowed) }
     if c.showed { s.show() }
-    if c.assert_on { s.overlay_on(w.opacity) }
+    if c.assert_on { s.cover(w.opacity, !c.raised) }
     if c.focused { s.focus() }
     c
 }

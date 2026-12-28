@@ -46,6 +46,10 @@ enum ToDesk {
     /// Asks for `ToStage.Hertz`.
     Hertz { window: stage.Window }
     Menus
+    /// Escape, in the window with the pictures.
+    Hide
+    /// The overlay went above all other windows.
+    Raised
     Pause
     Mute
     Said(live.Reply)

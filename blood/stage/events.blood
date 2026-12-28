@@ -125,8 +125,6 @@ const AT_SIZE: i32 = 16
 /// The first half of a surrogate pair, until the second arrives.
 const AT_HIGH: i32 = 24
 const AT_TRACKING: i32 = 32
-/// 1 while the focused window confines the pointer, -1 while an overlay suspends that.
-const AT_GRAB: i32 = 40
 const AT_STATUS: i32 = 48
 const AT_TASKBAR: i32 = 56
 const AT_STARTUP: i32 = 64
@@ -186,28 +184,22 @@ priv fn on_char(hwnd: u64, unit: u64) needs { Win32 } {
     push(hwnd, word(EV_TEXT, 0, unit))
 }
 
+/// The button is down now, whatever the messages say. With the buttons swapped in the settings, left is the right one.
+priv fn pressed(button: u64) -> bool needs { Win32 } {
+    let keys: [i32; 5] = [1, 2, 4, 5, 6]
+    if button <= 1 { return Win32.key_now(1) < 0 || Win32.key_now(2) < 0 }
+    button < 5 && Win32.key_now(keys[button]) < 0
+}
+
 priv fn on_button(hwnd: u64, kind: u64, button: u64, l: i64) needs { Win32 } {
-    // Captured while held, so a drag that leaves the window still ends with a release.
-    if kind == EV_BUTTON_DOWN { let _ = Win32.set_capture(hwnd) } else { let _ = Win32.release_capture() }
+    // Captured while held, so a drag that leaves the window still ends with a release. Only for a press that somebody made on a
+    // window they see: a message can come from any program.
+    if kind == EV_BUTTON_UP { let_go(hwnd) } else if Win32.is_visible(hwnd) != 0 && Win32.foreground() == hwnd && pressed(button) { let _ = Win32.set_capture(hwnd) }
     push(hwnd, word(kind, button, l.to_u64()))
 }
 
-/// Confines the pointer to the client area, or frees it. Only ever called for a window that has the focus, or for
-/// one giving it up.
-priv fn clip(hwnd: u64, on: bool) needs { Win32 } {
-    if !on {
-        let _ = Win32.clip_cursor(.None)
-        return
-    }
-    let r = NO_RECT
-    let _ = Win32.client_rect(hwnd, mut r)
-    let _ = Win32.client_to_screen(hwnd, 0, mut r, 2)
-    let _ = Win32.clip_cursor(.Some(r))
-}
-
-priv fn grabs(hwnd: u64) -> bool needs { Win32 } {
-    Win32.get_long(hwnd, AT_GRAB) > 0 && Win32.foreground() == hwnd
-}
+/// Gives the pointer back, if this window has it. Not anybody else's.
+priv fn let_go(hwnd: u64) needs { Win32 } { if Win32.get_capture() == hwnd { let _ = Win32.release_capture() } }
 
 @c_fn("stage_wndproc")
 fn wndproc(hwnd: u64, msg: u32, w: u64, l: i64) -> i64 {
@@ -220,20 +212,19 @@ fn wndproc(hwnd: u64, msg: u32, w: u64, l: i64) -> i64 {
                 let size = l & 0xFFFF_FFFF
                 if w != 1 && Win32.set_long(hwnd, AT_SIZE, size) != size {
                     push_latest(hwnd, word(EV_RESIZED, 0, size.to_u64()))
-                    if grabs(hwnd) { clip(hwnd, true) }
                 }
             }
-            0x0007 => {
-                push(hwnd, word(EV_FOCUS_GAINED, 0, 0))
-                if Win32.get_long(hwnd, AT_GRAB) > 0 { clip(hwnd, true) }
-            }
+            0x0007 => push(hwnd, word(EV_FOCUS_GAINED, 0, 0))
             0x0008 => {
                 push(hwnd, word(EV_FOCUS_LOST, 0, 0))
-                if Win32.get_long(hwnd, AT_GRAB) > 0 { clip(hwnd, false) }
+                let_go(hwnd)
             }
-            // WM_ENTERSIZEMOVE and WM_EXITSIZEMOVE: a confined pointer could not drag the frame.
-            0x0231 => if Win32.get_long(hwnd, AT_GRAB) > 0 { clip(hwnd, false) }
-            0x0232 => if grabs(hwnd) { clip(hwnd, true) }
+            // WM_SHOWWINDOW, when it goes, and WM_DESTROY.
+            0x0018 => {
+                if w == 0 { let_go(hwnd) }
+                return Win32.def_window_proc(hwnd, msg, w, l)
+            }
+            0x0002 => let_go(hwnd)
             // WM_ERASEBKGND: GL paints every pixel; erasing first would flicker.
             0x0014 => return 1
             0x0100 | 0x0104 => {

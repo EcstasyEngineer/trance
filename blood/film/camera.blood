@@ -32,7 +32,7 @@ fn samples(k: u64, fps: u32) -> u64 { (k + 1) * RATE / fps.to_u64() - k * RATE /
 /// Films all of `p`. Everything the renderer was lent is back in the bank when this returns.
 fn Camera.film(mut c: Camera, p: Plan, settings: live.Show, mut movie: mp4.Movie, stop: u64 -> bool from { stop }) needs { stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, themes.Os, mp4.Win, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Failed } {
     // OpenGL wants a window. This one is never on screen.
-    let screen = stage.Screen.open(c"trance-render", stage.Options { mode: .Windowed { width: 64, height: 64 }, vsync: false, unmapped: true, grab_cursor: false }) catch { _ => fail Failed { why: NO_GRAPHICS } }
+    let screen = stage.Screen.open(c"trance-render", stage.Options { mode: .Windowed { width: 64, height: 64 }, vsync: false, unmapped: true }) catch { _ => fail Failed { why: NO_GRAPHICS } }
     defer screen.close()
     let gl = stage.load_gl() catch { _ => fail Failed { why: NO_GRAPHICS } }
     let porter = render.Porter.new()

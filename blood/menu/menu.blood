@@ -26,6 +26,18 @@ pub shareable extern service Wall {
     priv fn store(to: u64, @ptr from: [u8], bytes: u64) = "RtlMoveMemory"
     priv fn load(@ptr mut to: [u8], from: u64, bytes: u64) = "RtlMoveMemory"
     priv fn sleep(ms: u32) = "Sleep"
+    priv fn thread_id() -> u32 = "GetCurrentThreadId"
+    priv fn find_window(parent: u64, after: u64, class: std.ffi.CStr, title: u64) -> u64 = "FindWindowExA"
+    priv fn process_of(hwnd: u64, @ptr mut process: [u8]) -> u32 = "GetWindowThreadProcessId"
+    priv fn process_id() -> u32 = "GetCurrentProcessId"
+    priv fn thread_of(hwnd: u64, process: u64) -> u32 = "GetWindowThreadProcessId"
+    priv fn set_pos(hwnd: u64, after: i64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos"
+    priv fn get_long(hwnd: u64, at: i32) -> i64 = "GetWindowLongPtrW"
+    priv fn is_iconic(hwnd: u64) -> i32 = "IsIconic"
+    priv fn is_visible(hwnd: u64) -> i32 = "IsWindowVisible"
+    priv fn show_window(hwnd: u64, how: i32) -> i32 = "ShowWindow"
+    priv fn foreground() -> u64 = "GetForegroundWindow"
+    priv fn set_foreground(hwnd: u64) -> i32 = "SetForegroundWindow"
 }
 
 /// Milliseconds, from some point in the past.

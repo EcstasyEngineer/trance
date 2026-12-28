@@ -1,9 +1,9 @@
-/// Windows stay hidden, no test takes the focus or opens the menu, and only one installs the icon and the key,
+/// Windows stay hidden, no test takes the focus, the pointer or the clipboard or opens the menu, and only one installs the icon and the key,
 /// for the moment it takes to check that they come off again.
 namespace stage
 
 priv fn hidden(mode: Mode) -> Screen needs { Win32, WglCall, std.sys.Stdio } fails { Error } {
-    Screen.open(c"trance test", Options { mode, vsync: true, grab_cursor: true })?
+    Screen.open(c"trance test", Options { mode, vsync: true })?
 }
 
 priv fn post(s: Screen, msg: u32, w: u64, l: i64) needs { Win32 } { let _ = Win32.post_message(s.window().hwnd, msg, w, l) }
@@ -74,7 +74,8 @@ test "Windows messages arrive as events, in order" {
         assert next(s)? == .MouseUp { button: .Left, x: 5, y: 7 }
         assert next(s)? == .MouseDown { button: .Forward, x: 0, y: 0 }
         assert next(s)? == .Close
-        let _ = Win32.release_capture()
+        // Nobody pressed a real button, and nobody can see the window: the pointer stays with whoever has it.
+        assert Win32.get_capture() == 0
         // Closing is only a request.
         assert Win32.is_window(s.window().hwnd) != 0
     } }
@@ -151,7 +152,6 @@ test "the overlay goes on over a pixel of overscan and comes off exactly" {
                 let now = NO_RECT
                 let _ = Win32.window_rect(hwnd, mut now)
                 assert now == Rect { left: m.left - 1, top: m.top - 1, right: m.right + 1, bottom: m.bottom + 1 }
-                assert Win32.get_long(hwnd, AT_GRAB) == -1
             }
             s.overlay_off()
             let back = NO_RECT
@@ -159,7 +159,6 @@ test "the overlay goes on over a pixel of overscan and comes off exactly" {
             assert back == frame
             assert Win32.get_long(hwnd, GWL_EXSTYLE) == ex
             assert Win32.get_long(hwnd, GWL_STYLE) == style
-            assert Win32.get_long(hwnd, AT_GRAB) == 1
             assert Win32.is_visible(hwnd) == 0
             s.close()
         }
@@ -187,6 +186,8 @@ test "a window gets its frame and loses it again, also around an overlay" {
         assert over.width() == m.width() + 2 && Win32.get_long(hwnd, GWL_STYLE) == style
         w.overlay = false
         let _ = s.reconcile(mut w)
+        // It asks for the focus here, which a window that nobody can see must not take.
+        assert Win32.active() == 0 && Win32.foreground() != hwnd
         let back = NO_RECT
         let _ = Win32.window_rect(hwnd, mut back)
         assert back == framed && !s.overlaid()
@@ -301,14 +302,14 @@ test "tray and hotkey messages become requests, in order" {
         assert c.drain() is .None
         let _ = Win32.post_message(c.hwnd, 0x0312, 1, 0)
         let _ = Win32.post_message(c.hwnd, 0x0312, 2, 0)
-        let ids = [MENU_HIDDEN | TURN_ON, MENU_HIDDEN, MENU_PAUSED | TURN_ON, MENU_PAUSED, MENU_OVERLAY | TURN_ON, MENU_OVERLAY, MENU_REMOTE | TURN_ON, MENU_REMOTE, MENU_MENUS, 77, MENU_QUIT]
+        let ids = [MENU_HIDDEN | TURN_ON, MENU_HIDDEN, MENU_PAUSED | TURN_ON, MENU_PAUSED, MENU_OVERLAY | TURN_ON, MENU_OVERLAY, MENU_REMOTE | TURN_ON, MENU_REMOTE, MENU_COPY, MENU_MENUS, 77, MENU_QUIT]
         for id in ids { let _ = Win32.post_message(c.hwnd, 0x0111, id.to_u64(), 0) }
         // A double click on the icon.
         let _ = Win32.post_message(c.hwnd, WM_TRAY, 1, 0x0203)
         // The id that is on no menu carries no request.
         let wanted = [
             Request.Safety, .Hidden { on: true }, .Hidden { on: false }, .Paused { on: true }, .Paused { on: false }, .Overlay { on: true }, .Overlay { on: false }
-            .Remote { on: true }, .Remote { on: false }, .Menus, .Quit, .Menus
+            .Remote { on: true }, .Remote { on: false }, .CopyCode, .Menus, .Quit, .Menus
         ]
         for want in wanted { assert soon(c) == Option.Some(want) }
         // Asked from outside to close, it passes that on and stays, so the icon does too.
@@ -338,21 +339,23 @@ test "a close request to an idle hidden window is reported, not obeyed" {
 @target(os: "windows")
 test "the menu ticks what is so, keeps its words, and asks for the opposite of its ticks" {
     provide { Win32, std.sys.Host } {
-        let labels = ["Hidden\tShift+F11", "Paused", "Overlay", "", "Allow remote control", "Menus\tF2", "", "Quit"]
-        let ids = [MENU_HIDDEN, MENU_PAUSED, MENU_OVERLAY, 0, MENU_REMOTE, MENU_MENUS, 0, MENU_QUIT]
+        let labels = ["Hidden\tShift+F11", "Paused", "Overlay", "", "Allow remote control", "Copy pairing code", "Menus\tF2", "", "Quit"]
+        let ids = [MENU_HIDDEN, MENU_PAUSED, MENU_OVERLAY, 0, MENU_REMOTE, MENU_COPY, MENU_MENUS, 0, MENU_QUIT]
         for bits in 0..16i64 {
             let menu = build_menu(bits)
             defer { let _ = Win32.destroy_menu(menu) }
-            let ticks = [bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, false, bits & 8 != 0, false, false, false]
-            for i in 0..8u64 {
+            let ticks = [bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, false, bits & 8 != 0, false, false, false, false]
+            for i in 0..9u64 {
                 let text: [u8; 64] = [0; 64]
                 let n = Win32.menu_text(menu, i.to_u32(), mut text, 64, 0x400)
                 assert std.text.from_utf8_slice(text[0..n.to_u64()])? == labels[i]
                 let state = i < 3 || i == 4
                 assert Win32.menu_id(menu, i.to_i32()) == (if state && !ticks[i] { ids[i] | TURN_ON } else { ids[i] })
                 assert (Win32.menu_state(menu, i.to_u32(), 0x400) & 8 != 0) == ticks[i]
+                // The code is of no use while nobody is let in.
+                assert ids[i] == 0 || (Win32.menu_state(menu, i.to_u32(), 0x400) & 1 != 0) == (i == 5 && bits & 8 == 0)
             }
-            assert Win32.menu_id(menu, 8) == std.u32.MAX
+            assert Win32.menu_id(menu, 9) == std.u32.MAX
         }
         let all = Status { hidden: true, paused: true, overlay: true, remote: true }
         assert status_bits(all) == 15 && status_bits(Status {}) == 0 && status_bits(Status { remote: true }) == 8
@@ -403,7 +406,7 @@ test "startup lines read as the C++ ones" {
 test "opening the menus changes nothing about the window" {
     let w = Wanted { hidden: true, overlay: true }
     let was = w
-    assert w.ask(.Menus) is .OpenMenus && w.ask(.Remote { on: true }) is .AllowRemote { on: true } && w.ask(.Quit) is .Quit
+    assert w.ask(.Menus) is .OpenMenus && w.ask(.CopyCode) is .CopyCode && w.ask(.Remote { on: true }) is .AllowRemote { on: true } && w.ask(.Quit) is .Quit
     assert w == was && w.status(true) == Status { hidden: true, overlay: true, remote: true }
 }
 
@@ -520,4 +523,10 @@ test "no order of requests leaves the window other than as asked" {
     assert proof is .Proved { stats: .Graph { states, .. } } && states > 1_500
     // The same search must notice when a rule is broken.
     explored(true).assert_violated()
+}
+
+// The clipboard itself belongs to whoever sits here, so no test opens it.
+test "text for the clipboard is UTF-16 and ends with a zero" {
+    assert clipboard_bytes("K7") == [0x4B, 0, 0x37, 0, 0, 0]
+    assert clipboard_bytes("") == [0, 0]
 }

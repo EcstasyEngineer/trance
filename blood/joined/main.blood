@@ -198,7 +198,7 @@ fn behind(ends: Vec<u64>, period: f64) -> u64 {
 
 /// Opens the window and plays in it. Everything the renderer was lent is back when this returns.
 fn perform(o: Plan, updates: std.sync.Channel<show.Update>, mut h: Host, mut loader: themes.Loader) -> bool needs { stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, themes.Os, Gauge, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } {
-    let screen = stage.Screen.open(c"trance joined", stage.Options { mode: .Windowed { width: 640, height: 360 }, unmapped: true, grab_cursor: false }) catch { _ => return false }
+    let screen = stage.Screen.open(c"trance joined", stage.Options { mode: .Windowed { width: 640, height: 360 }, unmapped: true }) catch { _ => return false }
     defer screen.close()
     let gl = stage.load_gl() catch { _ => return false }
     let porter = render.Porter.new()

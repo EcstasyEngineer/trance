@@ -7,11 +7,12 @@ Package {
         symbols: [
             "trance_menu_thread", "CreateThread", "SetThreadPriority", "CreateEventA", "SetEvent", "WaitForSingleObject", "CloseHandle",
             "GetProcessHeap", "HeapAlloc", "HeapFree", "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive", "RtlMoveMemory",
-            "Sleep",
+            "Sleep", "GetCurrentThreadId", "GetCurrentProcessId", "FindWindowExA", "GetWindowThreadProcessId", "SetWindowPos", "IsIconic", "IsWindowVisible", "ShowWindow",
+            "GetForegroundWindow", "SetForegroundWindow", "GetWindowLongPtrW",
         ]
         // libvcruntime puts the few functions C code needs into the program, instead of asking for vcruntime140.dll,
         // which is not part of Windows.
-        windows: Link { libs: ["kernel32", "libvcruntime"] }
+        windows: Link { libs: ["kernel32", "user32", "libvcruntime"] }
     }
     deps: [
         Dep { name: "live" },

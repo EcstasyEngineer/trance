@@ -234,7 +234,7 @@ priv fn on_stage(o: Setup, lines: Lines, voice: sound.Sound, mut p: Play, mut lo
     stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, themes.Os, xr.Native, std.Unsafe, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio
 } {
     let unmapped = o.canvas is .Some(_)
-    let screen = stage.Screen.open(c"trance", stage.Options { mode: .Fullscreen, unmapped, grab_cursor: false }) catch { e => return window_words(e) }
+    let screen = stage.Screen.open(c"trance", stage.Options { mode: .Fullscreen, unmapped }) catch { e => return window_words(e) }
     defer screen.close()
     let until = std.perf.now_ns() + SETTINGS_NS
     while !p.known && !p.quit && std.perf.now_ns() < until { p.listen(2_000_000, lines, mut loader, place) }
@@ -339,6 +339,7 @@ priv fn run(
                 }
                 .KeyDown { key, mods, repeat: false } => if !mods.ctrl && !mods.alt && !mods.shift {
                     match key {
+                        .Escape => { let _ = lines.desk.send(.Hide) }
                         .F(2) => { let _ = lines.desk.send(.Menus) }
                         .Char('P') => { let _ = lines.desk.send(.Pause) }
                         .Char('M') => { let _ = lines.desk.send(.Mute) }
@@ -362,6 +363,7 @@ priv fn run(
         p.arrange(mut w)
         let change = screen.reconcile(mut w)
         if change.showed || change.engaged || change.focused { p.draws = 3 }
+        if change.raised { let _ = lines.desk.send(.Raised) }
         if change.showed { let _ = lines.desk.send(.Hertz { window: screen.window() }) }
         if std.Option.take(mut p.hz) is .Some(hz) { beat.tune(hz); p.figures.hz = hz }
         let placed = std.perf.now_ns()

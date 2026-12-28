@@ -17,7 +17,7 @@ pub enum Note {
 priv enum FromMenus { Asked { ask: Ask }, Closed }
 
 @derive(bind.Pack)
-priv enum ToMenus { Answer { answer: Answer }, Show { on: bool }, Remote, Stop }
+priv enum ToMenus { Answer { answer: Answer }, Show { on: bool }, Remote, Above { on: bool }, Stop }
 
 // The block: the lock, the event, then the first and last letter of each queue. A letter is the address of the next one,
 // its length, and its bytes.
@@ -87,15 +87,16 @@ priv fn tell_player(block: u64, letter: FromMenus) needs { Wall } {
 
 /// The player's end. It must be closed. All of it belongs to the thread that answers questions about the show, not to the
 /// one that draws.
-pub linear struct Booth { priv block: u64, priv thread: u64, priv up: bool, priv visible: bool }
+pub linear struct Booth { priv block: u64, priv thread: u64, priv up: bool, priv visible: bool, priv above: bool }
 
 /// Nothing is started yet, and nothing is until `show`.
-pub fn Booth.new() -> Booth { Booth { block: 0, thread: 0, up: false, visible: true } }
+pub fn Booth.new() -> Booth { Booth { block: 0, thread: 0, up: false, visible: true, above: false } }
 
 /// For tests: the same with a window that never appears.
-pub fn Booth.unseen() -> Booth { Booth { block: 0, thread: 0, up: false, visible: false } }
+pub fn Booth.unseen() -> Booth { Booth { block: 0, thread: 0, up: false, visible: false, above: false } }
 
-/// Opens or closes the menus. Returns at once; false when Windows gives no thread for them.
+/// Opens or closes the menus. Those that are open already come to the front. Returns at once; false when Windows gives no
+/// thread for them.
 pub fn Booth.show(mut b: Booth, on: bool) -> bool needs { Wall } {
     if !on && b.thread == 0 { return true }
     if b.thread == 0 {
@@ -109,6 +110,7 @@ pub fn Booth.show(mut b: Booth, on: bool) -> bool needs { Wall } {
         let _ = Wall.set_priority(b.thread, 0 - 1)
     }
     b.up = on
+    if on && b.above { tell_menus(b.block, .Above { on: true }) }
     tell_menus(b.block, .Show { on })
     true
 }
@@ -118,6 +120,12 @@ pub fn Booth.show_remote(mut b: Booth) -> bool needs { Wall } {
     if !b.show(true) { return false }
     tell_menus(b.block, .Remote)
     true
+}
+
+/// Whether the menus have to be above everything else, because the show is. Say it again whenever the show went on top anew.
+pub fn Booth.keep_above(mut b: Booth, on: bool) needs { Wall } {
+    b.above = on
+    if b.up { tell_menus(b.block, .Above { on }) }
 }
 
 pub fn Booth.is_up(b: Booth) -> bool { b.up }
@@ -166,12 +174,13 @@ fn menu_thread(param: u64) -> u32 {
 /// closed menus cost no drawing, no graphics memory and no messages. Which page they were on is remembered.
 priv fn stay(block: u64, visible: bool) needs { Wall, ui.WindowHost, show.Disk } {
     let m = Model {}
+    let above = false
     loop {
         let wanted = false
         while !wanted {
             let _ = Wall.wait(load_word(block + AT_EVENT), std.u32.MAX)
             while next_letter(block) is .Some(letter) {
-                match letter { .Show { on } => wanted = on, .Remote => go(mut m, .Remote), .Stop => return, .Answer { .. } => {} }
+                match letter { .Show { on } => wanted = on, .Remote => go(mut m, .Remote), .Above { on } => above = on, .Stop => return, .Answer { .. } => {} }
             }
         }
         let p = open_with(move m, visible)
@@ -183,19 +192,57 @@ priv fn stay(block: u64, visible: bool) needs { Wall, ui.WindowHost, show.Disk }
             let _ = Wall.wait(load_word(block + AT_EVENT), 60)
         }
         let stop = false
+        // It is not there before the first turns.
+        let place = true
+        let front = if visible { TRIES } else { 0u32 }
         while !stop && wanted {
             while next_letter(block) is .Some(letter) {
-                match move letter { .Answer { answer } => p.give(move answer), .Show { on } => wanted = on, .Remote => { go(mut p.m, .Remote); p.runner.invalidate_all() }, .Stop => stop = true }
+                match move letter { .Answer { answer } => p.give(move answer), .Show { on } => { wanted = on; if on && visible { front = TRIES } }, .Above { on } => { above = on; place = true }, .Remote => { go(mut p.m, .Remote); p.runner.invalidate_all() }, .Stop => stop = true }
             }
             if stop || !wanted { break }
             if take_ask(mut p) is .Some(ask) { tell_player(block, .Asked { ask }) }
             if !p.turn() { tell_player(block, .Closed); break }
+            if place || front > 0 {
+                let hwnd = own_window()
+                if place && hwnd != 0 { set_above(hwnd, above); place = false }
+                if front > 0 { front = if come_forward(hwnd, above) { 0 } else { front - 1 } }
+            }
         }
         p.close()
         if stop { return }
         let Menu { m: kept, .. } = move p
         m = move kept
     }
+}
+
+/// How often to ask Windows for the front, once a turn. It may say no while the window is being made.
+priv const TRIES: u32 = 12
+/// SWP_NOSIZE, SWP_NOMOVE and SWP_NOACTIVATE.
+priv const STAY: u32 = 0x13
+
+/// This thread's window, or 0. `ui` does not tell its handle, and another trance may have menus of its own.
+priv fn own_window() -> u64 needs { Wall } {
+    let me = Wall.thread_id()
+    let at: u64 = 0
+    loop {
+        at = Wall.find_window(0, at, c"BloodUiWindowClass", 0)
+        if at == 0 || Wall.thread_of(at, 0) == me { return at }
+    }
+}
+
+/// -1 is HWND_TOPMOST and -2 HWND_NOTOPMOST.
+priv fn set_above(hwnd: u64, on: bool) needs { Wall } { let _ = Wall.set_pos(hwnd, if on { -1 } else { -2 }, 0, 0, 0, 0, STAY) }
+
+/// Brings the menus in front of a show that fills the screen, with the keyboard. True once they are.
+priv fn come_forward(hwnd: u64, above: bool) -> bool needs { Wall } {
+    if hwnd == 0 || Wall.is_visible(hwnd) == 0 { return false }
+    if Wall.foreground() == hwnd { return true }
+    if Wall.is_iconic(hwnd) != 0 { let _ = Wall.show_window(hwnd, 9) }
+    // In front to look at, even if Windows keeps the keyboard where it is.
+    set_above(hwnd, true)
+    if !above { set_above(hwnd, false) }
+    let _ = Wall.set_foreground(hwnd)
+    Wall.foreground() == hwnd
 }
 
 priv fn next_letter(block: u64) -> Option<ToMenus> needs { Wall } {

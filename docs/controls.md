@@ -6,13 +6,14 @@ This is about the Blood version: `trance.exe`, which plays a show, and `tist.exe
 
 | Key | What it does |
 |---|---|
-| **F2** | Opens and closes the menus. |
+| **F2** | Opens and closes the menus. Over a full screen it also brings them back to the front. |
+| **Escape** | Hides it, as Shift+F11 does. It does not quit: that is in the tray menu, or close the window. |
 | **P** | Paused, on or off. |
 | **M** | Muted, on or off. |
 | **N** | The next theme, as soon as it is loaded. |
-| **Shift+F11** | Hidden, on or off, from any program. Hidden is unseen, silent and still. |
+| **Shift+F11** | Hidden, on or off, from any program. Hidden is unseen, silent and still. This, the tray icon or a remote brings it back. |
 
-The letters and F2 also work in the menus, except while you type. An overlay lets clicks and keys through to
+The letters and F2 also work in the menus, except while you type. There Escape leaves what is open, or closes the menus. An overlay lets clicks and keys through to
 whatever is under it, so there only Shift+F11, the tray icon and a remote reach it.
 
 ### The tray icon
@@ -21,7 +22,8 @@ whatever is under it, so there only Shift+F11, the tray icon and a remote reach 
 |---|---|
 | Hidden, Paused, Overlay | Ticked when it is so. The words stay the same. |
 | Allow remote control | Ticked while other computers may steer. Ticking it opens the page with the pairing code. |
-| Menus | Opens them. A double-click on the icon does the same. |
+| Copy pairing code | Puts the code on the clipboard, for whoever sets up the other computer. Grey while remote control is not allowed. Windows is asked to keep it out of the clipboard history. |
+| Menus | Opens them, in front of the show, also of an overlay. A double-click on the icon does the same. |
 | Quit | Ends trance. |
 
 How solid the overlay is has a slider in the menus, under Screen.
@@ -53,7 +55,8 @@ Someone else can run the session, like a DJ: `tist.exe` shows the same menus, a 
 renewed about once a second, and large controls first.
 
 1. **At the player:** tick **Allow remote control** in the tray menu, or turn it on in the menus under Remote control. The
-   page shows a pairing code such as `K7QD-M2XP-9RTW-4HJC` and this computer's address. The first time, Windows asks
+   page shows a pairing code such as `K7QD-M2XP-9RTW-4HJC` and this computer's address. **Copy pairing code** in the tray
+   menu copies it. The first time, Windows asks
    whether trance may use the network: allow it for private networks.
 2. **At the other computer:** start `tist.exe`. Players that allow it and are on the same network are listed. Otherwise
    type the computer's name or address. Enter the code. It is kept, so this happens once.

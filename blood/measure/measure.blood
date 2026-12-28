@@ -1,6 +1,7 @@
 /// `measure FOLDER WIDTH HEIGHT SECONDS [MB of RAM to pretend] [PORT]` plays a show as `trance.exe` does, but draws it into a
 /// picture of that size, silently and in a window that never shows, and says what it cost. Programs on this computer can steer it
-/// as they would the real one; with a port, remotes on this computer can too, with the code `K7QD-M2XP-9RTW-4HJC`.
+/// as they would the real one; with a port, remotes on this computer can too, with the code `K7QD-M2XP-9RTW-4HJC`. A width of 0
+/// shows the real window, and the word `hidden` at the end starts it hidden.
 namespace measure
 
 /// The smallest number above 0. The drone is made and played as always, but every sample comes out as 0.
@@ -24,8 +25,8 @@ pub fn main() -> u8 {
         let figures = trance.Figures { keep: true }
         let seconds = number(args[3])
         let (why, sound) = trance.start(trance.Setup {
-            path: args[0].clone(), began, ram: if mb > 0 { mb << 20 } else { themes.ram() }, canvas: .Some((number(args[1]).to_u32(), number(args[2]).to_u32())), gain: INAUDIBLE, seconds
-            how: trance.Manner { alone: true, port: if args.len() > 5 { number(args[5]).to_u16() } else { 0 }, code: "K7QD-M2XP-9RTW-4HJC" }
+            path: args[0].clone(), began, ram: if mb > 0 { mb << 20 } else { themes.ram() }, canvas: if number(args[1]) == 0 { .None } else { .Some((number(args[1]).to_u32(), number(args[2]).to_u32())) }, gain: INAUDIBLE, seconds
+            how: trance.Manner { hidden: args[args.len() - 1] == "hidden", alone: true, port: if args.len() > 5 { number(args[5]).to_u16() } else { 0 }, code: "K7QD-M2XP-9RTW-4HJC" }
         }, mut figures)
         if !why.is_empty() { std.sys.Stdio.eprintln(why); return 1 }
         // PROCESS_MEMORY_COUNTERS: two 32-bit words and eight of 64. The second word is the most in use, the last the most set aside.
