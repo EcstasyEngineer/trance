@@ -131,6 +131,7 @@ Json spelt(const string& name, const Json& schema, string_view typed) {
 
 // Why a value cannot be, in words for somebody who does not write programs. `why` is how a mistake in a settings file is told.
 string refusal(string_view why) {
+    if (why.find(" is not a colour") != why.npos) return "a colour must be #RRGGBB or #RRGGBBAA";
     string name = "that";
     if (why.starts_with('"')) {
         const std::size_t end = why.find('"', 1);
