@@ -1,0 +1,15 @@
+# Three pictures on top of one another, see-through, each coming closer. One of them changes every 0.27 seconds.
+# Two themes (folders of pictures and words) are on stage. `new theme` drops theme 1, makes theme 2 the new theme 1 and
+# brings in another as theme 2.
+pattern super_parallel for 9.6s {
+  input depth 0..0.9 = 0.875     # how close pictures come
+  input words 0..1 = 1           # how often words show: 0 is never, 1 is always
+  input swirl 0..8 = 3           # how fast the spiral turns
+
+  new theme chance 0.75
+  every 0.8s              { image from theme 1 as bottom              zoom 0 -> depth anim every 2nd }
+  every 0.8s offset 0.27s { image from theme 1 as middle opacity 0.5  zoom 0 -> depth }
+  every 0.8s offset 0.53s { image from theme 2 as top    opacity 0.33 zoom 0 -> depth }
+  every 0.27s { word from either theme chance words }
+  spiral speed swirl
+}
