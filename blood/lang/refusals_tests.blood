@@ -14,7 +14,7 @@ fn check_answers(cases: [(str, str)], wrap: bool) needs { std.test.Asserts } {
 
 /// Everything that a body can get wrong, and the whole answer: where, what was found, and what to type instead.
 const IN_A_BODY: [(str, str); 145] = [
-    (r#"every 10 { image }"#, r#"2:7: 10 needs a unit: `every` is a time, so write 10s for seconds"#)
+    (r#"every 10 { image }"#, r#"2:7: 10 needs a unit: write `every 10s {` for seconds; a count is written `every 4th`"#)
     (r#"every 64f { image }"#, r#"2:7: `64f`: write seconds: 0.5333s"#)
     (r#"every 500ms { image }"#, r#"2:7: `500ms`: write seconds: 0.5s"#)
     (r#"every 5m { image }"#, r#"2:7: `5m`: the only unit is s, for seconds"#)
@@ -26,7 +26,7 @@ const IN_A_BODY: [(str, str); 145] = [
     (r#"every 1s image"#, r#"2:10: a `{` is missing here, before `image`"#)
     (r#"every 1s { }"#, r#"2:1: this `every` is empty, so it does nothing"#)
     (r#"every 4th { image }"#, r#"2:7: `every 4th` goes with `anim`, `word`, `caption` or `subtext`; a block needs a time, as in `every 0.5s {`"#)
-    (r#"every 4 { image }"#, r#"2:7: 4 needs a unit: `every` is a time, so write 4s for seconds"#)
+    (r#"every 4 { image }"#, r#"2:7: 4 needs a unit: write `every 4s {` for seconds; a count is written `every 4th`"#)
     (r#"image zoom 2s"#, r#"2:12: `zoom` is a number, but `2s` is a time"#)
     (r#"image zoom 0 -> 1.5"#, r#"2:17: `zoom` cannot be 1.5: 1 is as close as it gets"#)
     (r#"image zoom -0.1"#, r#"2:12: `zoom` cannot be -0.1: 0 is normal size"#)
@@ -133,8 +133,8 @@ pattern a for 5s { image } then pattern b for 5s { image }"#, r#"3:52: this pict
 input depth 0..1 = 0.5"#, r#"3:1: inputs come first in the outermost pattern"#)
     (r#"every 1s { input depth 0..1 = 0.5 }"#, r#"2:12: inputs come first in the outermost pattern"#)
     (r#"image; word"#, r#"2:6: no `;` is needed; leave it out"#)
-    (r#"image, word"#, r#"2:6: `,` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes"#)
-    (r#"image "cat.png""#, r#"2:7: `"` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes"#)
+    (r#"image, word"#, r#"2:6: `,` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes"#)
+    (r#"image "cat.png""#, r#"2:7: `"` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes"#)
     (r#"image zoom 99999999"#, r#"2:12: `99999999` is too large; the most is 1000000"#)
     (r#"input a 0..1 = 2"#, r#"2:16: 2 is outside the range 0..1"#)
     (r#"input a 1..0 = 0"#, r#"2:12: the range has to rise: 1..0 does not"#)
@@ -195,7 +195,7 @@ const WHOLE: [(str, str); 20] = [
 }
 "#, r#"2:12: this { is never closed: a } is missing"#)
     (r#"pattern p for 100000s { image }"#, r#"1:15: the length of a pattern cannot be 100000s: the most is a day, 86400s"#)
-    (r#"pattern p for 10s { image é }"#, r#"1:27: `é` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes"#)
+    (r#"pattern p for 10s { image é }"#, r#"1:27: `é` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes"#)
     (r#"pattern p for 10s { image zoom 0.5 ü"#, r#"1:19: this { is never closed: a } is missing"#)
 ]
 

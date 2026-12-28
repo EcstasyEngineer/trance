@@ -646,7 +646,8 @@ priv fn Parser.stranger(p: Parser, w: str, more: Vec<str>) -> Fault {
     if !w.is_empty() && !more.is_empty() { for x in more { words.push(x.clone()) } }
     if reserved(w) { return fault("`$w` cannot stand here; a block holds $all", p.at) }
     let near = if w.is_empty() { "" } else { hint(w, words) }
-    if near.is_empty() { fault("${p.found()} is not known here; a block holds $all", p.at) } else { fault("`$w` is not known$near", p.at) }
+    let options = if more.is_empty() { "" } else { "; the line before it takes ${listed(more)}" }
+    if near.is_empty() { fault("${p.found()} is not known here$options; a block holds $all", p.at) } else { fault("`$w` is not known$near", p.at) }
 }
 
 priv fn Parser.scope(p: Parser) -> view Scope { p.scopes[p.scopes.len() - 1] }
@@ -698,6 +699,7 @@ priv fn Parser.every(mut p: Parser) -> Seen fails { Fault } {
     p.next()
     let ordinal = p.kind == .Number && p.counted()
     if ordinal { fail fault("`every ${p.text()}` goes with `anim`, `word`, `caption` or `subtext`; a block needs a time, as in `every 0.5s {`", p.at) }
+    if p.kind == .Number && p.digits == p.end { fail fault("${p.text()} needs a unit: write `every ${p.text()}s {` for seconds; a count is written `every 4th`", p.at) }
     let a = p.amount("`every`", true)?
     p.playable(a, "`every`")?
     let owner = p.scope()
