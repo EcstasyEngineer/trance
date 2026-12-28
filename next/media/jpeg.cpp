@@ -315,8 +315,7 @@ void Jpeg::frame(Bytes b, const Wish& wish) {
     edge = edge_for(w, h, side, wish.loose);
     const size_t across = up(w, h_most * 8), down = up(h, v_most * 8);
     const Size to = fitted(up(w * edge, 8), up(h * edge, 8), side);
-    // The result, twice if it has to be turned.
-    size_t work = to.w * to.h * (way > 1 ? 8 : 4);
+    size_t work = to.w * to.h * 4;
     for (Plane& p : all) {
         p.across = across * p.h;
         p.down = down * p.v;
@@ -621,7 +620,7 @@ void ink(const int16_t* black, uint8_t* out, size_t w, uint8_t adobe) {
 // Brings every component to full size and the colours to RGB.
 Still Jpeg::paint() {
     const size_t pw = up(w * edge, 8), ph = up(h * edge, 8), n = planes.size();
-    Canvas c(pw, ph, side, memory);
+    Canvas c(pw, ph, side, memory, way);
     // One row of each component, a sample of margin at either end, room to overrun by a vector.
     std::vector<int16_t> rows[4], line(pw + 48);
     for (size_t k = 0; k < n; ++k) rows[k].resize(pw + 48);
@@ -699,7 +698,8 @@ void widen_row(size_t wide, int16_t* line, int16_t* out, int even, int odd, int 
     }
 }
 
-Still jpeg(Bytes d, const Wish& wish) {
+Still jpeg(Buffer& file, const Wish& wish) {
+    const Bytes d = file;
     const auto j = std::make_unique<Jpeg>();
     std::fill_n(&j->quants[0][0], 256, int16_t{1});
     for (size_t at = 2; at + 4 <= d.size();) {
@@ -740,9 +740,9 @@ Still jpeg(Bytes d, const Wish& wish) {
         }
     }
     if (j->drawn == 0) refuse(Fault::Damaged);
+    file.clear();
     if (j->progressive) j->finish();
-    const uint32_t way = j->way;
-    return upright(j->paint(), way);
+    return j->paint();
 }
 
 }  // namespace media

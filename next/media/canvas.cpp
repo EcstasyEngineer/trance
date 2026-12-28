@@ -154,25 +154,33 @@ Still shrink_whole(Still s, uint32_t max_side) {
     return {static_cast<uint32_t>(to.w), static_cast<uint32_t>(to.h), std::move(out)};
 }
 
-Canvas::Canvas(size_t w, size_t h, uint32_t max_side, size_t memory) : w_(w), h_(h) {
+Canvas::Canvas(size_t w, size_t h, uint32_t max_side, size_t memory, uint32_t way) : w_(w), h_(h), way_(way) {
     if (w == 0 || h == 0) refuse(Fault::Damaged);
     if (w > WIDEST) refuse(Fault::TooBig, w, h);
     to_ = fitted(w, h, max_side);
     if (to_.w * to_.h * 4 + w * 4 > memory) refuse(Fault::TooBig, w, h);
     out_ = Buffer(to_.w * to_.h * 4 + 64);
+    if (way > 1) band_ = Buffer(BAND * to_.w * 4 + 64);
     if (to_.w == w && to_.h == h) return;
     buf_ = Buffer(w * 4 + 64);
     line_.resize(to_.w * 4);
     sums_.resize(to_.w * 4);
 }
 
+void Canvas::finished() {
+    ++done_;
+    if (band_.empty() || (done_ % BAND != 0 && done_ != to_.h)) return;
+    const size_t first = (done_ - 1) / BAND * BAND;
+    turn_rows(band_.data(), first, done_ - first, to_.w, to_.h, way_, out_.data());
+}
+
 void Canvas::next() {
     if (y_ >= h_) return;
     if (buf_.empty()) {
-        ++done_;
+        finished();
     } else {
         squeeze(buf_.data(), line_.data(), w_, to_.w);
-        if (add_row(y_, w_, h_, to_.h, line_.data(), sums_, out_.data() + done_ * to_.w * 4)) ++done_;
+        if (add_row(y_, w_, h_, to_.h, line_.data(), sums_, place())) finished();
     }
     ++y_;
 }
@@ -180,10 +188,15 @@ void Canvas::next() {
 Still Canvas::finish() {
     // The last output row may have had only some of what goes into it.
     if (!buf_.empty() && done_ < to_.h) {
-        emit(out_.data() + done_ * to_.w * 4, sums_.data(), to_.w, static_cast<float>(h_) * static_cast<float>(w_));
-        ++done_;
+        emit(place(), sums_.data(), to_.w, static_cast<float>(h_) * static_cast<float>(w_));
+        finished();
     }
-    if (done_ < to_.h) std::memset(out_.data() + done_ * to_.w * 4, 0, (to_.h - done_) * to_.w * 4);
+    if (band_.empty()) {
+        if (done_ < to_.h) std::memset(place(), 0, (to_.h - done_) * to_.w * 4);
+    } else {
+        while (done_ < to_.h) std::memset(place(), 0, to_.w * 4), finished();
+        if (way_ > 4) std::swap(to_.w, to_.h);
+    }
     return {static_cast<uint32_t>(to_.w), static_cast<uint32_t>(to_.h), std::move(out_)};
 }
 
