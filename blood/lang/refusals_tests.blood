@@ -1,113 +1,204 @@
-namespace lang
+namespace lang.tests
 
-/// Sources the C++ parser refuses, each with the exact text it reports.
-priv const REFUSED: [(str, str); 98] = [
-    ("", "1:1: expected a word"),
-    ("scene for 8f {}", "1:1: expected 'pattern', got 'scene'"),
-    ("pattern", "1:8: expected a word"),
-    ("pattern p of 8f {}", "1:10: expected 'for', got 'of'"),
-    ("pattern p for", "1:14: expected a length (Nf | beats N | locked)"),
-    ("pattern p for 8 {}", "1:17: expected 'f' after frame count"),
-    ("pattern p for x {}", "1:14: expected a length (Nf | beats N | locked)"),
-    ("pattern p for -8f {}", "1:15: expected an integer"),
-    ("pattern p for beats 2 {}", "1:14: `beats` needs a pulsed entrainment bed (none in this program)"),
-    ("pattern p for locked {}", "1:14: `locked` needs a pulsed entrainment bed (none in this program)"),
-    ("pattern p for beats {}", "1:21: expected an integer"),
-    ("pattern p for 0f {}", "1:8: pattern length must be > 0"),
-    ("pattern p for 8f loop 0 {}", "1:8: pattern loop count must be > 0"),
-    ("pattern p for 2147483648f loop 2 {}", "1:8: pattern duration with loops exceeds the frame limit"),
-    ("pattern p for 4294967296f {}", "internal: stoul argument out of range"),
-    ("pattern p for 8f", "1:17: expected '{'"),
-    ("pattern p for 8f {", "1:19: unknown statement ''"),
-    ("pattern p for 64f { bogus }", "1:21: unknown statement 'bogus'"),
-    ("pattern p for 64f { $$ }", "1:21: unknown statement ''"),
-    ("pattern p for 64f { \n  # note }\n  image sideways }", "3:8: unknown content 'sideways' (want primary|secondary|runtime)"),
-    ("pattern p for 64f { word alternate }", "1:25: `alternate` content is available on `image` draws (and the standalone `anim`); word takes primary|secondary|runtime"),
-    ("pattern p for 64f { line alternate }", "1:25: `alternate` content is available on `image` draws (and the standalone `anim`); line takes primary|secondary|runtime"),
-    ("pattern p for 64f { caption alternate }", "1:28: `alternate` content is available on `image` draws (and the standalone `anim`); caption takes primary|secondary|runtime"),
-    ("pattern p for 64f { subtext alternate }", "1:28: `alternate` content is available on `image` draws (and the standalone `anim`); subtext takes primary|secondary|runtime"),
-    ("pattern p for 64f { image primary - x }", "1:37: expected '>'"),
-    ("pattern p for 64f { image primary -> 9. }", "1:41: expected a word"),
-    ("pattern p for 64f { image primary -> q.r }", "1:21: qualified register 'q.r': no pattern named 'q' in scope"),
-    ("pattern p for 64f { draw q.r }", "1:25: qualified register 'q.r': no pattern named 'q' in scope"),
-    ("pattern p for 64f { copy a b }", "1:28: expected '-'"),
-    ("pattern p for 64f { copy q.a -> b }", "1:25: qualified register 'q.a': no pattern named 'q' in scope"),
-    ("pattern p for 64f { image primary zoom }", "1:40: expected a modulator (literal | curve A -> B | [expr])"),
-    ("pattern p for 64f { image primary zoom curve }", "1:46: expected a number"),
-    ("pattern p for 64f { image primary zoom curve . -> 1 }", "internal: invalid stof argument"),
-    ("pattern p for 64f { image primary zoom curve 0 1 }", "1:48: expected '-'"),
-    ("pattern p for 64f { image primary zoom (0.5 }", "1:45: expected ')'"),
-    ("pattern p for 64f { image primary zoom curve 0 -> 1 ease soft }", "1:57: unknown ease 'soft' (only linear|late|early)"),
-    ("pattern p for 64f { image primary zoom curve 0 -> 1 over q }", "1:57: `over q`: no enclosing pattern/clock named 'q' is in scope"),
-    ("pattern p for 64f { image primary zoom [this.progress }", "1:41: unterminated [expr]"),
-    ("pattern p for 64f { drunk 99999999999999999999999999999999999999999 }", "internal: stof argument out of range"),
-    ("pattern p for 64f { image primary fade up }", "1:39: expected fade in|out|inout"),
-    ("pattern p for 64f { image primary show }", "1:39: expected a `show` window (A..B, Af..Bf or [expr])"),
-    ("pattern p for 64f { image primary show 0f..0.5 }", "1:39: `show` window mixes frames and fractions (write both as Nf, or both as fractions)"),
-    ("pattern p for 64f { image primary show 0.5..0.25 }", "1:45: `show` window end must be greater than its start"),
-    ("pattern p for 64f { image primary show 0.5 1 }", "1:44: expected '.'"),
-    ("pattern p for 64f { image primary show -1..1 }", "1:39: `show` window start must be >= 0"),
-    ("pattern p for 64f { image primary show 0..1.5 }", "1:43: a fractional `show` window must end at <= 1"),
-    ("pattern p for 64f { image primary show 0f..65f }", "1:44: `show` window ends at 65.000000f, past the enclosing clock's 64f length"),
-    ("pattern p for 64f { image primary env 8f }", "1:38: expected 'in', got '8f'"),
-    ("pattern p for 64f { image primary env in }", "1:41: expected an `env in` length (Nf or a fraction)"),
-    ("pattern p for 64f { image primary env in 8f hold out 8f }", "1:49: expected an `env hold` length (Nf or a fraction)"),
-    ("pattern p for 64f { image primary env in 8f 8f }", "1:45: expected 'out', got '8f'"),
-    ("pattern p for 64f { image primary env in 8f out }", "1:48: expected an `env out` length (Nf or a fraction)"),
-    ("pattern p for 64f { image primary env in 2 out 0.5 }", "1:41: fractional `env in` must be within 0..1"),
-    ("pattern p for 64f { image primary env in 0 out 0.5 }", "1:38: `env` needs a non-zero `in` and `out`"),
-    ("pattern p for 64f { image primary env in 0.5 hold 0.25 out 0.5 }", "1:38: `env in`+`hold`+`out` overruns the enclosing clock's length"),
-    ("pattern scene for 240f { burst period 8f chance 1/1 cooldown 32f duration 24f..32f { base {  } burst { image secondary env in 8f out 8f } } }", "1:126: `env in 8.000000f` needs an enclosing clock with a known length"),
-    ("pattern p for 64f { look image }", "1:26: expected '{'"),
-    ("pattern p for 64f { look { colour } }", "1:28: unknown look property 'colour'"),
-    ("pattern p for 64f { look { spiral type 2 } }", "1:40: expected '='"),
-    ("pattern p for 64f { look { spiral type=x } }", "1:40: expected an integer"),
-    ("pattern p for 64f { audio loop }", "1:27: unknown content 'loop' (want primary|secondary|runtime)"),
-    ("pattern p for 64f { audio primary volume loud }", "1:42: expected a modulator (literal | curve A -> B | [expr])"),
-    ("pattern p for 64f { anim still }", "1:25: unknown content 'still' (want primary|secondary|runtime)"),
-    ("pattern p for 64f { image primary chance x }", "1:42: expected a number"),
-    ("pattern p for 64f { image primary chance (0.5 }", "1:47: expected ')'"),
-    ("pattern p for 64f { image primary anim every other }", "1:46: expected an integer"),
-    ("pattern p for 64f { every 0f {} }", "1:27: cadence length must be > 0"),
-    ("pattern p for 64f { every 8f - {} }", "1:32: expected '>'"),
-    ("pattern p for 64f { every 8f offset {} }", "1:36: expected a length (Nf | beats N | locked)"),
-    ("pattern p for 64f { every 8f image }", "1:30: expected '{'"),
-    ("pattern p for 64f { every ramp 8 -> 4f steps 4 {} }", "1:34: expected 'f'"),
-    ("pattern p for 64f { every ramp 8f -> 4f 4 {} }", "1:40: expected 'steps', got '4'"),
-    ("pattern p for 64f { every ramp 8f -> 4f steps 1 {} }", "1:46: ramp `steps` must be >= 2"),
-    ("pattern p for 64f { every ramp 8f -> 4f steps 4 ease soft {} }", "1:53: unknown ease 'soft' (only linear|late|early)"),
-    ("pattern p for 64f { every ramp 8f -> 4f steps 65 {} }", "1:31: ramp span 64f can't fit 65 segments of >=1f each"),
-    ("pattern p for 64f { every ramp 8f -> 4f steps 4 { image primary {} }", "1:65: unknown statement ''"),
-    ("pattern p for 64f { every ramp 8f -> 4f steps 4 { bogus } }", "1:51: unknown statement 'bogus'"),
-    ("pattern p for 64f { every ramp 8f -> 4f steps 4 { image primary {}", "1:67: unterminated ramp body (missing '}')"),
-    ("pattern scene for 240f { burst period 8f chance 1/1 cooldown 32f duration 24f { base { every ramp 8f -> 4f steps 4 { image primary } } burst {  } } }", "1:98: ramp cadence needs a fixed duration: put it in a timed pattern or use a fixed burst duration"),
-    ("pattern scene for 240f { burst period 8f chance 1/1 cooldown 32f duration 24f..32f { base {  } burst { every ramp 8f -> 4f steps 4 { image primary } } } }", "1:114: ramp cadence needs a fixed duration: put it in a timed pattern or use a fixed burst duration"),
-    ("pattern p for 64f { burst {} }", "1:27: burst needs a `period`"),
-    ("pattern p for 64f { burst period 0f {} }", "1:33: burst `period` must be > 0"),
-    ("pattern p for 64f { burst period 8f chance 2/3 {} }", "1:44: expected '1'"),
-    ("pattern p for 64f { burst period 8f chance 1/0 {} }", "1:43: burst `chance` denominator must be > 0"),
-    ("pattern p for 64f { burst period 8f duration 16f..8f {} }", "1:45: burst `duration` max is below min"),
-    ("pattern p for 64f { burst period 8f duration 16f. 8f {} }", "1:51: expected '.'"),
-    ("pattern scene for 240f { burst period 8f chance 1/1 cooldown 32f duration 4294967295f { base {  } burst {  } } }", "1:87: burst duration rounded to its period exceeds the frame limit"),
-    ("pattern p for 64f { burst period 8f { rest {} } }", "1:39: expected 'base', 'burst' or 'enter' block"),
-    ("pattern p for 64f { burst period 8f { base {} base {} } }", "1:47: duplicate 'base' block"),
-    ("pattern p for 64f { burst period 8f { enter -> x {} } }", "1:39: enter is an event, not a named timed phase"),
-    ("pattern p for 64f { burst period 8f { enter { every 8f {} } } }", "1:39: enter runs once; put timed children in the burst block"),
-    ("pattern scene for 240f { burst period 8f chance 1/1 cooldown 32f duration 24f..32f { base { image primary zoom (curve 0 -> 1) } burst {  } } }", "1:86: base has no fixed duration: use every Nf for local curves or over a named parent"),
-    ("pattern scene for 240f { burst period 8f chance 1/1 cooldown 32f duration 24f..32f { base { image primary zoom [this.progress] } burst {  } } }", "1:86: base has no fixed duration: use every Nf for local curves or over a named parent"),
-    ("pattern scene for 240f { burst period 8f chance 1/1 cooldown 32f duration 24f..32f { base { image primary origin [this.length] } burst {  } } }", "1:86: base has no fixed duration: use every Nf for local curves or over a named parent"),
-    ("pattern scene for 240f { burst period 8f chance 1/1 cooldown 32f duration 24f..32f { base { spiral speed [this.progress] } burst {  } } }", "1:86: base has no fixed duration: use every Nf for local curves or over a named parent"),
-    ("pattern scene for 240f { burst period 8f chance 1/1 cooldown 32f duration 24f..32f { base { image primary show 0..0.5 } burst {  } } }", "1:86: base has no fixed duration: use every Nf for local curves or over a named parent"),
-    ("pattern scene for 240f { burst period 8f chance 1/1 cooldown 32f duration 24f..32f { base { burst -> inner period 4f duration 8f { base {} burst { image primary zoom (curve 0 -> 1 over inner) } } } burst {  } } }", "1:93: burst controller has no fixed enclosing duration: use a timed child or the enclosing occurrence's clock"),
-    ("pattern scene for 240f { burst period 8f chance 1/1 cooldown 32f duration 24f..32f { base {  } burst { burst -> inner period 4f duration 8f { base {} burst { image primary zoom (curve 0 -> 1 over inner) } } } } }", "1:104: burst controller has no fixed enclosing duration: use a timed child or the enclosing occurrence's clock"),
-]
+/// `body` in a pattern of 10 seconds, on its second line.
+fn inside(body: str) -> str { "pattern p for 10s {\n$body\n}" }
 
-test "every refusal carries the C++ message and position" {
-    for case in REFUSED {
-        let got = lang.parse(case.0, 0) catch { e => {
-            assert e.text() == case.1
-            continue
-        } }
-        std.test.fail_msg("accepted: ${case.0} as ${got.name}")
+fn answer(source: str) -> str { match try lang.read(source) { .Ok(_) => "accepted", .Err(e) => e.text() } }
+
+fn check_answers(cases: [(str, str)], wrap: bool) needs { std.test.Asserts } {
+    for c in cases {
+        let got = answer(if wrap { inside(c.0) } else { c.0.clone() })
+        if got != c.1 { std.test.fail_msg("${c.0}\n  gave   $got\n  not    ${c.1}") }
     }
 }
+
+/// Everything that a body can get wrong, and the whole answer: where, what was found, and what to type instead.
+const IN_A_BODY: [(str, str); 145] = [
+    (r#"every 10 { image }"#, r#"2:7: 10 needs a unit: `every` is a time, so write 10s for seconds"#)
+    (r#"every 64f { image }"#, r#"2:7: `64f`: write seconds: 0.5333s"#)
+    (r#"every 500ms { image }"#, r#"2:7: `500ms`: write seconds: 0.5s"#)
+    (r#"every 5m { image }"#, r#"2:7: `5m`: the only unit is s, for seconds"#)
+    (r#"every 12s { image }"#, r#"2:7: `every 12s` is longer than its block, which lasts 10s"#)
+    (r#"every 0.001s { image }"#, r#"2:7: `every` cannot be 0.001s: one frame lasts 0.0083s"#)
+    (r#"every 0s { image }"#, r#"2:7: `every` cannot be 0s: one frame lasts 0.0083s"#)
+    (r#"every -1s { image }"#, r#"2:7: `every` cannot be -1s: one frame lasts 0.0083s"#)
+    (r#"every { image }"#, r#"2:7: `every` needs a time such as 0.5s, not `{`"#)
+    (r#"every 1s image"#, r#"2:10: a `{` is missing here, before `image`"#)
+    (r#"every 1s { }"#, r#"2:1: this `every` is empty, so it does nothing"#)
+    (r#"every 4th { image }"#, r#"2:7: `every 4th` goes with `anim`, `word`, `caption` or `subtext`; a block needs a time, as in `every 0.5s {`"#)
+    (r#"every 4 { image }"#, r#"2:7: 4 needs a unit: `every` is a time, so write 4s for seconds"#)
+    (r#"image zoom 2s"#, r#"2:12: `zoom` is a number, but `2s` is a time"#)
+    (r#"image zoom 0 -> 1.5"#, r#"2:17: `zoom` cannot be 1.5: 1 is as close as it gets"#)
+    (r#"image zoom -0.1"#, r#"2:12: `zoom` cannot be -0.1: 0 is normal size"#)
+    (r#"image opacity 5"#, r#"2:15: `opacity` cannot be 5: 1 is solid"#)
+    (r#"image opacity 0 -> 1 -> 0 -> 1"#, r#"2:27: a motion has at most three points: `A -> B -> C`"#)
+    (r#"image zoom"#, r#"3:1: `zoom` needs a number, not `}`"#)
+    (r#"image zoom 0.5 zoom 0.6"#, r#"2:16: `zoom` is given twice"#)
+    (r#"image zoom 0.5 -> 0.9 approach 0.2"#, r#"2:1: `approach` and `zoom` together go up to 1.1: 1 is as close as it gets"#)
+    (r#"image zoom 0 -> 0.9 approach 0 -> 0.3"#, r#"2:1: `approach` and `zoom` together go up to 1.2: 1 is as close as it gets"#)
+    (r#"every 1s { image zoom 0 -> 0.5 approach 0.6 -> 0 over p }"#, r#"2:12: `approach` and `zoom` together go up to 1.1: 1 is as close as it gets"#)
+    (r#"image chance 0.5"#, r#"2:7: `image` takes no `chance`; it takes from, zoom, approach, opacity, anim, fade and show"#)
+    (r#"image speed 2"#, r#"2:7: `image` takes no `speed`; it takes from, zoom, approach, opacity, anim, fade and show"#)
+    (r#"word zoom 0.5"#, r#"2:6: `word` takes no `zoom`; it takes from, chance, every and show"#)
+    (r#"word opacity 0.5"#, r#"2:6: `word` takes no `opacity`; it takes from, chance, every and show"#)
+    (r#"spiral every 4th"#, r#"2:8: a spiral is always there, so `every` cannot count it"#)
+    (r#"spiral speed 1000"#, r#"2:14: `speed` cannot be 1000: the most is 100"#)
+    (r#"spiral from theme 1"#, r#"2:8: `spiral` takes no `from`; it takes speed"#)
+    (r#"image every 4th"#, r#"2:7: to let every fourth picture move, write `anim every 4th`"#)
+    (r#"image anim every 0th"#, r#"2:18: `0th` does not count anything; write 2nd, 3rd, 4th or more"#)
+    (r#"word every 1.5th"#, r#"2:12: `1.5th` does not count anything; write 2nd, 3rd, 4th or more"#)
+    (r#"iamge"#, r#"2:1: `iamge` is not known; did you mean `image`?"#)
+    (r#"image from teme 1"#, r#"2:12: write `from theme 1`, `from theme 2` or `from either theme`; here is `teme`"#)
+    (r#"image from theme 3"#, r#"2:18: two themes play at a time, so write `theme 1` or `theme 2`, not `3`"#)
+    (r#"image from both themes"#, r#"2:12: write `from theme 1`, `from theme 2` or `from either theme`; here is `both`"#)
+    (r#"image from primary"#, r#"2:12: write `from theme 1`, `from theme 2` or `from either theme`; here is `primary`"#)
+    (r#"imagee zoom 0.5"#, r#"2:1: `imagee` is not known; did you mean `image`?"#)
+    (r#"image zom 0.5"#, r#"2:7: `zom` is not known; did you mean `zoom`?"#)
+    (r#"image oppacity 0.5"#, r#"2:7: `oppacity` is not known; did you mean `opacity`?"#)
+    (r#"evry 1s { image }"#, r#"2:1: `evry` is not known; did you mean `every`?"#)
+    (r#"flash"#, r#"2:1: `flash` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes"#)
+    (r#"word chance 25%"#, r#"2:13: write `0.25` for 25%"#)
+    (r#"word chance 5"#, r#"2:13: `chance` cannot be 5: 1 is always"#)
+    (r#"word chance -1"#, r#"2:13: `chance` cannot be -1: 0 is never"#)
+    (r#"word chance 1/2/3"#, r#"2:16: a sum goes in brackets, as in `[depth / 2]`, so `/` cannot stand here"#)
+    (r#"word chance often"#, r#"2:13: `chance` needs a number or an input, and `often` is neither"#)
+    (r#"word show 0.5..0.2"#, r#"2:6: `show 0.5..0.2` ends before it starts"#)
+    (r#"word show 0..2"#, r#"2:14: `show` cannot be 2: 1 is its end"#)
+    (r#"word show 0.1s..0.2s"#, r#"2:11: `show` is a number, but `0.1s` is a time"#)
+    (r#"word show 0.5"#, r#"3:1: `show` needs two parts of its block, as in `show 0..0.25` for the first quarter; here is `}`"#)
+    (r#"every 0.07s { word show 0.05..0.1 }"#, r#"2:20: `show 0.05..0.1` is too short to see: it falls between two frames of its block when that lasts 0.0667s"#)
+    (r#"every 0.5s -> 0.05s { word show 0.3..0.35 }"#, r#"2:28: `show 0.3..0.35` is too short to see: it falls between two frames of its block when that lasts 0.0583s"#)
+    (r#"image zoom 0 -> 1 over scene"#, r#"2:24: `over` needs the name of a pattern around it (p), not `scene`"#)
+    (r#"image zoom 0.5 over p"#, r#"2:16: `over` needs a motion, as in `0 -> 0.5 over ...`"#)
+    (r#"image zoom 0 -> 1 over"#, r#"3:1: `over` needs the name of a pattern around it (p), not `}`"#)
+    (r#"image zoom 0 -> 1 ease early"#, r#"2:19: `ease` goes only with `every A -> B`"#)
+    (r#"image zoom 0 + 1"#, r#"2:14: a sum goes in brackets, as in `[depth / 2]`, so `+` cannot stand here"#)
+    (r#"image zoom [0 + ]"#, r#"2:17: the sum needs a number or an input here, not `]`"#)
+    (r#"image zoom [0 + 1"#, r#"3:1: the sum needs a `]` here, not `}`"#)
+    (r#"image zoom [(1 - 0.5]"#, r#"2:21: a `)` is missing here, before `]`"#)
+    (r#"image zoom [min(1)]"#, r#"2:18: a `,` is missing here, before `)`: min and max take two numbers"#)
+    (r#"image zoom [min 1]"#, r#"2:17: write `min(A, B)`"#)
+    (r#"image zoom [1 / 0]"#, r#"2:12: this divides by 0"#)
+    (r#"image zoom [1s + 1]"#, r#"2:16: a time and a number cannot be added"#)
+    (r#"image zoom [1s * 2s]"#, r#"2:16: two times cannot be multiplied"#)
+    (r#"image zoom [1 / 2s]"#, r#"2:15: a number cannot be divided by a time"#)
+    (r#"image zoom [1s / 2]"#, r#"2:12: `zoom` is a number, but `[1s / 2]` is a time"#)
+    (r#"image zoom depth"#, r#"2:12: `zoom` needs a number or an input, and `depth` is neither"#)
+    (r#"image fade 0.5s"#, r#"2:12: write `fade in 0.1s out 0.1s`; here is `0.5s`"#)
+    (r#"image fade in 0.5s"#, r#"3:1: a fade also needs `out`, as in `fade in 0.1s out 0.1s`; here is `}`"#)
+    (r#"image fade in 0.5 out 0.5s"#, r#"2:15: 0.5 needs a unit: `in` is a time, so write 0.5s for seconds"#)
+    (r#"every 1s { image fade in 0.5s hold 0.5s out 0.5s }"#, r#"2:18: this fade takes 1.5s, longer than its block, which lasts 1s"#)
+    (r#"every 1s { image fade in 0.7s out 0.5s }"#, r#"2:18: this fade takes 1.2s, longer than its block, which lasts 1s"#)
+    (r#"every 1s after 1s { image }"#, r#"2:10: `after 1s` has to be shorter than its `every 1s`"#)
+    (r#"every 1s after 0s { image }"#, r#"2:16: `after` cannot be 0s: one frame lasts 0.0083s"#)
+    (r#"every 1s after { image }"#, r#"2:16: `after` needs a time such as 0.5s, not `{`"#)
+    (r#"every 1s ease early { image }"#, r#"2:10: `ease` needs a speed-up, as in `every 0.5s -> 0.1s ease early`"#)
+    (r#"every 1s -> 0.5s ease late { image }"#, r#"2:23: write `ease early`, or leave `ease` out for an even change; here is `late`"#)
+    (r#"every 1s -> 0.5s after 0.1s { image }"#, r#"2:18: `after` needs an `every` whose length is fixed, or the two would drift apart"#)
+    (r#"every 1s -> 0.5 { image }"#, r#"2:13: 0.5 needs a unit: `every` is a time, so write 0.5s for seconds"#)
+    (r#"every 6s -> 8s { image }"#, r#"2:10: the block lasts 10s, too short to go from the first length to the last"#)
+    (r#"every 1s -> 0.5s { every 1s -> 0.1s { image } }"#, r#"2:29: a speed-up needs a block whose length is fixed"#)
+    (r#"every 1s -> 0.5s { every 0.6s { image } }"#, r#"2:26: `every 0.6s` is longer than its block, which lasts 0.525s"#)
+    (r#"every 1s -> 0.5s { pattern a for 0.5s { image } }"#, r#"2:20: a pattern inside another block needs one whose length is fixed; this one's varies"#)
+    (r#"pattern a for 3s { image } then pattern b for 4s { image }"#, r#"2:1: these 2 steps take 7s in all, which does not go evenly into the block of 10s; make the block 7s or 14s"#)
+    (r#"pattern a for 3s { image }"#, r#"2:1: this pattern takes 3s, which does not go evenly into the block of 10s; make the block 9s or 12s"#)
+    (r#"pattern a for 8s { image } then pattern b for 4s { image }"#, r#"2:1: these 2 steps take 12s in all, which does not go evenly into the block of 10s; make the block 12s"#)
+    (r#"pattern a for 5s { image } then image"#, r#"2:33: `then` is followed by another pattern, as in `then pattern b for 1s {`, not `image`"#)
+    (r#"image then image"#, r#"2:7: `then` joins two patterns: `pattern a for 2s { ... } then pattern b for 1s { ... }`"#)
+    (r#"pattern a { image }"#, r#"2:11: a pattern says how long it lasts, as in `for 10s`; here is `{`"#)
+    (r#"pattern for 10s { image }"#, r#"2:9: `for` is a word of the language; choose another name"#)
+    (r#"pattern p for 10s { image }"#, r#"2:19: the pattern around this one is called `p` too"#)
+    (r#"pattern a for 10 { image }"#, r#"2:15: 10 needs a unit: the length of a pattern is a time, so write 10s for seconds"#)
+    (r#"usually { image }"#, r#"3:1: `usually { ... }` is followed by `sometimes`, not `}`"#)
+    (r#"usually { image zoom 0 -> 1 } sometimes chance 0.1 every 1s for 1s { image }"#, r#"2:22: nobody knows how long `usually` lasts, so a motion cannot fit it; put this in an `every`, or add `over NAME`"#)
+    (r#"usually { image fade in 1s out 1s } sometimes chance 0.1 every 1s for 1s { image }"#, r#"2:17: nobody knows how long `usually` lasts, so a fade cannot fit it; put this in an `every`"#)
+    (r#"usually { word show 0..0.5 } sometimes chance 0.1 every 1s for 1s { image }"#, r#"2:16: nobody knows how long `usually` lasts, so it has no parts to show in; put this in an `every`"#)
+    (r#"usually { every 1s -> 0.5s { image } } sometimes chance 0.1 every 1s for 1s { image }"#, r#"2:20: a speed-up needs a block whose length is fixed"#)
+    (r#"sometimes every 1s for 1s { image }"#, r#"2:1: `sometimes` needs `chance`: how likely it is, as in `chance 1/12`"#)
+    (r#"sometimes chance 0.1 for 1s { image }"#, r#"2:1: `sometimes` needs `every`: how often to try, as in `every 0.5s`"#)
+    (r#"sometimes chance 0.1 every 1s { image }"#, r#"2:1: `sometimes` needs `for`: how long it lasts, as in `for 0.8s`"#)
+    (r#"sometimes chance 0.1 every 1s every 1s for 1s { image }"#, r#"2:31: `every` is given twice"#)
+    (r#"sometimes chance 0.1 every 1s for 20s { image }"#, r#"2:31: `for 20s` is longer than the block it is in, which lasts 10s"#)
+    (r#"sometimes chance 0.1 every 1s for 1s cooldown 2s { image }"#, r#"2:38: `sometimes` takes chance, every, for and apart, and then a {; here is `cooldown`"#)
+    (r#"sometimes chance 0.1 every 1s for 1s { }"#, r#"2:1: this `sometimes` is empty, so it does nothing"#)
+    (r#"usually { every 1s { image } } every 1s { image }"#, r#"2:32: `usually { ... }` is followed by `sometimes`, not `every`"#)
+    (r#"word
+image"#, r#"3:1: this picture hides the `word` above it, because later lines are drawn on top: move it up, or give it `opacity` or `fade`"#)
+    (r#"every 1s { image }
+every 1s { image }"#, r#"3:12: this picture hides the `every` above it, because later lines are drawn on top: move it up, or give it `opacity` or `fade`"#)
+    (r#"spiral
+pattern a for 5s { image } then pattern b for 5s { image }"#, r#"3:52: this picture hides the `spiral` above it, because later lines are drawn on top: move it up, or give it `opacity` or `fade`"#)
+    (r#"input depth 0..1 = 0.5"#, r#"1:1: this pattern shows nothing: put an `image`, `word` or `spiral` in it"#)
+    (r#"image
+input depth 0..1 = 0.5"#, r#"3:1: inputs come first in the outermost pattern"#)
+    (r#"every 1s { input depth 0..1 = 0.5 }"#, r#"2:12: inputs come first in the outermost pattern"#)
+    (r#"image; word"#, r#"2:6: no `;` is needed; leave it out"#)
+    (r#"image, word"#, r#"2:6: `,` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes"#)
+    (r#"image "cat.png""#, r#"2:7: `"` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes"#)
+    (r#"image zoom 99999999"#, r#"2:12: `99999999` is too large; the most is 1000000"#)
+    (r#"input a 0..1 = 2"#, r#"2:16: 2 is outside the range 0..1"#)
+    (r#"input a 1..0 = 0"#, r#"2:12: the range has to rise: 1..0 does not"#)
+    (r#"input a 0..1s = 0"#, r#"2:12: both ends of the range need the same unit"#)
+    (r#"input a 0s..1s = 0"#, r#"2:18: 0 needs a unit: this input is a time, so write 0s for seconds"#)
+    (r#"input a 0..1"#, r#"3:1: an input needs a value to start at, as in `= 0`; here is `}`"#)
+    (r#"input a = 1"#, r#"2:9: an input needs plain numbers here, not `=`"#)
+    (r#"input a 0.. = 1"#, r#"2:13: an input needs plain numbers here, not `=`"#)
+    (r#"input a 0..1 = 0.5 input a 0..1 = 0.5"#, r#"2:26: there already is an input `a`"#)
+    (r#"input zoom 0..1 = 0"#, r#"2:7: `zoom` is a word of the language; choose another name"#)
+    (r#"input a 0..2 = 0 image zoom a"#, r#"2:29: `zoom` goes up to 2 when a is 2: 1 is as close as it gets"#)
+    (r#"input a -1..1 = 0 image opacity a"#, r#"2:33: `opacity` goes down to -1 when a is -1: 0 is invisible"#)
+    (r#"input a 0..1 = 0 image zoom [a * 2]"#, r#"2:29: `zoom` goes up to 2 when a is 1: 1 is as close as it gets"#)
+    (r#"input a 0..1 = 0 every a { image }"#, r#"2:24: `every` is a time, but `a` is a number without a unit"#)
+    (r#"input a 0s..1s = 0.5s every a { image }"#, r#"2:29: `every` goes down to 0s when a is 0s: one frame lasts 0.0083s"#)
+    (r#"input a 0.1s..20s = 0.5s every a { image }"#, r#"2:32: `every` goes up to 20s when a is 20s, longer than its block, which lasts 10s"#)
+    (r#"input a 0.1s..2s = 0.5s every 1s { every a { image } }"#, r#"2:42: `every` goes up to 2s when a is 2s, longer than its block, which lasts 1s"#)
+    (r#"input a 0..1 = 0 image zoom [0.5 / a]"#, r#"2:29: this divides by 0 when a is 0"#)
+    (r#"input a 0..1 = 0 word chance 1/[a - 0.5]"#, r#"2:32: `chance 1/` goes down to -0.5 when a is 0: it is one chance in so many, and 0 is never"#)
+    (r#"input a 0.1s..1s = 1s image zoom a"#, r#"2:34: `zoom` is a number, but `a` is a time"#)
+    (r#"input a 0.1s..1s = 1s every a after 0.05s { image }"#, r#"2:31: `after` needs an `every` whose length is fixed, or the two would drift apart"#)
+    (r#"input a 0.1s..1s = 1s every a -> 0.1s { image }"#, r#"2:29: the lengths of a speed-up cannot follow an input, because the cuts are worked out from them once"#)
+    (r#"input a 0.1s..1s = 1s pattern b for a { image }"#, r#"2:37: the length of a pattern cannot follow an input, because other times are worked out from it; write a plain time"#)
+    (r#"input a 0.1s..1s = 1s sometimes chance 0.5 every a for 1s { image }"#, r#"2:50: `every` cannot follow an input, because other times are worked out from it; write a plain time"#)
+    (r#"input a 0..1 = 0 input b 0..1 = 0 image zoom a approach b"#, r#"2:35: `approach` and `zoom` together go up to 2 when a is 1 and b is 1: 1 is as close as it gets"#)
+    (r#"input depth 0..1 = 0 image zoom dept"#, r#"2:33: `zoom` needs a number or an input, and `dept` is neither; did you mean `depth`?"#)
+    (r#"input a 0..1 = 0 glide 2s image"#, r#"2:18: `glide` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes"#)
+    (r#"input a 0..1 = 0 every 1s { image zoom 0 -> [a * 1.6] }"#, r#"2:45: `zoom` goes up to 1.6 when a is 1: 1 is as close as it gets"#)
+]
+
+const WHOLE: [(str, str); 20] = [
+    (r#""#, r#"1:1: a pattern starts with `pattern NAME for 10s {`, not the end of the file"#)
+    (r#"  # nothing
+"#, r#"2:1: a pattern starts with `pattern NAME for 10s {`, not the end of the file"#)
+    (r#"image"#, r#"1:1: a pattern starts with `pattern NAME for 10s {`, not `image`"#)
+    (r#"pattern"#, r#"1:8: `pattern` needs a name of letters, digits and _, not the end of the file"#)
+    (r#"pattern p"#, r#"1:10: a pattern says how long it lasts, as in `for 10s`; here is the end of the file"#)
+    (r#"pattern p for"#, r#"1:14: the length of a pattern needs a time such as 0.5s, not the end of the file"#)
+    (r#"pattern p for 10"#, r#"1:15: 10 needs a unit: the length of a pattern is a time, so write 10s for seconds"#)
+    (r#"pattern p for 10s"#, r#"1:18: a `{` is missing here, before the end of the file"#)
+    (r#"pattern p for 10s {"#, r#"1:19: this { is never closed: a } is missing"#)
+    (r#"pattern p for 10s { }"#, r#"1:1: this pattern shows nothing: put an `image`, `word` or `spiral` in it"#)
+    (r#"pattern p for 10s { image } }"#, r#"1:29: this } closes nothing"#)
+    (r#"pattern p for 10s { image } pattern q for 1s { image }"#, r#"1:29: the pattern ended above, but here is `pattern`; a file holds one pattern, with everything inside its { }"#)
+    (r#"pattern every for 1s { image }"#, r#"1:9: `every` is a word of the language; choose another name"#)
+    (r#"pattern 9 for 1s { image }"#, r#"1:9: `pattern` needs a name of letters, digits and _, not `9`"#)
+    (r#"v4; pattern p for 10s { image }"#, r#"1:1: a pattern starts with `pattern NAME for 10s {`, not `v4`"#)
+    (r#"pattern p for 10s
+{
+  every 1s { image
+  every 2s { word }
+}
+"#, r#"3:12: this { is never closed: a } is missing"#)
+    (r#"pattern p for 10s {
+  every 1s {
+    image
+  word
+}
+"#, r#"2:12: this { is never closed: a } is missing"#)
+    (r#"pattern p for 100000s { image }"#, r#"1:15: the length of a pattern cannot be 100000s: the most is a day, 86400s"#)
+    (r#"pattern p for 10s { image é }"#, r#"1:27: `é` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes"#)
+    (r#"pattern p for 10s { image zoom 0.5 ü"#, r#"1:19: this { is never closed: a } is missing"#)
+]
+
+test "mistakes in a body are refused with their place, what was found and what to type instead" { check_answers(IN_A_BODY, true) }
+
+test "mistakes around the body are too" { check_answers(WHOLE, false) }

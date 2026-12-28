@@ -1,1363 +1,1148 @@
+/// The reader. It refuses whatever could not mean what it says: every refusal is a [[Fault]] with what was found and what to
+/// type instead.
 namespace lang
 
-/// A refusal at a byte offset, or without one where the C++ has none.
-priv struct Fault { message: str, at: Option<u64> }
+priv struct Fault { message: str, at: u64 }
 
 @inline(never)
-priv fn fault(message: str, at: u64) -> Fault { Fault { message: message.clone(), at: .Some(at) } }
+priv fn fault(message: str, at: u64) -> Fault { Fault { message: message.clone(), at } }
 
-/// Scanner over the source. Every read first skips whitespace and `#` comments, and that skip sticks, so the offset an
-/// error reports depends on which reads came before it, exactly as in the C++.
-priv struct Cursor { src: view str, at: u64 = 0 }
+@derive(Copy, Eq)
+priv enum Token { Word, Number, Sign, End }
 
-priv fn is_word(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' }
+/// A block that is open.
+priv struct Scope {
+    block: u32
+    /// Empty but for a `pattern`.
+    name: str
+    /// The fewest frames it can last, and the most.
+    low: u32
+    high: u32
+    /// How long it was said to last, or 0 if that varies.
+    seconds: f64 = 0.0
+    /// `usually`: nobody knows when it ends.
+    open: bool = false
+}
+
+priv struct Parser {
+    src: view str
+    /// The next token.
+    kind: Token = .End
+    at: u64 = 0
+    end: u64 = 0
+    /// Where its digits end, if it is a number.
+    digits: u64 = 0
+    scopes: Vec<Scope>
+    out: core.Pattern
+    used: Vec<bool>
+}
+
+/// An amount as read, for a while with what it can be.
+@derive(Copy)
+priv struct Amount { value: core.Value, time: bool, at: u64 }
+
+/// What a statement leaves on screen.
+@derive(Copy)
+priv struct Seen {
+    draws: bool = false
+    /// The picture that always covers the whole screen.
+    solid: Option<u64> = .None
+}
+
+priv const ORDINALS: [str; 4] = ["st", "nd", "rd", "th"]
+
+priv const MAX_SOURCE: u64 = 65_536
+priv const MAX_DEPTH: u64 = 32
+/// Of all the speed-ups in a pattern together.
+priv const MAX_CUTS: u64 = 65_536
+/// A day.
+priv const MAX_SECONDS: f64 = 86_400.0
+
+priv const THINGS: [str; 5] = ["image", "word", "caption", "subtext", "spiral"]
+priv const BLOCKS: [str; 4] = ["every", "pattern", "usually", "sometimes"]
+priv const OF_IMAGE: [str; 7] = ["from", "zoom", "approach", "opacity", "anim", "fade", "show"]
+priv const OF_WORD: [str; 4] = ["from", "chance", "every", "show"]
+priv const OF_SPIRAL: [str; 1] = ["speed"]
+priv const OTHERS: [str; 15] = [
+    "input", "then", "for", "after", "over", "ease", "early", "theme", "either", "in", "hold", "out", "apart", "min", "max"
+]
+
+priv fn parse(source: str) -> core.Pattern fails { Fault } {
+    if source.len() > MAX_SOURCE { fail fault("a pattern can be at most 64 KB long", 0) }
+    let p = reader(source)
+    p.braces()?
+    p.next()
+    if p.word() != "pattern" { fail fault("a pattern starts with `pattern NAME for 10s {`, not ${p.found()}", p.at) }
+    let start = p.at
+    p.next()
+    let name = p.name("pattern")?
+    let (seconds, frames) = p.length()?
+    let seen = p.pattern(name, seconds, frames)?
+    if !seen.draws { fail fault("this pattern shows nothing: put an `image`, `word` or `spiral` in it", start) }
+    if p.kind != .End { fail fault("the pattern ended above, but here is ${p.found()}; a file holds one pattern, with everything inside its { }", p.at) }
+    for i in 0..p.used.len() {
+        if !p.used[i] {
+            let input = p.out.inputs[i].name.clone()
+            fail fault("turning `$input` would change nothing: use it somewhere, or remove it", p.declared(input))
+        }
+    }
+    p.out.name = name.clone()
+    let Parser { out, .. } = move p
+    out
+}
+
+/// At the start of `src`, before its first token.
+priv fn reader(src: view str) -> Parser {
+    Parser { src, scopes: [], used: [], out: core.Pattern { name: "", inputs: [], blocks: [], lines: [], ops: [], cuts: [] } }
+}
+
+// ---- tokens ----
 
 priv fn is_digit(b: u8) -> bool { std.text.is_ascii_digit(b) }
 
+priv fn is_word(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' }
+
 /// The byte at `i`, or 0 past the end.
-priv fn Cursor.look(c: Cursor, i: u64) -> u8 { if i < c.src.len() { c.src.byte(i) } else { 0 } }
+priv fn Parser.look(p: Parser, i: u64) -> u8 { if i < p.src.len() { p.src.byte(i) } else { 0 } }
 
-priv fn Cursor.skip(mut c: Cursor) {
+priv fn Parser.next(mut p: Parser) {
+    let i = p.end
     loop {
-        let b = c.look(c.at)
-        if b == ' ' || (b >= '\t' && b <= '\r') {
-            c.at += 1
-        } else if b == '#' {
-            while c.at < c.src.len() && c.look(c.at) != '\n' { c.at += 1 }
+        let b = p.look(i)
+        if b == '#' {
+            while i < p.src.len() && p.look(i) != '\n' { i += 1 }
+        } else if b == ' ' || b >= 9 && b <= 13 {
+            i += 1
         } else {
             break
         }
     }
-}
-
-/// The next significant byte, or 0 at the end.
-priv fn Cursor.peek(mut c: Cursor) -> u8 {
-    c.skip()
-    c.look(c.at)
-}
-
-priv fn Cursor.word_end(c: Cursor) -> u64 {
-    let end = c.at
-    while is_word(c.look(end)) { end += 1 }
-    end
-}
-
-/// The next word without consuming it; empty when the next byte cannot start one.
-priv fn Cursor.peek_word(mut c: Cursor) -> str {
-    c.skip()
-    c.src[c.at..c.word_end()].clone()
-}
-
-priv fn Cursor.word(mut c: Cursor) -> str fails { Fault } {
-    let w = c.peek_word()
-    if w.is_empty() { fail fault("expected a word", c.at) }
-    c.at += w.len()
-    w
-}
-
-/// Consumes the next word only if it is `w`.
-priv fn Cursor.accept_word(mut c: Cursor, w: str) -> bool {
-    let hit = c.peek_word() == w
-    if hit { c.at += w.len() }
-    hit
-}
-
-priv fn Cursor.expect_word(mut c: Cursor, w: str) fails { Fault } {
-    let at = c.at
-    let got = c.word()?
-    if got != w { fail fault("expected '$w', got '$got'", at) }
-}
-
-priv fn Cursor.accept(mut c: Cursor, b: u8) -> bool {
-    let hit = c.peek() == b && c.at < c.src.len()
-    if hit { c.at += 1 }
-    hit
-}
-
-priv fn Cursor.expect(mut c: Cursor, b: u8) fails { Fault } {
-    if !c.accept(b) { fail fault("expected '${std.text.from_scalar(b.to_u32())}'", c.at) }
-}
-
-priv fn Cursor.expect_arrow(mut c: Cursor) fails { Fault } {
-    c.expect('-')?
-    c.expect('>')?
-}
-
-/// An optional `-> NAME`; empty when absent.
-priv fn Cursor.arrow_name(mut c: Cursor) -> str fails { Fault } {
-    if !c.accept('-') { return "" }
-    c.expect('>')?
-    c.word()?
-}
-
-priv fn Cursor.uint(mut c: Cursor) -> u32 fails { Fault } {
-    c.skip()
-    let start = c.at
-    let value: u64 = 0
-    while is_digit(c.look(c.at)) {
-        value = std.num.min(value * 10 + (c.look(c.at) - '0').to_u64(), std.u32.MAX.to_u64() + 1)
-        c.at += 1
-    }
-    if c.at == start { fail fault("expected an integer", start) }
-    if value > std.u32.MAX.to_u64() { fail Fault { message: "stoul argument out of range", at: .None } }
-    value.to_u32()
-}
-
-/// A decimal number at full precision, read as `range_number` does.
-priv fn Cursor.exact(mut c: Cursor) -> f64 fails { Fault } {
-    c.skip()
-    let start = c.at
-    let near = c.range_number()?
-    std.num.parse_f64(c.src[start..c.at]) catch { std.Malformed { .. } => near.to_f64() }
-}
-
-/// A decimal number. Like the C++, takes every digit and dot in sight and uses the prefix that is a number.
-priv fn Cursor.number(mut c: Cursor) -> f32 fails { Fault } {
-    c.skip()
-    let start = c.at
-    if c.look(c.at) == '-' { c.at += 1 }
-    let first = c.at
-    while is_digit(c.look(c.at)) || c.look(c.at) == '.' { c.at += 1 }
-    if c.at == first { fail fault("expected a number", start) }
-    to_float(c.src, start, c.at)?
-}
-
-/// As `number`, but stops at a `..` separator, so `0.5..1` reads as two numbers.
-priv fn Cursor.range_number(mut c: Cursor) -> f32 fails { Fault } {
-    c.skip()
-    let start = c.at
-    if c.look(c.at) == '-' { c.at += 1 }
-    let first = c.at
-    let dotted = false
-    loop {
-        let b = c.look(c.at)
-        if b == '.' && !dotted && c.look(c.at + 1) != '.' {
-            dotted = true
-        } else if !is_digit(b) {
-            break
-        }
-        c.at += 1
-    }
-    if c.at == first { fail fault("expected a number", start) }
-    to_float(c.src, start, c.at)?
-}
-
-/// `std::stof` over `src[from..to]`: an optional `-`, digits, and at most one dot counts.
-priv fn to_float(src: view str, from: u64, to: u64) -> f32 fails { Fault } {
-    let end = from
-    let dots: u64 = 0
-    let digits: u64 = 0
-    let zero = true
-    while end < to {
-        let b = src.byte(end)
-        if b == '.' { dots += 1 } else if b != '-' { digits += 1 }
-        if b >= '1' && b <= '9' { zero = false }
-        if dots == 2 { break }
-        end += 1
-    }
-    if digits == 0 { fail Fault { message: "invalid stof argument", at: .None } }
-    let text: view str = src[from..end]
-    let v = std.num.parse_f32(text) catch { std.Malformed { .. } => fail Fault { message: "invalid stof argument", at: .None } }
-    if v.is_infinite() || (v == 0.0 && !zero) { fail Fault { message: "stof argument out of range", at: .None } }
-    v
-}
-
-priv fn Cursor.next_is_number(mut c: Cursor) -> bool {
-    let b = c.peek()
-    is_digit(b) || (b == '-' && is_digit(c.look(c.at + 1)))
-}
-
-/// The raw text of a `[expr]`.
-priv fn Cursor.bracket(mut c: Cursor) -> str fails { Fault } {
-    c.expect('[')?
-    let start = c.at
-    while c.at < c.src.len() && c.look(c.at) != ']' { c.at += 1 }
-    if c.at == c.src.len() { fail fault("unterminated [expr]", start) }
-    c.at += 1
-    c.src[start..c.at - 1].clone()
-}
-
-/// Moves past the `}` that closes an already opened body.
-priv fn Cursor.skip_body(mut c: Cursor) fails { Fault } {
-    let depth: u64 = 1
-    while depth > 0 {
-        let b = c.peek()
-        if b == 0 { fail fault("unterminated ramp body (missing '}')", c.at) }
-        if b == '{' { depth += 1 } else if b == '}' { depth -= 1 }
-        c.at += 1
-    }
-}
-
-/// Deepest nesting of patterns, cadences and bursts. The C++ has no limit and overflows its stack instead.
-priv const MAX_DEPTH: u32 = 64
-
-/// Most ramp segments one source may expand to. Each segment re-parses the body, so nested ramps multiply; the C++ has
-/// no limit and runs out of memory instead.
-priv const MAX_SEGMENTS: u64 = 16_384
-
-/// A named clock (pattern, cadence, burst or branch) or register scope (pattern or ramp segment). `len` is its span in
-/// frames, 0 when unknown; `open` marks one whose end nobody can know, so nothing may normalise against it; `seq` marks a
-/// pattern that runs its children in turn.
-priv struct Scope { name: str, id: str, len: u32, open: bool = false, seq: bool = false }
-
-/// A register read, kept until the end to tell whether anything ever wrote it.
-priv struct RegisterRead { reg: str, at: u64 }
-
-priv struct Parser {
-    c: Cursor
-    beat: u32
-    render: Vec<core.RenderStmt>
-    next_id: u32 = 0
-    depth: u32 = 0
-    segments: u64 = 0
-    /// What `this` and `over NAME` search, innermost last.
-    clocks: Vec<Scope>
-    /// What bare and qualified register names search, innermost last.
-    regs: Vec<Scope>
-    /// A map only so that the program has one kind of table fewer.
-    written: Map<str, u32>
-    reads: Vec<RegisterRead>
-    inputs: Vec<Input>
-    paces: Vec<Pace>
-    /// Inputs lower to their defaults, for a player that cannot steer.
-    fixed: bool
-}
-
-/// Where an expression stands, which decides the clocks it may read.
-@derive(Copy, Eq)
-priv enum Place {
-    /// Read every frame.
-    Draw
-    /// Read once, on the first frame of the occurrence.
-    Entry
-    /// Read by the schedule before the occurrence exists: inputs only.
-    Pace
-}
-
-@derive(Copy, Eq)
-priv enum Ease { Linear, Late, Early }
-
-priv fn parse_root(source: str, beat: u32, fixed: bool, mut warnings: Vec<str>) -> Pattern fails { Fault } {
-    let p = Parser { c: Cursor { src: source }, beat, render: [], clocks: [], regs: [], written: Map.new(), reads: [], inputs: [], paces: [], fixed }
-    let name = ""
-    let body = parse_pattern(mut p, mut name, mut warnings)?
-    // Themes, font and spiral are set up once, ahead of the body.
-    let init = core.Node { length: 1, effects: [effect(.Themes), effect(.Font), effect(.SpiralNew)], children: [] }
-    for r in p.reads {
-        if !p.written.contains(r.reg) {
-            warnings.push("${locate(source, r.at)}: register is read but never written (draws empty)")
-        }
-    }
-    let Parser { render, inputs, paces, .. } = move p
-    Pattern { parsed: core.Parsed { name, render_block: render, root: group(.One, [init, body]) }, inputs, paces }
-}
-
-priv fn locate(source: str, at: u64) -> str {
-    let (line, col) = line_col(source, at)
-    "$line:$col"
-}
-
-@inline(never)
-priv fn effect(kind: core.EffectKind) -> core.Effect { core.Effect { kind, choices: [] } }
-
-priv fn group(kind: core.NodeKind, move children: Vec<core.Node>) -> core.Node {
-    core.Node { kind, effects: [], children }
-}
-
-/// `%f`: six decimals of the exact value. Render expressions carry their constants as text.
-priv fn fnum(v: f32) -> str { std.text.fmt_f32_fixed_ties_even(v, 6) }
-
-/// `lround` on MSVC: its `long` is 32 bits, and anything outside that is 0.
-priv fn lround(v: f64) -> i32 {
-    let r = v.round()
-    if r >= -2147483648.0 && r <= 2147483647.0 { r.to_i32() } else { 0 }
-}
-
-priv fn content_slot(w: str, at: u64) -> core.Slot fails { Fault } {
-    match w {
-        "primary" => .Primary
-        "secondary" => .Secondary
-        "runtime" => .Runtime
-        _ => fail fault("unknown content '$w' (want primary|secondary|runtime)", at)
-    }
-}
-
-/// `both` holds when each condition does. Both sides keep their own parentheses, so an `or` the author wrote cannot
-/// escape.
-priv fn and_window(cond: str, window: str) -> str {
-    if cond.is_empty() { window.clone() } else { "($cond) and ($window)" }
-}
-
-/// As `and_window`, for a generated condition that needs no parentheses.
-priv fn and_gate(cond: str, gate: str) -> str {
-    if cond.is_empty() { gate.clone() } else { "($cond) and $gate" }
-}
-
-// ---- scopes ----
-
-priv fn Parser.new_id(mut p: Parser) -> str {
-    let id = p.next_id
-    p.next_id += 1
-    "_n$id"
-}
-
-/// The clock an unqualified modulator rides.
-priv fn Parser.clock(p: Parser) -> view str { p.clocks[p.clocks.len() - 1].id }
-
-/// That clock's span in frames, 0 when unknown.
-priv fn Parser.clock_len(p: Parser) -> u32 { if p.clocks.is_empty() { 0 } else { p.clocks[p.clocks.len() - 1].len } }
-
-priv fn find_scope(scopes: Vec<Scope>, name: str) -> Option<u64> {
-    let i = scopes.len()
-    while i > 0 {
-        i -= 1
-        if scopes[i].name == name { return .Some(i) }
-    }
-    .None
-}
-
-/// Qualifies a register name with its pattern's id, so that nested patterns never collide.
-priv fn Parser.qualify(p: Parser, name: str, at: u64) -> str fails { Fault } {
-    let dot = name.find(".") catch { NotFound => return "${p.regs[p.regs.len() - 1].id}$$$name" }
-    let pattern: view str = name[0..dot]
-    let .Some(i) = find_scope(p.regs, pattern) else {
-        fail fault("qualified register '$name': no pattern named '$pattern' in scope", at)
-    }
-    let reg: view str = name[dot + 1..]
-    "${p.regs[i].id}$$$reg"
-}
-
-/// `REG` or `Pattern.REG`.
-priv fn Parser.register(mut p: Parser) -> str fails { Fault } {
-    let name = p.c.word()?
-    if p.c.accept('.') {
-        name.push(".")
-        name.push(p.c.word()?)
-    }
-    name
-}
-
-/// Adds a draw, gated by the enclosing pattern being active so sequenced patterns do not overdraw each other.
-priv fn Parser.push_render(mut p: Parser, move draw: core.RenderStmt) {
-    let gate = "${p.regs[p.regs.len() - 1].id}.active"
-    draw.cond = and_gate(draw.cond, gate)
-    p.render.push(move draw)
-}
-
-/// Refuses draws added since `from` that normalise against clock `id`, whose duration nobody knows.
-priv fn Parser.reject_normalized(p: Parser, id: str, from: u64, message: str, at: u64) fails { Fault } {
-    let progress = "$id.progress"
-    let length = "$id.length"
-    for i in from..p.render.len() {
-        let d = p.render[i]
-        if reads(d.alpha, progress, length) || reads(d.origin, progress, length) || reads(d.zoom, progress, length)
-            || reads(d.speed, progress, length) || reads(d.cond, progress, length) {
-            fail fault(message, at)
-        }
-    }
-}
-
-priv fn reads(expr: str, a: str, b: str) -> bool { expr.contains(a) || expr.contains(b) }
-
-// ---- debug overlay hints ----
-
-/// Labels a node with the theme side its images come from: a mix of sides reads as `Runtime`.
-priv fn hint_images(mut n: core.Node) {
-    let slot: core.Slot = .None
-    let label = "img"
-    let images: u64 = 0
-    for e in n.effects {
-        if e.kind != .Image { continue }
-        images += 1
-        let side: core.Slot = if e.slot_reg.is_empty() { e.slot } else { .Runtime }
-        if slot == .None {
-            slot = side
-            let from = (e.target.find("$$") ?? 0) + 1
-            label = e.target[from..].clone()
-        } else if slot != side {
-            slot = .Runtime
-        }
-    }
-    if slot != .None {
-        n.image_slot = slot
-        if images == 1 { n.image_label = label }
-    }
-}
-
-// ---- lengths and modulators ----
-
-priv fn Parser.length(mut p: Parser) -> u32 fails { Fault } {
-    let at = p.c.at
-    if p.c.next_is_number() {
-        let n = p.c.uint()?
-        if !p.c.accept_word("f") { fail fault("expected 'f' after frame count", p.c.at) }
-        return n
-    }
-    let word = p.c.peek_word()
-    if word != "beats" && word != "locked" { fail fault("expected a length (Nf | beats N | locked)", at) }
-    let _ = p.c.accept_word(word)
-    let n: u32 = if word == "beats" { p.c.uint()? } else { 1 }
-    if p.beat == 0 { fail fault("`$word` needs a pulsed entrainment bed (none in this program)", at) }
-    n.wrapping_mul(p.beat)
-}
-
-/// An optional `ease NAME`.
-priv fn Parser.ease(mut p: Parser) -> Ease fails { Fault } {
-    if !p.c.accept_word("ease") { return .Linear }
-    let at = p.c.at
-    let name = p.c.word()?
-    match name {
-        "linear" => .Linear
-        "late" => .Late
-        "early" => .Early
-        _ => fail fault("unknown ease '$name' (only linear|late|early)", at)
-    }
-}
-
-/// An optional `over NAME`: the id of the clock it names, or of the current one.
-priv fn Parser.over(mut p: Parser) -> str fails { Fault } {
-    if !p.c.accept_word("over") { return p.clock().to_owned() }
-    let at = p.c.at
-    let name = p.c.word()?
-    let .Some(i) = find_scope(p.clocks, name) else {
-        fail fault("`over $name`: no enclosing pattern/clock named '$name' is in scope", at)
-    }
-    p.clocks[i].id.clone()
-}
-
-/// A constant, `curve A -> B` or `[expr]`, lowered to render expression text.
-priv fn Parser.modulator(mut p: Parser) -> str fails { Fault } {
-    let paren = p.c.accept('(')
-    let result = if p.c.peek() == '[' {
-        p.expression(.Draw)?
-    } else if p.c.accept_word("curve") {
-        let a = p.endpoint()?
-        p.c.expect_arrow()?
-        let b = p.endpoint()?
-        let ease = p.ease()?
-        let clock = p.over()?
-        // The cubic eases dwell near one end long enough to reproduce the original accelerate's time at speed.
-        let t = match ease {
-            .Linear => "$clock.progress"
-            .Late => "($clock.progress ^ 3)"
-            .Early => "(1 - ((1 - $clock.progress) ^ 3))"
-        }
-        if a is .Fixed(from) && b is .Fixed(to) {
-            "(${fnum(from)} + ${fnum(to - from)} * $t)"
-        } else {
-            let from = a.text()
-            "($from + (${b.text()} - $from) * $t)"
-        }
-    } else if p.c.next_is_number() {
-        fnum(p.c.number()?)
-    } else if p.take_input() is .Some(input) {
-        input
-    } else {
-        fail fault("expected a modulator (literal | curve A -> B | [expr])", p.c.at)
-    }
-    if paren { p.c.expect(')')? }
-    result
-}
-
-/// One end of a `curve`.
-priv enum Endpoint { Fixed(f32), Input(str) }
-
-priv fn Endpoint.text(e: Endpoint) -> str { match e { .Fixed(v) => fnum(v), .Input(name) => name.clone() } }
-
-priv fn Parser.endpoint(mut p: Parser) -> Endpoint fails { Fault } {
-    if !p.c.next_is_number() && p.take_input() is .Some(input) { return .Input(input) }
-    .Fixed(p.c.number()?)
-}
-
-// ---- inputs and expressions ----
-
-/// `input NAME LOW..HIGH = DEFAULT [glide Ns]`.
-priv fn parse_input(mut p: Parser) fails { Fault } {
-    p.c.expect_word("input")?
-    p.c.skip()
-    let at = p.c.at
-    if p.depth > 0 { fail fault("`input` belongs directly in the outermost pattern", at) }
-    let name = p.c.word()?
-    if name.starts_with("_") || is_digit(name.byte(0)) || name is "and" | "or" | "min" | "max" | "abs" | "this" | "self" | "root" | "curve" {
-        fail fault("'$name' cannot name an input", at)
-    }
-    if p.input_text(name) is .Some(_) { fail fault("input '$name' is declared twice", at) }
-    let low = p.c.exact()?
-    p.c.expect('.')?
-    p.c.expect('.')?
-    let high = p.c.exact()?
-    if high <= low { fail fault("input '$name' needs a range that rises (LOW..HIGH)", at) }
-    p.c.expect('=')?
-    p.c.skip()
-    let start_at = p.c.at
-    let start = p.c.exact()?
-    if start < low || start > high { fail fault("the default of '$name' is outside its range", start_at) }
-    let glide: f64 = 1.0
-    if p.c.accept_word("glide") {
-        p.c.skip()
-        let glide_at = p.c.at
-        glide = p.c.exact()?
-        if glide < 0.0 { fail fault("`glide` cannot be negative", glide_at) }
-        if !p.c.accept_word("s") { fail fault("`glide` is in seconds (as in `glide 2s`)", glide_at) }
-    }
-    p.inputs.push(Input { name, low, high, start, glide })
-}
-
-/// What reads input `name`, if the pattern has declared it.
-priv fn Parser.input_text(p: Parser, name: str) -> Option<str> {
-    for i in p.inputs {
-        if i.name == name { return .Some(if p.fixed { fnum(i.start.to_f32()) } else { name.clone() }) }
-    }
-    .None
-}
-
-/// Consumes the next word if it is an input.
-priv fn Parser.take_input(mut p: Parser) -> Option<str> {
-    let word = p.c.peek_word()
-    let text = p.input_text(word)
-    if text is .Some(_) { p.c.at += word.len() }
-    text
-}
-
-/// One open parenthesis of an expression, or the expression itself.
-@derive(Copy)
-priv struct Level {
-    /// Commas still owed to a function.
-    commas: u32 = 0
-    /// `?` still waiting for their `:`.
-    asked: u32 = 0
-    /// A comparison was made and nothing has ended it: another would compare its 0 or 1.
-    compared: bool = false
-}
-
-priv const DEEPEST: u64 = 32
-priv const LONGEST: u64 = 1000
-
-/// A `[expr]`, with clock names rewritten to clock ids: `this`, `self`, `root`, and any name in scope, each followed by an
-/// attribute. The evaluator skips what it cannot read, so whatever would be skipped is refused here instead.
-priv fn Parser.expression(mut p: Parser, place: Place) -> str fails { Fault } {
-    let raw = p.c.bracket()?
-    let n = raw.len()
-    let base = p.c.at - 1 - n
-    if n > LONGEST { fail fault("an expression can have at most $LONGEST characters", base) }
-    let out = ""
-    let levels: Vec<Level> = [Level {}]
-    // Whether a value, rather than an operator, must come next.
-    let value = true
-    let at: u64 = 0
-    loop {
-        let from = at
-        while at < n && (raw.byte(at) == ' ' || (raw.byte(at) >= '\t' && raw.byte(at) <= '\r')) { at += 1 }
-        out.push(raw[from..at])
-        if at == n { break }
-        let start = at
-        let here = base + at
-        let b = raw.byte(at)
-        let next = if at + 1 < n { raw.byte(at + 1) } else { 0 }
-        let top = levels.len() - 1
-        at += 1
-        if is_word(b) || b == '.' {
-            let number = is_digit(b) || b == '.'
-            while at < n && (is_word(raw.byte(at)) && (!number || is_digit(raw.byte(at))) || number && raw.byte(at) == '.') { at += 1 }
-            let word = raw[start..at].clone()
-            let dotted = at < n && raw.byte(at) == '.'
-            if word is "and" | "or" && !dotted {
-                if value { fail fault("expected a value", here) }
-                levels[top].compared = false
-                value = true
-                out.push(word)
-                continue
-            }
-            if !value { fail fault("expected an operator", here) }
-            value = false
-            if number {
-                let v = std.num.parse_f64("0$word") catch { std.Malformed { .. } => std.f64.INFINITY }
-                if word == "." || v.is_infinite() { fail fault("'$word' is not a number", here) }
-                out.push(word)
-            } else if dotted {
-                at += 1
-                let attr_from = at
-                while at < n && is_word(raw.byte(at)) { at += 1 }
-                let attr = raw[attr_from..at].clone()
-                if place == .Pace { fail fault("a schedule can read inputs but not clocks", here) }
-                if !(attr is "progress" | "frame" | "length" | "position" | "index" | "active") {
-                    fail fault("a clock has no '$attr' (want progress|frame|length|position|index|active)", here)
-                }
-                let found: Option<u64> = if word is "this" | "self" { .Some(p.clocks.len() - 1) } else { find_scope(p.clocks, word) }
-                if found is .Some(i) {
-                    if place == .Entry && p.clocks[i].open && attr is "progress" | "length" {
-                        fail fault("'$word' has no known duration here", here)
-                    }
-                    out.push(p.clocks[i].id)
-                } else if word == "root" {
-                    out.push(word)
-                } else {
-                    fail fault("no enclosing pattern/clock named '$word' is in scope", here)
-                }
-                out.push(".$attr")
-            } else if p.input_text(word) is .Some(text) {
-                out.push(text)
-            } else if word is "this" | "self" {
-                fail fault("'$word' needs an attribute, as in `$word.progress`", here)
-            } else {
-                let paren = at
-                while paren < n && raw.byte(paren) == ' ' { paren += 1 }
-                if !(word is "min" | "max" | "abs") || paren == n || raw.byte(paren) != '(' {
-                    fail fault("unknown name '$word' (declare it with `input $word LOW..HIGH = DEFAULT`)", here)
-                }
-                at = paren + 1
-                out.push("$word(")
-                levels.push(Level { commas: if word == "abs" { 0 } else { 1 } })
-                value = true
-            }
-        } else if value {
-            if b == '(' {
-                levels.push(Level {})
-            } else if b != '-' && b != '!' {
-                fail fault("expected a value", here)
-            }
-            out.push(raw[start..at])
-        } else {
-            value = true
-            match b {
-                '+' | '-' | '*' | '/' | '%' | '^' => {}
-                '<' | '>' | '=' | '!' => {
-                    if next == '=' { at += 1 } else if b is '=' | '!' { fail fault("expected an operator", here) }
-                    if levels[top].compared { fail fault("comparisons do not chain: write `a < b and b < c`", here) }
-                    levels[top].compared = true
-                }
-                '?' => {
-                    levels[top].asked += 1
-                    levels[top].compared = false
-                }
-                ':' if levels[top].asked > 0 => {
-                    levels[top].asked -= 1
-                    levels[top].compared = false
-                }
-                ',' if levels[top].commas > 0 && levels[top].asked == 0 => {
-                    levels[top].commas -= 1
-                    levels[top].compared = false
-                }
-                ')' if top > 0 && levels[top].commas == 0 && levels[top].asked == 0 => {
-                    levels.truncate(top)
-                    value = false
-                }
-                _ => fail fault("expected an operator", here)
-            }
-            out.push(raw[start..at])
-        }
-        if levels.len() > DEEPEST { fail fault("parentheses nest more than $DEEPEST deep", here) }
-    }
-    if value { fail fault("expected a value", base + n) }
-    if levels.len() > 1 { fail fault("expected ')'", base + n) }
-    if levels[0].asked > 0 { fail fault("expected ':'", base + n) }
-    out
-}
-
-// ---- draw parameters ----
-
-priv fn Parser.params(mut p: Parser, mut draw: core.RenderStmt) fails { Fault } {
-    loop {
-        let word = p.c.peek_word()
-        match word {
-            "zoom" | "origin" | "alpha" | "brightness" | "fade" | "show" | "env" => { let _ = p.c.accept_word(word) }
-            _ => break
-        }
-        match word {
-            "zoom" => { draw.zoom = p.modulator()? }
-            "origin" => { draw.origin = p.modulator()? }
-            "fade" => { draw.alpha = p.fade()? }
-            "show" => { draw.cond = and_window(draw.cond, p.window()?) }
-            "env" => { draw.alpha = p.envelope()? }
-            _ => { draw.alpha = p.modulator()? }
-        }
-    }
-}
-
-priv fn Parser.fade(mut p: Parser) -> str fails { Fault } {
-    let at = p.c.at
-    let direction = p.c.word()?
-    let clock = p.clock()
-    match direction {
-        "in" => "$clock.progress"
-        "out" => "(1 - $clock.progress)"
-        "inout" => "(1 - abs(2 * $clock.progress - 1))"
-        _ => fail fault("expected fade in|out|inout", at)
-    }
-}
-
-/// `show A..B`, `show Af..Bf` or `show [expr]`, lowered to a visibility condition.
-priv fn Parser.window(mut p: Parser) -> str fails { Fault } {
-    let at = p.c.at
-    if p.c.peek() == '[' { return p.expression(.Draw)? }
-    if !p.c.next_is_number() { fail fault("expected a `show` window (A..B, Af..Bf or [expr])", at) }
-    let a = p.c.range_number()?
-    let in_frames = p.c.accept_word("f")
-    p.c.expect('.')?
-    p.c.expect('.')?
-    let end_at = p.c.at
-    let b = p.c.range_number()?
-    if p.c.accept_word("f") != in_frames {
-        fail fault("`show` window mixes frames and fractions (write both as Nf, or both as fractions)", at)
-    }
-    if b <= a { fail fault("`show` window end must be greater than its start", end_at) }
-    if a < 0.0 { fail fault("`show` window start must be >= 0", at) }
-    let clock = p.clock()
-    if in_frames {
-        let len = p.clock_len()
-        if len != 0 && b > len.to_f32() {
-            fail fault("`show` window ends at ${fnum(b)}f, past the enclosing clock's ${len}f length", end_at)
-        }
-        return "($clock.frame >= ${fnum(a)} and $clock.frame < ${fnum(b)})"
-    }
-    if b > 1.0 { fail fault("a fractional `show` window must end at <= 1", end_at) }
-    "($clock.progress >= ${fnum(a)} and $clock.progress < ${fnum(b)})"
-}
-
-/// `env in X [hold Y] out Z`: alpha rises, holds, falls, then stays at 0 for the rest of the clock.
-priv fn Parser.envelope(mut p: Parser) -> str fails { Fault } {
-    let at = p.c.at
-    p.c.expect_word("in")?
-    let rise = p.env_segment("in")?
-    let hold: f32 = if p.c.accept_word("hold") { p.env_segment("hold")? } else { 0.0 }
-    p.c.expect_word("out")?
-    let fall = p.env_segment("out")?
-    if rise <= 0.0 || fall <= 0.0 { fail fault("`env` needs a non-zero `in` and `out`", at) }
-    let end = rise + hold + fall
-    if end > 1.0001 { fail fault("`env in`+`hold`+`out` overruns the enclosing clock's length", at) }
-    let t = "${p.clock()}.progress"
-    "max(0, min(min($t / ${fnum(rise)}, (${fnum(end)} - $t) / ${fnum(fall)}), 1))"
-}
-
-/// One envelope leg as a fraction of the clock.
-priv fn Parser.env_segment(mut p: Parser, what: str) -> f32 fails { Fault } {
-    let at = p.c.at
-    if !p.c.next_is_number() { fail fault("expected an `env $what` length (Nf or a fraction)", at) }
-    let v = p.c.range_number()?
-    if p.c.accept_word("f") {
-        let len = p.clock_len()
-        if len == 0 { fail fault("`env $what ${fnum(v)}f` needs an enclosing clock with a known length", at) }
-        return v / len.to_f32()
-    }
-    if v < 0.0 || v > 1.0 { fail fault("fractional `env $what` must be within 0..1", at) }
-    v
-}
-
-// ---- statements ----
-
-/// Parses one statement of a body. Entry effects go to `effects`, nested schedules to `children`, and draws to the render
-/// block. `span` is the body's length in frames.
-priv fn parse_statement(mut p: Parser, span: u32, mut effects: Vec<core.Effect>, mut children: Vec<core.Node>, mut warnings: Vec<str>) fails { Fault } {
-    let at = p.c.at
-    let word = p.c.peek_word()
-    match word {
-        "pattern" | "every" | "burst" => {
-            if p.depth == MAX_DEPTH { fail fault("patterns, cadences and bursts nest more than $MAX_DEPTH deep", at) }
-            p.depth += 1
-            let name = ""
-            children.push(match word {
-                "pattern" => parse_pattern(mut p, mut name, mut warnings)?
-                "every" => parse_cadence(mut p, span, mut warnings)?
-                _ => parse_burst(mut p, span, mut warnings)?
-            })
-            p.depth -= 1
-        }
-        "look" => parse_look(mut p, mut effects)?
-        "input" => parse_input(mut p)?
-        "warp" | "drunk" => parse_warp(mut p)?
-        "spiral" => {
-            p.c.expect_word("spiral")?
-            let draw = core.RenderStmt { op: .Spiral }
-            if p.c.accept_word("speed") { draw.speed = p.modulator()? }
-            p.push_render(move draw)
-        }
-        "copy" => {
-            p.c.expect_word("copy")?
-            let from_at = p.c.at
-            let from = p.register()?
-            p.c.expect_arrow()?
-            let to_at = p.c.at
-            let to = p.register()?
-            let e = effect(.Copy)
-            e.src = p.qualify(from, from_at)?
-            e.target = p.qualify(to, to_at)?
-            p.reads.push(RegisterRead { reg: e.src.clone(), at: from_at })
-            p.written.insert(e.target.clone(), 0)
-            effects.push(e)
-        }
-        "audio" => parse_audio(mut p, mut effects)?
-        "anim" => {
-            p.c.expect_word("anim")?
-            let content_at = p.c.at
-            let content = p.c.word()?
-            let e = effect(.Anim)
-            if content == "alternate" { e.slot_reg = p.alternate(mut effects)? } else { e.slot = content_slot(content, content_at)? }
-            effects.push(e)
-        }
-        "draw" => {
-            p.c.expect_word("draw")?
-            let reg_at = p.c.at
-            let name = p.register()?
-            let reg = p.qualify(name, reg_at)?
-            p.reads.push(RegisterRead { reg: reg.clone(), at: reg_at })
-            let draw = core.RenderStmt { image_reg: reg }
-            p.params(mut draw)?
-            draw.has_anim = p.c.accept_word("anim")
-            p.push_render(move draw)
-        }
-        "image" => parse_image(mut p, mut effects)?
-        "word" | "line" | "caption" | "subtext" => parse_text(mut p, word, mut effects)?
-        _ => fail fault("unknown statement '$word'", at)
-    }
-}
-
-/// Statements up to and including the closing brace.
-priv fn parse_body(mut p: Parser, span: u32, mut effects: Vec<core.Effect>, mut children: Vec<core.Node>, mut warnings: Vec<str>) fails { Fault } {
-    p.c.expect('{')?
-    while p.c.peek() != '}' { parse_statement(mut p, span, mut effects, mut children, mut warnings)? }
-    p.c.expect('}')?
-}
-
-priv fn parse_warp(mut p: Parser) fails { Fault } {
-    let draw = core.RenderStmt { op: .Warp, origin: "0.15", speed: "2" }
-    if p.c.accept_word("drunk") {
-        draw.zoom = p.modulator()?
-    } else {
-        p.c.expect_word("warp")?
-        loop {
-            if p.c.accept_word("amplitude") {
-                draw.zoom = p.modulator()?
-            } else if p.c.accept_word("wavelength") {
-                draw.origin = p.modulator()?
-            } else if p.c.accept_word("speed") {
-                draw.speed = p.modulator()?
-            } else {
-                break
-            }
-        }
-    }
-    p.push_render(move draw)
-}
-
-/// `audio CONTENT [loop] [volume MOD]` or `audio stop`. A constant volume is set once at entry; any other rides the
-/// clock as a draw.
-priv fn parse_audio(mut p: Parser, mut effects: Vec<core.Effect>) fails { Fault } {
-    p.c.expect_word("audio")?
-    if p.c.accept_word("stop") {
-        effects.push(effect(.AudioStop))
+    p.at = i
+    if i >= p.src.len() {
+        p.kind = .End
+        p.end = i
         return
     }
-    let at = p.c.at
-    let content = p.c.word()?
-    let e = effect(.Audio)
-    e.slot = content_slot(content, at)?
-    // Negative means no volume was written, unlike `volume 0`, which mutes.
-    e.rate = -1.0
-    e.force = p.c.accept_word("loop")
-    if p.c.accept_word("volume") {
-        let volume = p.modulator()?
-        if as_literal(volume) is .Some(v) {
-            e.rate = v
-        } else {
-            p.push_render(core.RenderStmt { op: .AudioVolume, speed: volume })
+    let b = p.look(i)
+    if is_digit(b) {
+        p.kind = .Number
+        while is_digit(p.look(i)) { i += 1 }
+        if p.look(i) == '.' && is_digit(p.look(i + 1)) {
+            i += 1
+            while is_digit(p.look(i)) { i += 1 }
         }
+        p.digits = i
+        while is_word(p.look(i)) { i += 1 }
+    } else if is_word(b) {
+        p.kind = .Word
+        while is_word(p.look(i)) { i += 1 }
+    } else {
+        p.kind = .Sign
+        i += if b == '-' && p.look(i + 1) == '>' || b == '.' && p.look(i + 1) == '.' { 2 } else { 1 }
+        // The rest of a letter that takes several bytes.
+        while p.look(i) >= 128 && p.look(i) < 192 { i += 1 }
     }
-    effects.push(e)
+    p.end = i
 }
 
-/// The value of an expression that is a single number, so `[0.5]` counts too. Matches `strtof` taking the whole text,
-/// leading blanks included, except for its hexadecimal form.
-priv fn as_literal(expr: str) -> Option<f32> {
-    if expr.is_empty() { return .None }
-    let at: u64 = 0
-    while at < expr.len() && (expr.byte(at) == ' ' || (expr.byte(at) >= '\t' && expr.byte(at) <= '\r')) { at += 1 }
-    let text: view str = expr[at..]
-    let v = std.num.parse_f32(text) catch { std.Malformed { .. } => return .None }
-    .Some(v)
+priv fn Parser.text(p: Parser) -> view str { p.src[p.at..p.end] }
+
+/// The next word, or nothing if it is something else.
+priv fn Parser.word(p: Parser) -> view str { p.src[p.at..if p.kind == .Word { p.end } else { p.at }] }
+
+priv fn Parser.is(p: Parser, sign: str) -> bool { p.kind == .Sign && p.text() == sign }
+
+/// Takes `text` if it is next.
+priv fn Parser.take(mut p: Parser, text: str) -> bool {
+    let hit = p.kind is .Word | .Sign && p.text() == text
+    if hit { p.next() }
+    hit
 }
 
-/// `look { spiral type=N width=N }`.
-priv fn parse_look(mut p: Parser, mut effects: Vec<core.Effect>) fails { Fault } {
-    p.c.expect_word("look")?
-    p.c.expect('{')?
-    while p.c.peek() != '}' {
-        let at = p.c.at
-        let word = p.c.word()?
-        if word != "spiral" { fail fault("unknown look property '$word'", at) }
-        let e = effect(.SpiralSet)
-        loop {
-            let kind = p.c.accept_word("type")
-            if !kind && !p.c.accept_word("width") { break }
-            p.c.expect('=')?
-            let v = p.c.uint()?.to_i32()
-            if kind { e.ivalue = v } else { e.mod_literal = v }
-        }
-        effects.push(e)
-    }
-    p.c.expect('}')?
+/// The next token, to be put in a message.
+priv fn Parser.found(p: Parser) -> str {
+    if p.kind == .End { return "the end of the file" }
+    let end = std.num.min(p.end, p.at + 40)
+    while end < p.end && !p.src.is_char_boundary(end) { end -= 1 }
+    "`${p.src[p.at..end]}`"
 }
 
-/// `alternate [chance P]`: pushes a toggle of a register private to this statement, ahead of the pull that reads it, and
-/// returns that register. With `chance` the flip is what becomes random; the pull still happens every time.
-priv fn Parser.alternate(mut p: Parser, mut before: Vec<core.Effect>) -> str fails { Fault } {
-    let reg = "_alt${p.next_id}"
-    p.next_id += 1
-    let toggle = effect(.Toggle)
-    toggle.target = reg.clone()
-    if p.chance(mut toggle)? is .Some(roll) { before.push(roll) }
-    before.push(toggle)
-    reg
-}
-
-/// An optional `chance P`: guards `gated` and returns the 100-way roll that must run before it.
-priv fn Parser.chance(mut p: Parser, mut gated: core.Effect) -> Option<core.Effect> fails { Fault } {
-    if !p.c.accept_word("chance") { return .None }
-    let paren = p.c.accept('(')
-    let live: Option<str> = if p.c.peek() == '[' { .Some(p.expression(.Entry)?) } else { p.take_input() }
-    if live is .Some(odds) {
-        if paren { p.c.expect(')')? }
-        return .Some(core.Effect { src: odds, ..guard_with_roll(mut p, mut gated) })
-    }
-    let odds = p.c.number()?
-    if paren { p.c.expect(')')? }
-    // The C++ rounds to a signed count and clamps it as unsigned, so a negative chance clamps high.
-    let hits = std.num.clamp(lround(100.0 * odds.to_f64()).to_u32(), 1, 99)
-    let roll = guard_with_roll(mut p, mut gated)
-    roll.choices.reserve(100)
-    for i in 0..100 { roll.choices.push(if i < hits.to_u64() { 1 } else { 0 }) }
-    .Some(roll)
-}
-
-/// Guards `gated` with a register of its own and returns the roll that fills it, without its odds. A `Roll` with `src`
-/// takes them from that expression, 0 to 1, each time it runs; it has no `choices`.
-priv fn guard_with_roll(mut p: Parser, mut gated: core.Effect) -> core.Effect {
-    let reg = "_chance${p.next_id}"
-    p.next_id += 1
-    gated.guard = .Ge
-    gated.guard_reg = reg.clone()
-    gated.guard_value = 1
-    core.Effect { kind: .Roll, target: reg, choices: [] }
-}
-
-priv fn parse_image(mut p: Parser, mut effects: Vec<core.Effect>) fails { Fault } {
-    let at = p.c.at
-    p.c.expect_word("image")?
-    let content_at = p.c.at
-    let content = p.c.word()?
-    let before: Vec<core.Effect> = []
-    let e = effect(.Image)
-    if content == "alternate" { e.slot_reg = p.alternate(mut before)? } else { e.slot = content_slot(content, content_at)? }
-    let name = "cur"
-    if p.c.accept('-') {
-        p.c.expect('>')?
-        name = p.register()?
-    }
-    e.target = p.qualify(name, at)?
-    p.written.insert(e.target.clone(), 0)
-    let draw = core.RenderStmt { image_reg: e.target.clone() }
-    p.params(mut draw)?
-    let after: Vec<core.Effect> = []
-    if p.c.accept_word("anim") {
-        draw.has_anim = true
-        let load = effect(.Anim)
-        load.slot = e.slot
-        load.slot_reg = e.slot_reg.clone()
-        after.push(load)
-        if p.c.accept_word("every") {
-            let n = p.c.uint()?
-            let suffix = p.c.peek_word()
-            if suffix is "st" | "nd" | "rd" | "th" { let _ = p.c.accept_word(suffix) }
-            let id = p.next_id
-            p.next_id += 1
-            let pulse = effect(.Pulse)
-            pulse.target = "_actr$id"
-            pulse.mod_literal = n.to_i32()
-            pulse.flag = "_anim$id"
-            draw.anim_gate = pulse.flag.clone()
-            after.push(pulse)
-        }
-    }
-    let roll = p.chance(mut e)?
-    effects.append_move(move before)
-    if move roll is .Some(r) { effects.push(r) }
-    effects.push(e)
-    effects.append_move(move after)
-    p.push_render(move draw)
-}
-
-/// `word`, `line`, `caption` and `subtext`. Text has one live slot per kind rather than registers.
-priv fn parse_text(mut p: Parser, word: str, mut effects: Vec<core.Effect>) fails { Fault } {
-    p.c.expect_word(word)?
-    let at = p.c.at
-    let content = p.c.word()?
-    if content == "alternate" {
-        fail fault("`alternate` content is available on `image` draws (and the standalone `anim`); $word takes primary|secondary|runtime", at)
-    }
-    let slot = content_slot(content, at)?
-    let (e, draw) = match word {
-        "word" => (effect(.Text), core.RenderStmt { op: .Text, origin: "0.75", zoom: "0.75" })
-        "line" => (core.Effect { kind: .Text, split: .Line, choices: [] }, core.RenderStmt { op: .Text, origin: "0.75", zoom: "0.75" })
-        "subtext" => (effect(.Subtext), core.RenderStmt { op: .Subtext, alpha: "0.25", origin: "0.375" })
-        _ => (core.Effect { kind: .SmallSub, force: true, choices: [] }, core.RenderStmt { op: .SmallText, alpha: "0.2", origin: "0.5" })
-    }
-    e.slot = slot
-    p.params(mut draw)?
-    if p.chance(mut e)? is .Some(roll) {
-        effects.push(roll)
-        // Text shows only on a hit, so it flashes.
-        draw.cond = and_gate(draw.cond, "${e.guard_reg} >= 1")
-    }
-    effects.push(e)
-    p.push_render(move draw)
-}
-
-// ---- schedules ----
-
-/// `pattern NAME for LEN [seq] [loop N] { ... }`. Its declared span is authoritative whatever its children add up to.
-priv fn parse_pattern(mut p: Parser, mut name: str, mut warnings: Vec<str>) -> core.Node fails { Fault } {
-    p.c.expect_word("pattern")?
-    let at = p.c.at
-    name = p.c.word()?
-    p.c.expect_word("for")?
-    let len = p.length()?
-    let sequence = false
-    let loops: u32 = 1
+/// Refuses braces that do not pair up, before a missing one makes something else look wrong. The one to blame is the first
+/// whose partner is not in line with it.
+priv fn Parser.braces(p: Parser) fails { Fault } {
+    let q = reader(p.src)
+    let open: Vec<u64> = []
+    let crooked: Option<u64> = .None
     loop {
-        if p.c.accept_word("seq") {
-            sequence = true
-        } else if p.c.accept_word("loop") {
-            loops = p.c.uint()?
-        } else {
-            break
+        q.next()
+        if q.kind == .End { break }
+        if q.is("{") { open.push(q.at) }
+        if q.is("}") {
+            if open.is_empty() { fail fault("this } closes nothing", q.at) }
+            let from = open[open.len() - 1]
+            open.truncate(open.len() - 1)
+            if crooked is .None && p.starts_line(q.at) && p.indent(q.at) != p.indent(from) { crooked = .Some(from) }
         }
     }
-    if len == 0 { fail fault("pattern length must be > 0", at) }
-    if loops == 0 { fail fault("pattern loop count must be > 0", at) }
-    if len.to_u64() * loops.to_u64() > std.u32.MAX.to_u64() { fail fault("pattern duration with loops exceeds the frame limit", at) }
-
-    let id = p.new_id()
-    p.clocks.push(Scope { name: name.clone(), id: id.clone(), len, seq: sequence })
-    p.regs.push(Scope { name: name.clone(), id: id.clone(), len })
-    let effects: Vec<core.Effect> = []
-    let children: Vec<core.Node> = []
-    parse_body(mut p, len, mut effects, mut children, mut warnings)?
-    p.clocks.truncate(p.clocks.len() - 1)
-    p.regs.truncate(p.regs.len() - 1)
-
-    if sequence && !children.is_empty() { children = [group(.Seq, move children)] }
-    let body = core.Node { kind: .Phase, id, phase: name.clone(), length: len, effects, sequence, children }
-    hint_images(mut body)
-    if loops == 1 { return body }
-    core.Node { kind: .Rep, count: loops, effects: [], children: [body] }
+    if !open.is_empty() { fail fault("this { is never closed: a } is missing", crooked ?? open[open.len() - 1]) }
 }
 
-/// The node of one cadence occurrence: a plain action, or a phase when it owns nested schedules.
-priv fn occurrence(move id: str, len: u32, move effects: Vec<core.Effect>, move children: Vec<core.Node>) -> core.Node {
-    let kind: core.NodeKind = if children.is_empty() { .Action } else { .Phase }
-    let n = core.Node { kind, id, length: len, effects, children }
-    hint_images(mut n)
+/// The blanks at the start of the line that `at` is on.
+priv fn Parser.indent(p: Parser, at: u64) -> u64 {
+    let i = at
+    while i > 0 && p.look(i - 1) != '\n' { i -= 1 }
+    let n: u64 = 0
+    while p.look(i + n) == ' ' || p.look(i + n) == '\t' { n += 1 }
     n
 }
 
-/// `every LEN [-> NAME] [offset LEN] { ... }`: a clock of its own, but the enclosing pattern's registers. A length of
-/// `[expr]f` is read again as each occurrence starts.
-priv fn parse_cadence(mut p: Parser, span: u32, mut warnings: Vec<str>) -> core.Node fails { Fault } {
-    p.c.expect_word("every")?
-    if p.c.accept_word("ramp") { return parse_ramp(mut p, span, mut warnings)? }
-    let at = p.c.at
-    let live = p.pace(true)?
-    let len = match live { .Fixed(n) => n, .Live(_) => 0, .None => p.length()? }
-    let id = p.new_id()
-    // The occurrences share out their owner's span; how many fit is not known, so what runs inside must not need it.
-    let inner = len
-    if live is .Live(value) {
-        if p.clocks[p.clocks.len() - 1].seq { fail fault("a steered cadence cannot be a step of a `seq` pattern: put it in a timed pattern", at) }
-        p.paces.push(Pace { id: id.clone(), value: value.clone() })
-        inner = std.u32.MAX
-    } else if len == 0 {
-        fail fault("cadence length must be > 0", at)
-    }
-    let name = p.c.arrow_name()?
-    let offset_at = p.c.at
-    let offset: u32 = if p.c.accept_word("offset") { p.length()? } else { 0 }
-    if live is .Live(_) && offset > 0 { fail fault("a steered cadence has no fixed length to offset", offset_at) }
-    p.clocks.push(Scope { name, id: id.clone(), len })
-    let effects: Vec<core.Effect> = []
-    let children: Vec<core.Node> = []
-    parse_body(mut p, inner, mut effects, mut children, mut warnings)?
-    p.clocks.truncate(p.clocks.len() - 1)
-    // Until the first occurrence starts, a steered one has a length of 1.
-    let n = occurrence(move id, std.num.max(len, 1), move effects, move children)
-    if offset == 0 { return n }
-    core.Node { kind: .Off, count: offset, effects: [], children: [n] }
+priv fn Parser.starts_line(p: Parser, at: u64) -> bool {
+    let i = at
+    while i > 0 && (p.look(i - 1) == ' ' || p.look(i - 1) == '\t') { i -= 1 }
+    i == 0 || p.look(i - 1) == '\n'
 }
 
-priv enum Rate { None, Fixed(u32), Live(str) }
-
-/// `[expr]`, or `[expr]f` for `frames`: a count the schedule reads each time it comes due. One that names no input
-/// is an ordinary count.
-priv fn Parser.pace(mut p: Parser, frames: bool) -> Rate fails { Fault } {
-    if p.c.peek() != '[' { return .None }
-    let at = p.c.at
-    let value = p.expression(.Pace)?
-    if frames && !p.c.accept_word("f") { fail fault("expected 'f' after frame count", p.c.at) }
-    if as_literal(value) is .Some(v) { return .Fixed(v.round().to_u32()) }
-    if p.fixed { fail fault("this player cannot steer a schedule", at) }
-    .Live(value)
+/// Where the input `name` was declared.
+priv fn Parser.declared(p: Parser, name: str) -> u64 {
+    let q = reader(p.src)
+    q.next()
+    while q.kind != .End {
+        if q.take("input") && q.word() == name { return q.at }
+        if q.kind != .End && q.word() != "input" { q.next() }
+    }
+    0
 }
 
-/// The rest of `every ramp Af -> Bf steps N [ease E] [-> NAME] { ... }`: a sequence of N fixed segments that fill the span.
-/// The body is parsed again for each, inside its own clock and register scope, so only the running segment draws.
-priv fn parse_ramp(mut p: Parser, span: u32, mut warnings: Vec<str>) -> core.Node fails { Fault } {
-    let owner = p.clocks[p.clocks.len() - 1]
-    if owner.len == 0 {
-        fail fault("ramp cadence needs a fixed duration: put it in a timed pattern or use a fixed burst duration", p.c.at)
-    }
-    let at = p.c.at
-    let a = p.c.number()?
-    p.c.expect('f')?
-    p.c.expect_arrow()?
-    let b = p.c.number()?
-    p.c.expect('f')?
-    p.c.expect_word("steps")?
-    let steps_at = p.c.at
-    let steps = p.c.uint()?
-    if steps < 2 { fail fault("ramp `steps` must be >= 2", steps_at) }
-    let ease = p.ease()?
-    let name = p.c.arrow_name()?
-    if span < steps { fail fault("ramp span ${span}f can't fit $steps segments of >=1f each", at) }
-    p.segments += steps.to_u64()
-    if p.segments > MAX_SEGMENTS { fail fault("ramps expand to more than $MAX_SEGMENTS segments", steps_at) }
-    let lengths = sample_ramp(a, b, steps, ease, span)
+/// A name that the author gives.
+priv fn Parser.name(mut p: Parser, what: str) -> str fails { Fault } {
+    let w = p.word().to_owned()
+    if w.is_empty() { fail fault("`$what` needs a name of letters, digits and _, not ${p.found()}", p.at) }
+    if reserved(w) { fail fault("`$w` is a word of the language; choose another name", p.at) }
+    p.next()
+    w
+}
 
-    p.c.expect('{')?
-    let open = p.c.at
-    p.c.skip_body()?
-    let close = p.c.at - 1
-    let segments: Vec<core.Node> = Vec.with_capacity(lengths.len())
-    for i in 0..lengths.len() {
-        let len = lengths[i]
-        let segment = if name.is_empty() { "" } else if i < 10 { "${name}_0$i" } else { "${name}_$i" }
-        let id = p.new_id()
-        p.clocks.push(Scope { name: segment.clone(), id: id.clone(), len })
-        p.regs.push(Scope { name: segment, id: id.clone(), len })
-        p.c.at = open
-        let effects: Vec<core.Effect> = []
-        let children: Vec<core.Node> = []
-        loop {
-            p.c.skip()
-            if p.c.at >= close { break }
-            parse_statement(mut p, len, mut effects, mut children, mut warnings)?
+priv fn among(w: str, words: [str]) -> bool {
+    for x in words { if x == w { return true } }
+    false
+}
+
+priv fn reserved(w: str) -> bool {
+    among(w, THINGS) || among(w, BLOCKS) || among(w, OF_IMAGE) || among(w, OF_WORD) || among(w, OF_SPIRAL) || among(w, OTHERS)
+}
+
+/// `; did you mean ...?`, or nothing if no word is near.
+priv fn hint(w: str, words: Vec<str>) -> str {
+    let best = 1 + w.len() / 3
+    let near = ""
+    for x in words {
+        let d = distance(w, x)
+        if d <= best && (near.is_empty() || d < best) {
+            best = d
+            near = x.clone()
         }
-        p.clocks.truncate(p.clocks.len() - 1)
-        p.regs.truncate(p.regs.len() - 1)
-        segments.push(occurrence(move id, len, move effects, move children))
     }
-    p.c.at = close
-    p.c.expect('}')?
-    group(.Seq, move segments)
+    if near.is_empty() { "" } else { "; did you mean `$near`?" }
 }
 
-/// Segment lengths along the ease curve from `a` to `b`, scaled to sum to `span`: the endpoints set the shape, not a frame
-/// budget. Each is at least 1; the caller has checked `span >= steps`.
-priv fn sample_ramp(a: f32, b: f32, steps: u32, ease: Ease, span: u32) -> Vec<u32> {
-    let raw: Vec<f64> = Vec.with_capacity(steps.to_u64())
-    let sum: f64 = 0.0
-    for i in 0..steps.to_u64() {
-        // Midpoints, so neither end is favoured.
-        let t = (i.to_f64() + 0.5) / steps.to_f64()
-        let eased = match ease {
-            .Linear => t
-            .Late => t * t * t
-            .Early => 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)
+/// Letters to add, drop, change or swap with the next, up to about 20.
+priv fn distance(a: str, b: str) -> u64 {
+    if a.len() > 20 { return 99 }
+    let row: Vec<u64> = [j for j in 0..=b.len()]
+    let above = row.clone()
+    for i in 0..a.len() {
+        let next: Vec<u64> = [i + 1]
+        for j in 0..b.len() {
+            let d = std.num.min(std.num.min(row[j + 1], next[j]) + 1, row[j] + if a.byte(i) == b.byte(j) { 0 } else { 1 })
+            if i > 0 && j > 0 && a.byte(i) == b.byte(j - 1) && a.byte(i - 1) == b.byte(j) { d = std.num.min(d, above[j - 1] + 1) }
+            next.push(d)
         }
-        let v = a.to_f64() + (b.to_f64() - a.to_f64()) * eased
-        raw.push(v)
-        sum += v
+        above = move row
+        row = move next
     }
-    let scale: f64 = if sum > 0.0 { span.to_f64() / sum } else { 0.0 }
-    let out: Vec<u32> = Vec.with_capacity(raw.len())
-    let spare = span.to_i64()
-    for v in raw {
-        let len = std.num.max(lround(v * scale), 1).to_u32()
-        out.push(len)
-        spare -= len.to_i64()
-    }
-    spread(mut out, spare)
+    row[b.len()]
+}
+
+priv fn listed(words: Vec<str>) -> str {
+    let out = ""
+    for i in 0..words.len() { out.push(if i == 0 { words[i].clone() } else if i + 1 == words.len() { " and ${words[i]}" } else { ", ${words[i]}" }) }
     out
 }
 
-/// Folds `spare` frames into the segments one at a time, from the tail backwards and around, never below 1. The C++ steps
-/// frame by frame up to a budget; whole rounds are done at once here, because odd endpoints can leave billions.
-priv fn spread(mut out: Vec<u32>, spare: i64) {
-    let n = out.len().to_i64()
-    let grow = spare > 0
-    let left = if grow { spare } else { 0 - spare }
-    let budget = 2 * n + 4
-    for len in out { budget += len.to_i64() }
-    budget += spare
-    while left > 0 && budget > 0 {
-        let open: i64 = 0
-        let room: i64 = std.i64.MAX
-        for len in out {
-            if grow || len > 1 {
-                open += 1
-                if !grow { room = std.num.min(room, len.to_i64() - 1) }
-            }
+/// Up to four decimals.
+priv fn short(x: f64) -> str {
+    let n = (x.abs() * 10_000.0).round().to_u64()
+    let out = if x < 0.0 && n > 0 { "-" } else { "" }
+    out.push("${n / 10_000}")
+    let rest = n % 10_000
+    if rest > 0 {
+        let digits = "${rest + 10_000}"
+        let end: u64 = 5
+        while digits.byte(end - 1) == '0' { end -= 1 }
+        out.push(".${digits[1..end]}")
+    }
+    out
+}
+
+priv fn say(x: f64, time: bool) -> str { if time { "${short(x)}s" } else { short(x) } }
+
+// ---- amounts ----
+
+/// The digits of the number that is next.
+priv fn Parser.number(p: Parser) -> f64 fails { Fault } {
+    let x = std.num.parse_f64(p.src[p.at..p.digits]) catch { std.Malformed { .. } => fail fault("${p.found()} is not a number", p.at) }
+    if x > 1_000_000.0 { fail fault("${p.found()} is too large; the most is 1000000", p.at) }
+    x
+}
+
+/// A number, with whether it is in seconds. `time` is what is wanted, for the message.
+priv fn Parser.literal(mut p: Parser, what: str, time: bool) -> (f64, bool) fails { Fault } {
+    let x = p.number()?
+    let unit = p.src[p.digits..p.end].clone()
+    if !unit.is_empty() && unit != "s" {
+        let why = if unit == "ms" { "write seconds: ${short(x / 1000.0)}s" } else if unit == "f" { "write seconds: ${short(x / RATE)}s" } else { "the only unit is s, for seconds" }
+        fail fault("${p.found()}: $why", p.at)
+    }
+    if unit.is_empty() && time {
+        fail fault("${short(x)} needs a unit: $what is a time, so write ${short(x)}s for seconds", p.at)
+    }
+    p.next()
+    (x, !unit.is_empty())
+}
+
+/// A number, an input or a `[sum]`. `what` it is for, and whether that is a time.
+priv fn Parser.amount(mut p: Parser, what: str, time: bool) -> Amount fails { Fault } {
+    let at = p.at
+    let a: Amount = if p.take("[") {
+        let start = p.out.ops.len()
+        let kind = p.sum(what, time, 0)?
+        if !p.is("]") { fail fault("the sum needs a `]` here, not ${p.found()}", p.at) }
+        p.next()
+        Amount { value: p.packed(start, at)?, time: kind, at }
+    } else if p.kind == .Word {
+        let i = p.input(what)?
+        Amount { value: .Input(i), time: p.out.inputs[i].time, at }
+    } else {
+        let minus = p.take("-")
+        if p.kind != .Number { fail fault("$what needs a ${if time { "time such as 0.5s" } else { "number" }}, not ${p.found()}", p.at) }
+        let (x, seconds) = p.literal(what, time)?
+        Amount { value: .Number(if minus { -x } else { x }), time: seconds, at }
+    }
+    if p.is("%") && a.value is .Number(x) { fail fault("write `${short(x / 100.0)}` for ${short(x)}%", at) }
+    if p.kind == .Sign && among(p.text(), ["+", "-", "*", "/", "(", "%"]) {
+        fail fault("a sum goes in brackets, as in `[depth / 2]`, so ${p.found()} cannot stand here", p.at)
+    }
+    if a.time != time {
+        let given = p.src[at..p.before()].clone()
+        fail fault(if time { "$what is a time, but `$given` is a number without a unit" } else { "$what is a number, but `$given` is a time" }, at)
+    }
+    a
+}
+
+/// Where the token before the next one ended, near enough for a message: blanks are left out, comments are not.
+priv fn Parser.before(p: Parser) -> u64 {
+    let i = p.at
+    while i > 0 && (p.look(i - 1) == ' ' || p.look(i - 1) >= 9 && p.look(i - 1) <= 13) { i -= 1 }
+    i
+}
+
+priv fn Parser.input(mut p: Parser, what: str) -> u32 fails { Fault } {
+    let w = p.word().to_owned()
+    for i in 0..p.out.inputs.len() {
+        if p.out.inputs[i].name == w {
+            p.used[i] = true
+            p.next()
+            return i.to_u32()
         }
-        if open == 0 { return }
-        let rounds = std.num.min(room, std.num.min(left / open, budget / n))
-        if rounds > 0 {
-            for len in mut out {
-                if grow { len += rounds.to_u32() } else if len > 1 { len -= rounds.to_u32() }
-            }
-            left -= rounds * open
-            budget -= rounds * n
-            continue
-        }
-        let i = out.len()
-        while i > 0 && left > 0 && budget > 0 {
-            i -= 1
-            budget -= 1
-            if grow || out[i] > 1 {
-                if grow { out[i] += 1 } else { out[i] -= 1 }
-                left -= 1
-            }
-        }
+    }
+    let near = hint(w, [i.name.clone() for i in p.out.inputs])
+    fail fault("$what needs a number or an input, and `$w` is neither$near", p.at)
+}
+
+/// Makes a value of the steps from `start` on.
+priv fn Parser.packed(mut p: Parser, start: u64, at: u64) -> core.Value fails { Fault } {
+    let deep: u64 = 0
+    for i in start..p.out.ops.len() {
+        if p.out.ops[i] is .Number(_) | .Input(_) { deep += 1 } else { deep -= 1 }
+        if deep > STACK { fail fault("this sum is nested too deeply", at) }
+    }
+    if p.out.ops.len() == start + 1 {
+        let only = p.out.ops[start]
+        p.out.ops.truncate(start)
+        return if only is .Input(i) { .Input(i) } else if only is .Number(n) { .Number(n) } else { .Number(0.0) }
+    }
+    .Sum(core.Span { start: start.to_u32(), len: (p.out.ops.len() - start).to_u32() })
+}
+
+/// Adds the steps of a sum, and answers whether it is a time. `time` says so for a number that lacks its unit.
+priv fn Parser.sum(mut p: Parser, what: str, time: bool, depth: u64) -> bool fails { Fault } {
+    let start = p.out.ops.len()
+    let kind = p.product(what, time, depth)?
+    while p.is("+") || p.is("-") {
+        let add = p.is("+")
+        let at = p.at
+        p.next()
+        let mid = p.out.ops.len()
+        let other = p.product(what, kind, depth)?
+        if other != kind { fail fault("a time and a number cannot be ${if add { "added" } else { "subtracted" }}", at) }
+        p.join(start, mid, if add { .Add } else { .Subtract })
+    }
+    kind
+}
+
+priv fn Parser.product(mut p: Parser, what: str, time: bool, depth: u64) -> bool fails { Fault } {
+    let start = p.out.ops.len()
+    let kind = p.term(what, time, depth)?
+    while p.is("*") || p.is("/") {
+        let times = p.is("*")
+        let at = p.at
+        p.next()
+        let mid = p.out.ops.len()
+        let other = p.term(what, false, depth)?
+        if times && kind && other { fail fault("two times cannot be multiplied", at) }
+        if !times && other && !kind { fail fault("a number cannot be divided by a time", at) }
+        kind = if times { kind || other } else { kind && !other }
+        p.join(start, mid, if times { .Multiply } else { .Divide })
+    }
+    kind
+}
+
+priv fn Parser.term(mut p: Parser, what: str, time: bool, depth: u64) -> bool fails { Fault } {
+    if depth > MAX_DEPTH { fail fault("this sum is nested too deeply", p.at) }
+    let start = p.out.ops.len()
+    if p.take("-") {
+        p.out.ops.push(.Number(0.0))
+        let kind = p.term(what, time, depth + 1)?
+        p.join(start, start + 1, .Subtract)
+        return kind
+    }
+    if p.take("(") {
+        let kind = p.sum(what, time, depth + 1)?
+        if !p.take(")") { fail fault("a `)` is missing here, before ${p.found()}", p.at) }
+        return kind
+    }
+    if p.kind == .Number {
+        // Whether it needs a unit shows only when it meets something that has one.
+        let (x, seconds) = p.literal(what, false)?
+        p.out.ops.push(.Number(x))
+        return seconds
+    }
+    if p.word() == "min" || p.word() == "max" {
+        let least = p.word() == "min"
+        let at = p.at
+        p.next()
+        if !p.take("(") { fail fault("write `${if least { "min" } else { "max" }}(A, B)`", p.at) }
+        let kind = p.sum(what, time, depth + 1)?
+        if !p.take(",") { fail fault("a `,` is missing here, before ${p.found()}: min and max take two numbers", p.at) }
+        let mid = p.out.ops.len()
+        let other = p.sum(what, kind, depth + 1)?
+        if other != kind { fail fault("a time and a number cannot be compared", at) }
+        if !p.take(")") { fail fault("a `)` is missing here, before ${p.found()}: min and max take two numbers", p.at) }
+        p.join(start, mid, if least { .Min } else { .Max })
+        return kind
+    }
+    if p.kind != .Word { fail fault("the sum needs a number or an input here, not ${p.found()}", p.at) }
+    let i = p.input("the sum")?
+    p.out.ops.push(.Input(i))
+    p.out.inputs[i].time
+}
+
+/// Applies `op` to what starts at `start` and at `mid`, at once if both are plain numbers.
+priv fn Parser.join(mut p: Parser, start: u64, mid: u64, op: core.Op) {
+    let plain = mid == start + 1 && p.out.ops.len() == mid + 1 && p.out.ops[start] is .Number(_) && p.out.ops[mid] is .Number(_)
+    p.out.ops.push(op)
+    // Dividing by 0 is left for `Reach` to find.
+    if plain && !(op == .Divide && p.out.ops[mid] == .Number(0.0)) {
+        let x = sum(p.out.ops[start..], [], 0.0)
+        p.out.ops.truncate(start)
+        p.out.ops.push(.Number(x))
     }
 }
 
-/// `burst [-> NAME] OPTIONS { [base {}] [enter {}] [burst {}] }`. Each branch owns its entry effects, schedules and clock.
-/// A burst has a sampled lifetime; a base runs until interrupted, so nothing may normalise against it.
-priv fn parse_burst(mut p: Parser, span: u32, mut warnings: Vec<str>) -> core.Node fails { Fault } {
-    let at = p.c.at
-    let first_draw = p.render.len()
-    let bounded = p.clock_len() != 0
-    p.c.expect_word("burst")?
-    let id = p.new_id()
-    let name = p.c.arrow_name()?
+/// The least and the most something can be, and what the inputs are then.
+priv struct Reach { low: f64, high: f64, at_low: Vec<f64>, at_high: Vec<f64> }
 
-    let period: u32 = 0
-    let chance_den: u32 = 0
-    let cooldown: u32 = 0
-    let dur_min: u32 = 0
-    let dur_max: u32 = 0
+/// Tries `f` with every input that `values` read at several places in its range, always both ends.
+priv fn Parser.reach(p: Parser, values: Vec<core.Value>, at: u64, f: Vec<f64> -> f64) -> Reach fails { Fault } {
+    let used: Vec<u64> = []
+    for x in values {
+        match x {
+            .Number(_) => {}
+            .Input(i) => { if !used.contains(i.to_u64()) { used.push(i.to_u64()) } }
+            .Sum(s) => {
+                for k in s.start..s.start + s.len { if p.out.ops[k] is .Input(i) && !used.contains(i.to_u64()) { used.push(i.to_u64()) } }
+            }
+        }
+    }
+    if used.len() > 8 { fail fault("this depends on ${used.len()} inputs; the most is 8", at) }
+    let parts: u64 = match used.len() { 0 | 1 => 16, 2 => 8, 3 => 4, 4 => 2, _ => 1 }
+    let inputs = [i.start for i in p.out.inputs]
+    let r = Reach { low: std.f64.INFINITY, high: -std.f64.INFINITY, at_low: [], at_high: [] }
+    let turns: u64 = 1
+    for _ in used { turns *= parts + 1 }
+    for turn in 0..turns {
+        let rest = turn
+        for i in used {
+            let input = p.out.inputs[i]
+            let k = rest % (parts + 1)
+            rest /= parts + 1
+            inputs[i] = if k == parts { input.high } else { input.low + (input.high - input.low) * k.to_f64() / parts.to_f64() }
+        }
+        let x = f(inputs)
+        if !x.is_finite() { fail fault("this divides by 0${p.when(values, inputs)}", at) }
+        if x < r.low {
+            r.low = x
+            r.at_low = inputs.clone()
+        }
+        if x > r.high {
+            r.high = x
+            r.at_high = inputs.clone()
+        }
+    }
+    r
+}
+
+/// ` when depth is 0.9`, for the inputs that `values` read.
+priv fn Parser.when(p: Parser, values: Vec<core.Value>, inputs: Vec<f64>) -> str {
+    let parts: Vec<str> = []
+    for i in 0..inputs.len() {
+        let reads = values.any({ x => match x {
+            .Number(_) => false
+            .Input(k) => k.to_u64() == i
+            .Sum(s) => p.out.ops.slice(s.start.to_u64(), (s.start + s.len).to_u64()).contains(.Input(i.to_u32()))
+        } })
+        if reads { parts.push("${p.out.inputs[i].name} is ${say(inputs[i], p.out.inputs[i].time)}") }
+    }
+    if parts.is_empty() { "" } else { " when ${listed(parts)}" }
+}
+
+priv fn Parser.reach_of(p: Parser, a: Amount) -> Reach fails { Fault } {
+    p.reach([a.value], a.at, { inputs => strict(a.value, p.out.ops, inputs) })?
+}
+
+/// As `value`, but dividing by 0 gives something that is no number.
+priv fn strict(x: core.Value, ops: Vec<core.Op>, inputs: Vec<f64>) -> f64 {
+    if x is .Sum(s) { sum(ops[s.start.to_u64()..(s.start + s.len).to_u64()], inputs, std.f64.NAN) } else { value(x, ops, inputs) }
+}
+
+/// Refuses an amount that can leave `low..high`. `least` and `most` say what those are.
+priv fn Parser.within(p: Parser, a: Amount, what: str, low: f64, least: str, high: f64, most: str) fails { Fault } {
+    let r = p.reach_of(a)?
+    let steady = a.value is .Number(_)
+    if r.high > high + 0.000001 {
+        let x = say(r.high, a.time)
+        fail fault(if steady { "$what cannot be $x: $most" } else { "$what goes up to $x${p.when([a.value], r.at_high)}: $most" }, a.at)
+    }
+    if r.low < low - 0.000001 {
+        let x = say(r.low, a.time)
+        fail fault(if steady { "$what cannot be $x: $least" } else { "$what goes down to $x${p.when([a.value], r.at_low)}: $least" }, a.at)
+    }
+}
+
+/// A time that no input may set, because others are worked out from it once: seconds and frames.
+priv fn Parser.fixed(mut p: Parser, what: str, zero: bool) -> (f64, u32) fails { Fault } {
+    let a = p.amount(what, true)?
+    let .Number(x) = a.value else { fail fault("$what cannot follow an input, because other times are worked out from it; write a plain time", a.at) }
+    if x == 0.0 && zero { return (0.0, 0) }
+    p.playable(a, what)?
+    (x, frames(x))
+}
+
+/// Refuses times below one frame and above a day.
+priv fn Parser.playable(p: Parser, a: Amount, what: str) fails { Fault } {
+    p.within(a, what, 0.5 / RATE, "one frame lasts ${short(1.0 / RATE)}s", MAX_SECONDS, "the most is a day, ${short(MAX_SECONDS)}s")?
+}
+
+/// `for 10s`.
+priv fn Parser.length(mut p: Parser) -> (f64, u32) fails { Fault } {
+    if !p.take("for") { fail fault("a pattern says how long it lasts, as in `for 10s`; here is ${p.found()}", p.at) }
+    p.fixed("the length of a pattern", false)?
+}
+
+/// `A`, `A -> B` or `A -> B -> C`, each between `low` and `high`, and `over NAME`.
+priv fn Parser.motion(mut p: Parser, what: str, low: f64, least: str, high: f64, most: str) -> core.Motion fails { Fault } {
+    let points: Vec<core.Value> = []
+    let start = p.at
     loop {
-        if p.c.accept_word("period") {
-            let period_at = p.c.at
-            period = p.c.uint()?
-            p.c.expect('f')?
-            if period == 0 { fail fault("burst `period` must be > 0", period_at) }
-        } else if p.c.accept_word("chance") {
-            let chance_at = p.c.at
-            p.c.expect('1')?
-            p.c.expect('/')?
-            chance_den = match p.pace(false)? {
-                .Fixed(n) => n
-                .Live(value) => {
-                    p.paces.push(Pace { id: id.clone(), value })
-                    1
-                }
-                .None => p.c.uint()?
-            }
-            if chance_den == 0 { fail fault("burst `chance` denominator must be > 0", chance_at) }
-        } else if p.c.accept_word("cooldown") {
-            cooldown = p.c.uint()?
-            p.c.expect('f')?
-        } else if p.c.accept_word("duration") {
-            let duration_at = p.c.at
-            dur_min = p.c.uint()?
-            p.c.expect('f')?
-            dur_max = dur_min
-            if p.c.accept('.') {
-                p.c.expect('.')?
-                dur_max = p.c.uint()?
-                p.c.expect('f')?
-            }
-            if dur_max < dur_min { fail fault("burst `duration` max is below min", duration_at) }
+        let a = p.amount(what, false)?
+        p.within(a, what, low, least, high, most)?
+        points.push(a.value)
+        if points.len() == 3 || !p.take("->") { break }
+    }
+    if p.is("->") { fail fault("a motion has at most three points: `A -> B -> C`", p.at) }
+    if p.word() == "ease" { fail fault("`ease` goes only with `every A -> B`", p.at) }
+    let still = points.len() == 1
+    let block = p.scopes[p.scopes.len() - 1].block
+    if p.word() == "over" {
+        if still { fail fault("`over` needs a motion, as in `0 -> 0.5 over ...`", p.at) }
+        p.next()
+        block = p.around()?
+    } else if !still && p.scopes[p.scopes.len() - 1].open {
+        fail fault("nobody knows how long `usually` lasts, so a motion cannot fit it; put this in an `every`, or add `over NAME`", start)
+    }
+    if still { return .Still(points[0]) }
+    if points.len() == 2 { .Move { from: points[0], to: points[1], block } } else { .Swell { from: points[0], middle: points[1], to: points[2], block } }
+}
+
+/// The pattern around this place that `over` names.
+priv fn Parser.around(mut p: Parser) -> u32 fails { Fault } {
+    let names: Vec<str> = [s.name.clone() for s in p.scopes if !s.name.is_empty()]
+    for i in 0..p.scopes.len() {
+        if p.kind != .Word || p.scopes[i].name != p.word() { continue }
+        p.next()
+        return p.scopes[i].block
+    }
+    fail fault("`over` needs the name of a pattern around it (${listed(names)}), not ${p.found()}", p.at)
+}
+
+// ---- blocks ----
+
+/// What stands between `{` and `}`. The scope is open already, and is closed here.
+priv fn Parser.body(mut p: Parser) -> Seen fails { Fault } {
+    let opened = p.at
+    if !p.take("{") { fail fault("a `{` is missing here, before ${p.found()}", p.at) }
+    if p.scopes.len() > MAX_DEPTH { fail fault("blocks can stand at most $MAX_DEPTH deep inside each other", opened) }
+    let seen = Seen {}
+    let last = ""
+    // What the words of the statement just before were, in case the next one is misspelt.
+    let more: Vec<str> = []
+    while !p.is("}") {
+        let w = p.word().to_owned()
+        let one: Seen = if among(w, THINGS) {
+            p.line(w)?
         } else {
+            match w {
+                "every" => p.every()?
+                "pattern" => p.steps()?
+                "usually" | "sometimes" => p.sometimes()?
+                "input" => {
+                    p.declare(last)?
+                    continue
+                }
+                _ => fail p.stranger(w, more)
+            }
+        }
+        if one.solid is .Some(over) && seen.draws {
+            fail fault("this picture hides the $last above it, because later lines are drawn on top: move it up, or give it `opacity` or `fade`", over)
+        }
+        if one.draws { last = "`$w`" }
+        seen = Seen { draws: seen.draws || one.draws, solid: if one.solid is .Some(_) { one.solid } else { seen.solid } }
+        more = if w == "image" { OF_IMAGE.to_vec() } else if w == "spiral" { OF_SPIRAL.to_vec() } else if among(w, THINGS) { OF_WORD.to_vec() } else { [] }
+    }
+    p.next()
+    let s = p.scopes[p.scopes.len() - 1].block
+    p.out.blocks[s].end = p.out.blocks.len().to_u32()
+    p.scopes.truncate(p.scopes.len() - 1)
+    seen
+}
+
+/// Why something that starts no statement cannot stand here.
+priv fn Parser.stranger(p: Parser, w: str, more: Vec<str>) -> Fault {
+    if p.is(";") { return fault("no `;` is needed; leave it out", p.at) }
+    if w == "then" { return fault("`then` joins two patterns: `pattern a for 2s { ... } then pattern b for 1s { ... }`", p.at) }
+    let words: Vec<str> = THINGS.to_vec()
+    for x in BLOCKS { words.push(x.clone()) }
+    let all = listed(words)
+    if !w.is_empty() && !more.is_empty() { for x in more { words.push(x.clone()) } }
+    if reserved(w) { return fault("`$w` cannot stand here; a block holds $all", p.at) }
+    let near = if w.is_empty() { "" } else { hint(w, words) }
+    if near.is_empty() { fault("${p.found()} is not known here; a block holds $all", p.at) } else { fault("`$w` is not known$near", p.at) }
+}
+
+priv fn Parser.scope(p: Parser) -> view Scope { p.scopes[p.scopes.len() - 1] }
+
+priv fn Parser.add(mut p: Parser, move b: core.Block) -> u32 {
+    p.out.blocks.push(move b)
+    p.out.blocks.len().to_u32() - 1
+}
+
+priv fn Parser.pattern(mut p: Parser, name: str, seconds: f64, length: u32) -> Seen fails { Fault } {
+    for s in p.scopes { if s.name == name { fail fault("the pattern around this one is called `$name` too", p.at) } }
+    let block = p.add(core.Block { name: name.clone(), length })
+    p.scopes.push(Scope { block, name: name.clone(), low: length, high: length, seconds })
+    p.body()?
+}
+
+/// `input depth 0..0.9 = 0.4`.
+priv fn Parser.declare(mut p: Parser, last: str) fails { Fault } {
+    if p.scopes.len() > 1 || !last.is_empty() || p.out.blocks.len() > 1 { fail fault("inputs come first in the outermost pattern", p.at) }
+    p.next()
+    let at = p.at
+    let name = p.name("input")?
+    for i in p.out.inputs { if i.name == name { fail fault("there already is an input `$name`", at) } }
+    let (low, time) = p.plain(false)?
+    if !p.take("..") { fail fault("an input needs its range, as in `input $name 0..1 = 0.5`; here is ${p.found()}", p.at) }
+    let from = p.at
+    let (high, same) = p.plain(time)?
+    if same != time { fail fault("both ends of the range need the same unit", from) }
+    if high <= low { fail fault("the range has to rise: ${say(low, time)}..${say(high, time)} does not", from) }
+    if !p.take("=") { fail fault("an input needs a value to start at, as in `= ${say(low, time)}`; here is ${p.found()}", p.at) }
+    let from = p.at
+    let (start, same) = p.plain(time)?
+    if same != time { fail fault("the value to start at needs the unit of the range", from) }
+    if start < low || start > high { fail fault("${say(start, time)} is outside the range ${say(low, time)}..${say(high, time)}", from) }
+    p.out.inputs.push(core.Input { name, low, high, start, time })
+    p.used.push(false)
+}
+
+priv fn Parser.plain(mut p: Parser, time: bool) -> (f64, bool) fails { Fault } {
+    let minus = p.take("-")
+    if p.kind != .Number { fail fault("an input needs plain numbers here, not ${p.found()}", p.at) }
+    let (x, seconds) = p.literal("this input", time)?
+    (if minus { -x } else { x }, seconds)
+}
+
+/// `every 0.5s [after 0.2s] { ... }` and `every 0.3s -> 0.1s [ease early] { ... }`.
+priv fn Parser.every(mut p: Parser) -> Seen fails { Fault } {
+    let start = p.at
+    p.next()
+    let ordinal = p.kind == .Number && p.counted()
+    if ordinal { fail fault("`every ${p.text()}` goes with `anim`, `word`, `caption` or `subtext`; a block needs a time, as in `every 0.5s {`", p.at) }
+    let a = p.amount("`every`", true)?
+    p.playable(a, "`every`")?
+    let owner = p.scope()
+    let (low, high, seconds, open) = (owner.low, owner.high, owner.seconds, owner.open)
+    let b = core.Block {}
+    let mine = Scope { block: 0, name: "", low: 0, high: 0 }
+    if p.is("->") {
+        let from = p.at
+        if open || low != high { fail fault("a speed-up needs a block whose length is fixed", from) }
+        let ends: Vec<f64> = [p.steady(a)?]
+        while ends.len() < 3 && p.take("->") {
+            let x = p.amount("`every`", true)?
+            p.playable(x, "`every`")?
+            ends.push(p.steady(x)?)
+        }
+        if p.is("->") { fail fault("a motion has at most three points: `A -> B -> C`", p.at) }
+        let early = p.take("ease")
+        if early && !p.take("early") { fail fault("write `ease early`, or leave `ease` out for an even change; here is ${p.found()}", p.at) }
+        let cuts = speed_up(ends, early, low)
+        if cuts.len() < 2 { fail fault("the block lasts ${short(low.to_f64() / RATE)}s, too short to go from the first length to the last", from) }
+        if p.out.cuts.len() + cuts.len() > MAX_CUTS { fail fault("this makes ${cuts.len()} cuts, and a pattern can have $MAX_CUTS", from) }
+        b.cuts = core.Span { start: p.out.cuts.len().to_u32(), len: cuts.len().to_u32() }
+        b.length = cuts[0]
+        mine.low = std.u32.MAX
+        for c in cuts {
+            mine.low = std.num.min(mine.low, c)
+            mine.high = std.num.max(mine.high, c)
+            p.out.cuts.push(c)
+        }
+    } else {
+        let r = p.reach_of(a)?
+        mine.low = frames(r.low)
+        mine.high = frames(r.high)
+        if mine.high > low && !(a.value is .Number(_) && r.high <= seconds) {
+            let what = if a.value is .Number(_) { "`every ${short(r.high)}s` is" } else { "`every` goes up to ${short(r.high)}s${p.when([a.value], r.at_high)}," }
+            fail fault("$what longer than its block, which lasts ${short(low.to_f64() / RATE)}s", a.at)
+        }
+        if a.value is .Number(x) {
+            mine.seconds = x
+            mine.low = fitted(x, mine.low, seconds, low)
+            mine.high = mine.low
+            b.length = mine.low
+        } else {
+            b.pace = .Some(a.value)
+            b.length = std.num.clamp(frames(strict(a.value, p.out.ops, [i.start for i in p.out.inputs])), mine.low, mine.high)
+        }
+    }
+    if p.word() == "ease" { fail fault("`ease` needs a speed-up, as in `every 0.5s -> 0.1s ease early`", p.at) }
+    if p.word() == "after" {
+        let from = p.at
+        if mine.seconds == 0.0 { fail fault("`after` needs an `every` whose length is fixed, or the two would drift apart", from) }
+        p.next()
+        let (x, wait) = p.fixed("`after`", false)?
+        if x >= mine.seconds || wait >= b.length { fail fault("`after ${short(x)}s` has to be shorter than its `every ${short(mine.seconds)}s`", from) }
+        b.after = wait
+    }
+    let before = p.out.blocks.len()
+    mine.block = p.add(move b)
+    p.scopes.push(move mine)
+    let seen = p.body()?
+    if !seen.draws && p.out.blocks.len() == before + 1 { fail fault("this `every` is empty, so it does nothing", start) }
+    seen
+}
+
+priv fn Parser.steady(p: Parser, a: Amount) -> f64 fails { Fault } {
+    let .Number(x) = a.value else { fail fault("the lengths of a speed-up cannot follow an input, because the cuts are worked out from them once", a.at) }
+    x
+}
+
+/// The frames of `part`, `n` by itself, so that as many go into its owner as the seconds say. Rounding could otherwise leave
+/// a few frames over at the end, enough to flash one more picture.
+priv fn fitted(part: f64, n: u32, owner: f64, length: u32) -> u32 {
+    let times = (owner / part).round()
+    if times < 1.0 || (times * part - owner).abs() > 0.000001 { return n }
+    let k = times.to_u64()
+    let whole = (length.to_u64() + k - 1) / k
+    if whole * (k - 1) < length.to_u64() { whole.to_u32() } else { n }
+}
+
+/// The lengths of the cuts that go from the first of `ends` to the last and fill `length` frames: as many as there is room
+/// for, each stretched by the same little to come out even.
+priv fn speed_up(ends: Vec<f64>, early: bool, length: u32) -> Vec<u32> {
+    let legs = ends.len() - 1
+    let mean: f64 = 0.0
+    for i in 0..legs { mean += ends[i] + (ends[i + 1] - ends[i]) * if early { 0.75 } else { 0.5 } }
+    let n = (length.to_f64() / (mean / legs.to_f64() * RATE)).round().to_u64()
+    if n < 2 || n > length.to_u64() { return [] }
+    let raw: Vec<f64> = Vec.with_capacity(n)
+    let total: f64 = 0.0
+    for i in 0..n {
+        let p = (i.to_f64() + 0.5) / n.to_f64() * legs.to_f64()
+        let leg = std.num.min(p.to_u64(), legs - 1)
+        p -= leg.to_f64()
+        if early { p = 1.0 - (1.0 - p) * (1.0 - p) * (1.0 - p) }
+        let x = ends[leg] + (ends[leg + 1] - ends[leg]) * p
+        raw.push(x)
+        total += x
+    }
+    let sum: u64 = 0
+    let out: Vec<u32> = Vec.with_capacity(n)
+    for x in raw {
+        let c = std.num.max((x * length.to_f64() / total).round().to_u32(), 1)
+        sum += c.to_u64()
+        out.push(c)
+    }
+    // What rounding left over goes to the last ones, a frame each.
+    let i = n
+    while sum != length.to_u64() {
+        i = if i == 0 { n - 1 } else { i - 1 }
+        if sum < length.to_u64() {
+            out[i] += 1
+            sum += 1
+        } else if out[i] > 1 {
+            out[i] -= 1
+            sum -= 1
+        }
+    }
+    out
+}
+
+/// `pattern a for 2s { ... } then pattern b for 1s { ... }`, or just one.
+priv fn Parser.steps(mut p: Parser) -> Seen fails { Fault } {
+    let start = p.at
+    let ahead = p.ahead()
+    let owner = p.scope()
+    let (low, high, seconds, open) = (owner.low, owner.high, owner.seconds, owner.open)
+    if low != high { fail fault("a pattern inside another block needs one whose length is fixed; this one's varies", start) }
+    let total: f64 = 0.0
+    for x in ahead { total += x }
+    let lengths = [frames(x) for x in ahead]
+    let round: u64 = 0
+    for n in lengths { round += n.to_u64() }
+    if !ahead.is_empty() {
+        let times = (seconds / total).round()
+        let exact = times >= 1.0 && (times * total - seconds).abs() < 0.000001
+        if exact {
+            // As with `every`, but shared out among the steps.
+            let whole = fitted(total, std.num.min(round, std.u32.MAX.to_u64()).to_u32(), seconds, low)
+            let from: u32 = 0
+            let sum: f64 = 0.0
+            for i in 0..ahead.len() {
+                sum += ahead[i]
+                let to = std.num.max((whole.to_f64() * sum / total).round().to_u32(), from + 1)
+                lengths[i] = to - from
+                from = to
+            }
+        } else if round > low.to_u64() || !open && low.to_u64() % round != 0 {
+            let what = if ahead.len() == 1 { "this pattern takes" } else { "these ${ahead.len()} steps take" }
+            let block = low.to_f64() / RATE
+            let fits = (block / total).floor()
+            let advice = if open { "" } else if fits < 1.0 { "; make the block ${short(total)}s" } else { "; make the block ${short(total * fits)}s or ${short(total * (fits + 1.0))}s" }
+            fail fault("$what ${short(total)}s${if ahead.len() == 1 { "" } else { " in all" }}, which does not go evenly into the block of ${short(block)}s$advice", start)
+        }
+    }
+    let node: Option<u32> = if ahead.len() > 1 { .Some(p.add(core.Block { kind: .Steps })) } else { .None }
+    let seen = Seen {}
+    let i: u64 = 0
+    loop {
+        if p.word() != "pattern" { fail fault("`then` is followed by another pattern, as in `then pattern b for 1s {`, not ${p.found()}", p.at) }
+        p.next()
+        let name = p.name("pattern")?
+        let (seconds, n) = p.length()?
+        let one = p.pattern(name, seconds, if i < lengths.len() { lengths[i] } else { n })?
+        seen = Seen { draws: seen.draws || one.draws, solid: if i == 0 || seen.solid is .Some(_) { one.solid } else { .None } }
+        i += 1
+        if !p.take("then") { break }
+    }
+    if node is .Some(at) { p.out.blocks[at].end = p.out.blocks.len().to_u32() }
+    seen
+}
+
+/// How long the patterns from here on last that `then` joins, in seconds. What cannot be read is left for later to refuse.
+priv fn Parser.ahead(mut p: Parser) -> Vec<f64> {
+    let (kind, at, end, digits) = (p.kind, p.at, p.end, p.digits)
+    let out: Vec<f64> = []
+    let whole = true
+    while whole && p.take("pattern") {
+        whole = false
+        if p.kind != .Word { break }
+        p.next()
+        if !p.take("for") || p.kind != .Number { break }
+        let x = p.number() ?? 0.0
+        if p.src[p.digits..p.end] != "s" || x < 0.5 / RATE || x > MAX_SECONDS { break }
+        p.next()
+        if !p.is("{") { break }
+        let deep: u64 = 0
+        loop {
+            if p.is("{") { deep += 1 } else if p.is("}") { deep -= 1 }
+            if deep == 0 || p.kind == .End { break }
+            p.next()
+        }
+        if deep > 0 { break }
+        p.next()
+        out.push(x)
+        whole = !p.take("then")
+        if whole { break }
+        whole = true
+    }
+    p.kind = kind
+    p.at = at
+    p.end = end
+    p.digits = digits
+    if whole { out } else { [] }
+}
+
+/// `usually { ... } sometimes chance C every T for T [apart T] { ... }`; the first half can be left out.
+priv fn Parser.sometimes(mut p: Parser) -> Seen fails { Fault } {
+    let owner = p.scope()
+    let low = owner.low
+    let node = p.add(core.Block { kind: .Chance })
+    let usual = p.add(core.Block {})
+    p.out.blocks[usual].end = usual + 1
+    let first = Seen {}
+    if p.take("usually") {
+        p.scopes.push(Scope { block: usual, name: "", low, high: low, open: true })
+        first = p.body()?
+        if p.word() != "sometimes" { fail fault("`usually { ... }` is followed by `sometimes`, not ${p.found()}", p.at) }
+    }
+    let start = p.at
+    p.next()
+    let chance: Option<core.Chance> = .None
+    let every: Option<u32> = .None
+    let hold: Option<(f64, u32)> = .None
+    let apart: Option<u32> = .None
+    while !p.is("{") {
+        let at = p.at
+        let w = p.word().to_owned()
+        let again = match w { "chance" => chance is .Some(_), "every" => every is .Some(_), "for" => hold is .Some(_), "apart" => apart is .Some(_), _ => false }
+        if again { fail fault("`$w` is given twice", at) }
+        match w {
+            "chance" => { chance = .Some(p.chance()?) }
+            "every" => {
+                p.next()
+                let (x, n) = p.fixed("`every`", false)?
+                if n > low { fail fault("`every ${short(x)}s` is longer than the block it is in, which lasts ${short(low.to_f64() / RATE)}s", at) }
+                every = .Some(n)
+            }
+            "for" => {
+                p.next()
+                let (x, n) = p.fixed("`for`", false)?
+                if n > low { fail fault("`for ${short(x)}s` is longer than the block it is in, which lasts ${short(low.to_f64() / RATE)}s", at) }
+                hold = .Some((x, n))
+            }
+            "apart" => {
+                p.next()
+                apart = .Some(p.fixed("`apart`", true)?.1)
+            }
+            _ => fail fault("`sometimes` takes chance, every, for and apart, and then a {; here is ${p.found()}${if w.is_empty() { "" } else { hint(w, ["chance", "every", "for", "apart"]) }}", at)
+        }
+    }
+    let .Some(chance) = chance else { fail fault("`sometimes` needs `chance`: how likely it is, as in `chance 1/12`", start) }
+    let .Some(every) = every else { fail fault("`sometimes` needs `every`: how often to try, as in `every 0.5s`", start) }
+    let .Some((seconds, length)) = hold else { fail fault("`sometimes` needs `for`: how long it lasts, as in `for 0.8s`", start) }
+    p.out.blocks[node].chance = chance
+    p.out.blocks[node].every = every
+    p.out.blocks[node].apart = apart ?? 0
+    let some = p.add(core.Block { length })
+    p.scopes.push(Scope { block: some, name: "", low: length, high: length, seconds })
+    let second = p.body()?
+    p.out.blocks[node].end = p.out.blocks.len().to_u32()
+    if !first.draws && !second.draws { fail fault("this `sometimes` is empty, so it does nothing", start) }
+    Seen { draws: true, solid: if first.solid is .Some(_) { second.solid } else { .None } }
+}
+
+/// `chance 0.25`, `chance words` or `chance 1/rarity`.
+priv fn Parser.chance(mut p: Parser) -> core.Chance fails { Fault } {
+    p.next()
+    let one = p.kind == .Number && p.text() == "1" && p.look(p.end) == '/'
+    if one {
+        p.next()
+        p.next()
+        let a = p.amount("`chance 1/`", false)?
+        p.within(a, "`chance 1/`", 0.0, "it is one chance in so many, and 0 is never", std.f64.INFINITY, "")?
+        return .OneIn(a.value)
+    }
+    let a = p.amount("`chance`", false)?
+    p.within(a, "`chance`", 0.0, "0 is never", 1.0, "1 is always")?
+    .Of(a.value)
+}
+
+// ---- lines ----
+
+/// `4th`: the number in it.
+priv fn Parser.nth(mut p: Parser) -> u32 fails { Fault } {
+    let x = p.number()?
+    let n = x.to_u32()
+    if n == 0 || n.to_f64() != x { fail fault("${p.found()} does not count anything; write 2nd, 3rd, 4th or more", p.at) }
+    p.next()
+    n
+}
+
+/// Whether the next token is one such as `4th`.
+priv fn Parser.counted(p: Parser) -> bool { p.kind == .Number && among(p.src[p.digits..p.end], ORDINALS) }
+
+/// Whether `every` and a count such as `4th` are next.
+priv fn Parser.counts(p: Parser) -> bool {
+    if p.word() != "every" { return false }
+    let i = p.end
+    while p.look(i) == ' ' || p.look(i) == '\t' { i += 1 }
+    if !is_digit(p.look(i)) { return false }
+    while is_digit(p.look(i)) || p.look(i) == '.' { i += 1 }
+    let end = i
+    while is_word(p.look(end)) { end += 1 }
+    among(p.src[i..end], ORDINALS)
+}
+
+/// Something on screen: `image`, `word`, `caption`, `subtext` or `spiral`, and its options in any order.
+priv fn Parser.line(mut p: Parser, what: str) -> Seen fails { Fault } {
+    let start = p.at
+    p.next()
+    let block = p.scope().block
+    let l = core.Line {
+        kind: match what { "image" => .Image, "word" => .Word, "caption" => .Caption, "subtext" => .Subtext, _ => .Spiral }
+        block
+    }
+    let words = if what == "image" { OF_IMAGE.to_vec() } else if what == "spiral" { OF_SPIRAL.to_vec() } else { OF_WORD.to_vec() }
+    let given: Vec<str> = []
+    loop {
+        let at = p.at
+        let w = p.word().to_owned()
+        // `every 0.5s {` starts a block; `every 4th` belongs here.
+        if w == "every" && !p.counts() { break }
+        if !among(w, words) {
+            if w == "every" { fail fault("${if what == "image" { "to let every fourth picture move, write `anim every 4th`" } else { "a spiral is always there, so `every` cannot count it" }}", at) }
+            if among(w, OF_IMAGE) || among(w, OF_WORD) || among(w, OF_SPIRAL) { fail fault("`$what` takes no `$w`; it takes ${listed(words)}", at) }
             break
         }
-    }
-    if period == 0 { fail fault("burst needs a `period`", p.c.at) }
-
-    // Authored in frames, counted by the controller in whole periods.
-    cooldown = to_ticks(cooldown, period)
-    dur_min = std.num.max(1, to_ticks(dur_min, period))
-    dur_max = std.num.max(dur_min, to_ticks(dur_max, period))
-    if dur_max.to_u64() * period.to_u64() > std.u32.MAX.to_u64() {
-        fail fault("burst duration rounded to its period exceeds the frame limit", p.c.at)
-    }
-    let max_frames = dur_max * period
-
-    let base = core.Node { kind: .Phase, id: p.new_id(), phase: "base", length: span, effects: [], children: [] }
-    let held = core.Node { kind: .Phase, id: p.new_id(), phase: "burst", length: max_frames, effects: [], children: [] }
-    let entered: Vec<core.Effect> = []
-    p.clocks.push(Scope { name, id: id.clone(), len: span, open: !bounded })
-    let seen: Vec<str> = []
-    p.c.expect('{')?
-    while p.c.peek() != '}' {
-        let block_at = p.c.at
-        let block = p.c.word()?
-        if !(block is "base" | "burst" | "enter") { fail fault("expected 'base', 'burst' or 'enter' block", block_at) }
-        if seen.contains(block) { fail fault("duplicate '$block' block", block_at) }
-        seen.push(block.clone())
-        let is_base = block == "base"
-        let phase_id = if is_base { base.id.clone() } else { held.id.clone() }
-        let phase_name = ""
-        if p.c.accept('-') {
-            p.c.expect('>')?
-            if block == "enter" { fail fault("enter is an event, not a named timed phase", block_at) }
-            phase_name = p.c.word()?
-            if is_base { base.phase = phase_name.clone() } else { held.phase = phase_name.clone() }
+        if given.contains(w) { fail fault("`$w` is given twice", at) }
+        given.push(w.clone())
+        if w != "every" && w != "chance" { p.next() }
+        match w {
+            "from" => { l.side = p.side()? }
+            "zoom" => { l.zoom = p.motion("`zoom`", 0.0, "0 is normal size", 1.0, "1 is as close as it gets")? }
+            "approach" => { l.approach = p.motion("`approach`", 0.0, "0 is normal size", 1.0, "1 is as close as it gets")? }
+            "opacity" => { l.opacity = p.motion("`opacity`", 0.0, "0 is invisible", 1.0, "1 is solid")? }
+            "speed" => { l.speed = p.motion("`speed`", -100.0, "the least is -100", 100.0, "the most is 100")? }
+            "anim" => {
+                l.moves = true
+                if p.counts() {
+                    p.next()
+                    l.nth = p.nth()?
+                }
+            }
+            "every" => {
+                p.next()
+                l.nth = p.nth()?
+            }
+            "chance" => { l.chance = p.chance()? }
+            "fade" => { l.fade = .Some(p.fade(at)?) }
+            _ => { l.show = .Some(p.show(at)?) }
         }
-        let known: u32 = if !is_base && dur_min == dur_max { max_frames } else { 0 }
-        p.clocks.push(Scope { name: phase_name, id: phase_id.clone(), len: known, open: is_base })
-        let from = p.render.len()
-        let effects: Vec<core.Effect> = []
-        let children: Vec<core.Node> = []
-        parse_body(mut p, if is_base { span } else { max_frames }, mut effects, mut children, mut warnings)?
-        p.clocks.truncate(p.clocks.len() - 1)
-        if is_base {
-            p.reject_normalized(phase_id, from, "base has no fixed duration: use every Nf for local curves or over a named parent", block_at)?
-            base.effects = effects
-            base.children = children
-        } else if block == "burst" {
-            held.effects = effects
-            held.children = children
-        } else {
-            if !children.is_empty() { fail fault("enter runs once; put timed children in the burst block", block_at) }
-            entered = effects
+    }
+    if l.kind == .Image {
+        p.near_enough(l, start)?
+        p.out.blocks[block].enters = true
+    } else if l.kind != .Spiral {
+        p.out.blocks[block].enters = true
+    }
+    let solid = l.kind == .Image && l.opacity == .Still(.Number(1.0)) && l.fade is .None && l.show is .None
+    p.out.lines.push(move l)
+    Seen { draws: true, solid: if solid { .Some(start) } else { .None } }
+}
+
+priv fn Parser.side(mut p: Parser) -> core.Side fails { Fault } {
+    let at = p.at
+    if p.take("either") {
+        if !p.take("theme") { fail fault("write `from either theme`; here is ${p.found()}", p.at) }
+        return .Either
+    }
+    if !p.take("theme") { fail fault("write `from theme 1`, `from theme 2` or `from either theme`; here is ${p.found()}", at) }
+    let side: core.Side = match p.text() { "1" => .One, "2" => .Two, _ => fail fault("two themes play at a time, so write `theme 1` or `theme 2`, not ${p.found()}", p.at) }
+    p.next()
+    side
+}
+
+/// Refuses a picture that `approach` and `zoom` together bring closer than the screen, where nothing of it would show.
+priv fn Parser.near_enough(p: Parser, l: core.Line, at: u64) fails { Fault } {
+    if l.approach == .Still(.Number(0.0)) { return }
+    let (a, from) = points(l.approach)
+    let (z, to) = points(l.zoom)
+    let values = a.clone()
+    for x in z { values.push(x) }
+    let r = p.reach(values, at, { inputs => {
+        let most: f64 = 0.0
+        for i in 0..3 {
+            for j in 0..3 {
+                // On one clock they are always equally far.
+                if from == to && i != j { continue }
+                let x = motion(l.approach, p.out.ops, inputs, i.to_f64() / 2.0) + motion(l.zoom, p.out.ops, inputs, j.to_f64() / 2.0)
+                most = std.num.max(most, x)
+            }
         }
-        let gate = "$phase_id.active"
-        for i in from..p.render.len() { p.render[i].cond = and_gate(p.render[i].cond, gate) }
-    }
-    p.c.expect('}')?
-    p.clocks.truncate(p.clocks.len() - 1)
-    // Inside an indefinite base or a sampled burst the owner cuts this controller off, so its length is not known either.
-    if !bounded {
-        p.reject_normalized(id, first_draw, "burst controller has no fixed enclosing duration: use a timed child or the enclosing occurrence's clock", at)?
-    }
-    if !seen.contains("base") && !seen.contains("burst") {
-        warnings.push("${locate(p.c.src, p.c.at)}: burst has neither a base nor a burst block")
-    }
-    entered.append_move(std.mem.take(mut held.effects))
-    held.effects = entered
-    hint_images(mut base)
-    hint_images(mut held)
-    core.Node {
-        kind: .Burst
-        id
-        length: span
-        effects: []
-        burst_period: period
-        burst_chance_den: chance_den
-        burst_cooldown: cooldown
-        burst_dur_min: dur_min
-        burst_dur_max: dur_max
-        children: [base, held]
+        most
+    } })?
+    if r.high > 1.000001 { fail fault("`approach` and `zoom` together go up to ${short(r.high)}${p.when(values, r.at_high)}: 1 is as close as it gets", at) }
+}
+
+/// The values of a motion, and the block it follows if it moves.
+priv fn points(m: core.Motion) -> (Vec<core.Value>, u32) {
+    match m {
+        .Still(x) => ([x], std.u32.MAX)
+        .Move { from, to, block } => ([from, to], block)
+        .Swell { from, middle, to, block } => ([from, middle, to], block)
     }
 }
 
-/// Frames as whole periods, rounded up.
-priv fn to_ticks(frames: u32, period: u32) -> u32 { frames / period + (if frames % period != 0 { 1 } else { 0 }) }
+/// `fade in 0.1s hold 0.2s out 0.1s`.
+priv fn Parser.fade(mut p: Parser, at: u64) -> core.Fade fails { Fault } {
+    if p.scope().open { fail fault("nobody knows how long `usually` lasts, so a fade cannot fit it; put this in an `every`", at) }
+    if !p.take("in") { fail fault("write `fade in 0.1s out 0.1s`; here is ${p.found()}", p.at) }
+    let (a, rise) = p.fixed("`in`", false)?
+    let hold: Option<(f64, u32)> = if p.take("hold") { .Some(p.fixed("`hold`", true)?) } else { .None }
+    if !p.take("out") { fail fault("a fade also needs `out`, as in `fade in 0.1s out 0.1s`; here is ${p.found()}", p.at) }
+    let (c, fall) = p.fixed("`out`", false)?
+    let (b, stay) = hold ?? (0.0, 0)
+    let s = p.scope()
+    if (rise.to_u64() + stay.to_u64() + fall.to_u64()) > s.low.to_u64() && a + b + c > s.seconds + 0.000001 {
+        fail fault("this fade takes ${short(a + b + c)}s, longer than its block, which lasts ${short(s.low.to_f64() / RATE)}s${if s.low == s.high { "" } else { " at the least" }}", at)
+    }
+    core.Fade { rise, hold: if hold is .Some(h) { .Some(h.1) } else { .None }, fall }
+}
+
+/// `show 0..0.25`.
+priv fn Parser.show(mut p: Parser, at: u64) -> (f64, f64) fails { Fault } {
+    let s = p.scope()
+    if s.open { fail fault("nobody knows how long `usually` lasts, so it has no parts to show in; put this in an `every`", at) }
+    let (low, high) = (s.low, s.high)
+    let a = p.part()?
+    if !p.take("..") { fail fault("`show` needs two parts of its block, as in `show 0..0.25` for the first quarter; here is ${p.found()}", p.at) }
+    let b = p.part()?
+    if a >= b { fail fault("`show ${short(a)}..${short(b)}` ends before it starts", at) }
+    for n in low..=high {
+        // The first frame at or after `a` has to come before `b`.
+        if (a * n.to_f64()).ceil() / n.to_f64() >= b {
+            fail fault("`show ${short(a)}..${short(b)}` is too short to see: it falls between two frames of its block when that lasts ${short(n.to_f64() / RATE)}s", at)
+        }
+        // From here on there always is one.
+        if (b - a) * n.to_f64() >= 1.0 { break }
+    }
+    (a, b)
+}
+
+priv fn Parser.part(mut p: Parser) -> f64 fails { Fault } {
+    let a = p.amount("`show`", false)?
+    let .Number(x) = a.value else { fail fault("`show` takes plain numbers", a.at) }
+    p.within(a, "`show`", 0.0, "0 is the start of the block", 1.0, "1 is its end")?
+    x
+}

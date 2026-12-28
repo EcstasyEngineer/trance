@@ -1,75 +1,105 @@
-/// The compiled form of a v3 pattern, mirroring `src/trance/visual/pattern_ast.h`; read that header for field semantics.
+/// A pattern as `lang` reads it, and as `sched` and `visual` play it: lists that point into each other, so that playing
+/// neither looks up names nor allocates. `docs/blood-pattern-language.md` says what it all means.
 namespace core
 
+/// Which of the two themes that are playing. `Either` is tossed each time something is chosen.
 @derive(Copy, Eq)
-pub enum Slot { None, Primary, Secondary, Runtime }
+pub enum Side { One, Two, Either }
 
 @derive(Copy, Eq)
-pub enum EffectKind { Image, Text, Anim, Themes, Font, SpiralNew, Subtext, SmallSub, Set, Toggle, Roll, Pulse, Copy, SpiralSet, Audio, AudioStop }
+pub struct Span { pub start: u32 = 0, pub len: u32 = 0 }
+
+/// A step of a `[sum]`, in postfix order.
+@derive(Copy, Eq)
+pub enum Op { Number(f64), Input(u32), Add, Subtract, Multiply, Divide, Min, Max }
+
+/// A number, an input by its place in `Pattern.inputs`, or a `[sum]` as a stretch of `Pattern.ops`. Times are in seconds.
+@derive(Copy, Eq)
+pub enum Value { Number(f64), Input(u32), Sum(Span) }
+
+/// How often: `Of(p)` is p times in 1, `OneIn(n)` once in n, or never when n is 0.
+@derive(Copy, Eq)
+pub enum Chance { Of(Value), OneIn(Value) }
+
+/// `A`, `A -> B` and `A -> B -> C`. `block` is the one whose length it takes.
+@derive(Copy, Eq)
+pub enum Motion {
+    Still(Value)
+    Move { from: Value, to: Value, block: u32 }
+    /// At `middle` halfway.
+    Swell { from: Value, middle: Value, to: Value, block: u32 }
+}
+
+/// In frames. Without `hold` it stays as long as its block leaves room for.
+@derive(Copy, Eq)
+pub struct Fade { pub rise: u32, pub hold: Option<u32>, pub fall: u32 }
 
 @derive(Copy, Eq)
-pub enum Guard { None, Truthy, Eq, Ge }
+pub enum LineKind { Image, Word, Caption, Subtext, Spiral }
 
-@derive(Copy, Eq)
-pub enum Split { Word, Line, OnceOnly }
-
-pub struct Effect {
-    pub kind: EffectKind = .Image
-    pub slot: Slot = .None
-    pub slot_reg: str = ""
-    pub target: str = "current"
-    pub src: str = ""
-    pub split: Split = .Word
-    pub rate: f32 = 0.0
-    pub force: bool = false
-    pub ivalue: i32 = 0
-    pub choices: Vec<i32>
-    pub mod_reg: str = ""
-    pub mod_literal: i32 = 0
-    pub flag: str = ""
-    pub guard: Guard = .None
-    pub guard_reg: str = ""
-    pub guard_value: i32 = 0
+/// Something on screen.
+@derive(Eq)
+pub struct Line {
+    pub kind: LineKind
+    pub block: u32
+    pub side: Side = .Either
+    /// An image that moves, each `nth` time. For words, `nth` is how often they show.
+    pub moves: bool = false
+    pub nth: u32 = 1
+    pub chance: Chance = .Of(.Number(1.0))
+    pub zoom: Motion = .Still(.Number(0.0))
+    pub approach: Motion = .Still(.Number(0.0))
+    pub opacity: Motion = .Still(.Number(1.0))
+    pub speed: Motion = .Still(.Number(1.0))
+    pub fade: Option<Fade> = .None
+    /// The part of its block in which it shows.
+    pub show: Option<(f64, f64)> = .None
 }
 
 @derive(Copy, Eq)
-pub enum DrawOp { Image, Text, Subtext, SmallText, Spiral, Warp, AudioVolume }
-
-/// Numeric parameters are `[expr]` source text; empty means the op's default.
-pub struct RenderStmt {
-    pub op: DrawOp = .Image
-    pub image_reg: str = "current"
-    pub has_anim: bool = false
-    pub anim_gate: str = ""
-    pub alpha: str = ""
-    pub origin: str = ""
-    pub zoom: str = ""
-    pub shadow_origin: str = ""
-    pub shadow_zoom: str = ""
-    pub speed: str = ""
-    pub cond: str = ""
+pub enum BlockKind {
+    /// `pattern` and `every`, and what is inside `usually` and `sometimes`. It repeats until its owner ends.
+    Block
+    /// Blocks joined by `then`: one child at a time.
+    Steps
+    /// Two children, `usually` and `sometimes`: one of them at a time.
+    Chance
 }
 
-@derive(Copy, Eq)
-pub enum NodeKind { Action, Seq, Par, One, Rep, Off, Phase, Burst }
-
-pub struct Node {
-    pub kind: NodeKind = .Action
-    pub id: str = ""
-    pub phase: str = ""
-    pub image_slot: Slot = .None
-    pub image_label: str = "img"
+/// A block, in the order of the source: `Pattern.blocks[0]` is the whole pattern, the first child of block `i` is `i + 1`,
+/// and its next sibling is `end`. Lengths are in frames.
+@derive(Eq)
+pub struct Block {
+    pub kind: BlockKind = .Block
+    /// Empty but for a `pattern`.
+    pub name: str = ""
+    pub end: u32 = 0
+    /// Something is chosen when it starts.
+    pub enters: bool = false
+    /// 0 for `Steps`, for `Chance`, and for `usually`, which lasts until something else comes.
     pub length: u32 = 0
-    pub effects: Vec<Effect>
-    pub divide: u32 = 1
-    pub count: u32 = 0
-    pub sequence: bool = false
-    pub burst_period: u32 = 0
-    pub burst_chance_den: u32 = 0
-    pub burst_cooldown: u32 = 0
-    pub burst_dur_min: u32 = 0
-    pub burst_dur_max: u32 = 0
-    pub children: Vec<Node>
+    /// When it first starts, after its owner does.
+    pub after: u32 = 0
+    /// Its lengths one after another, in `Pattern.cuts`. They fill its owner exactly.
+    pub cuts: Span = Span {}
+    /// Its length in seconds, asked again each time it starts.
+    pub pace: Option<Value> = .None
+    /// For `Chance`: how often it is tried, and how long it leaves alone after a `sometimes`.
+    pub every: u32 = 0
+    pub apart: u32 = 0
+    pub chance: Chance = .Of(.Number(1.0))
 }
 
-pub struct Parsed { pub name: str, pub weight: u32 = 1, pub render_block: Vec<RenderStmt>, pub root: Node }
+/// Something that the outside may turn while the pattern plays, within `low..high`. `time` says it is in seconds.
+@derive(Eq)
+pub struct Input { pub name: str, pub low: f64, pub high: f64, pub start: f64, pub time: bool = false }
+
+@derive(Eq)
+pub struct Pattern {
+    pub name: str
+    pub inputs: Vec<Input>
+    pub blocks: Vec<Block>
+    pub lines: Vec<Line>
+    pub ops: Vec<Op>
+    pub cuts: Vec<u32>
+}

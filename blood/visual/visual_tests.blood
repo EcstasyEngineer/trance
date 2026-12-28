@@ -1,466 +1,258 @@
-/// Ports `tests/compiled_visual_test.cpp`, and the parts of `tests/phase_execution_test.cpp` that need no parser or
-/// schedule: repeated passes, clock choice and the animation side.
+/// What lines choose and draw, frame by frame, against a host that writes everything down.
 namespace visual
 
-/// One hand-set clock per node, standing in for the schedule.
-@derive(Copy)
-priv struct Hand { progress: f32 = 0.0, frame: u32 = 0, length: u32 = 1, position: u32 = 0, index: u32 = 0, active: bool = true }
-
-priv struct Hands { ids: Vec<str>, at: Vec<Hand> }
-
-impl Clocks for Hands {
-    fn lookup(h: Self, id: str) -> Option<u32> {
-        for i in 0..h.ids.len() {
-            if h.ids[i] == id { return .Some(i.to_u32()) }
-        }
-        .None
-    }
-    fn root(h: Self) -> u32 { 0 }
-    fn progress(h: Self, node: u32) -> f32 { h.at[node.to_u64()].progress }
-    fn frame(h: Self, node: u32) -> u32 { h.at[node.to_u64()].frame }
-    fn length(h: Self, node: u32) -> u32 { h.at[node.to_u64()].length }
-    fn position(h: Self, node: u32) -> u32 { h.at[node.to_u64()].position }
-    fn index(h: Self, node: u32) -> u32 { h.at[node.to_u64()].index }
-    fn active(h: Self, node: u32) -> bool { h.at[node.to_u64()].active }
-}
-
-priv fn still() -> Hands { Hands { ids: ["top"], at: [Hand {}] } }
-
 priv struct Host {
-    current: core.Picture = core.Picture {}
-    fallback: core.Picture = core.Picture {}
-    generation: u32 = 0
-    refreshes: u32 = 0
+    /// What `get_image` hands out; none while a theme is not ready.
+    current: core.Picture = core.Picture { id: 7 }
     first_pass: bool = true
     frames: f64 = 1.0
-    /// What `random` answers, last first; 0 once empty.
+    /// What `random` answers, last first, as parts of 1000; 0 once empty.
     rolls: Vec<u32>
-    drawn: Vec<u32>
     log: Vec<str>
 }
 
-priv fn host() -> Host { Host { rolls: [], drawn: [], log: [] } }
+priv fn host() -> Host { Host { rolls: [], log: [] } }
 
-priv fn picture(width: u32) -> core.Picture { core.Picture { id: width.to_u64(), width, height: 1 } }
+priv fn side(alternate: bool) -> str { if alternate { "2" } else { "1" } }
 
-priv fn side(alternate: bool) -> str { if alternate { "b" } else { "a" } }
-
-priv fn num(x: f32) -> str { "${(x * 1000.0).to_i32()}" }
+priv fn num(x: f32) -> str { "${(x * 1000.0).round().to_i32()}" }
 
 impl core.Control for Host {
-    fn get_image(mut h: Self, alternate: bool) -> core.Pick {
-        h.log.push("image ${side(alternate)}")
-        let ready = h.current.id != 0
-        core.Pick { picture: if ready { h.current } else { h.fallback }, current: ready }
-    }
-    fn get_current_theme_image(mut h: Self, alternate: bool) -> core.Picture {
-        h.refreshes += 1
+    fn get_image(mut h: Self, alternate: bool) -> core.Picture {
+        h.log.push("pick ${side(alternate)}")
         h.current
     }
-    fn lane_generation(h: Self, alternate: bool) -> u32 { h.generation }
-    fn get_theme_audio(mut h: Self, alternate: bool) -> str { "${side(alternate)}.ogg" }
-    fn rotate_spiral(mut h: Self, amount: f32) { h.log.push("rotate ${num(amount)}") }
-    fn change_spiral(mut h: Self) { h.log.push("spiral") }
-    fn set_spiral(mut h: Self, kind: u32, width: u32) { h.log.push("spiral $kind $width") }
-    fn change_animation(mut h: Self, alternate: bool) { h.log.push("anim ${side(alternate)}") }
-    fn change_font(mut h: Self, force: bool) { h.log.push("font $force") }
-    fn change_text(mut h: Self, split: core.Split, alternate: bool) {
-        let how = match split { .Word => "word", .Line => "line", .OnceOnly => "once" }
-        h.log.push("text $how ${side(alternate)}")
-    }
-    fn change_subtext(mut h: Self, alternate: bool) { h.log.push("subtext ${side(alternate)}") }
-    fn change_small_subtext(mut h: Self, force: bool, alternate: bool) { h.log.push("small $force ${side(alternate)}") }
-    fn change_themes(mut h: Self) -> bool {
-        h.log.push("themes")
-        false
-    }
-    fn play_theme_audio(mut h: Self, path: str, loops: bool) { h.log.push("play $path $loops") }
-    fn stop_theme_audio(mut h: Self) { h.log.push("stop") }
-    fn set_theme_audio_volume(mut h: Self, volume: f32) { h.log.push("volume ${num(volume)}") }
-    fn random(mut h: Self, n: u32) -> u32 { (h.rolls.pop() ?? 0) % n }
+    fn change_animation(mut h: Self, alternate: bool) { h.log.push("movie ${side(alternate)}") }
+    fn change_text(mut h: Self, alternate: bool) { h.log.push("choose word ${side(alternate)}") }
+    fn change_subtext(mut h: Self, alternate: bool) { h.log.push("choose subtext ${side(alternate)}") }
+    fn change_small_subtext(mut h: Self, alternate: bool) { h.log.push("choose caption ${side(alternate)}") }
+    fn rotate_spiral(mut h: Self, amount: f32) { h.log.push("turn ${num(amount)}") }
+    fn random(mut h: Self, n: u32) -> u32 { (((try h.rolls.pop()).ok() ?? 0).to_u64() * n.to_u64() / 1000).to_u32() }
 }
 
 impl core.Draw for Host {
-    fn draw_animation_or_image(mut h: Self, anim: core.Anim, picture: core.Picture, alpha: f32, origin: f32, zoom: f32, slot: core.Slot) {
-        h.drawn.push(picture.width)
-        h.log.push(match anim { .None => "draw still", .Primary => "draw a", .Alternate => "draw b" })
+    fn draw_animation_or_image(mut h: Self, anim: core.Anim, picture: core.Picture, alpha: f32, origin: f32, zoom: f32, _slot: core.Slot) {
+        h.log.push("${match anim { .None => "still", .Primary => "moving1", .Alternate => "moving2" }}${picture.id} ${num(alpha)} ${num(origin)} ${num(zoom)}")
     }
-    fn draw_image(mut h: Self, picture: core.Picture, alpha: f32, origin: f32, zoom: f32, slot: core.Slot) {
-        h.drawn.push(picture.width)
-        let from = match slot { .None => "-", .Primary => "a", .Secondary => "b", .Runtime => "?" }
-        h.log.push("draw $from ${num(alpha)} ${num(origin)} ${num(zoom)}")
-    }
-    fn draw_text(mut h: Self, origin: f32, zoom: f32, shadow_origin: f32, shadow_zoom: f32) {
-        h.log.push("words ${num(origin)} ${num(zoom)} ${num(shadow_origin)} ${num(shadow_zoom)}")
-    }
-    fn draw_subtext(mut h: Self, alpha: f32, origin: f32) { h.log.push("under ${num(alpha)} ${num(origin)}") }
-    fn draw_small_subtext(mut h: Self, alpha: f32, origin: f32) { h.log.push("caption ${num(alpha)} ${num(origin)}") }
-    fn draw_spiral(mut h: Self) { h.log.push("swirl") }
-    fn set_warp(mut h: Self, amp: f32, wavelength: f32, speed: f32) { h.log.push("warp ${num(amp)} ${num(wavelength)} ${num(speed)}") }
+    fn draw_text(mut h: Self, _origin: f32, _zoom: f32, _shadow_origin: f32, _shadow_zoom: f32) { h.log.push("word") }
+    fn draw_subtext(mut h: Self, _alpha: f32, _origin: f32) { h.log.push("subtext") }
+    fn draw_small_subtext(mut h: Self, _alpha: f32, _origin: f32) { h.log.push("caption") }
+    fn draw_spiral(mut h: Self) { h.log.push("spiral") }
     fn mutations_enabled(h: Self) -> bool { h.first_pass }
     fn mutation_frames(h: Self) -> f64 { if h.first_pass { h.frames } else { 0.0 } }
 }
 
-priv fn leaf(move effects: Vec<core.Effect>) -> core.Node { core.Node { length: 64, effects, children: [] } }
-
-priv fn image() -> core.Effect { core.Effect { slot: .Primary, choices: [] } }
-
-priv fn copy(src: str, target: str) -> core.Effect {
-    core.Effect { kind: .Copy, src: src.clone(), target: target.clone(), choices: [] }
-}
-
-priv fn effect(kind: core.EffectKind, slot: core.Slot) -> core.Effect { core.Effect { kind, slot, choices: [] } }
-
-priv fn gate(name: str) -> core.RenderStmt { core.RenderStmt { zoom: name.clone() } }
-
-/// Draws a frame and takes the widths of the images on it.
-priv fn drawn(mut v: Visual, mut h: Host) -> Vec<u32> {
-    h.drawn.clear()
-    v.render(still(), mut h)
-    h.drawn.clone()
-}
-
-priv fn logged(mut v: Visual, mut h: Host, clocks: Hands) -> str {
+/// What each tick chooses and each frame draws, one frame a tick.
+priv fn play(mut p: Playing, mut h: Host, ticks: u32) -> str {
     h.log.clear()
-    v.render(clocks, mut h)
-    std.text.join(h.log, "; ")
+    for _ in 0..ticks {
+        p.tick(mut h)
+        p.render(mut h)
+        h.log.push("|")
+    }
+    std.text.join(h.log, " ")
 }
 
-test "an initially empty capture recovers when its theme becomes ready" {
-    let h = host()
-    let v = Visual.new(leaf([image()]), [core.RenderStmt {}], still())?
-    v.fire(0, mut h)
-    assert drawn(mut v, mut h) == [0]
-    h.current = picture(2)
-    assert drawn(mut v, mut h) == [2]
-    let calls = h.refreshes
-    h.current = picture(3)
-    assert drawn(mut v, mut h) == [2]
-    assert h.refreshes == calls
+/// The first `ticks` frames of a pattern whose block lasts 4 frames.
+priv fn first(body: str, ticks: u32, mut h: Host) -> str fails { lang.Error } {
+    let p = Playing.open("pattern p for 0.1s { every 0.033s { $body } }")?
+    play(mut p, mut h, ticks)
 }
 
-test "a fallback retries, later passes never refresh, and a copy stays put" {
+test "a motion follows its block, and swells halfway" {
+    assert first("image from theme 1 zoom 0 -> 0.4 opacity 0.5", 5, mut host())? == "pick 1 still7 500 0 0 | still7 500 0 100 | still7 500 0 200 | still7 500 0 300 | pick 1 still7 500 0 0 |"
+    assert first("image from theme 1 zoom 0.2 -> 1 -> 0", 4, mut host())? == "pick 1 still7 1000 0 200 | still7 1000 0 600 | still7 1000 0 1000 | still7 1000 0 500 |"
+    // Over the whole pattern of 12 frames, and `zoom` on top of `approach`.
+    assert first("image from theme 1 zoom 0 -> 0.4 approach 0 -> 0.6 over p", 5, mut host())?.ends_with("still7 1000 150 450 | pick 1 still7 1000 200 200 |")
+}
+
+test "a fade rises, stays and falls" {
+    assert first("image from theme 1 fade in 0.017s out 0.017s", 4, mut host())? == "pick 1 still7 0 0 0 | still7 500 0 0 | still7 1000 0 0 | still7 500 0 0 |"
+    assert first("image from theme 1 opacity 0.5 fade in 0.009s hold 0s out 0.009s", 4, mut host())? == "pick 1 still7 0 0 0 | still7 500 0 0 | still7 0 0 0 | still7 0 0 0 |"
+}
+
+test "`show` is a part of the block, and `chance` decides once for all of it" {
+    assert first("word from theme 1 show 0.25..0.75", 4, mut host())? == "choose word 1 | word | word | |"
+    assert first("word from theme 1 chance 0.5", 9, mut Host { rolls: [900, 100, 499], ..host() })? == "choose word 1 word | word | word | word | choose word 1 word | word | word | word | |"
+}
+
+test "never and always ask for no randomness, and `1/0` is never" {
+    let h = Host { rolls: [5], ..host() }
+    assert !first("word from theme 1 chance 0 caption from theme 1 chance 1/0", 12, mut h)?.contains("choose")
+    assert first("word from theme 1 chance 1 caption from theme 1 chance 1/1", 1, mut h)? == "choose word 1 choose caption 1 word caption |" && h.rolls == [5]
+}
+
+test "a count takes every nth, and a word shows only then" {
+    let all = first("word from theme 1 every 3rd", 24, mut host())?
+    assert all == "| | | | | | | | choose word 1 word | word | word | word | | | | | | | | | choose word 1 word | word | word | word |"
+    let all = first("image from theme 2 anim every 2nd", 8, mut host())?
+    assert all == "pick 2 movie 2 still7 1000 0 0 | still7 1000 0 0 | still7 1000 0 0 | still7 1000 0 0 | pick 2 movie 2 moving27 1000 0 0 | moving27 1000 0 0 | moving27 1000 0 0 | moving27 1000 0 0 |"
+}
+
+test "a picture and its movie come from one toss" {
+    for (roll, theme) in [(100u32, "1"), (900, "2")] {
+        let got = first("image anim", 1, mut Host { rolls: [roll], ..host() })?
+        assert got == "pick $theme movie $theme moving${theme}7 1000 0 0 |"
+    }
+}
+
+test "each image keeps its own picture, and its own theme's movie" {
+    let p = Playing.open("pattern p for 1s { image from theme 1 anim every 1s { image from theme 2 anim opacity 0.5 } }")?
     let h = host()
-    h.fallback = picture(1)
-    let v = Visual.new(
-        leaf([image(), copy("current", "previous")]),
-        [core.RenderStmt {}, core.RenderStmt { image_reg: "previous" }],
-        still(),
-    )?
-    v.fire(0, mut h)
-    assert drawn(mut v, mut h) == [1, 1]
-    h.current = picture(2)
-    let calls = h.refreshes
+    assert play(mut p, mut h, 1).ends_with("moving17 1000 0 0 moving27 500 0 0 |")
+}
+
+test "a block that starts later shows nothing before it does" {
+    let p = Playing.open("pattern p for 0.1s { every 0.033s after 0.017s { word from theme 1 } }")?
+    let h = host()
+    assert play(mut p, mut h, 12) == "| | choose word 1 word | word | word | word | choose word 1 word | word | word | word | choose word 1 word | word |"
+    // On the next round the last word goes on until then.
+    assert play(mut p, mut h, 3) == "word | word | choose word 1 word |"
+}
+
+test "a picture that was not ready is asked for until it comes, once a frame" {
+    let p = Playing.open("pattern p for 1s { image from theme 2 }")?
+    let h = Host { current: core.Picture {}, ..host() }
+    assert play(mut p, mut h, 1) == "pick 2 pick 2 still0 1000 0 0 |"
     h.first_pass = false
-    assert drawn(mut v, mut h) == [1, 1]
-    assert h.refreshes == calls
+    p.render(mut h)
+    assert h.log[h.log.len() - 1] == "still0 1000 0 0" && h.log[h.log.len() - 2] == "|"
     h.first_pass = true
-    assert drawn(mut v, mut h) == [2, 1]
+    h.current = core.Picture { id: 4 }
+    assert play(mut p, mut h, 2) == "pick 2 still4 1000 0 0 | still4 1000 0 0 |"
+}
 
-    h.generation += 1
-    h.current = picture(0)
-    assert drawn(mut v, mut h) == [2, 1]
-    h.current = picture(3)
-    assert drawn(mut v, mut h) == [3, 1]
-
+test "a new theme shows at each picture's own next cut" {
+    let p = Playing.open("pattern p for 0.1s { every 0.033s { image from theme 1 } every 0.05s { image from theme 1 opacity 0.5 } }")?
+    let h = host()
+    let _ = play(mut p, mut h, 3)
+    // The show changes themes here, in the middle of both.
+    h.current = core.Picture { id: 9 }
+    assert play(mut p, mut h, 4) == "still7 1000 0 0 still7 500 0 0 | pick 1 still9 1000 0 0 still7 500 0 0 | still9 1000 0 0 still7 500 0 0 | pick 1 still9 1000 0 0 still9 500 0 0 |"
+    // And a theme with nothing ready takes nothing away.
+    h.current = core.Picture {}
+    assert play(mut p, mut h, 2).ends_with("pick 1 still9 1000 0 0 still9 500 0 0 |")
     let held: Vec<u64> = []
-    v.held(mut held)
-    assert held == [3, 1]
+    p.held(mut held)
+    assert held == [9, 9]
 }
 
-test "selecting from an empty lane keeps the drawable capture" {
-    let h = host()
-    h.current = picture(2)
-    let v = Visual.new(leaf([image()]), [core.RenderStmt {}], still())?
-    v.fire(0, mut h)
-    assert drawn(mut v, mut h) == [2]
-    h.current = picture(0)
-    v.fire(0, mut h)
-    assert drawn(mut v, mut h) == [2]
-    h.current = picture(3)
-    assert drawn(mut v, mut h) == [3]
-}
-
-test "a register never written draws the empty picture and holds nothing" {
-    let h = host()
-    let v = Visual.new(leaf([]), [core.RenderStmt {}], still())?
-    assert logged(mut v, mut h, still()) == "draw - 1000 0 0"
-    let held: Vec<u64> = []
-    v.held(mut held)
-    assert held.is_empty()
-}
-
-test "copying a register onto itself freezes it" {
-    let h = host()
-    h.current = picture(2)
-    let v = Visual.new(leaf([image(), copy("current", "current")]), [core.RenderStmt {}], still())?
-    v.fire(0, mut h)
-    h.current = picture(3)
-    h.generation = 9
-    assert drawn(mut v, mut h) == [2]
-}
-
-test "nodes own their effects in pre-order" {
-    let h = host()
-    let root = core.Node {
-        kind: .Par,
-        effects: [effect(.Themes, .None)],
-        children: [
-            core.Node { kind: .Seq, effects: [], children: [leaf([effect(.SpiralNew, .None)])] },
-            leaf([effect(.Font, .None), effect(.AudioStop, .None)]),
-        ],
-    }
-    let v = Visual.new(root, [], still())?
-    for node in 0..4 { v.fire(node.to_u32(), mut h) }
-    assert std.text.join(h.log, "; ") == "themes; spiral; font false; stop"
-}
-
-test "every effect reaches its control with the side it resolved" {
-    let h = host()
-    h.rolls = [1, 0]
-    let v = Visual.new(
-        leaf(
-            [
-                core.Effect { kind: .Text, slot: .Secondary, split: .Line, choices: [] },
-                core.Effect { kind: .Text, slot: .None, split: .OnceOnly, choices: [] },
-                effect(.Subtext, .Runtime),
-                core.Effect { kind: .SmallSub, slot: .Runtime, force: true, choices: [] },
-                core.Effect { kind: .SpiralSet, ivalue: 5, mod_literal: 90, choices: [] },
-                core.Effect { kind: .Audio, slot: .Secondary, force: true, rate: 0.5, choices: [] },
-                core.Effect { kind: .Audio, slot: .Primary, rate: -1.0, choices: [] },
-                core.Effect { kind: .Audio, slot: .Primary, rate: 0.0, choices: [] },
-            ],
-        ),
-        [],
-        still(),
-    )?
-    v.fire(0, mut h)
-    assert std.text.join(h.log, "; ") ==
-        "text line b; text once a; subtext b; small true a; spiral 5 90; play b.ogg true; volume 500; play a.ogg false; play a.ogg false; volume 0"
-}
-
-test "a toggle register steers images and the drawn animation" {
-    let h = host()
-    h.current = picture(2)
-    let v = Visual.new(
-        leaf(
-            [
-                core.Effect { kind: .Toggle, target: "t", choices: [] },
-                core.Effect { slot_reg: "t", choices: [] },
-                core.Effect { kind: .Anim, slot_reg: "t", choices: [] },
-            ],
-        ),
-        [core.RenderStmt { has_anim: true, anim_gate: "t + 1 - top.index" }, core.RenderStmt {}],
-        still(),
-    )?
-    let clocks = still()
-    assert logged(mut v, mut h, clocks) == "draw a; draw - 1000 0 0"
-    v.fire(0, mut h)
-    assert logged(mut v, mut h, clocks) == "draw b; draw b 1000 0 0"
-    v.fire(0, mut h)
-    assert logged(mut v, mut h, clocks) == "draw a; draw a 1000 0 0"
-    clocks.at[0].index = 1
-    assert logged(mut v, mut h, clocks) == "draw still; draw a 1000 0 0"
-}
-
-test "guards test their register, and an unset register is zero" {
-    let h = host()
-    let v = Visual.new(leaf(guarded_marks()), [], still())?
-    v.fire(0, mut h)
-    assert std.text.join(h.log, "; ") == "spiral 1 0; spiral 3 0; spiral 5 0"
-}
-
-/// Steps numbered by what they would log, half of them held back by a guard.
-priv fn guarded_marks() -> Vec<core.Effect> {
-    let mark = core.Effect { kind: .SpiralSet, choices: [] }
-    [
-        core.Effect { ivalue: 1, guard: .Eq, guard_reg: "x", guard_value: 0, ..mark.clone() },
-        core.Effect { ivalue: 2, guard: .Truthy, guard_reg: "x", ..mark.clone() },
-        core.Effect { kind: .Set, target: "x", ivalue: 7, choices: [] },
-        core.Effect { ivalue: 3, guard: .Ge, guard_reg: "x", guard_value: 7, ..mark.clone() },
-        core.Effect { ivalue: 4, guard: .Ge, guard_reg: "x", guard_value: 8, ..mark.clone() },
-        core.Effect { ivalue: 5, guard: .Truthy, guard_reg: "x", ..mark.clone() },
-    ]
-}
-
-test "a pulse raises its flag for one firing in every modulus" {
-    let h = host()
-    let pulse = core.Effect { kind: .Pulse, target: "n", flag: "hit", mod_literal: 3, choices: [] }
-    let v = Visual.new(leaf([pulse]), [gate("hit")], still())?
-    let hits: Vec<bool> = []
-    for _ in 0..7 {
-        v.fire(0, mut h)
-        hits.push(logged(mut v, mut h, still()) == "draw - 1000 0 1000")
-    }
-    assert hits == [false, false, true, false, false, true, false]
-}
-
-test "a pulse with a zero modulus register never fires, and the register is read live" {
-    let h = host()
-    let root = core.Node {
-        effects: [core.Effect { kind: .Pulse, target: "n", flag: "hit", mod_reg: "every", choices: [] }],
-        children: [leaf([core.Effect { kind: .Roll, target: "every", choices: [4, 1] }])],
-    }
-    let v = Visual.new(root, [gate("hit")], still())?
-    v.fire(0, mut h)
-    assert logged(mut v, mut h, still()) == "draw - 1000 0 0"
-    h.rolls = [1]
-    v.fire(1, mut h)
-    v.fire(0, mut h)
-    assert logged(mut v, mut h, still()) == "draw - 1000 0 1000"
-}
-
-test "an empty block falls back to image, spiral and text" {
-    let h = host()
-    let clocks = still()
-    clocks.at[0].progress = 0.5
-    let v = Visual.new(leaf([]), [], clocks)?
-    assert logged(mut v, mut h, clocks) == "draw - 1000 0 250; swirl; words 750 750 250 250"
-}
-
-test "only the first pass turns the spiral and sets the warp" {
-    let h = host()
-    h.frames = 2.0
-    let v = Visual.new(
-        leaf([]),
-        [
-            core.RenderStmt { op: .Warp, zoom: "0.1", speed: "2" },
-            core.RenderStmt { op: .Spiral, speed: "1.5" },
-            core.RenderStmt { op: .AudioVolume, speed: "3" },
-            core.RenderStmt { op: .AudioVolume, speed: "-1" },
-            core.RenderStmt { op: .Subtext, origin: "0.25" },
-            core.RenderStmt { op: .SmallText, alpha: "0.5" },
-        ],
-        still(),
-    )?
-    let rest = "volume 1000; volume 0; under 1000 250; caption 500 0"
-    assert logged(mut v, mut h, still()) == "warp 100 200 2000; rotate 3000; swirl; $rest"
+test "a later pass of a frame draws the same and turns nothing" {
+    let p = Playing.open("pattern p for 1s { image from theme 1 spiral speed 2 }")?
+    let h = Host { frames: 0.5, ..host() }
+    assert play(mut p, mut h, 1) == "pick 1 still7 1000 0 0 turn 1000 spiral |"
     h.first_pass = false
-    assert logged(mut v, mut h, still()) == "swirl; $rest"
-    assert logged(mut v, mut h, still()) == "swirl; $rest"
+    h.log.clear()
+    p.render(mut h)
+    assert h.log == ["still7 1000 0 0", "spiral"]
 }
 
-test "a draw follows the clock it names and hides with its gate" {
-    let h = host()
-    let clocks = Hands {
-        ids: ["scene", "held"],
-        at: [Hand { progress: 0.25 }, Hand { progress: 0.5, frame: 12, length: 24 }],
+test "`sometimes` takes the place of `usually`, and has its own clock" {
+    let p = Playing.open("pattern p for 1s { usually { every 0.017s { word from theme 1 } } sometimes chance 0.5 every 0.017s for 0.033s apart 0.025s { image from theme 1 zoom 0 -> 0.4 } }")?
+    let h = Host { rolls: [100, 100, 900], ..host() }
+    let usual = "choose word 1 word | word |"
+    let some = "pick 1 still7 1000 0 0 | still7 1000 0 100 | still7 1000 0 200 | still7 1000 0 300 |"
+    // It is tried at frames 0 and 2; ends after 5; and is left alone until 9, so the next try is at 10.
+    assert play(mut p, mut h, 14) == "$usual $some $usual $usual $some"
+}
+
+/// Writes down everything a pattern asks for, as the test program around the C++ player did, and hashes the text.
+@derive(Copy)
+priv struct Digest { hash: u64 = 0xcbf2_9ce4_8422_2325, x: u32 = 2_463_534_242, frame: u32 = 0, pictures: u64 = 0 }
+
+priv fn Digest.say(mut d: Digest, line: str) {
+    let all = "${d.frame} $line\n"
+    for i in 0..all.len() { d.hash = (d.hash ^ all.byte(i).to_u64()).wrapping_mul(0x100_0000_01b3) }
+}
+
+priv fn bits(x: f32) -> str {
+    let out = ""
+    for i in 0u32..8 {
+        let d = x.to_bits() >> (28 - i * 4) & 15
+        out.push(std.text.from_scalar(if d < 10 { '0' + d } else { 'a' + d - 10 }))
     }
-    let v = Visual.new(
-        leaf([]),
-        [
-            core.RenderStmt { zoom: "(0.1 + 0.6 * held.progress)", cond: "held.active" },
-            core.RenderStmt { zoom: "scene.progress", cond: "(held.frame >= 8 and held.frame < 16) and held.active" },
-            core.RenderStmt { zoom: "root.progress + held.length" },
-        ],
-        clocks,
-    )?
-    assert logged(mut v, mut h, clocks) == "draw - 1000 0 400; draw - 1000 0 250; draw - 1000 0 24250"
-    clocks.at[1].active = false
-    assert logged(mut v, mut h, clocks) == "draw - 1000 0 24250"
+    out
 }
 
-test "lint counts parameters that are not finite or out of bounds" {
-    let clocks = still()
-    clocks.at[0].length = 100
-    let v = Visual.new(
-        leaf([]),
-        [core.RenderStmt { zoom: "top.length", alpha: "0 ^ (0 - 1)", cond: "0" }, core.RenderStmt { op: .Text, zoom: "16" }],
-        clocks,
-    )?
-    assert v.unsound_params(clocks) == 2
+impl core.Control for Digest {
+    fn get_image(mut h: Self, alternate: bool) -> core.Picture {
+        h.say("pick ${side(alternate)}")
+        h.pictures += 1
+        core.Picture { id: h.pictures }
+    }
+    fn change_animation(mut h: Self, alternate: bool) { h.say("movie ${side(alternate)}") }
+    fn change_text(mut h: Self, alternate: bool) { h.say("word ${side(alternate)}") }
+    fn change_subtext(mut h: Self, alternate: bool) { h.say("subtext ${side(alternate)}") }
+    fn change_small_subtext(mut h: Self, alternate: bool) { h.say("caption ${side(alternate)}") }
+    fn rotate_spiral(mut h: Self, amount: f32) { h.say("turn ${bits(amount)}") }
+    /// A part of one stream of numbers, so that two ways of asking for the same odds agree.
+    fn random(mut h: Self, n: u32) -> u32 {
+        h.x ^= h.x << 13
+        h.x ^= h.x >> 17
+        h.x ^= h.x << 5
+        (h.x.to_u64() * n.to_u64() >> 32).to_u32()
+    }
+}
+
+impl core.Draw for Digest {
+    fn draw_animation_or_image(mut h: Self, anim: core.Anim, picture: core.Picture, alpha: f32, origin: f32, zoom: f32, slot: core.Slot) {
+        h.say("draw ${picture.id} m${match anim { .None => 0u32, .Primary => 1, .Alternate => 2 }} side${match slot { .None => 0u32, .Primary => 1, .Secondary => 2 }} a${bits(alpha)} o${bits(origin)} z${bits(zoom)}")
+    }
+    fn draw_text(mut h: Self, origin: f32, zoom: f32, _shadow_origin: f32, _shadow_zoom: f32) { h.say("text o${bits(origin)} z${bits(zoom)}") }
+    fn draw_subtext(mut h: Self, alpha: f32, origin: f32) { h.say("sub a${bits(alpha)} o${bits(origin)}") }
+    fn draw_small_subtext(mut h: Self, alpha: f32, origin: f32) { h.say("small a${bits(alpha)} o${bits(origin)}") }
+    fn draw_spiral(mut h: Self) { h.say("spiral") }
+    fn mutations_enabled(_h: Self) -> bool { true }
+    fn mutation_frames(_h: Self) -> f64 { 1.0 }
+}
+
+/// Two rounds of each built-in in the C++ player at `ff5cf60`, its parser, schedule and drawing code untouched. Draws of no
+/// picture at all are left out, and `accelerate` was made to toss for its theme, which it did in a roundabout way.
+priv const LOOKS: [u64; 8] = [
+    0xaf9f30499a434494, 0xd793815c2bf7b4fe, 0xd19c4e924f63ebba, 0x8a7aea93e2ee179a
+    0xdcbaa095ee9a8ce6, 0xc67bde397b449640, 0xecca5c57a796b87b, 0xc6aa90ae78614045
+]
+
+test "the built-ins, left alone, draw what the C++ player's version 4 drew, to the last bit" {
+    let got: Vec<u64> = []
+    for b in lang.BUILTINS {
+        let p = Playing.open(lang.builtin(b.kind))?
+        let h = Digest {}
+        for _ in 0..2 * p.length() {
+            p.tick(mut h)
+            p.render(mut h)
+            h.frame += 1
+        }
+        got.push(h.hash)
+    }
+    assert got == LOOKS.to_vec()
 }
 
 /// A silent host, so a budget or a benchmark measures only this package.
 @derive(Copy)
-priv struct Mute { sum: f32 = 0.0 }
+priv struct Mute { sum: f32 = 0.0, least: f32 = 0.0, most: f32 = 0.0 }
 
 impl core.Control for Mute {
-    fn get_image(mut h: Self, alternate: bool) -> core.Pick { core.Pick { picture: core.Picture { id: 1 }, current: true } }
-    fn get_current_theme_image(mut h: Self, alternate: bool) -> core.Picture { core.Picture { id: 1 } }
-    fn lane_generation(h: Self, alternate: bool) -> u32 { 0 }
-    fn get_theme_audio(mut h: Self, alternate: bool) -> str { "" }
+    fn get_image(mut _h: Self, _alternate: bool) -> core.Picture { core.Picture { id: 1 } }
+    fn change_animation(mut _h: Self, _alternate: bool) {}
+    fn change_text(mut _h: Self, _alternate: bool) {}
+    fn change_subtext(mut _h: Self, _alternate: bool) {}
+    fn change_small_subtext(mut _h: Self, _alternate: bool) {}
     fn rotate_spiral(mut h: Self, amount: f32) { h.sum += amount }
-    fn change_spiral(mut h: Self) {}
-    fn set_spiral(mut h: Self, kind: u32, width: u32) {}
-    fn change_animation(mut h: Self, alternate: bool) {}
-    fn change_font(mut h: Self, force: bool) {}
-    fn change_text(mut h: Self, split: core.Split, alternate: bool) {}
-    fn change_subtext(mut h: Self, alternate: bool) {}
-    fn change_small_subtext(mut h: Self, force: bool, alternate: bool) {}
-    fn change_themes(mut h: Self) -> bool { false }
-    fn play_theme_audio(mut h: Self, path: str, loops: bool) {}
-    fn stop_theme_audio(mut h: Self) {}
-    fn set_theme_audio_volume(mut h: Self, volume: f32) { h.sum += volume }
-    fn random(mut h: Self, n: u32) -> u32 { 0 }
+    fn random(mut _h: Self, _n: u32) -> u32 { 0 }
 }
 
 impl core.Draw for Mute {
-    fn draw_animation_or_image(mut h: Self, anim: core.Anim, picture: core.Picture, alpha: f32, origin: f32, zoom: f32, slot: core.Slot) { h.sum += alpha + origin + zoom }
-    fn draw_image(mut h: Self, picture: core.Picture, alpha: f32, origin: f32, zoom: f32, slot: core.Slot) { h.sum += alpha + origin + zoom }
-    fn draw_text(mut h: Self, origin: f32, zoom: f32, shadow_origin: f32, shadow_zoom: f32) { h.sum += origin + zoom + shadow_origin + shadow_zoom }
+    fn draw_animation_or_image(mut h: Self, _anim: core.Anim, _picture: core.Picture, alpha: f32, origin: f32, zoom: f32, _slot: core.Slot) {
+        h.sum += alpha + origin + zoom
+        // Beyond 0 and 1 nothing of a picture shows.
+        h.least = std.f32.min(h.least, std.f32.min(alpha, std.f32.min(origin, zoom)))
+        h.most = std.f32.max(h.most, std.f32.max(alpha, zoom))
+    }
+    fn draw_text(mut h: Self, origin: f32, zoom: f32, _shadow_origin: f32, _shadow_zoom: f32) { h.sum += origin + zoom }
     fn draw_subtext(mut h: Self, alpha: f32, origin: f32) { h.sum += alpha + origin }
     fn draw_small_subtext(mut h: Self, alpha: f32, origin: f32) { h.sum += alpha + origin }
-    fn draw_spiral(mut h: Self) {}
-    fn set_warp(mut h: Self, amp: f32, wavelength: f32, speed: f32) { h.sum += amp + wavelength + speed }
-    fn mutations_enabled(h: Self) -> bool { true }
-    fn mutation_frames(h: Self) -> f64 { 1.0 }
-}
-
-/// The shape `accelerate` lowers to: `cuts` ramp segments of an image and a word, one of them running, and a spiral.
-priv fn ramp(cuts: u32) -> (Vec<core.RenderStmt>, Hands) {
-    let block: Vec<core.RenderStmt> = []
-    let clocks = Hands { ids: ["_n0"], at: [Hand { progress: 0.4, frame: 800, length: 2048 }] }
-    for i in 1..=cuts {
-        let on = i == cuts / 2
-        clocks.ids.push("_n$i")
-        clocks.at.push(Hand { progress: 0.2, frame: 3, length: 14, active: on })
-        block.push(core.RenderStmt {
-            has_anim: true,
-            anim_gate: "hit$i",
-            origin: "(0 + 0.4 * _n0.progress)",
-            zoom: "0.4 * _n0.progress + 0.1 * _n$i.progress",
-            cond: "_n$i.active",
-        })
-        block.push(core.RenderStmt {
-            op: .Text,
-            origin: "0.75",
-            zoom: "0.75",
-            cond: "((_n$i.progress >= 0 and _n$i.progress < 0.25) and roll$i == 1) and _n$i.active",
-        })
-    }
-    block.push(core.RenderStmt { op: .Spiral, speed: "(1 + 3 * (1 - ((1 - _n0.progress) ^ 3)))", cond: "_n0.active" })
-    (block, clocks)
-}
-
-@budget(max_heap_allocs: 0)
-priv fn render_without_allocating(mut v: Visual, clocks: Hands, mut h: Mute) {
-    for _ in 0..3 {
-        v.fire(0, mut h)
-        v.render(clocks, mut h)
-    }
-}
-
-test "a frame allocates nothing" {
-    let made = ramp(20)
-    let v = Visual.new(leaf([image(), copy("current", "previous")]), made.0, made.1)?
-    let h = Mute {}
-    render_without_allocating(mut v, made.1, mut h)
-    assert h.sum > 0.0
-}
-
-/// Frames of the default block, with every statement drawn.
-pub fn bench_render_default(mut b: std.perf.Bencher) -> u64 { bench_block(mut b, [], still()) }
-
-/// Frames of an `accelerate`-sized block: 281 statements, 3 of them visible.
-pub fn bench_render_ramp(mut b: std.perf.Bencher) -> u64 {
-    let made = ramp(140)
-    bench_block(mut b, made.0, made.1)
-}
-
-priv fn bench_block(mut b: std.perf.Bencher, block: Vec<core.RenderStmt>, clocks: Hands) -> u64 {
-    let v = Visual.new(leaf([image()]), block, clocks) catch { BadNumber { .. } => return 0 }
-    let h = Mute {}
-    while b.step() { v.render(clocks, mut h) }
-    h.sum.to_u64()
+    fn draw_spiral(mut _h: Self) {}
+    fn mutations_enabled(_h: Self) -> bool { true }
+    fn mutation_frames(_h: Self) -> f64 { 1.0 }
 }
