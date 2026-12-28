@@ -1,0 +1,76 @@
+HOW TO WRITE A PATTERN
+
+A pattern says what is on screen, how often it changes and how it moves. The pictures and words come from the show's themes.
+
+```
+# Pictures drift closer, with a word on every second one.
+pattern drift for 20s {
+  input depth 0..0.9 = 0.4          # a control: from 0 to 0.9, and it starts at 0.4
+
+  every 1s {
+    image zoom 0 -> depth           # each picture comes closer; 0 is normal size
+    word every 2nd show 0..0.5      # for the first half of its second
+  }
+  spiral speed 1 -> 4               # faster over the 20 seconds
+}
+```
+
+Four rules:
+
+1. Everything inside { } runs together. Patterns joined by `then` run one after another.
+2. A block repeats until the block around it ends.
+3. `A -> B` moves from A to B during its own block, or during the pattern named after `over`.
+4. Later lines are drawn on top. Each `image` keeps its own picture.
+
+BLOCKS
+
+  every 0.5s { }                    again every half second; any length down to 0.0084s, one frame
+  every 0.5s after 0.2s { }         the same, 0.2 seconds later
+  every 0.5s -> 0.1s { }            faster and faster over the block around it; `ease early` does most of it at the start
+  pattern a for 2s { } then pattern b for 1s { }       parts in turn; together they go evenly into the block around them
+  usually { } sometimes chance 1/6 every 0.2s for 1s apart 0.6s { }       now and then something else
+
+LINES
+
+  image       from theme 1, from theme 2 or from either theme; zoom, approach (added to zoom) and opacity, each a number or
+              A -> B or A -> B -> C; anim, or anim every 3rd, for one that moves; fade in 0.2s hold 1s out 0.2s; show 0..0.5
+  word        large, in the middle; caption is small, subtext fills the screen. from as above; chance 0.5; every 3rd; show 0..0.5
+  spiral      speed; below 0 it turns the other way
+
+Two themes play at a time. Times need their s. A sum goes in brackets: [depth * 0.5].
+
+```
+pattern waves for 48s {
+  input depth 0..0.9 = 0.5
+  input picture_time 0.1s..2s = 0.6s
+  input words 0..1 = 0.5
+
+  pattern slow for 36s {
+    every 3s          { image from theme 1 zoom 0 -> depth }
+    every 3s after 1s { image from theme 2 zoom 0 -> depth opacity 0.5 fade in 1s out 1s }
+    every 6s { word show 0.2..0.8 chance words }
+    spiral speed 1
+  } then pattern rush for 12s {
+    every picture_time { image from either theme zoom 0.1 approach 0 -> [depth / 2] over rush }
+    every 2s { caption chance words }
+    spiral speed 1 -> 6
+  }
+}
+```
+
+A mistake comes back with its line and what to type instead, and what was playing goes on. To keep a pattern, save it as
+NAME.pattern in the show's folder; every later save of the file changes it while it plays.
+
+HOW TO STEER
+
+- `inputs`: the controls of the pattern that plays. `look` lists them with their ranges. A new value takes one second to
+  arrive, or as long as `over` says. Most patterns that come with trance have depth, words and swirl (how fast the spiral
+  turns); give yours the same names, and what steers one steers all.
+- `play`: holds one pattern until you give the choice back with an empty one.
+- `themes` and `patterns`, by name: `on`, `weight` (how often), `only` (just these).
+- `theme_change`: time (every `theme_seconds`), chance (`theme_chance` each time a pattern starts again) or off. `next`
+  brings the next theme in any case.
+- `words.say`: lines to show instead of the themes' own.
+- `sound`: `mute`, `bed_db` for how loud the drone is, `drone` for which.
+- `fps`: the speed of everything. `zoom`: how deep pictures go. `spiral`, `words`: colours.
+- `screen`: full, window, overlay or hidden, which is also silent. `paused` holds everything still.
