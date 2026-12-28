@@ -100,10 +100,6 @@ pub fn Memory.of(ram: u64, video: u64 = 0) -> Memory {
 /// Pictures a theme holds at once, if there is room.
 pub const MOST_PICTURES: u64 = 24
 
-/// Rows to send to the graphics card. See the top of the package.
-@derive(Copy)
-pub struct Piece { pub picture: core.Picture, pub first_row: u32, pub rows: u32, pub at: u64, pub bytes: u64 }
-
 /// A decoded picture, lent by the thread that decoded it: RGBA8, top row first, `width * height * 4` bytes at address `at`.
 @derive(Copy, bind.Pack)
 struct Pixels { at: u64, width: u32, height: u32 }

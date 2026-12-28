@@ -2,7 +2,8 @@
 Package {
     name: "render"
     entry: "render.bench.main"
-    // Only `main` and the tests provide `stage.GlCall`; calling loaded functions needs `Unsafe`, hence `ffi`.
-    ffi: Ffi { symbols: ["@indirect"] }
+    // Only `main` and the tests provide `stage.GlCall`; calling loaded functions needs `Unsafe`, hence `ffi`. `memmove` is for
+    // the pictures they make up.
+    ffi: Ffi { symbols: ["@indirect", "memmove"] }
     deps: [Dep { name: "core" }, Dep { name: "stage", allow_ffi: true }]
 }

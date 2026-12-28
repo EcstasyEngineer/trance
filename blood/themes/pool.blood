@@ -81,14 +81,13 @@ struct Theme {
     barren: bool = false
     /// There is no other clip to choose.
     clips_spent: bool = false
-    words: Words = Words {}
+    words: Vec<Words> = []
     fonts: Vec<str> = []
-    sounds: Vec<str> = []
     resident: Vec<Resident> = []
 }
 
-/// Fonts and sounds alone put nothing on screen.
-fn Theme.drawable(t: Theme) -> bool { !t.pictures.is_empty() || !t.clips.is_empty() || !t.words.lines.is_empty() }
+/// Fonts alone put nothing on screen.
+fn Theme.drawable(t: Theme) -> bool { !t.pictures.is_empty() || !t.clips.is_empty() || t.words.any({ w => !w.lines.is_empty() }) }
 fn Theme.usable(t: Theme) -> bool { !t.gone && !t.barren && t.weight > 0 && t.drawable() }
 
 fn Theme.holds(t: Theme, file: u32) -> bool { t.resident.any({ r => r.file == file }) }

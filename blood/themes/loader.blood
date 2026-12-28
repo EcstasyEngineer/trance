@@ -27,10 +27,7 @@ priv const STOPPING: u64 = 1
 priv const LEFT: u64 = 2
 
 /// The picture thread and one for each reel.
-priv const THREADS: u64 = 4
-/// How long `close` waits for a thread that is in the middle of a picture.
-priv const GRACE_MS: u32 = 300
-
+priv const THREADS: u64 = 1 + REELS
 priv fn word(at: u64) -> u64 needs { Os } {
     let w: [u64; 1] = [0]
     Os.load_words(mut w, at, 8)
@@ -86,11 +83,11 @@ priv fn clear_away(desk: u64) needs { Os } {
 pub struct NoThreads {}
 
 /// The frame loop's end of the threads. Linear, so they cannot be forgotten.
-pub linear struct Loader { priv desks: [u64; 4], priv threads: [u64; 4], priv news: u64, priv bytes: Vec<u8> }
+pub linear struct Loader { priv desks: [u64; 6], priv threads: [u64; 6], priv news: u64, priv bytes: Vec<u8> }
 
 /// Starts the threads. One loader serves one bank.
 pub fn Loader.start() -> Loader needs { Os } fails { NoThreads } {
-    let l = Loader { desks: [0; 4], threads: [0; 4], news: Os.create_event(0, 0, 0, 0), bytes: [] }
+    let l = Loader { desks: [0; 6], threads: [0; 6], news: Os.create_event(0, 0, 0, 0), bytes: [] }
     let good = l.news != 0
     for i in 0..THREADS {
         // 8 asks for zeroes: an unlocked lock and two empty rings.
@@ -111,7 +108,7 @@ pub fn Loader.start() -> Loader needs { Os } fails { NoThreads } {
         }
     }
     if !good {
-        l.close()
+        l.stop(0)
         fail NoThreads {}
     }
     move l
@@ -125,7 +122,7 @@ pub fn Loader.turn(mut l: Loader, mut bank: Bank) needs { Os } {
         }
     }
     if bank.out.jobs.is_empty() { return }
-    let told: [bool; 4] = [false; 4]
+    let told: [bool; 6] = [false; 6]
     let full = false
     for (thread, job) in move std.mem.take(mut bank.out.jobs) {
         if !full {
@@ -143,9 +140,16 @@ pub fn Loader.turn(mut l: Loader, mut bank: Bank) needs { Os } {
 /// Waits up to `ms` for something to be finished. For a program that makes a film; a player never waits.
 pub fn Loader.wait(l: Loader, ms: u32) needs { Os } { let _ = Os.wait(l.news, ms) }
 
-/// Stops the threads. One in the middle of a large picture is not waited for longer than a moment; it finishes and leaves by
-/// itself, or ends with the program.
-pub fn Loader.close(move l: Loader) needs { Os } {
+/// Stops the threads, and frees all pixels. The bank goes with them, so no piece of it can come back afterwards: a renderer has to
+/// give up those it has first, by `Porter.release` or `Renderer.reclaim`.
+///
+/// A thread in the middle of a large picture is not waited for longer than `grace_ms`; it finishes and leaves by itself, or ends
+/// with the program. With 0 this takes no time, for a show that is changed for another while a pattern plays.
+pub fn Loader.close(move l: Loader, move bank: Bank, grace_ms: u32 = 300) needs { Os } requires bank.out.lent == 0 {
+    l.stop(grace_ms)
+}
+
+priv fn Loader.stop(move l: Loader, grace_ms: u32) needs { Os } {
     let Loader { desks, threads, news, .. } = move l
     for desk in desks {
         if desk == 0 { continue }
@@ -163,7 +167,7 @@ pub fn Loader.close(move l: Loader) needs { Os } {
         }
         // It may be waiting its turn behind other programs.
         let _ = Os.priority(threads[i], 1)
-        if Os.wait(threads[i], if abandoned { 0 } else { GRACE_MS }) == 0 {
+        if Os.wait(threads[i], if abandoned { 0 } else { grace_ms }) == 0 {
             clear_away(desks[i])
         } else {
             Os.lock(desks[i] + LOCK)

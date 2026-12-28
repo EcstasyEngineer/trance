@@ -1,7 +1,6 @@
-/// `themes`: which pictures, clips, words, sounds and fonts come next, and the threads that read and decode them.
+/// `themes`: which pictures, clips, words and fonts come next, and the threads that read and decode them.
 Package {
     name: "themes"
-    entry: "themes.probe.main"
     deps: [
         Dep { name: "core" }, Dep { name: "live" }, Dep { name: "media" }, Dep { name: "webm" }
         Dep { name: "show", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Stdio] }
@@ -12,8 +11,7 @@ Package {
             "themes_worker", "CreateThread", "SetThreadPriority", "GetCurrentThread", "WaitForSingleObject", "CloseHandle"
             "CreateEventA", "SetEvent", "GetProcessHeap", "HeapAlloc", "HeapFree", "RtlMoveMemory", "memmove"
             "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive", "CreateFileW", "GetFileSizeEx", "SetFilePointerEx"
-            "ReadFile", "GetLastError", "GlobalMemoryStatusEx", "K32GetProcessMemoryInfo", "GetCurrentProcess"
-            "GetProcessTimes"
+            "ReadFile", "GetLastError", "GlobalMemoryStatusEx"
         ]
         windows: Link { libs: ["kernel32"] }
     }

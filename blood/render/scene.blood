@@ -1,4 +1,4 @@
-/// Made-up pictures and glyphs shared by the tests and the benchmark.
+/// Made-up pictures and glyphs shared by the tests and the benchmark, and somebody to lend them.
 namespace render.scene
 
 /// A ramp in red across and in green down, so a misplaced texel shows. A `seed` above 0 adds hard-edged checks.
@@ -83,3 +83,77 @@ pub fn style() -> render.Style {
 }
 
 pub fn lines() -> Vec<str> { ["let go", "deeper and deeper", "drift", "watch the spiral turn", "breathe"] }
+
+/// `memmove` of nothing gives back the address of its first argument.
+pub extern service Where { fn address(@ptr of: [u8], from: u64, bytes: u64) -> u64 = "memmove" }
+
+struct Lent { picture: core.Picture, rgba: Vec<u8>, at: u64, cut: u32 = 0, placed: u32 = 0 }
+
+/// A lender for tests. It spoils pixels as it frees them, so a copy that comes too late shows in the picture.
+pub struct Shelf {
+    priv lent: Vec<Lent> = []
+    /// Pieces that are out.
+    pub out: u64 = 0
+    /// Frees pixels as soon as they are handed out, which is wrong.
+    pub careless: bool = false
+}
+
+pub fn Shelf.new(careless: bool = false) -> Shelf { Shelf { careless } }
+
+pub fn Shelf.add(mut s: Shelf, picture: core.Picture, move rgba: Vec<u8>) needs { Where } {
+    let at = Where.address(rgba, 0, 0)
+    s.lent.push(Lent { picture, rgba: move rgba, at })
+}
+
+/// Lends no more of picture `id`.
+pub fn Shelf.stop(mut s: Shelf, id: u64) {
+    for l in mut s.lent { if l.picture.id == id { l.picture.height = l.cut } }
+    s.tidy()
+}
+
+pub fn Shelf.is_empty(s: Shelf) -> bool { s.lent.is_empty() }
+
+priv fn Shelf.tidy(mut s: Shelf) {
+    for l in mut s.lent { if l.placed == l.picture.height { for i in 0..l.rgba.len() { l.rgba[i] = 0xEE } } }
+    s.lent.retain { l => l.placed < l.picture.height }
+}
+
+impl core.Lender for Shelf {
+    fn piece(mut l: Self, most: u64) -> Option<core.Piece> {
+        for x in mut l.lent {
+            if x.cut >= x.picture.height { continue }
+            let row = x.picture.width.to_u64() * 4
+            let rows = std.num.clamp(most / row, 1, (x.picture.height - x.cut).to_u64()).to_u32()
+            let r = core.Rows { picture: x.picture, first_row: x.cut, rows, at: x.at + x.cut.to_u64() * row, bytes: rows.to_u64() * row }
+            x.cut += rows
+            l.out += 1
+            if l.careless { for i in 0..x.rgba.len() { if i / row >= r.first_row.to_u64() && i / row < (r.first_row + rows).to_u64() { x.rgba[i] = 0xEE } } }
+            return .Some(core.Piece.lend(r))
+        }
+        .None
+    }
+    fn placed(mut l: Self, move p: core.Piece) {
+        let r = p.end()
+        l.out -= 1
+        for x in mut l.lent { if x.picture.id == r.picture.id { x.placed += r.rows } }
+        l.tidy()
+    }
+    fn waiting(l: Self) -> u64 {
+        let sum: u64 = 0
+        for x in l.lent { sum += x.rgba.len() }
+        sum
+    }
+}
+
+/// Puts a whole picture there, copying on this thread. The renderer must have been made without docks.
+pub fn put(mut r: render.Renderer, porter: render.Porter, picture: core.Picture, move rgba: Vec<u8>) needs { stage.Gl11, stage.GlCall, Where } {
+    let shelf = Shelf.new()
+    shelf.add(picture, move rgba)
+    let c = render.Carrier {}
+    // The first order has gone to an earlier one.
+    c.calls = .Some(r.gl.docks)
+    while !shelf.is_empty() {
+        r.trade(porter, mut shelf)
+        while porter.orders.try_recv().ok() is .Some(o) { c.obey(o, porter.done) }
+    }
+}

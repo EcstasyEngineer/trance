@@ -72,8 +72,11 @@ pub shareable extern service GlCall {
     @indirect fn u64_u64(fp: u64, a: u64) -> u64
     @indirect fn u64x2_i32(fp: u64, a: u64, b: u64) -> i32
     @indirect fn sub_image_at(fp: u64, target: u32, level: i32, x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, offset: u64)
-    /// `memcpy`, for memory the driver has mapped.
-    @indirect fn copy(fp: u64, to: u64, @ptr from: [u8], bytes: u64) -> u64
+    /// `memcpy`.
+    @indirect fn copy(fp: u64, to: u64, from: u64, bytes: u64) -> u64
+    @indirect fn data_from(fp: u64, target: u32, bytes: i64, from: u64, usage: u32)
+    @indirect fn u32x2_u64(fp: u64, a: u32, b: u32) -> u64
+    @indirect fn u32_u8(fp: u64, a: u32) -> u8
     @indirect fn attrib_pointer(fp: u64, index: u32, size: i32, kind: u32, norm: u8, stride: i32, offset: u64)
 }
 
@@ -122,10 +125,10 @@ pub struct Gl {
     pub docks: Docks
 }
 
-/// What `Dock` needs; 0 where OpenGL is older than 4.4.
+/// What sending pictures needs beside `Gl`. Some are 0 where OpenGL is older than 4.4; `dock` looks.
 @derive(Copy)
 pub struct Docks {
-    storage: u64, map: u64, fence: u64, wait: u64, drop_mark: u64, sub_image: u64, copy: u64
+    storage: u64, map: u64, map_whole: u64, unmap: u64, from: u64, fence: u64, wait: u64, drop_mark: u64, sub_image: u64, copy: u64
     create: u64, share: u64, current: u64, delete: u64, dc: u64, rc: u64
 }
 
@@ -181,6 +184,7 @@ fn load_docks() -> Docks needs { Win32 } {
     let gl = Win32.module_handle(.Some(c"opengl32.dll"))
     Docks {
         storage: load(c"glBufferStorage") ?? 0, map: load(c"glMapBufferRange") ?? 0, fence: load(c"glFenceSync") ?? 0
+        map_whole: load(c"glMapBuffer") ?? 0, unmap: load(c"glUnmapBuffer") ?? 0, from: load(c"glBufferData") ?? 0
         wait: load(c"glClientWaitSync") ?? 0, drop_mark: load(c"glDeleteSync") ?? 0
         sub_image: Win32.proc_address(gl, c"glTexSubImage2D"), copy: Win32.proc_address(Win32.module_handle(.Some(c"ntdll.dll")), c"memcpy")
         create: Win32.proc_address(gl, c"wglCreateContext"), share: Win32.proc_address(gl, c"wglShareLists")
@@ -355,7 +359,7 @@ pub fn Gl.write_block(g: Gl, staging: u32, x: u32, y: u32, w: u32, rows: u32, fo
 /// Memory that another thread fills and the GPU reads from, and a context for that thread that shares this one's
 /// objects. `base` is the memory's address, valid until `drop_dock`.
 @derive(Copy)
-pub struct Dock { pub base: u64, buffer: u32, dc: u64, rc: u64 }
+pub struct Dock { pub base: u64, pub buffer: u32, dc: u64, rc: u64 }
 
 /// `.None` where the driver cannot do it. Leaves the caller's context current.
 pub fn Gl.dock(g: Gl, bytes: u64) -> Option<Dock> needs { GlCall } {
@@ -387,8 +391,33 @@ pub fn Gl.drop_dock(g: Gl, d: Dock) needs { GlCall } {
 /// Makes the dock's context current on the calling thread, or none when `on` is false.
 pub fn Docks.enter(f: Docks, d: Dock, on: bool) needs { GlCall } { let _ = GlCall.u64x2_i32(f.current, if on { d.dc } else { 0 }, if on { d.rc } else { 0 }) }
 
-/// Copies `from` to an address inside a dock. The caller answers for the room there.
-pub fn Docks.fill(f: Docks, to: u64, from: [u8]) needs { GlCall } { let _ = GlCall.copy(f.copy, to, from, from.len()) }
+/// Copies from one address to another. The caller answers for both, and may be any thread.
+pub fn Docks.transfer(f: Docks, to: u64, from: u64, bytes: u64) needs { GlCall } { let _ = GlCall.copy(f.copy, to, from, bytes) }
+
+/// Memory of `buffer` for another thread to fill, and its address, or 0. What the buffer had is let go, so nobody waits for the
+/// GPU. For drivers without docks; close it with `shut_bay` before the GPU reads it.
+pub fn Gl.open_bay(g: Gl, buffer: u32, bytes: u64) -> u64 needs { GlCall } {
+    GlCall.unit_u32x2(g.bind_buffer, PIXEL_UNPACK_BUFFER, buffer)
+    GlCall.data_from(g.docks.from, PIXEL_UNPACK_BUFFER, bytes.to_i64(), 0, STREAM_DRAW)
+    let at = if g.docks.map_whole == 0 { 0 } else { GlCall.u32x2_u64(g.docks.map_whole, PIXEL_UNPACK_BUFFER, 0x88B9) }
+    GlCall.unit_u32x2(g.bind_buffer, PIXEL_UNPACK_BUFFER, 0)
+    at
+}
+
+/// False if the driver has lost what was in it, which can happen when the screen changes.
+pub fn Gl.shut_bay(g: Gl, buffer: u32) -> bool needs { GlCall } {
+    GlCall.unit_u32x2(g.bind_buffer, PIXEL_UNPACK_BUFFER, buffer)
+    let good = GlCall.u32_u8(g.docks.unmap, PIXEL_UNPACK_BUFFER) != 0
+    GlCall.unit_u32x2(g.bind_buffer, PIXEL_UNPACK_BUFFER, 0)
+    good
+}
+
+/// Fills `buffer` here and now. This thread copies.
+pub fn Gl.fill_bay(g: Gl, buffer: u32, from: u64, bytes: u64) needs { GlCall } {
+    GlCall.unit_u32x2(g.bind_buffer, PIXEL_UNPACK_BUFFER, buffer)
+    GlCall.data_from(g.docks.from, PIXEL_UNPACK_BUFFER, bytes.to_i64(), from, STREAM_DRAW)
+    GlCall.unit_u32x2(g.bind_buffer, PIXEL_UNPACK_BUFFER, 0)
+}
 
 /// Waits until the GPU has passed `mark`, for five seconds at most, and uses the mark up.
 pub fn Docks.wait(f: Docks, mark: u64) needs { GlCall } {
@@ -396,9 +425,9 @@ pub fn Docks.wait(f: Docks, mark: u64) needs { GlCall } {
     GlCall.unit_u64(f.drop_mark, mark)
 }
 
-/// Has the GPU copy whole RGBA rows from `offset` in the dock into the bound texture, when it gets there.
-pub fn Gl.unload(g: Gl, d: Dock, offset: u64, y: u32, w: u32, rows: u32) needs { Gl11, GlCall } {
-    GlCall.unit_u32x2(g.bind_buffer, PIXEL_UNPACK_BUFFER, d.buffer)
+/// Has the GPU copy whole RGBA rows from `offset` in a buffer into the bound texture, when it gets there.
+pub fn Gl.unload(g: Gl, buffer: u32, offset: u64, y: u32, w: u32, rows: u32) needs { Gl11, GlCall } {
+    GlCall.unit_u32x2(g.bind_buffer, PIXEL_UNPACK_BUFFER, buffer)
     GlCall.sub_image_at(g.docks.sub_image, TEXTURE_2D, 0, 0, y.to_i32(), w.to_i32(), rows.to_i32(), RGBA, UNSIGNED_BYTE, offset)
     GlCall.unit_u32x2(g.bind_buffer, PIXEL_UNPACK_BUFFER, 0)
 }

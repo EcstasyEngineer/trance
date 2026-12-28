@@ -13,6 +13,14 @@ pub struct File {
     pub path: str
 }
 
+/// The phrases in the text files of one folder.
+@derive(Eq)
+pub struct Words {
+    /// As `File.home`.
+    pub home: u32
+    pub lines: Vec<str>
+}
+
 @derive(Eq)
 pub struct Theme {
     /// Stays the same for this name, even if the folder goes away and comes back.
@@ -24,7 +32,8 @@ pub struct Theme {
     pub pictures: Vec<File>
     pub clips: Vec<File>
     pub fonts: Vec<File>
-    pub words: Vec<str>
+    /// One for each folder that has any, the theme's own first.
+    pub words: Vec<Words>
 }
 
 @derive(Eq)

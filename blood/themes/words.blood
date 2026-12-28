@@ -1,12 +1,7 @@
 namespace themes
 
-/// A theme's phrases. A line `drift down | sinking | going under` is one phrase in three wordings: each showing has the next.
-struct Words {
-    lines: Vec<str> = []
-    /// For each line, how often it has been said.
-    turns: Vec<u8> = []
-    said: Recent = Recent {}
-}
+/// The phrases a theme has from one folder, its own or one it inherits from.
+struct Words { home: u32, lines: Vec<str> = [], said: Recent = Recent {} }
 
 /// Never 0.
 priv fn name_of(line: str) -> u64 {
@@ -15,22 +10,12 @@ priv fn name_of(line: str) -> u64 {
     h | 1
 }
 
-fn Words.replace(mut w: Words, move lines: Vec<str>) -> Vec<str> {
-    w.turns = Vec.filled(lines.len(), 0)
-    std.mem.replace(mut w.lines, move lines)
-}
+/// Any line at all. There must be one, here and in `spaced`.
+fn Words.any(w: Words, mut rng: std.rand.Rng) -> str { w.lines[rng.below(w.lines.len())].clone() }
 
-/// Any line at all.
-fn Words.any(mut w: Words, mut rng: std.rand.Rng) -> str {
-    if w.lines.is_empty() { return "" }
-    w.say(rng.below(w.lines.len()))
-}
-
-/// A line that has not been said lately, neither by this theme nor, if it can be helped, by the `other` one on screen, which
-/// may have the same lines from a folder both inherit.
+/// A line that has not been said lately, neither by this theme nor, if it can be helped, by the `other` one on screen.
 fn Words.spaced(mut w: Words, other: Recent, mut rng: std.rand.Rng) -> str {
     let n = w.lines.len()
-    if n == 0 { return "" }
     let gap = apart(n)
     let good: Option<u64> = .None
     // At least one line in four will do, unless a file repeats itself.
@@ -43,61 +28,5 @@ fn Words.spaced(mut w: Words, other: Recent, mut rng: std.rand.Rng) -> str {
     }
     let i = good ?? rng.below(n)
     w.said.add(name_of(w.lines[i]))
-    w.say(i)
-}
-
-priv fn Words.say(mut w: Words, i: u64) -> str {
-    let turn = w.turns[i]
-    w.turns[i] = turn.wrapping_add(1)
-    wording(w.lines[i], turn.to_u64())
-}
-
-/// The wording of `line` whose turn it is. `show` has broken a long line in two at the space nearest its middle, which is
-/// right only for a line with one wording, so the parts of the others are broken again here.
-fn wording(line: str, turn: u64) -> str {
-    if !line.contains("|") { return line.clone() }
-    let count: u64 = 0
-    while part(line, count) is .Some(_) { count += 1 }
-    if count == 0 { return line.clone() }
-    let .Some((from, to)) = part(line, turn % count) else { return line.clone() }
-    in_two(line[from..to].trim())
-}
-
-/// Where the `k`th part of `line` that is not empty lies, between its bars.
-priv fn part(line: str, k: u64) -> Option<(u64, u64)> {
-    let left = k
-    let from: u64 = 0
-    for i in 0..=line.len() {
-        if i < line.len() && line.byte(i) != '|' { continue }
-        if !line[from..i].trim().is_empty() {
-            if left == 0 { return .Some((from, i)) }
-            left -= 1
-        }
-        from = i + 1
-    }
-    .None
-}
-
-/// `phrase` on two lines, broken at the space nearest its middle; on one if it is a single word.
-priv fn in_two(phrase: str) -> str {
-    let letters: u64 = 0
-    for _c in phrase.chars() { letters += 1 }
-    let out = std.bytes.of_str(phrase)
-    let best: Option<u64> = .None
-    let nearest = letters
-    let at: u64 = 0
-    // Bytes that continue a letter are not letters of their own.
-    for i in 0..out.len() {
-        if out[i] == '\n' { out[i] = ' ' }
-        if out[i] == ' ' {
-            let off = if at * 2 > letters { at * 2 - letters } else { letters - at * 2 }
-            if off <= nearest {
-                nearest = off
-                best = .Some(i)
-            }
-        }
-        if out[i] & 0xC0 != 0x80 { at += 1 }
-    }
-    if best is .Some(i) { out[i] = '\n' }
-    out.to_str() ?? phrase.clone()
+    w.lines[i].clone()
 }

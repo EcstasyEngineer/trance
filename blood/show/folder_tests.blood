@@ -59,7 +59,7 @@ test "a folder becomes themes by name, and only its own changes are reported" {
         names.sort()
         assert names == ["/", "coast", "coast/night", "deep/er"]
         assert paths(named(copy, "coast").pictures) == "coast/a.JPG coast/b.jpg"
-        assert named(copy, "coast").words == ["LET\nGO", "CAFÉ"]
+        assert named(copy, "coast").words.map({ w => w.lines.clone() }) == [["LET\nGO", "CAFÉ"]]
         assert paths(named(copy, "coast/night").clips) == "coast/night/n.gif"
         assert copy.patterns.map({ p => p.name.clone() }) == ["simple", "coast/slow"]
         assert f.notes() == ["trance plays no sound files; 3 left out in 2 folders.", "1 .mp4 file is left out: trance cannot read that kind."]

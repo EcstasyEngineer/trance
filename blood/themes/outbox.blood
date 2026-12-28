@@ -22,8 +22,15 @@ struct Outbox {
     /// Bytes of textures, and of pixels waiting to be sent.
     on_card: u64 = 0
     waiting: u64 = 0
+    /// Pieces that have not come back.
+    lent: u64 = 0
     last_id: u64
 }
+
+/// Marks the ids of pictures that are frames of a clip.
+priv const FRAME: u64 = 1 << 62
+
+fn is_frame(p: core.Picture) -> bool { p.id & FRAME != 0 }
 
 fn weight_of(p: core.Picture) -> u64 { p.width.to_u64() * p.height.to_u64() * 4 }
 
@@ -32,7 +39,7 @@ fn Outbox.tell(mut o: Outbox, thread: u32, move job: Job) { o.jobs.push((thread,
 /// Queues pixels and names the picture they make.
 fn Outbox.send(mut o: Outbox, thread: u32, p: Pixels) -> core.Picture {
     o.last_id += 1
-    let picture = core.Picture { id: o.last_id, width: p.width, height: p.height }
+    let picture = core.Picture { id: if thread == 0 { o.last_id } else { o.last_id | FRAME }, width: p.width, height: p.height }
     o.uploads.push(Upload { picture, at: p.at, thread })
     o.waiting += p.bytes()
     picture
@@ -66,18 +73,23 @@ priv fn Outbox.free(mut o: Outbox, i: u64) {
 fn Upload.open(u: Upload) -> bool { !u.dead && u.cut < u.picture.height }
 
 /// The next rows of upload `i`.
-fn Outbox.cut(mut o: Outbox, i: u64, most: u64) -> Piece {
+fn Outbox.cut(mut o: Outbox, i: u64, most: u64) -> core.Piece {
     let u = o.uploads[i]
     let row = u.picture.width.to_u64() * 4
     let rows = std.num.clamp(most / row, 1, (u.picture.height - u.cut).to_u64()).to_u32()
-    let piece = Piece { picture: u.picture, first_row: u.cut, rows, at: u.at + u.cut.to_u64() * row, bytes: rows.to_u64() * row }
     if u.cut == 0 { o.on_card += weight_of(u.picture) }
     o.uploads[i].cut = u.cut + rows
-    piece
+    o.lent += 1
+    core.Piece.lend(core.Rows { picture: u.picture, first_row: u.cut, rows, at: u.at + u.cut.to_u64() * row, bytes: rows.to_u64() * row })
 }
 
 fn Outbox.placed(mut o: Outbox, id: u64, rows: u32) {
-    let .Some(i) = o.uploads.find_index({ u => u.picture.id == id }) else { return }
+    let .Some(i) = o.uploads.find_index({ u => u.picture.id == id }) else {
+        // Taking another bank's piece would leave its pixels in use for ever, or worse.
+        assert false
+        return
+    }
+    o.lent -= 1
     o.uploads[i].placed += rows
     let u = o.uploads[i]
     if u.placed == u.picture.height && !u.dead { o.landed.push(id) }
