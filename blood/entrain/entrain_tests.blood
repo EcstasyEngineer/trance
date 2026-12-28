@@ -337,7 +337,7 @@ priv fn natural(sound: live.Sound, rate: u32) -> f32 {
     steepest(out, mut (out[0], out[1]))
 }
 
-test "nothing clicks: tones, loudness, volume, mute, pause, start and end" {
+test "nothing clicks: tones, loudness, mute, pause, start and end" {
     for rate in [44100u32, 48000] {
         let from = drone("bimbo-drone")
         let steady = natural(from, rate)
@@ -345,8 +345,7 @@ test "nothing clicks: tones, loudness, volume, mute, pause, start and end" {
         let fade = 0.16 / (rate / 100).to_f32()
         let all = drone("reactor")
         let changes: Vec<live.Sound> = [
-            live.Sound { mute: true, ..from.clone() }, live.Sound { volume: live.Share(0.3), ..from.clone() },
-            live.Sound { volume: live.Share(0.0), ..from.clone() }, live.Sound { bed_db: live.BedLevel(-40.0), ..from.clone() },
+            live.Sound { mute: true, ..from.clone() }, live.Sound { bed_db: live.BedLevel(-40.0), ..from.clone() },
             move all, tones([tone(90.0, 8.0, 0.0, -3.0)], -28.0), tones([], -28.0), from.clone(),
         ]
         for k in 0..changes.len() {
@@ -378,7 +377,7 @@ test "nothing clicks: tones, loudness, volume, mute, pause, start and end" {
     }
 }
 
-test "volume, mute, pause and the end reach their level in 10 ms and no sooner" {
+test "gain, mute, pause and the end reach their level in 10 ms and no sooner" {
     let b = playing(drone("bimbo-drone"), 48000)
     assert b.level == 1.0
     let quiet = live.Sound { mute: true, ..drone("bimbo-drone") }
@@ -391,7 +390,7 @@ test "volume, mute, pause and the end reach their level in 10 ms and no sooner" 
     b.set(quiet, true)
     b.set(drone("bimbo-drone"), true)
     assert b.silent()
-    b.set(live.Sound { volume: live.Share(0.25), ..drone("bimbo-drone") }, false)
+    b.set(drone("bimbo-drone"), false, 0.25)
     assert !b.silent()
     let _ = next(mut b, 480)
     assert b.level == 0.25
@@ -436,8 +435,8 @@ test "the same again changes nothing" {
     let b = playing(drone("bimbo-drone"), 44100)
     b.set(drone("bimbo-drone"), false)
     assert b.master.left == 0 && b.layers[0].gain.left == 0 && b.level == 1.0
-    // Volume alone does not touch the tones.
-    b.set(live.Sound { volume: live.Share(0.5), ..drone("bimbo-drone") }, false)
+    // Gain alone does not touch the tones.
+    b.set(drone("bimbo-drone"), false, 0.5)
     assert b.master.left == 0 && b.layers[0].gain.left == 0
 }
 

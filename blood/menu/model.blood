@@ -38,7 +38,7 @@ priv const PICTURE_EVERY: u64 = 1000
 priv const SHARING_EVERY: u64 = 1000
 /// Silence longer than this is worth mentioning.
 priv const SLOW: u64 = 1500
-priv const NEW_TONE: live.Tone = live.Tone { hz: 200.0, binaural: 3.0, pulse: 4.0, db: -6.0 }
+priv fn new_tone() -> live.Tone { live.Tone { hz: live.Pitch(200.0), binaural: live.Beat(3.0), pulse: live.Beat(4.0), db: live.Balance(-6.0) } }
 
 /// Something half typed. It wins over the stored value until it makes sense or the user moves on.
 @derive(Copy, Eq)
@@ -56,6 +56,8 @@ priv enum Act {
     SaveShow
     AskReset
     Reset
+    /// Brings in the next theme.
+    Next
     Open { kind: Kind, name: str }
     Turn { page: u64 }
     TurnFiles { page: u64 }
@@ -106,7 +108,7 @@ priv struct Draft {
     /// Why it cannot be shown or written.
     trouble: str = ""
     readable: bool = true
-    /// What the player said about the text as it was last tried.
+    /// What is wrong with the text, once typing has paused.
     fault: Option<Fault> = .None
     trying: bool = false
     /// Counts edits, so that only the timer of the last one fires.
@@ -175,17 +177,19 @@ pub struct Model {
     priv clip: Clip = .None
     /// Points still to scroll, asked for with a key.
     priv scroll: f32 = 0.0
-    /// What the screen was before it was hidden, and before it was an overlay, so that unticking goes back there.
-    priv seen: live.Screen = .Full
+    /// What the screen was before it was hidden, if that was seen, and before it was an overlay, so that unticking goes
+    /// back there.
+    priv seen: Option<live.Screen> = .None
     priv solid: live.Screen = .Full
     priv image: ui.ImageId = ui.ImageId.none()
     priv image_name: str = ""
     priv look: Look = calm_look()
+    priv limits: Limits = limits()
 }
 
 priv fn note_screen(mut m: Model) {
     if m.show.screen is .Hidden { return }
-    m.seen = m.show.screen.clone()
+    m.seen = .Some(m.show.screen.clone())
     if !(m.show.screen is .Overlay) { m.solid = m.show.screen.clone() }
 }
 
@@ -195,6 +199,8 @@ priv fn set(mut m: Model, move edit: Edit, done: bool) {
     m.dragging = !done
     apply(mut m.show, edit)
     note_screen(mut m)
+    // If the file itself says hidden, the next press asks for something that can be seen.
+    if edit is .ScreenAsSaved { m.seen = .Some(.Full) }
     let n = m.asks.len()
     if n > 0 {
         let covered = if m.asks[n - 1] is .Change { edit: old } { same_place(old, edit) } else { false }
@@ -257,6 +263,12 @@ priv fn parse_number(text: str) -> Option<f32> {
     if std.f32.is_finite(x) { .Some(x) } else { .None }
 }
 
+/// `0.5s` as `0.5`.
+priv fn without_unit(text: str) -> str {
+    let t = text.trim()
+    if t.ends_with("s") { t[..t.len() - 1].trim() } else { t }
+}
+
 priv fn typed(mut m: Model, slot: Slot, text: str) {
     match slot {
         .Hex { of } => if colour_of(text) is .Some(_) {
@@ -267,7 +279,7 @@ priv fn typed(mut m: Model, slot: Slot, text: str) {
             let (kind, name) = if m.section == .Themes { (Kind.Theme, m.theme.clone()) } else { (Kind.Pattern, draft_name(m)) }
             if !name.is_empty() { set(mut m, .Row { kind, name: move name, to: .Weight { weight } }, true) }
         }
-        .Input { index } => if parse_number(text) is .Some(x) {
+        .Input { index } => if parse_number(if index < m.now.inputs.len() && m.now.inputs[index].time { without_unit(text) } else { text.clone() }) is .Some(x) {
             if index < m.now.inputs.len() {
                 let at = m.now.inputs[index].at
                 set(mut m, .Input { name: m.now.inputs[index].name.clone(), x: std.num.clamp(x, at.low, at.high) }, true)
@@ -331,12 +343,12 @@ priv fn leave(mut m: Model) {
     m.section = .Now
 }
 
-/// The text changed: what was said about the old text is out of date, and the new text is tried after a pause.
+/// The text changed, and is read after a pause. Until then what was said about it stands, so that nothing flickers.
 priv fn edited(mut d: Draft, mut cmds: ui.Cmds<Act>) {
     d.edit += 1
     d.leaving = false
     d.moved = false
-    if d.trying { cmds.after(std.time.millis(SETTLE_MS), .Settle { edit: d.edit }) } else { d.fault = .None }
+    cmds.after(std.time.millis(SETTLE_MS), .Settle { edit: d.edit })
 }
 
 priv fn on(mut m: Model, move act: Act, mut cmds: ui.Cmds<Act>) {
@@ -359,6 +371,7 @@ priv fn on(mut m: Model, move act: Act, mut cmds: ui.Cmds<Act>) {
         .SaveShow => m.asks.push(.Save)
         .AskReset => m.ask_reset = !m.ask_reset
         .Reset => { m.ask_reset = false; stop_typing(mut m); m.asks.push(.Reset) }
+        .Next => m.asks.push(.Next)
         .Open { kind, name } => {
             stop_typing(mut m)
             match kind {
@@ -396,11 +409,15 @@ priv fn on(mut m: Model, move act: Act, mut cmds: ui.Cmds<Act>) {
             reveal(mut d.sheet, Grid {})
             edited(mut d, mut cmds)
         }
-        .Settle { edit } => with_draft(mut m) { mut m, mut d => if d.trying && d.edit == edit { m.asks.push(.Play { source: d.sheet.text.clone() }) } }
+        .Settle { edit } => with_draft(mut m) { mut m, mut d =>
+            if d.edit != edit { return }
+            d.fault = fault_in(d.sheet.text)
+            if d.trying && d.fault is .None { m.asks.push(.Play { source: d.sheet.text.clone() }) }
+        }
         .Try { on } => with_draft(mut m) { mut m, mut d =>
             d.trying = on
-            d.fault = .None
-            m.asks.push(.Play { source: if on { d.sheet.text.clone() } else { "" } })
+            d.fault = fault_in(d.sheet.text)
+            if !on { m.asks.push(.Play { source: "" }) } else if d.fault is .None { m.asks.push(.Play { source: d.sheet.text.clone() }) }
         }
         .SavePattern => m.chores.push(.WritePattern)
         .DropPattern => { let _ = close_draft(mut m, true) }
@@ -430,11 +447,13 @@ priv fn free_name(taken: Vec<str>) -> str {
 /// What a new pattern begins as.
 pub fn starter() -> str {
     """
-    pattern mine for 1024f {
-      every 128f {
-        image alternate zoom (curve 0 -> 0.25)
+    pattern mine for 20s {
+      input depth 0..0.9 = 0.3          # a control: how close pictures come
+
+      every 1s {
+        image zoom 0 -> depth
+        word every 2nd show 0..0.5      # on every second picture, for half of it
       }
-      every 256f { caption runtime }
       spiral speed 1.5
     }
 
@@ -512,8 +531,9 @@ priv fn got(mut m: Model, move answer: Answer) -> bool {
             !same
         }
         .Found(seats) => { m.finding = false; m.seats = move seats; true }
-        .Joined { name, far } => {
+        .Joined { name, far, trouble } => {
             m.joined = name
+            m.refused = trouble
             m.far = far
             m.calling = ""
             m.gone = ""
@@ -553,11 +573,11 @@ priv fn replied(mut m: Model, ask: Ask, move reply: live.Reply) -> bool {
                 d.builtin = !m.far
                 d.sheet = sheet_of(text)
                 d.saved = d.sheet.text.clone()
+                d.fault = fault_in(d.saved)
             }
             true
         }
         _ => {
-            if ask is .Play { .. } { with_draft(mut m) { mut _m, mut d => d.fault = .None } }
             if ask is .Change { .. } { m.now.changed = true }
             m.refused = ""
             m.fresh = true

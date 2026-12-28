@@ -11,6 +11,8 @@ pub fn look_text(s: Sight) -> str {
     for key in keys_of(s.show) {
         if !is_names(inside(s.schema, key)) { flatten(key, part(s.show, key) ?? .Null, mut plain) }
     }
+    // A drone with a name needs no list of its tones.
+    for row in mut plain { if row.0 == "sound.bed" && s.drone() is .Some(name) { row.0 = "drone"; row.1 = name } }
     push_table(mut out, plain)
     for key in keys_of(s.show) {
         if key == "inputs" || !is_names(inside(s.schema, key)) { continue }
@@ -27,12 +29,23 @@ pub fn look_text(s: Sight) -> str {
     out
 }
 
+/// The name of the drone, if its tones are those of one that has a name.
+pub fn Sight.drone(s: Sight) -> Option<str> {
+    live.drone_name(std.json.decode<Vec<live.Tone>>((part(part(s.show, "sound") ?? .Null, "bed") ?? .Null).encode()) ?? [])
+}
+
+/// Nothing is seen or heard, by somebody's wish or because this player was started from afar.
+pub fn Sight.hidden(s: Sight) -> bool { part(s.show, "screen") is .Some(.Str { value }) && value == "hidden" }
+
 /// What is on, what is wrong and what can be steered.
 pub fn status_text(s: Sight) -> str {
     let out = "${s.now.folder.replace("/", "\\")}\n"
     let playing = if s.now.pattern.is_empty() { "nothing" } else { s.now.pattern.clone() }
     if s.now.themes.len() > 0 { playing.push(", with ${std.text.join(s.now.themes, " and ")}") }
     out.push("playing   $playing\n")
+    if s.now.loading { out.push("loading   the next theme\n") }
+    if !s.now.headset.is_empty() { out.push("headset   ${s.now.headset}\n") }
+    if s.hidden() { out.push("hidden    nothing is seen or heard; screen null shows it as the show's file says\n") }
     if s.now.held { out.push("held      this pattern stays on until play alone gives the choice back to the show\n") }
     if s.now.changed { out.push("unsaved   there are changes: save keeps them, reset drops them\n") }
     for i in 0..s.now.notes.len() {
@@ -41,19 +54,20 @@ pub fn status_text(s: Sight) -> str {
     }
     if !s.now.inputs.is_empty() {
         let first = s.now.inputs[0]
-        out.push("\nSteer it, as in: inputs.${first.name} ${short((first.at.low + first.at.high) / 2.0)} over 10s\n")
+        out.push("\nSteer it, as in: inputs.${first.name} ${amount((first.at.low + first.at.high) / 2.0, first.time)} over 10s\n")
         push_table(mut out, input_rows(s))
     }
     out
 }
 
 /// What the playing pattern lets you steer, and how far.
-priv fn input_rows(s: Sight) -> Vec<(str, str)> { [("inputs.${i.name}", input_text(i.at)) for i in s.now.inputs] }
+priv fn input_rows(s: Sight) -> Vec<(str, str)> { [("inputs.${i.name}", input_text(i)) for i in s.now.inputs] }
 
-priv fn input_text(b: live.Bounds) -> str {
-    let here = if b.now == b.goal { short(b.now) } else { "${short(b.now)}, on its way to ${short(b.goal)}" }
-    let usual = if b.goal == b.start { "" } else { "; ${short(b.start)} if left alone" }
-    "$here  (${short(b.low)} to ${short(b.high)}$usual)"
+priv fn input_text(i: live.Input) -> str {
+    let b = i.at
+    let here = if b.now == b.goal { amount(b.now, i.time) } else { "${amount(b.now, i.time)}, on its way to ${amount(b.goal, i.time)}" }
+    let usual = if b.goal == b.start { "" } else { "; ${amount(b.start, i.time)} if left alone" }
+    "$here  (${amount(b.low, i.time)} to ${amount(b.high, i.time)}$usual)"
 }
 
 /// What is unusual about a theme or a pattern, or the value of an input, in a few letters.
@@ -121,7 +135,8 @@ priv fn push_table(mut out: str, rows: Vec<(str, str)>) {
 }
 
 /// Commands that are not `live.Request`s. Those come from the schema.
-priv const OWN: [(str, str); 10] = [
+priv const OWN: [(str, str); 11] = [
+    ("drone [NAME]", "Choose one of the eight drones, or say which one plays."),
     ("-", "Do each line that comes in on standard input, as it comes, for scripts. # starts a comment."),
     ("prompt", "Ask what to do, line by line, with completion on Tab."),
     ("at COMPUTER", "Talk to the player on another computer. Goes first: at living-room fps 90."),
@@ -169,11 +184,13 @@ pub fn commands() -> Vec<(str, str)> {
     rows
 }
 
-pub const EXAMPLES: [(str, str); 8] = [
+pub const EXAMPLES: [(str, str); 10] = [
     ("fps 90", "change a setting"),
     ("fps", "show it"),
     ("fps null", "go back to what the file says"),
     ("inputs.depth 0.8 over 10s", "steer the playing pattern, taking ten seconds; any number can glide"),
+    ("theme_change chance", "themes change by time, by chance or not at all: time, chance, off"),
+    ("theme_seconds 45", "how long a theme stays, when they change by time"),
     ("themes.coast.on false", "names from the show may hold spaces, dots and slashes"),
     ("spiral.a FF96C8", "a colour; most shells take a # for a comment, so leave it out"),
     ("words.say let go / drift down", "a list, with \" / \" between one and the next"),
@@ -207,7 +224,7 @@ pub fn help_text(place: Option<Place>) -> str {
 pub fn settings_text() -> str {
     let out = "What each takes; what it is when nothing is said; what it does.\n\n"
     let rows: Vec<(str, str)> = []
-    let schema = std.JsonSchema.json_schema<live.Show>()
+    let schema = live.schema()
     for key in keys_of(part(schema, "properties") ?? .Null) { describe(key, inside(schema, key), usual([key.clone()], .Null), mut rows) }
     push_table(mut out, rows)
     out
@@ -243,8 +260,8 @@ priv fn describe(path: str, schema: std.json.Value, usual: std.json.Value, mut r
 priv fn takes(schema: std.json.Value) -> str {
     match kind(schema) {
         "boolean" => "true or false"
-        "integer" => "a whole number"
-        "number" => "a number"
+        "integer" => "a whole number${from_to(schema)}"
+        "number" => "a number${from_to(schema)}"
         "array" => {
             let items = part(schema, "items") ?? .Null
             if kind(items) == "string" { "a list of text" } else { "a list of ${std.text.join(keys_of(part(items, "properties") ?? .Null), ", ")}" }
@@ -263,6 +280,7 @@ pub fn complete(s: Sight, line: str) -> Vec<str> {
         for name in s.now.found_patterns { if name.starts_with(line[word.len()..]) { ways.push("$word$name") } }
         return ways
     }
+    if line.starts_with("drone ") { return ["drone $d" for d in live.DRONES if d.starts_with(line[6..])] }
     if line.starts_with("help ") { return ["help $w" for w in complete(s, line[5..].clone())] }
     // A value.
     if line.contains(" ") && (try s.place(line)) is .Ok(p) && (!p.rest.is_empty() || line.ends_with(" ")) {

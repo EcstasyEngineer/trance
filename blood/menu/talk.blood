@@ -25,8 +25,8 @@ pub enum Answer {
     Picture(Vec<u8>)
     Sharing(wire.Sharing)
     Found(Vec<Seat>)
-    /// Connected, and whether to another computer.
-    Joined { name: str, far: bool }
+    /// Connected, and whether to another computer. `trouble` is said although it stops nothing.
+    Joined { name: str, far: bool, trouble: str = "" }
     /// There is nobody to ask, and why.
     Gone { why: str }
     /// Not an answer: something about the show is different.
@@ -55,6 +55,7 @@ priv enum Ask {
     Change { edit: Edit }
     Save
     Reset
+    Next
     Play { source: str }
     Read { pattern: str }
     Folder { path: str }
@@ -77,6 +78,7 @@ priv fn question_of(move ask: Ask) -> Question {
         .Change { edit } => .Do(.Change { show: patch(edit) })
         .Save => .Do(.Save)
         .Reset => .Do(.Reset)
+        .Next => .Do(.Next)
         .Play { source } => .Do(.Play { source })
         .Read { pattern } => .Do(.Read { pattern })
         .Folder { path } => .Do(.Open { folder: path })

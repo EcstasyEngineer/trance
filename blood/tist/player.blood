@@ -126,20 +126,35 @@ pub fn sight() -> Sight needs { Player } fails { Trouble } {
     }
 }
 
-/// Lays `patch` over the show, taking `ms` to get there. Numbers move; everything else changes at the start.
-pub fn change(s: Sight, patch: std.json.Value, ms: u64) needs { Player, std.sys.Clock } fails { Trouble } {
+/// Lays `patch` over the show, taking `over` seconds to get there. The player itself takes the inputs there and this does
+/// not wait for them. Other numbers are sent step by step, and everything else changes at the start.
+pub fn change(s: Sight, patch: std.json.Value, over: Option<live.Seconds>) needs { Player, std.sys.Clock } fails { Trouble } {
+    let .Some(seconds) = over else { tell(.Change { show: patch.clone() })?; return }
+    let rest = std.json.object()
+    let left = false
+    for key in keys_of(patch) {
+        let value = part(patch, key) ?? .Null
+        if key == "inputs" {
+            let o = std.json.object()
+            o.push(key, value)
+            tell(.Change { show: o.finish(), over: seconds })?
+        } else { rest.push(key, value); left = true }
+    }
+    if !left { return }
+    let patch = rest.finish()
+    let ms: f64 = seconds.to_f64() * 1000.0
     let start = std.sys.Clock.now()
     let from = s.whole()
     loop {
         let gone = (std.sys.Clock.now() - start).to_f64() / 1000000.0
-        let part_of = if ms == 0 { 1.0 } else { std.num.min(gone / ms.to_f64(), 1.0) }
+        let part_of = if ms == 0.0 { 1.0 } else { std.num.min(gone / ms, 1.0) }
         tell(.Change { show: blend(from, patch, s.schema, part_of) })?
         if part_of >= 1.0 { return }
         std.sys.Clock.sleep(std.time.Duration { ns: (GLIDE_STEP_MS * 1000000).to_i64() })
     }
 }
 
-/// Starts the player beside this program on `folder` and waits until it answers.
+/// Starts the player beside this program on `folder` and waits until it answers. It begins hidden and silent.
 pub fn start_player(folder: str) needs { wire.Win, std.sys.Clock } fails { Trouble } {
     let p = wire.start(folder) catch { e => fail trouble("$e") }
     defer p.close()
@@ -154,7 +169,7 @@ pub fn start_player(folder: str) needs { wire.Win, std.sys.Clock } fails { Troub
     fail trouble("the player started but does not answer")
 }
 
-/// `drift.pattern:3:9: expected f`, as far as it is known.
+/// `drift.pattern:3:9: 0.5 needs a unit`, as far as it is known.
 pub fn note_text(n: live.Note) -> str {
     if n.line == 0 { return if n.file.is_empty() { n.text.clone() } else { "${n.file}: ${n.text}" } }
     if n.file.is_empty() { "${n.line}:${n.col}: ${n.text}" } else { "${n.file}:${n.line}:${n.col}: ${n.text}" }

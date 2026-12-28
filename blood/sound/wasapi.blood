@@ -45,7 +45,7 @@ priv const CLSCTX_ALL: u32 = 0x17
 /// Event-driven, with Windows converting our stereo float to whatever channel layout and format the device mixes.
 /// The rate is already the device's own, so its resampler stays idle.
 priv const STREAM_FLAGS: u32 = 0x8804_0000
-/// 60 ms in 100 ns units: the most a volume change lags, and how long the audio thread itself may be held up.
+/// 60 ms in 100 ns units: the most a change lags, and how long the audio thread itself may be held up.
 priv const BUFFER_100NS: i64 = 600_000
 priv const SECOND: u64 = 1_000_000_000
 
@@ -196,7 +196,7 @@ priv fn leave_boost(handle: u64) needs { Wasapi } { if handle != 0 { let _ = Was
 priv fn listen(wants: std.sync.Channel<Want>, mut b: entrain.Bed, wait: bool) -> bool {
     let patience: u64 = if wait { std.u64.MAX } else { 0 }
     while wants.recv_timeout(patience).ok() is .Some(w) {
-        b.set(w.sound, w.paused)
+        b.set(w.sound, w.paused, w.gain)
         patience = 0
     }
     !wants.is_closed()

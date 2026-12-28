@@ -9,6 +9,7 @@ namespace live
 @derive impl bind.Pack for Tone;
 @derive impl bind.Pack for Sound;
 @derive impl bind.Pack for Screen;
+@derive impl bind.Pack for Turn;
 @derive impl bind.Pack for Show;
 @derive impl bind.Pack for Bounds;
 @derive impl bind.Pack for Input;

@@ -12,11 +12,16 @@ pub linear struct Starting {
     priv process: u64
 }
 
-/// Runs the `trance.exe` beside this program on `folder`, which has to be a whole path. Returns at once.
+/// What the player is told, before the folder, so that it begins with nothing to see or hear: it plays as if `screen` had
+/// been changed to `hidden`, until that is changed or taken back.
+pub const HIDDEN: str = "--hidden"
+
+/// Runs the `trance.exe` beside this program on `folder`, which has to be a whole path. It begins hidden, because nobody
+/// at the screen may be expecting it. Returns at once.
 pub fn start(folder: str) -> Starting needs { Win } fails { Error } {
     let exe = beside(PLAYER)
     // A backslash before the closing quote would hide the quote.
-    let line = wide("\"$exe\" \"$folder${if folder.ends_with("\\") { "\\" } else { "" }}\"")
+    let line = wide("\"$exe\" $HIDDEN \"$folder${if folder.ends_with("\\") { "\\" } else { "" }}\"")
     // STARTUPINFOW: its size, then nothing asked for.
     let startup = Vec.filled<u64>(13, 0)
     startup[0] = 104

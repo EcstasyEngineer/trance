@@ -157,15 +157,15 @@ test "inputs of the playing pattern are sliders with the pattern's own range, an
         let card = page_id(r.b.m).child("inputs")
         feed(mut r, .Focus { id: card.index(1).child("slider").child("hit") })
         key(mut r, .End, ui.Mods {})
-        assert shown(r).inputs.get("cut")? == 256.0
+        assert shown(r).inputs.get("picture_time")? == 4.0
         key(mut r, .Home, ui.Mods {})
-        assert shown(r).inputs.get("cut")? == 16.0
-        act(mut r, .Type { slot: .Input { index: 1 }, text: "42" })
-        assert shown(r).inputs.get("cut")? == 42.0
+        assert shown(r).inputs.get("picture_time")? == 0.3f32
+        act(mut r, .Type { slot: .Input { index: 1 }, text: "2.5s" })
+        assert shown(r).inputs.get("picture_time")? == 2.5
         act(mut r, .Type { slot: .Input { index: 1 }, text: "9000" })
-        assert shown(r).inputs.get("cut")? == 256.0
+        assert shown(r).inputs.get("picture_time")? == 4.0
         act(mut r, .Type { slot: .Input { index: 1 }, text: "42x" })
-        assert shown(r).inputs.get("cut")? == 256.0 && r.b.m.typed == "42x"
+        assert shown(r).inputs.get("picture_time")? == 4.0 && r.b.m.typed == "42x"
     }
 }
 
@@ -256,6 +256,11 @@ test "a remote is asked which player, and never for what only the person there m
         assert r.b.m.gone.is_empty()
         act(mut r, .Leave)
         assert choosing(r.b.m)
+        // What went wrong on the way in is said on the first page.
+        r.b.m.sent = .Some(.Call { place: "x", code: "y" })
+        let _ = got(mut r.b.m, .Joined { name: "x", far: true, trouble: "The code could not be kept." })
+        after(mut r)
+        assert r.w.rect_of(page_id(r.b.m).child("refused")) is .Some(_)
     }
 }
 
@@ -328,7 +333,7 @@ test "the editor takes typing, selection, undo and paste through the real input 
         key(mut r, .Space, ui.Mods {})
         feed(mut r, .Commit { text: "p" })
         // Letters that are shortcuts elsewhere are only letters here.
-        assert words(r).starts_with("pattern drift for 2048f {\n  ab p\n  input") && !shown(r).paused
+        assert words(r).starts_with("# Pictures drift closer, with a word on every second one.\nab p\npattern drift") && !shown(r).paused
         for _ in 0..6 { key(mut r, .Char { ch: 'z' }, ui.Mods { cmd: true }) }
         assert words(r) == DRIFT
         key(mut r, .Char { ch: 'a' }, ui.Mods { cmd: true })
@@ -352,16 +357,20 @@ test "trying a pattern shows its fault at the line, and saving writes the file" 
         let r = rig(.Patterns)
         act(mut r, .Open { kind: .Pattern, name: "custom_1" })
         // Before anything is tried, the player's note about the file is shown.
-        if r.b.m.draft is .Some(d) { assert fault_shown(r.b.m, d) == Fault { line: 2, text: "expected a duration" } } else { assert false }
+        let fault = fault_in(BROKEN) ?? Fault {}
+        assert fault.line == 2 && fault.text.contains("0.5s")
+        if r.b.m.draft is .Some(d) { assert fault_shown(r.b.m, d) == fault } else { assert false }
         act(mut r, .Try { on: true })
-        if r.b.m.draft is .Some(d) { assert d.fault == .Some(Fault { line: 2, text: "expected a duration" }) }
+        if r.b.m.draft is .Some(d) { assert d.fault == .Some(fault) }
+        // The player is not asked for what cannot play.
+        assert !heard(mut r).any({ x => x is .Play { .. } })
         act(mut r, .Sheet { touch: .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } }, grid: Grid {} })
-        act(mut r, .Pasted { text: "pattern custom_1 for 8f { }" })
+        act(mut r, .Pasted { text: "pattern custom_1 for 8s { image }" })
         let edit = if r.b.m.draft is .Some(d) { d.edit } else { 0 }
         act(mut r, .Settle { edit })
         if r.b.m.draft is .Some(d) { assert d.fault is .None && dirty(d) }
         key(mut r, .Char { ch: 's' }, ui.Mods { cmd: true })
-        assert std.sys.Fs.read_text("D:/shows/evening/custom_1.pattern")? == "pattern custom_1 for 8f { }"
+        assert std.sys.Fs.read_text("D:/shows/evening/custom_1.pattern")? == "pattern custom_1 for 8s { image }"
         if r.b.m.draft is .Some(d) { assert !dirty(d) }
         // Leaving hands the choice of pattern back.
         let _ = heard(mut r)
@@ -401,19 +410,19 @@ test "a pattern that came with trance can be read, tried, and saved as one's own
     provide { std.sys.MemFs, show.Disk.Plain } {
         furnish()?
         let r = rig(.Patterns)
-        act(mut r, .Open { kind: .Pattern, name: "simple" })
-        assert words(r).starts_with("pattern simple for 1024f")
+        act(mut r, .Open { kind: .Pattern, name: "parallel" })
+        assert words(r).starts_with("pattern parallel for 8s")
         if r.b.m.draft is .Some(d) { assert d.builtin && !dirty(d) } else { assert false }
         act(mut r, .Sheet { touch: .Text { text: "# mine\n" }, grid: Grid {} })
         act(mut r, .SavePattern)
-        assert std.sys.Fs.read_text("D:/shows/evening/simple.pattern")?.starts_with("# mine\npattern simple")
+        assert std.sys.Fs.read_text("D:/shows/evening/parallel.pattern")?.starts_with("# mine\npattern parallel")
         // From another computer it can be tried, and there is nothing to save it to.
         let b = bench(true, 0)
         perform(mut b, .Call { place: "living-room", code: "x" })
         b.m.section = .Patterns
         let far = rig_with(move b, WIDTH, HEIGHT)
         act(mut far, .Open { kind: .Pattern, name: "drift" })
-        assert words(far).starts_with("pattern drift for 1024f")
+        assert words(far).starts_with("pattern drift for 8s")
         act(mut far, .Sheet { touch: .Text { text: "x" }, grid: Grid {} })
         act(mut far, .SavePattern)
         key(mut far, .Char { ch: 's' }, ui.Mods { cmd: true })
@@ -441,5 +450,55 @@ test "a theme says what it takes from the folders above it" {
         act(mut r, .Set { edit: .Inherit { theme: "coast", on: true }, done: true })
         assert ancestors(r.b.m, "coast/storm") == ["coast", "/"]
         assert ancestors(r.b.m, "a/b/c") == ["/"] && heritage(r.b.m, "coast/storm").starts_with("From coast, and from there (top folder).")
+    }
+}
+
+test "themes change by time, by chance or not at all, and the next one can be had now" {
+    provide { std.sys.MemFs, show.Disk.Plain } {
+        let r = rig(.Themes)
+        let how = page_id(r.b.m).child("changes")
+        press(mut r, how.child("how").child("chance").child("hit"))
+        assert shown(r).theme_change == .Chance && r.w.rect_of(how.child("odds")) is .Some(_) && r.w.rect_of(how.child("seconds")) is .None
+        press(mut r, how.child("how").child("off").child("hit"))
+        assert shown(r).theme_change == .Off && r.w.rect_of(how.child("odds")) is .None
+        press(mut r, how.child("how").child("time").child("hit"))
+        feed(mut r, .Focus { id: how.child("seconds").child("slider").child("hit") })
+        key(mut r, .End, ui.Mods {})
+        assert shown(r).theme_change == .Time && shown(r).theme_seconds == 3600.0
+        let _ = heard(mut r)
+        press(mut r, how.child("how").child("next"))
+        assert heard(mut r)[0] == .Next && r.b.m.now.themes == ["coast/night", "coast/storm"]
+        // The same from the keyboard, on any page.
+        act(mut r, .Go { to: .Look })
+        key(mut r, .Char { ch: 'n' }, ui.Mods {})
+        assert heard(mut r).contains(live.Request.Next)
+    }
+}
+
+test "a drone is chosen by name, changed by hand, and never has more than 16 tones" {
+    provide { std.sys.MemFs, show.Disk.Plain } {
+        let r = rig_at(.Sound, 0, WIDTH, 1600.0)
+        assert drone_name(shown(r).sound.bed) == "bimbo-drone"
+        press(mut r, page_id(r.b.m).child("drones").index(1).child("pick6"))
+        assert shown(r).sound.bed == (live.drone("floating") ?? []) && shown(r).sound.bed_db == -24.0
+        let add = page_id(r.b.m).child("add").child("button")
+        press(mut r, add)
+        assert drone_name(shown(r).sound.bed) == "your own" && shown(r).sound.bed.len() == 5
+        for _ in 0..20 { press(mut r, add) }
+        assert shown(r).sound.bed.len() == 16 && r.b.m.refused.is_empty()
+    }
+}
+
+test "a player that began hidden is shown as its file says" {
+    provide { std.sys.MemFs, show.Disk.Plain } {
+        let b = bench(false, 0)
+        // What the player lays over the file when it is started hidden.
+        b.f.layer = std.json.decode<std.json.Value>("{\"screen\":\"hidden\"}")?
+        b.m = Model { gone: "" }
+        settle(mut b)
+        let r = rig_with(move b, WIDTH, HEIGHT)
+        assert r.b.m.show.screen is .Hidden
+        press(mut r, page_id(r.b.m).child("controls").child("hidden"))
+        assert shown(r).screen is .Window && r.b.m.show.screen is .Window
     }
 }

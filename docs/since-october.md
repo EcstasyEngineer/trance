@@ -40,8 +40,4 @@ has the right list already (`menu/tray.blood`); `stage/tray.blood` still has to 
 sounds that no pattern can play any more, weighted words that remember only the last phrase, no size limit for pictures at full
 zoom, and GIFs that clear the picture one frame early (an old fault, kept).
 
-**Out of date in `blood-parity.md`:** the spiral and word colours (fixed in `live`); the headset loader (no longer needed);
-weights in the new bank (work for pictures and clips, also with `only`); "no Blood branch contains any of it" (main is merged
-in, but unused). It also misses that version 4 patterns cannot play theme sounds: that gap is in both.
-
 **Not checked:** nothing was seen on a screen or heard. The C++ was not built, and its speed figures were not repeated.

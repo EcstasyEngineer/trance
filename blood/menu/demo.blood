@@ -42,9 +42,17 @@ priv fn reply_of(mut f: Fake, request: live.Request) -> live.Reply {
             .Ok
         }
         .Reset => { f.layer = .Null; f.now.changed = false; .Ok }
-        .Play { source } => if source.contains("every {") { .Error { why: live.Note { line: 2, col: 9, text: "expected a duration" } } } else { .Ok }
+        .Next => {
+            // As in the player: the first of the two goes, and the next in the list comes.
+            let all = f.now.found_themes
+            let last = f.now.themes[f.now.themes.len() - 1].clone()
+            let at = for i in 0..all.len() { if all[i] == last { break i + 1 } } else { 0u64 }
+            f.now.themes = [last, all[at % all.len()].clone()]
+            .Ok
+        }
+        .Play { source } => if (try lang.read(source)) is .Err(e) { .Error { why: live.Note { line: e.line, col: e.col, text: e.message.clone() } } } else { .Ok }
         .Open { folder } => { f.now.folder = folder.clone(); .Ok }
-        .Read { pattern } => if f.now.found_patterns.contains(pattern) { .Source { text: "pattern $pattern for 1024f {\n  every 64f { image alternate }\n}\n" } } else { .Error { why: note("there is no $pattern") } }
+        .Read { pattern } => if f.now.found_patterns.contains(pattern) { .Source { text: "pattern $pattern for 8s {\n  every 0.5s { image }\n}\n" } } else { .Error { why: note("there is no $pattern") } }
         .See { .. } | .Quit => .Ok
     }
 }
@@ -80,17 +88,18 @@ priv fn sample(extra: u64) -> Fake {
           "screen": "window", "fps": 120,
           "words": { "colour": "#FFDBF0", "say": ["let go", "deeper with every breath"] },
           "spiral": { "a": "#9E59F2", "b": "#141A40" },
-          "sound": { "bed_db": -24, "bed": [{ "hz": 200, "binaural": 3, "db": -6 }, { "hz": 136, "pulse": 4.5, "db": -9 }] },
+          "sound": { "bed_db": -24 },
           "themes": { "coast": { "weight": 8 }, "coast/storm": { "weight": 4, "inherit": true, "skip": ["*.gif", "IMG_10074.jpg"] }, "city": { "on": false }, "city/rain": { "weight": 3 } },
           "patterns": { "slow_flash": { "weight": 5 }, "sub_text": { "weight": 5 }, "flash_text": { "on": false }, "drift": { "weight": 3 } },
-          "inputs": { "drift_speed": 2.6, "depth": 7.5 }
+          "inputs": { "swirl": 2.6, "depth": 0.75 }
         }
         """
         now: live.Now {
             folder: "D:/shows/evening", pattern: "drift", themes: ["coast", "coast/night"], found_themes: move themes
-            found_patterns: names_of("accelerate, slow_flash, sub_text, flash_text, simple, super_parallel, animation, drift, custom_1, tide")
-            held: false, inputs: [dialled("drift_speed", 0.0, 4.0, 1.5, 2.6), dialled("cut", 16.0, 256.0, 64.0, 64.0), dialled("depth", 0.0, 10.0, 5.0, 7.5), dialled("calm", 0.0, 1.0, 0.0, 0.0)], changed: false
-            notes: [live.Note { file: "custom_1.pattern", line: 2, col: 9, text: "expected a duration" }, live.Note { file: "coast/storm/IMG_10222.jpg", text: "the file is damaged" }]
+            found_patterns: names_of("accelerate, slow_flash, sub_text, flash_text, parallel, super_parallel, animation, drift, custom_1, tide")
+            held: false, inputs: [dialled("swirl", 0.0, 4.0, 1.5, 2.6), live.Input { time: true, ..dialled("picture_time", 0.3, 4.0, 1.0, 1.0) }, dialled("depth", 0.0, 0.9, 0.4, 0.75), dialled("words", 0.0, 1.0, 0.5, 0.5)], changed: false
+            headset: "The headset is showing it too"
+            notes: [live.Note { file: "custom_1.pattern", line: 2, col: 9, text: (fault_in(BROKEN) ?? Fault {}).text }, live.Note { file: "coast/storm/IMG_10222.jpg", text: "the file is damaged" }]
         }
         sharing: wire.Sharing { rules: wire.Rules { allow: true, code: "K7QD-M2XP-9RTW-4HJC" }, remotes: 1, addresses: ["192.168.1.20"], trouble: "" }
         seats: [
@@ -102,21 +111,25 @@ priv fn sample(extra: u64) -> Fake {
 }
 
 pub const DRIFT: str = """
-pattern drift for 2048f {
-  input drift_speed 0..4 = 1.5 glide 2s
-  input cut 16..256 = 64
-  every [cut]f {
-    image primary zoom (curve 0 -> 0.25)
+# Pictures drift closer, with a word on every second one.
+pattern drift for 24s {
+  input swirl 0..4 = 1.5                 # how fast the spiral turns
+  input picture_time 0.3s..4s = 1s       # how long each picture stays
+  input depth 0..0.9 = 0.4
+  input words 0..1 = 0.5
+
+  every picture_time {
+    image zoom 0 -> depth
+    word every 2nd chance words show 0..0.5
   }
-  every 256f { caption runtime }
-  spiral speed drift_speed
+  spiral speed swirl
 }
 
 """
 
 priv const BROKEN: str = """
-pattern custom_1 for 1024f {
-  every { image primary }
+pattern custom_1 for 8s {
+  every 0.5 { image }
 }
 
 """
