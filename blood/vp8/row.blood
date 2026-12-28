@@ -149,10 +149,10 @@ priv fn decode_row(
                 if !any { counts = [0; 32] }
                 submodes_luma(submodes, counts, mut d.coef, mut out, y, stride, d.edge, t, col == 0)
             } else {
-                whole(m.mode, mut out, y, stride, true, d.edge, t, col == 0, row == 0)
+                whole(m.mode, mut out, Square { at: y, t }, Square { at: y + 8, t: t + 8 }, stride, 16, d.edge, col == 0, row == 0)
             }
-            whole(m.chroma, mut out, u, stride, false, d.edge, side + 1 + col * 8, col == 0, row == 0)
-            whole(m.chroma, mut out, v, stride, false, d.edge, side * 2 + 1 + col * 8, col == 0, row == 0)
+            let t_u = side + 1 + col * 8
+            whole(m.chroma, mut out, Square { at: u, t: t_u }, Square { at: v, t: t_u + side }, stride, 8, d.edge, col == 0, row == 0)
         }
         if any {
             if m.mode != .Sub {

@@ -8,49 +8,87 @@ priv fn narrowed(v: simd<i16, 16>) -> simd<u8, 16> {
     out
 }
 
-/// Fills a square of 16 pixels, or of 8, from the row above it, `top[t..]`, whose corner is `top[t - 1]`, and the column to its
-/// left. Every mode comes to one row for all rows, plus, for some, the pixel to the left of each.
+/// Where a square to predict lies: `at` in the picture and `t` in the row of pixels above it, whose corner is `t - 1`.
+@derive(Copy)
+priv struct Square { at: u64, t: u64 }
+
+/// Predicts two squares, 8 pixels wide and `size` high: both chroma planes, or the halves of luma, which share their left
+/// neighbours and their average. Every mode comes to one row for all rows, plus, for some, the pixel to the left of each.
 @inline(never) @overflow(wrap)
-priv fn whole(mode: Mode, mut out: [u8], at: u64, stride: u64, large: bool, top: [u8], t: u64, first_col: bool, first_row: bool) {
-    let above = std.simd.i16x16.widen_u8(std.simd.u8x16.load(top, t))
-    let size: u64 = if large { 16 } else { 8 }
-    if out.len() < 16 { return }
-    let last = out.len() - 16
-    let slant = mode == .Gradient || mode == .Horizontal
+priv fn whole(mode: Mode, mut out: [u8], a: Square, b: Square, stride: u64, size: u64, top: [u8], first_col: bool, first_row: bool) {
+    if out.len() < 8 { return }
+    let last = out.len() - 8
+    let luma = size == 16
+    // Left of the second half of luma is the first half, so both use the first's.
+    let beside = if luma { a.at - 1 } else { b.at - 1 }
+    let above = std.simd.i16x16.splat(0)
+    eights(top, a.t, b.t) { v => above = std.simd.i16x16.widen_u8(v) }
     let row = std.simd.i16x16.splat(0)
+    let slant = mode == .Gradient || mode == .Horizontal
     if mode == .Gradient {
-        row = above - std.simd.i16x16.splat(top[t - 1].to_i16())
+        halves(top[a.t - 1], if luma { top[a.t - 1] } else { top[b.t - 1] }) { v => row = above - v }
     } else if mode == .Vertical {
         row = above
     } else if mode != .Horizontal {
-        let sum: u32 = 0
-        let shift: u32 = if large { 3 } else { 2 }
+        let sum_a: u32 = 0
+        let sum_b: u32 = 0
+        let shift: u32 = if luma { 3 } else { 2 }
         if !first_row {
-            let used = above
-            if !large { used = used * std.simd.i16x16.from_array([1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0]) }
-            sum = std.simd.i16x16.reduce_add(used).to_u32()
+            let first = std.simd.i16x16.from_array([1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0])
+            sum_a = std.simd.i16x16.reduce_add(above * first).to_u32()
+            sum_b = std.simd.i16x16.reduce_add(above).to_u32() - sum_a
             shift += 1
         }
         if !first_col {
-            let a = at - 1
+            let x = a.at - 1
+            let y = beside
             for _ in 0..size {
-                if a > last { return }
-                sum += out[a].to_u32()
-                a += stride
+                if x > last || y > last { return }
+                sum_a += out[x].to_u32()
+                if !luma { sum_b += out[y].to_u32() }
+                x += stride
+                y += stride
             }
             shift += 1
         }
-        let flat = if first_row && first_col { 128 } else { (sum + (1u32 << (shift - 1))) >> shift }
-        row = std.simd.i16x16.splat(flat.to_i16())
+        if luma {
+            sum_a += sum_b
+            sum_b = sum_a
+        }
+        if first_row && first_col {
+            row = std.simd.i16x16.splat(128)
+        } else {
+            let half = 1u32 << (shift - 1)
+            halves(((sum_a + half) >> shift).to_u8(), ((sum_b + half) >> shift).to_u8()) { v => row = v }
+        }
     }
-    let a = at
+    let x = a.at
+    let y = b.at
+    let z = beside
     for _ in 0..size {
-        if a > last || a == 0 { return }
+        if x > last || y > last || z > last || x == 0 { return }
         let v = row
-        if slant { v = v + std.simd.i16x16.splat(if first_col { 129 } else { out[a - 1].to_i16() }) }
-        pack(v) { p => if large { p.store(mut out, a) } else { std.bytes.store_u64_le_slice(mut out, a, std.bytes.load_u64_le(p.to_array(), 0)) } }
-        a += stride
+        if slant {
+            if first_col { v = v + std.simd.i16x16.splat(129) } else { halves(out[x - 1], out[z]) { l => v = v + l } }
+        }
+        pack(v) { p =>
+            let t = p.to_array()
+            std.bytes.store_u64_le_slice(mut out, x, std.bytes.load_u64_le(t, 0))
+            std.bytes.store_u64_le_slice(mut out, y, std.bytes.load_u64_le(t, 8))
+        }
+        x += stride
+        y += stride
+        z += stride
     }
+}
+
+/// `a` in the first 8 lanes and `b` in the rest.
+@inline @overflow(wrap)
+priv fn halves(a: u8, b: u8, then: simd<i16, 16> -> ()) {
+    let t = [0u8; 32]
+    std.simd.i16x8.splat(a.to_i16()).store(mut t, 0)
+    std.simd.i16x8.splat(b.to_i16()).store(mut t, 16)
+    then(std.simd.i16x16.load(t, 0))
 }
 
 /// How submodes from vertical on (vertical, horizontal, down-right, vertical-right, down-left, vertical-left,
