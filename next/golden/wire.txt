@@ -1,0 +1,54 @@
+asked	"look"	do "look"	do "look"
+asked	"save"	do "save"	do "save"
+asked	"reset"	do "reset"	do "reset"
+asked	"next"	do "next"	do "next"
+asked	"quit"	do "quit"	bad: expected FromAfar, found Token.Str at byte 0
+asked	"watch"	watch	watch
+asked	 "look" 	do "look"	do "look"
+asked		nothing	nothing
+asked	   	nothing	nothing
+asked	look	bad: expected a JSON value, found Token.Other at byte 0	bad: expected a JSON value, found Token.Other at byte 0
+asked	"Look"	bad: expected Request, found Token.Str at byte 0	bad: expected FromAfar, found Token.Str at byte 0
+asked	"dance"	bad: expected Request, found Token.Str at byte 0	bad: expected FromAfar, found Token.Str at byte 0
+asked	{}	bad: expected str, found Token.Close at byte 1	bad: expected str, found Token.Close at byte 1
+asked	[]	bad: expected Request, found Token.OpenList at byte 0	bad: expected FromAfar, found Token.OpenList at byte 0
+asked	3	bad: expected Request, found Token.Number at byte 0	bad: expected FromAfar, found Token.Number at byte 0
+asked	{"play":{"source":"pattern p for 1s { image }"}}	do {"play":{"source":"pattern p for 1s { image }"}}	do {"play":{"source":"pattern p for 1s { image }"}}
+asked	{"play":{}}	bad: field `source`: expected str, found Token.Missing at byte 0	bad: field `source`: expected str, found Token.Missing at byte 0
+asked	{"play":{"source":3}}	bad: field `source`: expected str, found Token.Number at byte 18	bad: field `source`: expected str, found Token.Number at byte 18
+asked	{"play":{"source":"x","y":1}}	do {"play":{"source":"x"}}	bad: field `y`: expected a known field, found Token.Str at byte 22
+asked	"play"	bad: field `source`: expected str, found Token.Missing at byte 0	bad: field `source`: expected str, found Token.Missing at byte 0
+asked	{"play":"x"}	bad: expected Request, found Token.Str at byte 8	bad: expected FromAfar, found Token.Str at byte 8
+asked	{"read":{"pattern":"parallel"}}	do {"read":{"pattern":"parallel"}}	do {"read":{"pattern":"parallel"}}
+asked	{"open":{"folder":"C:\\\\shows"}}	do {"open":{"folder":"C:\\\\shows"}}	bad: expected FromAfar, found Token.Str at byte 0
+asked	{"see":{"path":"a.png"}}	do {"see":{"path":"a.png"}}	bad: expected FromAfar, found Token.Str at byte 0
+asked	{"look":{}}	do "look"	do "look"
+asked	{"look":null}	bad: expected Request, found Token.Null at byte 8	bad: expected FromAfar, found Token.Null at byte 8
+asked	{"change":{"show":{"fps":60}}}	do {"change":{"show":{"fps":60},"over":1.0}}	do {"change":{"show":{"fps":60},"over":1.0}}
+asked	{"change":{"show":{"fps":60},"over":0}}	do {"change":{"show":{"fps":60},"over":0.0}}	do {"change":{"show":{"fps":60},"over":0.0}}
+asked	{"change":{"show":{},"over":3601}}	bad: field `over`: expected Seconds (self >= 0.0 && self <= 3600.0), found Token.Number at byte 28	bad: field `over`: expected Seconds (self >= 0.0 && self <= 3600.0), found Token.Number at byte 28
+asked	{"change":{"over":1}}	bad: field `show`: expected Value, found Token.Missing at byte 0	bad: field `show`: expected Value, found Token.Missing at byte 0
+asked	{"change":{"show":{"zoom":0.50,"a":[1,{"b":null}]},"over":2.5}}	do {"change":{"show":{"zoom":0.50,"a":[1,{"b":null}]},"over":2.5}}	do {"change":{"show":{"zoom":0.50,"a":[1,{"b":null}]},"over":2.5}}
+asked	{"picture":{"side":400}}	picture 400	picture 400
+asked	{"picture":{"side":4}}	picture 16	picture 16
+asked	{"picture":{"side":99999}}	picture 1200	picture 1200
+asked	{"picture":{}}	bad: field `side`: expected u32, found Token.Missing at byte 0	bad: field `side`: expected u32, found Token.Missing at byte 0
+asked	{"picture":{"side":-1}}	bad: field `side`: expected u32, found Token.Number at byte 19	bad: field `side`: expected u32, found Token.Number at byte 19
+asked	{"save":{},"look":{}}	bad: expected `}`, found Token.Comma at byte 10	bad: expected `}`, found Token.Comma at byte 10
+asked	"look" "look"	bad: expected the end of the input, found Token.Str at byte 7	bad: expected the end of the input, found Token.Str at byte 7
+asked	"look"x	bad: expected the end of the input, found Token.Other at byte 6	bad: expected the end of the input, found Token.Other at byte 6
+asked	{"change":{"show":{"fps":60}}	bad: expected a JSON value, found Token.End at byte 29	bad: expected a JSON value, found Token.End at byte 29
+asked	"watch" more	watch	watch
+asked	{"change":{"show":null}}	do {"change":{"show":null,"over":1.0}}	do {"change":{"show":null,"over":1.0}}
+answered	"ok"	"ok"
+answered	{"look":{"show":{"screen":"full","paused":false,"opacity":0.35,"fps":120,"theme_change":"time","theme_seconds":20.0,"theme_chance":0.25,"zoom":0.5,"spiral":{"a":"#FF96C832","b":"#00000032","reverse":false},"words":{"colour":"#FF96C8E0","shadow":"#000000C0","say":[]},"sound":{"mute":false,"bed_db":-28.0,"bed":[{"hz":312.0,"binaural":3.0,"pulse":5.0,"db":0.0},{"hz":60.0,"binaural":3.0,"pulse":3.25,"db":-6.0}]},"themes":{},"patterns":{},"inputs":{}},"now":{"folder":"D:\\\\shows\\\\coast","pattern":"parallel","held":true,"themes":["coast/night","/"],"loading":true,"headset":"Playing in the headset","late":12,"found_themes":["coast/night","/","é"],"found_patterns":[],"inputs":[{"name":"depth","at":{"low":0.0,"high":0.9,"start":0.4,"now":0.123456,"goal":1e-7},"time":true}],"changed":false,"notes":[{"file":"waves.pattern","line":3,"col":7,"text":"`zom` is not known; did you mean `zoom`?"},{"file":"","line":0,"col":0,"text":"d:/Shows/COAST\\\\a.png cannot be read \\"now\\"\\n"}]}}}	{"look":{"show":{"screen":"full","paused":false,"opacity":0.35,"fps":120,"theme_change":"time","theme_seconds":20.0,"theme_chance":0.25,"zoom":0.5,"spiral":{"a":"#FF96C832","b":"#00000032","reverse":false},"words":{"colour":"#FF96C8E0","shadow":"#000000C0","say":[]},"sound":{"mute":false,"bed_db":-28.0,"bed":[{"hz":312.0,"binaural":3.0,"pulse":5.0,"db":0.0},{"hz":60.0,"binaural":3.0,"pulse":3.25,"db":-6.0}]},"themes":{},"patterns":{},"inputs":{}},"now":{"folder":"coast","pattern":"parallel","held":true,"themes":["coast/night","/"],"loading":true,"headset":"Playing in the headset","late":12,"found_themes":["coast/night","/","é"],"found_patterns":[],"inputs":[{"name":"depth","at":{"low":0.0,"high":0.9,"start":0.4,"now":0.123456,"goal":1e-7},"time":true}],"changed":false,"notes":[{"file":"waves.pattern","line":3,"col":7,"text":"`zom` is not known; did you mean `zoom`?"},{"file":"","line":0,"col":0,"text":"coast\\\\a.png cannot be read \\"now\\"\\n"}]}}}
+answered	{"look":{"show":{"screen":"overlay","paused":false,"opacity":0.35,"fps":90,"theme_change":"time","theme_seconds":20.0,"theme_chance":0.25,"zoom":0.5,"spiral":{"a":"#FF96C832","b":"#00000032","reverse":false},"words":{"colour":"#FF96C8E0","shadow":"#000000C0","say":[]},"sound":{"mute":false,"bed_db":-28.0,"bed":[{"hz":312.0,"binaural":3.0,"pulse":5.0,"db":0.0},{"hz":60.0,"binaural":3.0,"pulse":3.25,"db":-6.0}]},"themes":{"coast/night":{"on":true,"weight":3,"only":false,"inherit":false,"skip":["*.gif"]}},"patterns":{},"inputs":{"depth":0.5}},"now":{"folder":"D:\\\\shows\\\\coast","pattern":"parallel","held":true,"themes":["coast/night","/"],"loading":true,"headset":"Playing in the headset","late":12,"found_themes":["coast/night","/","é"],"found_patterns":[],"inputs":[{"name":"depth","at":{"low":0.0,"high":0.9,"start":0.4,"now":0.123456,"goal":1e-7},"time":true}],"changed":false,"notes":[{"file":"waves.pattern","line":3,"col":7,"text":"`zom` is not known; did you mean `zoom`?"},{"file":"","line":0,"col":0,"text":"d:/Shows/COAST\\\\a.png cannot be read \\"now\\"\\n"}]}}}	{"look":{"show":{"screen":"overlay","paused":false,"opacity":0.35,"fps":90,"theme_change":"time","theme_seconds":20.0,"theme_chance":0.25,"zoom":0.5,"spiral":{"a":"#FF96C832","b":"#00000032","reverse":false},"words":{"colour":"#FF96C8E0","shadow":"#000000C0","say":[]},"sound":{"mute":false,"bed_db":-28.0,"bed":[{"hz":312.0,"binaural":3.0,"pulse":5.0,"db":0.0},{"hz":60.0,"binaural":3.0,"pulse":3.25,"db":-6.0}]},"themes":{"coast/night":{"on":true,"weight":3,"only":false,"inherit":false,"skip":["*.gif"]}},"patterns":{},"inputs":{"depth":0.5}},"now":{"folder":"coast","pattern":"parallel","held":true,"themes":["coast/night","/"],"loading":true,"headset":"Playing in the headset","late":12,"found_themes":["coast/night","/","é"],"found_patterns":[],"inputs":[{"name":"depth","at":{"low":0.0,"high":0.9,"start":0.4,"now":0.123456,"goal":1e-7},"time":true}],"changed":false,"notes":[{"file":"waves.pattern","line":3,"col":7,"text":"`zom` is not known; did you mean `zoom`?"},{"file":"","line":0,"col":0,"text":"coast\\\\a.png cannot be read \\"now\\"\\n"}]}}}
+answered	{"source":{"text":"pattern p for 1s {\\n\\timage # \\"é\\" \\\\\\n}\\n"}}	{"source":{"text":"pattern p for 1s {\\n\\timage # \\"é\\" \\\\\\n}\\n"}}
+answered	{"error":{"why":{"file":"","line":0,"col":0,"text":"D:\\\\shows\\\\coast\\\\show.json has just changed on disk."}}}	{"error":{"why":{"file":"","line":0,"col":0,"text":"coast\\\\show.json has just changed on disk."}}}
+code	K7QD-M2XP-9RTW-4HJC	K7QD-M2XP-9RTW-4HJC
+code	k7qdm2xp9rtw4hjc	K7QD-M2XP-9RTW-4HJC
+code	 K7QD M2XP 9RTW 4HJC 	K7QD-M2XP-9RTW-4HJC
+code	K7QD-M2XP-9RTW-4HJ	none
+code	K7QD-M2XP-9RTW-4HJCA	none
+code	K7QD-M2XP-9RTW-4HJ0	none
+code		none

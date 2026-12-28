@@ -1,0 +1,115 @@
+namespace golden
+
+fn dump_value(v: core.Value) -> str {
+    match v {
+        .Number(n) => bits64(n)
+        .Input(i) => "i$i"
+        .Sum(s) => "s${s.start}+${s.len}"
+    }
+}
+
+priv fn dump_chance(c: core.Chance) -> str { match c { .Of(v) => "of ${dump_value(v)}", .OneIn(v) => "in ${dump_value(v)}" } }
+
+priv fn dump_motion(m: core.Motion) -> str {
+    match m {
+        .Still(x) => dump_value(x)
+        .Move { from, to, block } => "${dump_value(from)}>${dump_value(to)}@$block"
+        .Swell { from, middle, to, block } => "${dump_value(from)}>${dump_value(middle)}>${dump_value(to)}@$block"
+    }
+}
+
+priv fn yes(b: bool) -> u32 { if b { 1 } else { 0 } }
+
+/// Everything in a pattern, in one text.
+fn dump(p: core.Pattern) -> str {
+    let out = "pattern ${p.name}"
+    for i in p.inputs { out.push("\ninput ${i.name} ${bits64(i.low)} ${bits64(i.high)} ${bits64(i.start)} ${yes(i.time)}") }
+    for b in p.blocks {
+        let kind = match b.kind { .Block => "block", .Steps => "steps", .Chance => "chance" }
+        let pace = if b.pace is .Some(v) { dump_value(v) } else { "-" }
+        out.push("\n$kind '${b.name}' end ${b.end} enters ${yes(b.enters)} length ${b.length} after ${b.after} cuts ${b.cuts.start}+${b.cuts.len} pace $pace every ${b.every} apart ${b.apart} chance ${dump_chance(b.chance)}")
+    }
+    for l in p.lines {
+        let kind = match l.kind { .Image => "image", .Word => "word", .Caption => "caption", .Subtext => "subtext", .Spiral => "spiral" }
+        let side = match l.side { .One => "1", .Two => "2", .Either => "either" }
+        let fade = if l.fade is .Some(f) { "${f.rise},${if f.hold is .Some(h) { "$h" } else { "-" }},${f.fall}" } else { "-" }
+        let shown = if l.show is .Some(s) { "${bits64(s.0)}..${bits64(s.1)}" } else { "-" }
+        out.push("\n$kind in ${l.block} from $side moves ${yes(l.moves)} nth ${l.nth} chance ${dump_chance(l.chance)} zoom ${dump_motion(l.zoom)} approach ${dump_motion(l.approach)} opacity ${dump_motion(l.opacity)} speed ${dump_motion(l.speed)} fade $fade show $shown")
+    }
+    if !p.ops.is_empty() { out.push("\nops") }
+    for o in p.ops {
+        out.push(match o { .Number(n) => " ${bits64(n)}", .Input(i) => " i$i", .Add => " +", .Subtract => " -", .Multiply => " *", .Divide => " /", .Min => " min", .Max => " max" })
+    }
+    if !p.cuts.is_empty() { out.push("\ncuts") }
+    for c in p.cuts { out.push(" $c") }
+    out
+}
+
+fn answer(source: str) -> str { match try lang.read(source) { .Ok(p) => dump(p), .Err(e) => e.text() } }
+
+/// Sources and what became of them: the refusal, or all that was read.
+fn language() -> str {
+    let out = ""
+    for b in lang.BUILTINS { let s = lang.builtin(b.kind); line(mut out, [s, answer(s)]) }
+    for s in WHOLE { line(mut out, [s.clone(), answer(s)]) }
+    for s in IN_A_BODY { let whole = "pattern p for 10s {\n$s\n}"; line(mut out, [whole, answer(whole)]) }
+    for n in [64u64, 65] { let s = "pattern a for 1s { ${"word ".repeat(n)}}"; line(mut out, [s, answer(s)]) }
+    for n in [31u64, 32, 33] { let s = "pattern a for 1s { ${"every 1s { ".repeat(n)}word ${"}".repeat(n)} }"; line(mut out, [s, answer(s)]) }
+    for n in [15u64, 16, 17, 40] {
+        let s = "pattern a for 1s { input x 0..1 = 0 word chance [${"x * (".repeat(n)}x${")".repeat(n)}] }"
+        line(mut out, [s, answer(s)])
+    }
+    out
+}
+
+/// The sources without comments, cut into words, numbers and single signs, with blanks as pieces of their own.
+priv fn pieces(source: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < source.len() {
+        let b = source.byte(i)
+        let from = i
+        if b == '#' {
+            while i < source.len() && source.byte(i) != '\n' { i += 1 }
+            continue
+        }
+        while i < source.len() && inside(source.byte(i)) { i += 1 }
+        if i == from { i += 1 }
+        out.push(source[from..i].clone())
+    }
+    out
+}
+
+priv fn inside(b: u8) -> bool { b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '_' }
+
+const SPARE: [str; 48] = [
+    "image", "word", "caption", "subtext", "spiral", "every", "pattern", "usually", "sometimes", "then", "from", "zoom", "approach", "opacity"
+    "anim", "fade", "show", "chance", "speed", "for", "after", "over", "ease", "early", "theme", "either", "in", "out", "hold", "apart", "min", "max"
+    "0", "1", "2", "0.5s", "3rd", "10s", "0.05", "{", "}", "->", "[", "]", "-", "/", "depth", "zom"
+]
+
+/// Built-in patterns with a few pieces lost, doubled, swapped or replaced. The C++ makes the same ones from the seed.
+fn nonsense() -> str {
+    let sources: Vec<Vec<str>> = [pieces(lang.builtin(b.kind)) for b in lang.BUILTINS]
+    let out = ""
+    for seed in 0..NONSENSE {
+        let r = std.rand.seeded(seed)
+        let p = sources[r.below(8)].clone()
+        for _ in 0..1 + r.below(3) {
+            let at = r.below(p.len())
+            match r.below(4) {
+                0 => p[at] = ""
+                1 => { let twice = "${p[at]} ${p[at]}"; p[at] = twice }
+                2 => { let other = r.below(p.len()); p.swap(at, other) }
+                _ => p[at] = SPARE[r.below(48)].clone()
+            }
+        }
+        let text = ""
+        for x in p { text.push(x) }
+        let said = match try lang.read(text) { .Ok(p) => "= ${sum(dump(p))}", .Err(e) => e.text() }
+        line(mut out, [said])
+    }
+    out
+}
+
+const NONSENSE: u64 = 2500

@@ -1,0 +1,14 @@
+/// `golden`: writes what the C++ version in `next/` has to reproduce to the bit, as text files under `next/golden/`.
+Package {
+    name: "golden"
+    entry: "golden.main"
+    caps: [.Env, .Fs, .Stdio, .Clock]
+    deps: [
+        Dep { name: "core" }, Dep { name: "live" }, Dep { name: "lang" }, Dep { name: "visual" }, Dep { name: "engine", allow_ffi: true }
+        Dep { name: "render", allow_ffi: true }, Dep { name: "entrain" }, Dep { name: "glyphs" }
+        Dep { name: "wire", allow_ffi: true }
+        Dep { name: "show", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Stdio] }
+        Dep { name: "themes", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Stdio] }
+    ]
+    ffi: Ffi { symbols: [], windows: Link { libs: ["kernel32", "libvcruntime"] } }
+}

@@ -1,0 +1,31 @@
+namespace themes
+
+/// For `golden`: what is chosen from `n` files and phrases with `seed`.
+pub fn golden(seed: u64, n: u64) -> str {
+    let r = std.rand.seeded(seed)
+    let s = Source { home: 0, entries: [Entry { id: i.to_u32() + 1, rev: 1, path: "" } for i in 0..n] }
+    let out = "next"
+    for _ in 0..40u64 {
+        // Every fifth file cannot be used.
+        if (s.next(mut r) { e => e.id % 5 != 0 }) is .Some(i) { out.push(" ${s.entries[i].id}") } else { out.push(" -") }
+    }
+    out.push(" deal")
+    for _ in 0..40u64 {
+        if (s.deal(mut r) { e => e.id % 7 != 0 }) is .Some(i) {
+            let id = s.entries[i].id
+            s.recent.add(id.to_u64())
+            out.push(" $id")
+        } else { out.push(" -") }
+    }
+    out.push(" words")
+    let w = Words { home: 0, lines: ["phrase $i" for i in 0..n] }
+    let other = Recent {}
+    for _ in 0..40u64 {
+        let i = w.spaced(other, mut r)
+        if i % 3 == 0 { other.add(name_of(w.lines[i])) }
+        out.push(" $i")
+    }
+    out.push(" lot")
+    for _ in 0..40u64 { if (by_lot(n, mut r) { i => i * i % 5 }) is .Some(i) { out.push(" $i") } else { out.push(" -") } }
+    out
+}

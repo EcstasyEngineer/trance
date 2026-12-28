@@ -1,0 +1,69 @@
+namespace golden
+
+/// Writes down all that a pattern asks for, in order.
+priv struct Recorder { said: str = "", rng: std.rand.Rng, pictures: u64 = 0, first: bool = true }
+
+impl core.Control for Recorder {
+    fn get_image(mut h: Self, alternate: bool) -> core.Picture {
+        h.pictures += 1
+        // Now and then there is none.
+        let id: u64 = if h.pictures % 97 == 1 { 0 } else { h.pictures * 2 + if alternate { 1 } else { 0 } }
+        h.said.push(" get:$id")
+        core.Picture { id, width: 4, height: 3 }
+    }
+    fn change_animation(mut h: Self, alternate: bool) { h.said.push(if alternate { " film:2" } else { " film:1" }) }
+    fn change_text(mut h: Self, alternate: bool) { h.said.push(if alternate { " word:2" } else { " word:1" }) }
+    fn change_subtext(mut h: Self, alternate: bool) { h.said.push(if alternate { " rows:2" } else { " rows:1" }) }
+    fn change_small_subtext(mut h: Self, alternate: bool) { h.said.push(if alternate { " caption:2" } else { " caption:1" }) }
+    fn rotate_spiral(mut h: Self, amount: f32) { h.said.push(" turn:${bits32(amount)}") }
+    fn random(mut h: Self, n: u32) -> u32 { h.rng.below(n.to_u64()).to_u32() }
+}
+
+impl core.Draw for Recorder {
+    fn draw_animation_or_image(mut h: Self, anim: core.Anim, picture: core.Picture, alpha: f32, origin: f32, zoom: f32, slot: core.Slot) {
+        let a = match anim { .None => "still", .Primary => "film1", .Alternate => "film2" }
+        let s = match slot { .None => "0", .Primary => "1", .Secondary => "2" }
+        h.said.push(" picture:${picture.id},$a,${bits32(alpha)},${bits32(origin)},${bits32(zoom)},$s")
+    }
+    fn draw_text(mut h: Self, origin: f32, zoom: f32, shadow_origin: f32, shadow_zoom: f32) {
+        h.said.push(" title:${bits32(origin)},${bits32(zoom)},${bits32(shadow_origin)},${bits32(shadow_zoom)}")
+    }
+    fn draw_subtext(mut h: Self, alpha: f32, origin: f32) { h.said.push(" subtext:${bits32(alpha)},${bits32(origin)}") }
+    fn draw_small_subtext(mut h: Self, alpha: f32, origin: f32) { h.said.push(" small:${bits32(alpha)},${bits32(origin)}") }
+    fn draw_spiral(mut h: Self) { h.said.push(" spiral") }
+    fn mutations_enabled(h: Self) -> bool { h.first }
+    fn mutation_frames(h: Self) -> f64 { if h.first { 0.5 } else { 0.0 } }
+}
+
+/// Every pattern by itself. Each frame is one tick, drawn 0, 1, 2 or 3 quarters of a tick on; every eighth is drawn for a
+/// second output too. Its first input goes to its highest value at frame 700 and to its lowest, at once, at 1500. A line holds the sums of ten
+/// frames, and every fiftieth frame is there in full.
+fn patterns() -> str {
+    let out = ""
+    for b in lang.BUILTINS { for run in [(1u64, 3000u64), (2, 1500)] {
+        let (seed, frames) = run
+        line(mut out, ["pattern", b.name.clone(), "$seed", "$frames"])
+        let .Ok(p) = try visual.Playing.open(lang.builtin(b.kind)) else { continue }
+        let h = Recorder { rng: std.rand.seeded(seed) }
+        let sums = ""
+        for t in 0..frames {
+            h.said = ""
+            if t == 700 { let d = p.inputs()[0].clone(); let _ = p.set(d.name, d.high) }
+            if t == 1500 { let d = p.inputs()[0].clone(); let _ = p.set(d.name, d.low, 0.0) }
+            p.tick(mut h)
+            h.first = true
+            p.render(mut h, (t % 4).to_f64() / 4.0)
+            if t % 8 == 0 {
+                h.first = false
+                p.render(mut h, (t % 4).to_f64() / 4.0)
+            }
+            if t % 50 == 0 { line(mut out, ["$t", h.said.clone()]) }
+            sums.push(sum(h.said))
+            if t % 10 == 9 {
+                line(mut out, [sums.clone()])
+                sums = ""
+            }
+        }
+    } }
+    out
+}

@@ -1,0 +1,96 @@
+/// Writes the files that `next/golden/README.txt` describes. From `blood/`:
+///
+///     blood build golden.main --opt z -o ../build/blood/golden.exe
+///     ../build/blood/golden.exe ../next/golden
+namespace golden
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let words = std.os.args()
+        if words.len() != 1 { std.sys.Stdio.eprintln("golden FOLDER"); return 2 }
+        let to = words[0].clone()
+        for f in [
+            ("random.txt", randomness()), ("lang.txt", language()), ("lang_fuzz.txt", nonsense()), ("patterns.txt", patterns())
+            ("engine.txt", shows()), ("drone.txt", drones()), ("settings.txt", settings()), ("wire.txt", messages())
+            ("schema.json", "${live.schema().encode()}\n")
+        ] {
+            let (name, text) = f
+            if (try std.sys.write_text("$to/$name", text)) is .Err(e) { std.sys.Stdio.eprintln("$name: $e"); return 1 }
+        }
+        0
+    }
+}
+
+/// A record is a line, and a tab goes between its fields.
+fn field(mut out: str, text: str) {
+    for i in 0..text.len() {
+        match text.byte(i) {
+            '\n' => out.push("\\n")
+            '\t' => out.push("\\t")
+            '\r' => out.push("\\r")
+            '\\' => out.push("\\\\")
+            _ => {}
+        }
+        let b = text.byte(i)
+        if b == '\n' || b == '\t' || b == '\r' || b == '\\' { continue }
+        let end = i + 1
+        if b >= 128 {
+            if !text.is_char_boundary(i) { continue }
+            while end < text.len() && !text.is_char_boundary(end) { end += 1 }
+        }
+        out.push(text[i..end])
+    }
+}
+
+fn line(mut out: str, fields: Vec<str>) {
+    for i in 0..fields.len() {
+        if i > 0 { out.push("\t") }
+        field(mut out, fields[i])
+    }
+    out.push("\n")
+}
+
+const DIGITS: str = "0123456789abcdef"
+
+fn hex(mut out: str, x: u64, digits: u64) {
+    for i in 0..digits {
+        let d = (x >> ((digits - 1 - i) * 4)) & 15
+        out.push(DIGITS[d..d + 1])
+    }
+}
+
+/// Numbers are written as their bits: 8 digits for an `f32`, 16 for an `f64`.
+fn bits32(x: f32) -> str { let s = ""; hex(mut s, x.to_bits().to_u64(), 8); s }
+fn bits64(x: f64) -> str { let s = ""; hex(mut s, x.to_bits(), 16); s }
+
+/// FNV-1a, 64 bits, of which the low 32 are written.
+fn sum(text: str) -> str {
+    let h: u64 = 0xcbf2_9ce4_8422_2325
+    for i in 0..text.len() { h = (h ^ text.byte(i).to_u64()).wrapping_mul(0x100_0000_01b3) }
+    let s = ""
+    hex(mut s, h & 0xffff_ffff, 8)
+    s
+}
+
+/// Raw draws, whole numbers below a limit, fractions, and what is chosen with them.
+fn randomness() -> str {
+    let out = ""
+    for seed in [0u64, 1, 2, 12345, 0xffff_ffff_ffff_ffff] {
+        let r = std.rand.seeded(seed)
+        let raw = ""
+        for _ in 0..8u64 { hex(mut raw, r.next(), 16); raw.push(" ") }
+        let low = ""
+        for n in [1u64, 2, 3, 4, 7, 100, 1_073_741_824, 0x8000_0000_0000_0001] { for _ in 0..4u64 { low.push("${r.below(n)} ") } }
+        let part = ""
+        for _ in 0..8u64 { part.push("${bits32(r.unit_f32())} ") }
+        let spot = glyphs.Spot {}
+        let spots = ""
+        for _ in 0..16u64 {
+            spot = glyphs.Spot.next(spot) { n => r.below(n.to_u64()).to_u32() }
+            spots.push("${bits32(spot.x)},${bits32(spot.y)} ")
+        }
+        line(mut out, ["draws", "$seed", raw, low, part, spots])
+    }
+    for seed in [1u64, 2] { for n in [1u64, 2, 5, 40] { line(mut out, ["chosen", "$seed", "$n", themes.golden(seed, n)]) } }
+    out
+}

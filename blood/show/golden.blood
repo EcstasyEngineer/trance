@@ -1,0 +1,15 @@
+namespace show
+
+/// For `golden`: what a settings file reads as, what it is with `patch` over it, and the file after saving that.
+pub fn golden(text: str, patch: str) -> Vec<str> {
+    let read = match try read_show(text) {
+        .Ok(s) => std.json.encode(s)
+        .Err(e) => { let (line, col) = line_of_byte(text, e.at); "$line:$col: ${e.why}" }
+    }
+    let layer = std.json.decode<std.json.Value>(patch) catch { e => return [read, "not JSON: ${e.format()}", ""] }
+    layer = live.overlay(nothing(), layer)
+    match try live.resolve(text, layer) {
+        .Ok(s) => if wrong_with(s) is .Some(w) { [read, w.why, ""] } else { [read, std.json.encode(s), merged(text, layer)] }
+        .Err(e) => [read, plainly(e), ""]
+    }
+}

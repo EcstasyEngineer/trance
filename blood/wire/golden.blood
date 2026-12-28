@@ -1,0 +1,17 @@
+namespace wire
+
+/// For `golden`: what the player makes of a line, from this computer and from a remote.
+pub fn golden_line(line: str) -> Vec<str> { [heard(read_line(std.bytes.of_str(line), false)), heard(read_line(std.bytes.of_str(line), true))] }
+
+priv fn heard(move l: Line) -> str {
+    match move l {
+        .Blank => "nothing"
+        .Watch => "watch"
+        .Bad(why) => "bad: $why"
+        .Ask(.Picture { side }) => "picture $side"
+        .Ask(.Do(r)) => "do ${std.json.encode(r)}"
+    }
+}
+
+/// An answer as a program here gets it, and as a remote does.
+pub fn golden_reply(r: live.Reply, folder: str) -> Vec<str> { [std.json.encode(r), std.json.encode(from_afar(r, folder))] }

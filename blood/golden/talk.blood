@@ -1,0 +1,84 @@
+namespace golden
+
+/// Settings files, and changes to lay over them.
+const SETTINGS: [(str, str); 73] = [
+    ("", "{}"), ("{}", "null"), ("  \n", "{\"fps\":60}"), ("{\"fps\":90}", "{\"fps\":null}"), ("{\"fps\":90}", "{\"fps\":60,\"zoom\":null}")
+    ("{\n    \"zoom\" : 0.50,\n    \"fps\":  90 ,\n    \"themes\": { \"coast\": {\"weight\": 3} }\n}\n", "{\"fps\":60,\"themes\":{\"coast\":{\"on\":false},\"new\":{\"only\":true}}}")
+    ("{\"themes\":{\"a\\\"}{\\u00e9\":{\"skip\":[\"}],{\\\\\"]}},\"fps\":1}", "{\"themes\":{\"a\\\"}{é\":{\"on\":false}},\"fps\":2}")
+    ("{\"zoom\":0.1}", "{\"zoom\":0.3}"), ("{\"opacity\":1,\"zoom\":1e-3,\"theme_seconds\":12.5}", "{\"opacity\":0.35,\"theme_chance\":0.1234567}")
+    ("{\"sound\":{\"mute\":true,\"bed_db\":-33.3,\"bed\":[]}}", "{\"sound\":{\"bed\":null}}"), ("{\"sound\":{\"bed\":[{\"hz\":100},{}]}}", "{\"sound\":{\"bed\":[{\"hz\":20,\"db\":-24,\"pulse\":40,\"binaural\":40}]}}")
+    ("{\"screen\":\"window\",\"paused\":true,\"theme_change\":\"chance\"}", "{\"screen\":\"overlay\"}"), ("{\"screen\":\"hidden\",\"theme_change\":\"off\"}", "{\"screen\":\"full\"}")
+    ("{\"spiral\":{\"a\":\"#112233\",\"b\":\"#aabbccdd\",\"reverse\":true},\"words\":{\"colour\":\"#FFFFFF\",\"shadow\":\"#000000\",\"say\":[\"a\\nb\",\"\\\"\"]}}", "{\"words\":{\"say\":[]}}")
+    ("{\"patterns\":{\"accelerate\":{\"on\":false,\"weight\":4294967295,\"only\":true}},\"inputs\":{\"depth\":0.7,\"x\":-1e30}}", "{\"inputs\":{\"depth\":null,\"y\":3}}")
+    ("{\"inputs\":{\"b\":1,\"a\":2}}", "{\"inputs\":{\"c\":3,\"b\":0.1}}")
+    ("{\"fsp\":60}", "{\"fsp\":60}"), ("{\"fps\":0}", "{\"fps\":0}"), ("{\"fps\":241}", "{\"fps\":241}"), ("{\"fps\":1.5}", "{\"fps\":\"60\"}"), ("{\"fps\":-1}", "{\"fps\":true}")
+    ("{\"zoom\":2}", "{\"zoom\":-0.1}"), ("{\"opacity\":-0.1}", "{\"opacity\":1.01}"), ("{\"theme_seconds\":-3}", "{\"theme_seconds\":3601}"), ("{\"theme_chance\":1.5}", "{\"theme_chance\":[]}")
+    ("{\"sound\":{\"bed_db\":40}}", "{\"sound\":{\"bed_db\":-60.5}}"), ("{\"sound\":{\"bed\":[{\"hz\":5}]}}", "{\"sound\":{\"bed\":[{\"hz\":1001}]}}"), ("{\"sound\":{\"bed\":[{\"db\":60}]}}", "{\"sound\":{\"bed\":[{\"db\":-25}]}}")
+    ("{\"sound\":{\"bed\":[{\"pulse\":41}]}}", "{\"sound\":{\"bed\":[{\"binaural\":-1}]}}"), ("{\"sound\":{\"volume\":1}}", "{\"sound\":3}")
+    ("{\"sound\":{\"bed\":[{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}]}}", "{\"sound\":{\"bed\":[{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}]}}")
+    ("{\"spiral\":{\"a\":\"red\"}}", "{\"spiral\":{\"b\":\"#12345\"}}"), ("{\"words\":{\"colour\":\"#GG0000\"}}", "{\"words\":{\"shadow\":\"\"}}"), ("{\n  \"fps\": 60,\n  \"words\": { \"shadow\": \"#0000\" }\n}", "{}")
+    ("{\"screen\":\"Full\"}", "{\"screen\":\"big\"}"), ("{\"theme_change\":3}", "{\"theme_change\":null}"), ("{\"paused\":1}", "{\"paused\":\"yes\"}"), ("{\"themes\":[]}", "{\"themes\":{\"a\":3}}")
+    ("{\"themes\":{\"a\":{\"wieght\":3}}}", "{\"themes\":{\"a\":{\"weight\":-3}}}"), ("{\"themes\":{\"a\":{\"weight\":4294967296}}}", "{\"themes\":{\"a\":{\"skip\":\"x\"}}}"), ("{\"patterns\":{\"a\":{\"skip\":[]}}}", "{\"patterns\":null}")
+    ("[]", "[]"), ("3", "3"), ("null", "true"), ("{", "{"), ("{\"fps\"", "{\"fps\":}"), ("{\"fps\":60,}", "{\"fps\":60}}"), ("{\"fps\":60} x", "x"), ("{fps:60}", "{'fps':60}"), ("{\"fps\":060}", "{\"fps\":+60}")
+    ("{\"fps\":60\n\"zoom\":1}", "{\"fps\" 60}"), ("{\"fps\":60,\"fps\":70}", "{\"fps\":60,\"fps\":70}"), ("{\"zoom\":.5}", "{\"zoom\":5.}"), ("{\"zoom\":1e999}", "{\"zoom\":1e-999}"), ("{\"zoom\":NaN}", "{\"zoom\":-0}")
+    ("{\"words\":{\"say\":[\"\\ud83d\\ude00\",\"\\u0001\",\"\\/\"]}}", "{\"words\":{\"say\":[\"é😀\"]}}"), ("{\"words\":{\"say\":[\"\\x\"]}}", "{\"words\":{\"say\":[\"\\ud83d\"]}}"), ("{\"words\":{\"say\":[\"a\nb\"]}}", "{\"words\":{\"say\":[3]}}")
+    ("// no\n{\"fps\":60}", "/**/{}"), ("{\"fps\":60}\n\n", "{\"paused\":true}"), ("{ }", "{\"fps\":60}"), (" {} ", "{\"zoom\":0.25}"), ("{\"themes\":{}}", "{\"themes\":{\"a b\":{\"on\":false,\"skip\":[\"x.gif\",\"y\"]}}}")
+    ("{\"zoom\":0.33333333333333333333}", "{\"zoom\":0.1000000014901161}"), ("{\"theme_seconds\":3600}", "{\"theme_seconds\":0}"), ("{\"zoom\":5e-324}", "{\"zoom\":1e-45}"), ("{\"inputs\":{\"a\":1e39}}", "{\"inputs\":{\"a\":16777217}}")
+    ("{\"inputs\":{\"a\":0.1,\"b\":100000,\"c\":1e7,\"d\":123456.789,\"e\":1e-7}}", "{\"inputs\":{\"f\":1e20,\"g\":3.4e38,\"h\":0.0001}}"), ("{\"inputs\":{\"a\":1e21,\"b\":1e16,\"c\":-0.0}}", "{\"inputs\":{\"a\":null}}")
+    ("{\"inputs\":null}", "{\"inputs\":{\"a\":\"x\"}}"), ("{\"spiral\":null}", "{\"spiral\":{}}"), ("{\"themes\":{\"a\":null}}", "{\"themes\":{\"a\":{}}}"), ("\u{feff}{}", "{}")
+]
+
+fn settings() -> str {
+    let out = ""
+    for s in SETTINGS {
+        let fields: Vec<str> = [s.0.clone(), s.1.clone()]
+        for x in show.golden(s.0, s.1) { fields.push(x.clone()) }
+        line(mut out, fields)
+    }
+    out
+}
+
+const LINES: [str; 42] = [
+    "\"look\"", "\"save\"", "\"reset\"", "\"next\"", "\"quit\"", "\"watch\"", " \"look\" ", "", "   ", "look", "\"Look\"", "\"dance\"", "{}", "[]", "3"
+    "{\"play\":{\"source\":\"pattern p for 1s { image }\"}}", "{\"play\":{}}", "{\"play\":{\"source\":3}}", "{\"play\":{\"source\":\"x\",\"y\":1}}", "\"play\"", "{\"play\":\"x\"}"
+    "{\"read\":{\"pattern\":\"parallel\"}}", "{\"open\":{\"folder\":\"C:\\\\shows\"}}", "{\"see\":{\"path\":\"a.png\"}}", "{\"look\":{}}", "{\"look\":null}"
+    "{\"change\":{\"show\":{\"fps\":60}}}", "{\"change\":{\"show\":{\"fps\":60},\"over\":0}}", "{\"change\":{\"show\":{},\"over\":3601}}", "{\"change\":{\"over\":1}}", "{\"change\":{\"show\":{\"zoom\":0.50,\"a\":[1,{\"b\":null}]},\"over\":2.5}}"
+    "{\"picture\":{\"side\":400}}", "{\"picture\":{\"side\":4}}", "{\"picture\":{\"side\":99999}}", "{\"picture\":{}}", "{\"picture\":{\"side\":-1}}"
+    "{\"save\":{},\"look\":{}}", "\"look\" \"look\"", "\"look\"x", "{\"change\":{\"show\":{\"fps\":60}}", "\"watch\" more", "{\"change\":{\"show\":null}}"
+]
+
+/// Requests by line, as the player understands them from this computer and from a remote; then answers, as they are sent to
+/// each of the two; then pairing codes as typed.
+fn messages() -> str {
+    let out = ""
+    for l in LINES {
+        let fields: Vec<str> = ["asked", l.clone()]
+        for x in wire.golden_line(l) { fields.push(x.clone()) }
+        line(mut out, fields)
+    }
+    let folder = "D:\\shows\\coast"
+    let notes: Vec<live.Note> = [
+        live.Note { file: "waves.pattern", line: 3, col: 7, text: "`zom` is not known; did you mean `zoom`?" }
+        live.Note { text: "d:/Shows/COAST\\a.png cannot be read \"now\"\n" }
+    ]
+    let now = live.Now {
+        folder: folder.clone(), pattern: "parallel", held: true, themes: ["coast/night", "/"], loading: true, headset: "Playing in the headset", late: 12
+        found_themes: ["coast/night", "/", "é"], found_patterns: [], changed: false, notes: move notes
+        inputs: [live.Input { name: "depth", at: live.Bounds { low: 0.0, high: 0.9, start: 0.4, now: 0.123456, goal: 1.0e-7 }, time: true }]
+    }
+    let s = live.Show { fps: live.Fps(90), screen: .Overlay }
+    s.themes.insert("coast/night", live.Theme { weight: 3, skip: ["*.gif"] })
+    s.inputs.insert("depth", 0.5)
+    for r in [
+        live.Reply.Ok, .Look { show: live.Show {}, now: now.clone() }, .Look { show: s, now }, .Source { text: "pattern p for 1s {\n\timage # \"é\" \\\n}\n" }
+        .Error { why: live.Note { text: "D:\\shows\\coast\\show.json has just changed on disk." } }
+    ] {
+        let fields: Vec<str> = ["answered"]
+        for x in wire.golden_reply(r, folder) { fields.push(x.clone()) }
+        line(mut out, fields)
+    }
+    for c in ["K7QD-M2XP-9RTW-4HJC", "k7qdm2xp9rtw4hjc", " K7QD M2XP 9RTW 4HJC ", "K7QD-M2XP-9RTW-4HJ", "K7QD-M2XP-9RTW-4HJCA", "K7QD-M2XP-9RTW-4HJ0", ""] {
+        line(mut out, ["code", c.clone(), wire.code_in(c) ?? "none"])
+    }
+    out
+}

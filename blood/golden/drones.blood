@@ -1,0 +1,51 @@
+namespace golden
+
+/// `n` frames; those that `keep` are written, as left and right.
+priv fn play(mut b: entrain.Bed, mut out: str, n: u64, every: u64) {
+    let sound = Vec.filled<f32>(n * 2, 0.0)
+    b.fill(mut sound)
+    let i: u64 = 0
+    while i < n {
+        out.push("${bits32(sound[2 * i])}${bits32(sound[2 * i + 1])}\n")
+        i += every
+    }
+}
+
+priv fn named(name: str) -> live.Sound { live.Sound { bed: live.drone(name) ?? [] } }
+
+/// Each named drone at 48000 Hz: its first 256 frames, and then every 997th of 10 seconds. Then one bed through every change there
+/// is, in steps of 0.1 s of which every 40th frame is written.
+fn drones() -> str {
+    let out = ""
+    for name in live.DRONES {
+        line(mut out, ["drone", name.clone()])
+        let b = entrain.Bed.new(48000)
+        b.set(named(name), false)
+        play(mut b, mut out, 256, 1)
+        play(mut b, mut out, 480000, 997)
+    }
+    let b = entrain.Bed.new(48000)
+    for step in 0..30u64 {
+        match step {
+            0 => b.set(named("bimbo-drone"), false)
+            3 => b.set(named("reactor"), false)
+            5 => b.set(named("descent"), false)
+            9 => b.set(live.Sound { bed_db: live.BedLevel(-20.0), ..named("descent") }, false)
+            13 => b.set(live.Sound { mute: true, ..named("descent") }, false)
+            14 => b.set(named("sacred"), false, 0.5)
+            16 => b.set(named("sacred"), true)
+            17 => b.set(named("sacred"), false)
+            18 => b.set(live.Sound { bed: [live.Tone { hz: live.Pitch(100.0) }] }, false)
+            20 => b.set_rate(44100)
+            21 => b.set(live.Sound { bed: [live.Tone { hz: live.Pitch(100.0), pulse: live.Beat(2.0) }] }, false)
+            23 => b.set(live.Sound { bed: [] }, false)
+            26 => b.set(named("warm"), false)
+            27 => b.cut()
+            28 => b.leave()
+            _ => {}
+        }
+        line(mut out, ["step", "$step", if b.silent() { "silent" } else { "heard" }])
+        play(mut b, mut out, 4800, 40)
+    }
+    out
+}

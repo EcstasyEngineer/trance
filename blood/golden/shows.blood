@@ -1,0 +1,145 @@
+namespace golden
+
+/// A bank by the book. Themes are numbered from 1. A picture's id is its theme times 1000 and a count, or 900 and up for a film's frames.
+priv struct Script {
+    side: [u64; 2] = [1, 2]
+    /// The theme whose film each side shows, until the next cut.
+    film: [u64; 2] = [1, 2]
+    ready: bool = true
+    cuts: u64 = 0
+    ticks: u64 = 0
+    phrases: u64 = 0
+    pinned: bool = false
+}
+
+priv fn at(second: bool) -> u64 { if second { 1 } else { 0 } }
+
+impl core.Bank for Script {
+    fn image(mut b: Self, second: bool) -> core.Picture {
+        b.cuts += 1
+        core.Picture { id: b.side[at(second)] * 1000 + b.cuts % 900, width: 4, height: 3 }
+    }
+    fn change_film(mut b: Self, second: bool) { b.film[at(second)] = b.side[at(second)] }
+    fn frame(mut b: Self, picture: core.Picture, second: bool, moves: bool) -> core.Picture {
+        if moves { core.Picture { id: b.film[at(second)] * 1000 + 900 + b.ticks / 4 % 100, width: 4, height: 3 } } else { picture }
+    }
+    fn phrase(mut b: Self, second: bool, use_: core.Use, mut out: str) {
+        if b.pinned {
+            if use_ == .Title { b.phrases += 1 }
+            out.push("pinned\nphrase ${b.phrases}")
+            return
+        }
+        b.phrases += 1
+        // Every eleventh time there is none.
+        if b.phrases % 11 != 0 { out.push("theme ${b.side[at(second)]}\nphrase  ${b.phrases}") }
+    }
+    fn font(mut b: Self, mut out: str) { out.push("font ${b.side[0]}") }
+    fn change_themes(mut b: Self) -> core.Turned {
+        if !b.ready { return .Loading }
+        b.side = [b.side[1], b.side[1] % 5 + 1]
+        .Changed
+    }
+    fn tick(mut b: Self) { b.ticks += 1 }
+}
+
+/// The eight built-ins by their place in `lang.BUILTINS`, and what an edited one becomes.
+priv fn text_of(id: u32, edited: bool) -> str {
+    let text = lang.builtin(lang.BUILTINS[id.to_u64()].kind)
+    if edited { text.replace("anim every 4th", "anim every 3rd").replace("= 0.5", "= 0.4") } else { text }
+}
+
+priv fn entries(rev: u32) -> Vec<engine.Entry> {
+    [engine.Entry { id: i.to_u32(), rev, weight: 1 + i.to_u32() % 3, name: lang.BUILTINS[i].name.clone() } for i in 0..8]
+}
+
+priv const MINE: str = "pattern mine for 2s { input depth 0..1 = 0.5 every 0.1s { image zoom depth } word }"
+
+/// What a frame shows, with all that is needed to draw it.
+priv fn picture_of(e: engine.Engine<Script>) -> str {
+    let s = "${e.pattern()} ${if e.holding() { "held " } else { "" }}${if e.loading() { "loading " } else { "" }}"
+    for c in e.scene.commands {
+        match c {
+            .Picture { picture, alpha, origin, zoom, slot } => {
+                s.push(" picture:${picture.id},${bits32(alpha)},${bits32(origin)},${bits32(zoom)},${match slot { .None => 0u32, .Primary => 1, .Secondary => 2 }}")
+            }
+            .Spiral { phase, width, kind } => s.push(" spiral:${bits32(phase)},$width,$kind")
+            .Title { origin, zoom, shadow_origin, shadow_zoom } => {
+                s.push(" title:${bits32(origin)},${bits32(zoom)},${bits32(shadow_origin)},${bits32(shadow_zoom)},${e.scene.title},${e.scene.title_stamp},${e.scene.font}")
+            }
+            .Subtext { alpha, origin } => {
+                s.push(" subtext:${bits32(alpha)},${bits32(origin)},${e.scene.rows_stamp},${e.scene.small_font}")
+                for r in e.scene.rows() { s.push(",$r") }
+            }
+            .SmallSubtext { alpha, origin, x, y } => {
+                s.push(" small:${bits32(alpha)},${bits32(origin)},${bits32(x)},${bits32(y)},${e.scene.caption},${e.scene.caption_stamp},${e.scene.small_font}")
+            }
+            .Warp { .. } => {}
+        }
+    }
+    for i in e.inputs() { s.push(" ${i.name}=${bits32(i.at.now)}>${bits32(i.at.goal)}") }
+    s
+}
+
+priv fn serve(mut e: engine.Engine<Script>, edited: bool) {
+    while e.order() is .Some(o) { if o.what is .Pattern(id) { e.take(engine.open(o, text_of(id, edited))) } }
+}
+
+/// A whole show, with everything that can be done to one. What happens before which frame:
+///
+/// - 600 fps 60; 1200 the next themes are asked for but not there until 1300; 1800 fps 240; 2400 `depth` goes to 0.8 in 2 s
+/// - 3000 every pattern's text is edited; 3600 `MINE` is played; 3700 `depth` goes back; 3900 it is let go; 4200 fps 120, themes by chance, always
+/// - 4800 words are pinned and the spiral turns the other way; 5000 paused until 5010; 5200 only pattern 7; 5600 `depth` to 0.2 at once
+///
+/// The pictures are 60 a second of film, so at fps 240 a frame has 4 ticks.
+fn shows() -> str {
+    let out = ""
+    for seed in [1u64, 2] {
+        line(mut out, ["show", "$seed", "6000"])
+        let e = engine.Engine.new(Script {}, seed)
+        let s = live.Show {}
+        let edited = false
+        e.apply(s)
+        e.patterns(entries(1))
+        let sums = ""
+        for t in 0u64..6000 {
+            let over: live.Seconds = live.GLIDE
+            let told = true
+            match t {
+                600 => s.fps = live.Fps(60)
+                1200 => { e.scene.bank.ready = false; e.next_themes() }
+                1300 => e.scene.bank.ready = true
+                1800 => s.fps = live.Fps(240)
+                2400 => { s.inputs.insert("depth", 0.8); over = live.Seconds(2.0) }
+                3000 => { edited = true; e.patterns(entries(2)) }
+                3600 => { let o = e.play(); e.take(engine.open(o, MINE)) }
+                3700 => s.inputs = Map.new()
+                3900 => e.release()
+                4200 => { s.fps = live.Fps(120); s.theme_change = .Chance; s.theme_chance = live.Share(1.0) }
+                4800 => { s.words.say = ["pinned"]; s.spiral.reverse = true; e.scene.bank.pinned = true }
+                5000 => s.paused = true
+                5010 => s.paused = false
+                5200 => {
+                    let only = entries(2)
+                    for i in 0..7u64 { only[i].weight = 0 }
+                    e.patterns(move only)
+                }
+                5600 => { s.inputs.insert("depth", 0.2); over = live.Seconds(0.0) }
+                _ => told = false
+            }
+            if told { e.apply(s, over) }
+            serve(mut e, edited)
+            let _ = e.film(60, 1)
+            let now = picture_of(e)
+            if t % 50 == 0 { line(mut out, ["$t", now.clone()]) }
+            sums.push(sum(now))
+            if t % 10 == 9 {
+                line(mut out, [sums.clone()])
+                sums = ""
+            }
+        }
+        let held: Vec<u64> = []
+        e.held(mut held)
+        line(mut out, ["held", "$held"])
+    }
+    out
+}

@@ -1,0 +1,2500 @@
+12:35: `every` needs a time such as 0.5s, not `.`
+4:19: an input needs plain numbers here, not `..`
+9:2: `0.05` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:18: an input needs plain numbers here, not `pattern`
+7:37: 0 needs a unit: this input is a time, so write 0s for seconds
+= 9c3ae3cb
+= debee337
+11:4: `usually { ... }` is followed by `sometimes`, not `from`
+4:32: `hold` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:19: an input needs its range, as in `input swirl 0..1 = 0.5`; here is `=`
+4:3: `1` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:49: `0` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 19249714
+2:24: `17subtext07s`: the only unit is s, for seconds
+= 68b85dd4
+3:23: this { is never closed: a } is missing
+6:29: an input needs plain numbers here, not `then`
+9:27: write `from theme 1`, `from theme 2` or `from either theme`; here is `themedepth2`
+3:24: an input needs plain numbers here, not `.`
+7:46: two themes play at a time, so write `theme 1` or `theme 2`, not `word`
+7:9: `every 53s` is longer than its block, which lasts 17.0667s
+3:9: `input` needs a name of letters, digits and _, not `0.05`
+= 9c3ae3cb
+7:50: `sometimes` takes chance, every, for and apart, and then a {; here is `0`
+7:9: `0.53safter`: the only unit is s, for seconds
+9:72: `2nd0`: the only unit is s, for seconds
+8:9: `every` goes up to 213s when picture_time is 213s, longer than its block, which lasts 8.5333s
+4:53: `input` is a word of the language; choose another name
+8:15: a `{` is missing here, before `53s`
+8:54: `ease` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:3: `inputcaptiondepth` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:9: `pattern` is a word of the language; choose another name
+4:29: `=` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:25: `either` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:74: a sum goes in brackets, as in `[depth / 2]`, so `-` cannot stand here
+2:24: 8 needs a unit: the length of a pattern is a time, so write 8s for seconds
+= 19249714
+10:62: a sum goes in brackets, as in `[depth / 2]`, so `-` cannot stand here
+= debee337
+8:3: `show` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:22: this { is never closed: a } is missing
+3:50: `10s` is not known here; the line before it takes speed; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:15: a `{` is missing here, before `0.27s`
+4:30: `fade` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:1: `words` is not known; did you mean `word`?
+5:15: an input needs plain numbers here, not `..`
+3:26: 0 is outside the range 0.1..0.9
+4:4: `words` is not known; did you mean `word`?
+4:32: `max` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:16: an input needs plain numbers here, not `..`
+12:1: this } closes nothing
+10:16: `0pattern`: the only unit is s, for seconds
+8:53: `0after`: the only unit is s, for seconds
+= 68b85dd4
+4:16: an input needs plain numbers here, not `..`
+8:21: `after` needs a number or an input, and `word` is neither; did you mean `words`?
+4:3: `input` is a word of the language; choose another name
+4:9: `input` needs a name of letters, digits and _, not `,`
+8:35: write `from theme 1`, `from theme 2` or `from either theme`; here is `eithersubtexttheme`
+= ee808a27
+4:19: an input needs a value to start at, as in `= 0`; here is `/`
+13:25: `->` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:36: two themes play at a time, so write `theme 1` or `theme 2`, not `speed`
+8:26: this { is never closed: a } is missing
+= 19249714
+4:43: `0.05` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+6:29: 2 needs a unit: this input is a time, so write 2s for seconds
+8:87: `opacity` cannot be 5: 1 is solid
+10:10: `speedopacityswirl` is not known here; the line before it takes speed; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+17:1: this } closes nothing
+13:40: `.` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 60f9ccc5
+3:16: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+10:30: write `from theme 1`, `from theme 2` or `from either theme`; here is `from`
+3:29: `1` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:22: an input needs plain numbers here, not `=`
+4:16: an input needs plain numbers here, not `..`
+5:26: `then` joins two patterns: `pattern a for 2s { ... } then pattern b for 1s { ... }`
+= ee808a27
+= 19249714
+4:3: inputs come first in the outermost pattern
+1:1: a pattern starts with `pattern NAME for 10s {`, not `1pattern`
+8:3: `0` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+12:1: this } closes nothing
+6:9: `input` is a word of the language; choose another name
+7:39: `->` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:14: a `{` is missing here, before `8s`
+10:3: `spiralinspeed` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:88: `53s` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:60: 0 needs a unit: `in` is a time, so write 0s for seconds
+11:25: `fromanimeither` is not known here; the line before it takes from, chance, every and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+6:46: `anim` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+13:1: `for` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:37: `picture_time` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 60f9ccc5
+4:16: an input needs plain numbers here, not `..`
+9:2: `words` is not known; did you mean `word`?
+= 06a0cf34
+5:31: `hold` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:36: `spiral` takes no `from`; it takes speed
+8:87: `opacity` cannot be 5: 1 is solid
+5:31: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:1: `zom` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:16: a `{` is missing here, before `[`
+3:18: the range has to rise: 0..0 does not
+= 19249714
+2:9: `pattern` needs a name of letters, digits and _, not `.`
+8:48: `2` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:25: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:15: an input needs plain numbers here, not `..`
+10:5: `max` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+13:65: the sum needs a number or an input here, not `.`
+3:36: `]` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:5: `words` is not known; did you mean `word`?
+4:26: `0` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:21: an input needs a value to start at, as in `= 0`; here is `1`
+10:42: `words` is not known; did you mean `word`?
+9:71: `hold` needs a number or an input, and `spiral` is neither; did you mean `swirl`?
+13:40: `0` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:15: an input needs plain numbers here, not `..`
+7:47: `zoom` needs a number, not `->`
+3:38: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:9: `input` is a word of the language; choose another name
+7:58: `zoom` needs a number or an input, and `depthcaption` is neither
+= 06a0cf34
+8:11: a `{` is missing here, before `picture_time`
+2:23: the length of a pattern needs a time such as 0.5s, not `{`
+9:23: `image` takes no `chance`; it takes from, zoom, approach, opacity, anim, fade and show
+= 68b85dd4
+7:34: `from8stheme` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:11: `for` is a word of the language; choose another name
+3:4: `depth` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 19249714
+= debee337
+= 68b85dd4
+4:27: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:15: an input needs plain numbers here, not `swirl`
+4:19: an input needs plain numbers here, not `=`
+5:21: an input needs a value to start at, as in `= 0`; here is `3`
+8:92: `1` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+17:1: this } closes nothing
+2:29: a `{` is missing here, before `07s`
+12:28: the length of a pattern needs a time such as 0.5s, not `.`
+= 60f9ccc5
+7:53: `accelerate` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+6:3: `input` is a word of the language; choose another name
+10:7: `{` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+11:1: this } closes nothing
+3:24: an input needs a value to start at, as in `= 0.1`; here is `theme`
+= debee337
+= debee337
+= 06a0cf34
+= 9c3ae3cb
+5:32: `apart` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:19: the range has to rise: 1..0.9 does not
+3:18: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+14:35: two themes play at a time, so write `theme 1` or `theme 2`, not `theme`
+3:30: `{` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:22: `2` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:15: an input needs plain numbers here, not `swirl`
+3:18: the range has to rise: 0..0 does not
+13:2: the pattern ended above, but here is `out`; a file holds one pattern, with everything inside its { }
+= 06a0cf34
+7:27: this { is never closed: a } is missing
+3:2: `for` is a word of the language; choose another name
+3:1: `07s` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:15: an input needs plain numbers here, not `.`
+3:18: an input needs plain numbers here, not `theme`
+= 3ff32e6b
+9:72: `.` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+6:37: 0.0553s is outside the range 0.13s..2.13s
+3:46: `2` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:11: `input` needs a name of letters, digits and _, not `0`
+= 9c3ae3cb
+= 06a0cf34
+7:34: write `ease early`, or leave `ease` out for an even change; here is `{`
+7:3: `input0rarity` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:34: `-` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:16: an input needs its range, as in `input swirl 0..1 = 0.5`; here is `.`
+5:46: `anim` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:30: `in` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+6:1: `0` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:25: a pattern says how long it lasts, as in `for 10s`; here is `9.6s`
+15:27: write `from theme 1`, `from theme 2` or `from either theme`; here is `from`
+3:33: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:43: `either` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:25: `approach` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:58: `zoom` needs a number or an input, and `from` is neither
+7:16: `speedimage` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:55: `zoom` goes up to 9 when depth is 9: 1 is as close as it gets
+3:9: `input` is a word of the language; choose another name
+2:28: the length of a pattern needs a number or an input, and `for` is neither
+7:9: 0 needs a unit: write `every 0s {` for seconds; a count is written `every 4th`
+2:29: the length of a pattern needs a time such as 0.5s, not `.`
+2:22: the length of a pattern needs a time such as 0.5s, not `.`
+17:1: this } closes nothing
+= 60f9ccc5
+= 06a0cf34
+= 68b85dd4
+3:18: the range has to rise: 0..0 does not
+5:9: `pattern` is a word of the language; choose another name
+7:46: two themes play at a time, so write `theme 1` or `theme 2`, not `theme`
+7:27: a `{` is missing here, before `opacityearly`
+11:2: `inevery` is not known; did you mean `every`?
+5:18: `8hold`: the only unit is s, for seconds
+7:3: `every0` is not known; did you mean `every`?
+7:35: this picture hides the `image` above it, because later lines are drawn on top: move it up, or give it `opacity` or `fade`
+7:27: this { is never closed: a } is missing
+5:16: an input needs its range, as in `input swirl 0..1 = 0.5`; here is `.`
+7:9: `0from296s`: the only unit is s, for seconds
+6:29: 2 needs a unit: this input is a time, so write 2s for seconds
+3:16: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+9:47: `zoomearly0` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:3: `inputdepth` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:35: `for` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+12:33: this { is never closed: a } is missing
+9:7: `zoomimage0` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:27: `min` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 60f9ccc5
+8:16: a pattern says how long it lasts, as in `for 10s`; here is `forearly8`
+4:5: `words` is not known; did you mean `word`?
+5:10: `input` needs a name of letters, digits and _, not `0`
+7:15: a `{` is missing here, before `0.05`
+6:44: `apart` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:9: `hold` is a word of the language; choose another name
+3:18: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+3:10: `input` needs a name of letters, digits and _, not `0`
+7:48: `1` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:24: an input needs a value to start at, as in `= 0`; here is `0.625`
+3:20: the range has to rise: 0.1..0 does not
+10:62: a sum goes in brackets, as in `[depth / 2]`, so `-` cannot stand here
+2:1: a pattern starts with `pattern NAME for 10s {`, not `patternsub_text`
+3:15: an input needs plain numbers here, not `.`
+9:12: `zoom` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+10:11: `every` needs a time such as 0.5s, not `.`
+6:22: an input needs plain numbers here, not `.`
+4:21: an input needs a value to start at, as in `= 0`; here is `1`
+4:16: an input needs its range, as in `input words 0..1 = 0.5`; here is `.`
+13:11: `fromeither` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:18: `0.9either`: the only unit is s, for seconds
+9:36: the sum needs a `]` here, not `over`
+3:4: `depth` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:4: `depth` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:16: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+11:5: `after` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 3ff32e6b
+7:75: `3rd1`: the only unit is s, for seconds
+7:29: `imagefrom` is not known; did you mean `image`?
+= ee808a27
+2:22: 8 needs a unit: the length of a pattern is a time, so write 8s for seconds
+= ee808a27
+12:1: this } closes nothing
+5:3: inputs come first in the outermost pattern
+= fadc205e
+4:40: `depth` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:70: `3rd` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+17:1: this } closes nothing
+9:38: `theme` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+11:1: this } closes nothing
+9:14: `zoom` needs a number, not `->`
+7:48: `zoom0` is not known; did you mean `zoom`?
+3:15: an input needs plain numbers here, not `depth0`
+9:28: this picture hides the `every` above it, because later lines are drawn on top: move it up, or give it `opacity` or `fade`
+12:1: this } closes nothing
+7:47: `5` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+12:55: `apart` needs a time such as 0.5s, not `->`
+11:37: `words` is not known; did you mean `word`?
+= 60f9ccc5
+4:10: `input` needs a name of letters, digits and _, not `0`
+8:35: `image` takes no `speed`; it takes from, zoom, approach, opacity, anim, fade and show
+2:19: a pattern says how long it lasts, as in `for 10s`; here is `for0`
+3:25: an input needs a value to start at, as in `= 0.1`; here is `0.7`
+= debee337
+3:3: `either` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:24: 375 is outside the range 0..0.9
+= debee337
+9:9: `every` needs a number or an input, and `theme` is neither
+8:55: a sum goes in brackets, as in `[depth / 2]`, so `-` cannot stand here
+7:69: `2nd` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:9: `every` needs a time such as 0.5s, not `.`
+2:20: a pattern says how long it lasts, as in `for 10s`; here is `forthen8`
+13:11: 0 needs a unit: write `every 0s {` for seconds; a count is written `every 4th`
+9:53: `zoom` needs a number, not `->`
+3:18: the range has to rise: 0..0 does not
+3:16: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+= 19249714
+3:25: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+11:3: `spiralspeed` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:2: `input` needs a name of letters, digits and _, not `0`
+3:16: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+2:21: a pattern says how long it lasts, as in `for 10s`; here is `17.07s`
+13:17: `speed` needs a number, not `->`
+5:28: `10s` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 60f9ccc5
+7:16: an input needs plain numbers here, not `..`
+4:9: `input` needs a name of letters, digits and _, not `.`
+9:51: `[` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:9: `every` needs a number or an input, and `every` is neither
+= debee337
+= debee337
+= 9c3ae3cb
+2:22: 17 needs a unit: the length of a pattern is a time, so write 17s for seconds
+4:16: an input needs its range, as in `input words 0..1 = 0.5`; here is `.`
+8:3: `every0` is not known; did you mean `every`?
+= 60f9ccc5
+4:2: `*` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 06a0cf34
+7:27: this { is never closed: a } is missing
+= ee808a27
+3:24: an input needs plain numbers here, not `=`
+7:10: `every` needs a time such as 0.5s, not `.`
+12:13: `sometimes` takes chance, every, for and apart, and then a {; here is `sometimes`
+3:13: `sometimes` takes chance, every, for and apart, and then a {; here is `depth`
+7:54: a sum goes in brackets, as in `[depth / 2]`, so `-` cannot stand here
+4:18: `1then`: the only unit is s, for seconds
+2:1: this pattern shows nothing: put an `image`, `word` or `spiral` in it
+9:43: two themes play at a time, so write `theme 1` or `theme 2`, not `theme`
+10:55: `zoom` needs a number or an input, and `ease` is neither
+7:9: `every 107s` is longer than its block, which lasts 8.5333s
+8:27: this { is never closed: a } is missing
+7:19: `0every0633s`: the only unit is s, for seconds
+5:15: `0hold`: the only unit is s, for seconds
+= 06a0cf34
+= 9c3ae3cb
+11:1: this } closes nothing
+8:82: 0 needs a unit: `out` is a time, so write 0s for seconds
+15:15: this { is never closed: a } is missing
+= 06a0cf34
+5:5: `swirl` is not known; did you mean `spiral`?
+13:1: this } closes nothing
+4:18: `1then`: the only unit is s, for seconds
+5:15: an input needs plain numbers here, not `..`
+6:9: `input` is a word of the language; choose another name
+13:18: `then` joins two patterns: `pattern a for 2s { ... } then pattern b for 1s { ... }`
+9:9: `every 27s` is longer than its block, which lasts 17.0667s
+10:60: 0 needs a unit: `in` is a time, so write 0s for seconds
+= 3ff32e6b
+7:36: `from` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:5: `0.8s` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+12:20: `1rarity`: the only unit is s, for seconds
+7:18: `from` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:9: `every` needs a time such as 0.5s, not `.`
+5:16: an input needs its range, as in `input swirl 0..1 = 0.5`; here is `.`
+10:40: `chancewords` is not known here; the line before it takes from, chance, every and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:26: `show` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= debee337
+2:23: the length of a pattern needs a time such as 0.5s, not `.`
+7:48: a sum goes in brackets, as in `[depth / 2]`, so `-` cannot stand here
+3:24: an input needs plain numbers here, not `.`
+2:3: a pattern starts with `pattern NAME for 10s {`, not `parallel`
+8:21: `after` needs a time such as 0.5s, not `.`
+= ee808a27
+4:3: `input1words` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+12:20: `chance` needs a number or an input, and `chance` is neither
+4:21: an input needs plain numbers here, not `>`
+4:9: `after` is a word of the language; choose another name
+2:24: the length of a pattern needs a time such as 0.5s, not `.`
+7:69: `everyafter3rd` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 9c3ae3cb
+9:44: two themes play at a time, so write `theme 1` or `theme 2`, not `zoom`
+13:39: `zoom` needs a number, not `.`
+7:74: `every` needs a number or an input, and `every` is neither
+8:15: a `{` is missing here, before `after0`
+4:20: an input needs a value to start at, as in `= 0`; here is `accelerate`
+8:27: this { is never closed: a } is missing
+11:1: this } closes nothing
+4:15: an input needs plain numbers here, not `..`
+= 68b85dd4
+2:21: a pattern says how long it lasts, as in `for 10s`; here is `17.07s`
+3:2: `[` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= debee337
+7:49: `0` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:15: an input needs plain numbers here, not `depth`
+5:21: an input needs a value to start at, as in `= 0`; here is `4`
+3:3: a `{` is missing here, before `input`
+10:7: `over` needs the name of a pattern around it (accelerate), not `approach`
+= 68b85dd4
+4:29: this { is never closed: a } is missing
+6:10: `input` needs a name of letters, digits and _, not `0`
+9:60: `in` needs a number or an input, and `in` is neither
+= 3ff32e6b
+7:16: an input needs plain numbers here, not `rarity`
+= 3ff32e6b
+5:30: `then` joins two patterns: `pattern a for 2s { ... } then pattern b for 1s { ... }`
+= 19249714
+6:37: 0 needs a unit: this input is a time, so write 0s for seconds
+= 9c3ae3cb
+5:17: an input needs its range, as in `input swirl 0..1 = 0.5`; here is `.`
+= 68b85dd4
+= 06a0cf34
+2:9: `spiral` is a word of the language; choose another name
+2:22: a pattern says how long it lasts, as in `for 10s`; here is `8.53s`
+9:14: `after 53s` has to be shorter than its `every 0.8s`
+4:22: an input needs plain numbers here, not `=`
+4:8: this { is never closed: a } is missing
+= 06a0cf34
+2:31: this { is never closed: a } is missing
+7:23: a `{` is missing here, before `}`
+7:45: two themes play at a time, so write `theme 1` or `theme 2`, not `1afterzoom`
+7:29: `imagethenfrom` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+17:1: this } closes nothing
+4:19: an input needs its range, as in `input words 0..1 = 0.5`; here is `=`
+= 9c3ae3cb
+5:21: an input needs a value to start at, as in `= 0`; here is `3`
+13:20: `from` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:20: the length of a pattern needs a number or an input, and `for` is neither
+10:11: 0 needs a unit: write `every 0s {` for seconds; a count is written `every 4th`
+11:28: `show` needs a number or an input, and `speed` is neither
+2:10: `for` is a word of the language; choose another name
+10:20: `approach` needs a number or an input, and `thendepth` is neither; did you mean `depth`?
+= 9c3ae3cb
+= 19249714
+2:1: this pattern shows nothing: put an `image`, `word` or `spiral` in it
+= 9c3ae3cb
+3:15: an input needs plain numbers here, not `max`
+4:39: `3rd` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:18: `8after`: the only unit is s, for seconds
+5:19: an input needs its range, as in `input swirl 0..1 = 0.5`; here is `.`
+7:51: `over` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:58: `zoom` needs a number or an input, and `depthsubtext` is neither
+8:88: `53s` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:7: `show` needs a number or an input, and `zoom` is neither
+10:9: `every 27s` is longer than its block, which lasts 8.5333s
+17:1: this } closes nothing
+= 60f9ccc5
+13:55: `zoom` needs a number, not `}`
+3:23: an input needs a value to start at, as in `= 0`; here is `0.625`
+3:30: `625` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:40: `->` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:19: an input needs plain numbers here, not `..`
+= 06a0cf34
+9:27: this { is never closed: a } is missing
+9:5: `chance` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:34: `image` takes no `chance`; it takes from, zoom, approach, opacity, anim, fade and show
+2:21: the length of a pattern needs a time such as 0.5s, not `.`
+8:9: `every` needs a time such as 0.5s, not `.`
+= debee337
+5:19: an input needs its range, as in `input swirl 0..1 = 0.5`; here is `=`
+3:5: `depth` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+16:16: `speed` needs a number or an input, and `swirlover` is neither; did you mean `swirl`?
+3:16: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+= 19249714
+4:28: `8s` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+12:1: this } closes nothing
+= 06a0cf34
+= 9c3ae3cb
+= 9c3ae3cb
+8:42: write `from either theme`; here is `themezoom`
+4:15: an input needs plain numbers here, not `..`
+= 60f9ccc5
+5:3: inputs come first in the outermost pattern
+4:16: an input needs its range, as in `input words 0..1 = 0.5`; here is `{`
+= 3ff32e6b
+2:22: a pattern says how long it lasts, as in `for 10s`; here is `8.53s`
+4:22: `1depth`: the only unit is s, for seconds
+2:10: `for` is a word of the language; choose another name
+2:18: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+9:34: `theme` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 19249714
+11:1: this } closes nothing
+9:63: `depth` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 19249714
+10:22: this } closes nothing
+4:9: `input` is a word of the language; choose another name
+2:1: a pattern starts with `pattern NAME for 10s {`, not `pattern13sslow_flash`
+9:57: `zoom` needs a number or an input, and `anim` is neither
+= 06a0cf34
+3:2: `depthinput` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+10:16: `speed` needs a number or an input, and `caption` is neither
+9:44: `[` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:29: this { is never closed: a } is missing
+5:11: `input` needs a name of letters, digits and _, not `0`
+7:17: this picture hides the `spiral` above it, because later lines are drawn on top: move it up, or give it `opacity` or `fade`
+8:57: `zoom` needs a number, not `>`
+4:9: `input` is a word of the language; choose another name
+4:16: an input needs its range, as in `input words 0..1 = 0.5`; here is `.`
+7:19: 0 needs a unit: `every` is a time, so write 0s for seconds
+8:26: a `{` is missing here, before `53s`
+= ee808a27
+4:30: `approach` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 9c3ae3cb
+11:15: write `from theme 1`, `from theme 2` or `from either theme`; here is `theme1`
+8:9: `every` needs a number or an input, and `approach` is neither
+9:45: two themes play at a time, so write `theme 1` or `theme 2`, not `early`
+= debee337
+3:23: 10.875 is outside the range 0..0.9
+= 06a0cf34
+8:9: `every` needs a number or an input, and `every` is neither
+5:39: `64` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:55: `0` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+14:17: this { is never closed: a } is missing
+5:28: `either` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:1: `zoom` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+6:46: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+14:11: 0 needs a unit: write `every 0s {` for seconds; a count is written `every 4th`
+8:22: this { is never closed: a } is missing
+8:24: two themes play at a time, so write `theme 1` or `theme 2`, not `anim`
+2:11: `for` is a word of the language; choose another name
+7:46: two themes play at a time, so write `theme 1` or `theme 2`, not `zoom`
+4:18: an input needs plain numbers here, not `swirl`
+14:19: `theme` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:9: `input` needs a name of letters, digits and _, not `0.5s`
+9:16: write `from theme 1`, `from theme 2` or `from either theme`; here is `over`
+4:3: `input` is a word of the language; choose another name
+4:19: an input needs plain numbers here, not `=`
+7:57: `>` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:52: `depth` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+12:56: 0 needs a unit: `apart` is a time, so write 0s for seconds
+4:20: an input needs a value to start at, as in `= 0`; here is `from`
+4:3: `0.05` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:22: an input needs plain numbers here, not `=`
+= 68b85dd4
+4:4: `words` is not known; did you mean `word`?
+15:26: the sum needs a `]` here, not `2`
+4:20: an input needs a value to start at, as in `= 0`; here is `1`
+9:3: `everypicture_time` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:29: `speed` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:29: this picture hides the `every` above it, because later lines are drawn on top: move it up, or give it `opacity` or `fade`
+3:36: `out` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:15: `0hold`: the only unit is s, for seconds
+= ee808a27
+4:19: an input needs its range, as in `input words 0..1 = 0.5`; here is `=`
+3:17: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+11:1: this } closes nothing
+9:4: `0.8s` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:20: a pattern says how long it lasts, as in `for 10s`; here is `depth`
+9:9: 0 needs a unit: write `every 0s {` for seconds; a count is written `every 4th`
+7:5: `0.296s` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:17: an input needs its range, as in `input swirl 0..1 = 0.5`; here is `0`
+8:76: `every` needs a time such as 0.5s, not `}`
+10:9: `every 27s` is longer than its block, which lasts 8.5333s
+5:32: `-` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:25: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+10:11: `every 53s` is longer than its block, which lasts 8.5333s
+3:41: inputs come first in the outermost pattern
+= debee337
+= 06a0cf34
+= debee337
+7:3: `every0` is not known; did you mean `every`?
+13:1: this } closes nothing
+6:63: `opacity` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:32: `anim` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:4: `words` is not known; did you mean `word`?
+12:2: the pattern ended above, but here is `subtext`; a file holds one pattern, with everything inside its { }
+4:16: an input needs plain numbers here, not `..`
+= ee808a27
+= debee337
+= 06a0cf34
+5:20: an input needs a value to start at, as in `= 0`; here is `0.5s`
+= 19249714
+3:26: `5` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:30: `375` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+6:35: an input needs a value to start at, as in `= 0.07s`; here is `opacity`
+5:3: inputs come first in the outermost pattern
+8:16: a pattern says how long it lasts, as in `for 10s`; here is `forchance8`
+15:5: `out` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:7: `every` needs a number or an input, and `every` is neither
+14:29: write `from theme 1`, `from theme 2` or `from either theme`; here is `from`
+7:49: `0` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:35: `->` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:28: 9 needs a unit: the length of a pattern is a time, so write 9s for seconds
+9:33: a sum goes in brackets, as in `[depth / 2]`, so `/` cannot stand here
+12:41: the sum needs a `]` here, not `for`
+10:4: `0.27s` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:35: write `from either theme`; here is `}`
+5:31: `approach` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+6:22: an input needs plain numbers here, not `.`
+= 60f9ccc5
+= 60f9ccc5
+3:18: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+3:23: an input needs a value to start at, as in `= 0`; here is `0.5`
+6:23: an input needs its range, as in `input picture_time 0..1 = 0.5`; here is `.`
+7:33: `>` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:71: 0 needs a unit: `hold` is a time, so write 0s for seconds
+4:17: an input needs its range, as in `input words 0..1 = 0.5`; here is `0`
+4:22: 5 is outside the range 0..1
+2:31: a `{` is missing here, before `07s`
+7:16: a sum goes in brackets, as in `[depth / 2]`, so `-` cannot stand here
+9:18: `from` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:3: `inputanimwords` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+13:11: `every 7s` is longer than its block, which lasts 4.2667s
+7:2: `07severy` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:88: `.` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:45: `0.5s` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 3ff32e6b
+7:2: `fromevery` is not known; did you mean `every`?
+5:3: `input` is a word of the language; choose another name
+= 60f9ccc5
+8:7: `from` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:31: this picture hides the `every` above it, because later lines are drawn on top: move it up, or give it `opacity` or `fade`
+= 9c3ae3cb
+= 3ff32e6b
+4:3: `inputthemewords` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 68b85dd4
+7:17: a `{` is missing here, before `0.4s`
+4:22: an input needs plain numbers here, not `.`
+3:18: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+3:3: `0.5s` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:37: `fade` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:3: `{` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+10:34: `either` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+14:35: two themes play at a time, so write `theme 1` or `theme 2`, not `theme`
+10:47: `chance` needs a number or an input, and `wordsopacity` is neither
+7:15: a `{` is missing here, before `27s`
+4:3: `inputwords` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+6:30: an input needs plain numbers here, not `.`
+8:46: two themes play at a time, so write `theme 1` or `theme 2`, not `zoom`
+10:9: 0 needs a unit: write `every 0s {` for seconds; a count is written `every 4th`
+5:21: an input needs plain numbers here, not `every3`
+= ee808a27
+4:22: `1either`: the only unit is s, for seconds
+5:15: an input needs plain numbers here, not `..`
+15:9: `every` needs a number or an input, and `spiral` is neither; did you mean `swirl`?
+7:48: `0` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:15: an input needs plain numbers here, not `..`
+4:16: an input needs plain numbers here, not `..`
+2:28: 9 needs a unit: the length of a pattern is a time, so write 9s for seconds
+4:16: an input needs its range, as in `input words 0..1 = 0.5`; here is `.`
+3:44: `depth` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:15: an input needs plain numbers here, not `..`
+= 9c3ae3cb
+7:17: `after` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:16: the block lasts 17.0667s, too short to go from the first length to the last
+8:28: `imagefrom` is not known; did you mean `image`?
+6:43: `07s` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 06a0cf34
+= 3ff32e6b
+8:24: write `from either theme`; here is `anim`
+3:8: `input` needs a name of letters, digits and _, not `.`
+7:58: `3rd`: the only unit is s, for seconds
+= 06a0cf34
+6:38: an input needs plain numbers here, not `.`
+3:18: an input needs plain numbers here, not `.`
+2:23: a pattern says how long it lasts, as in `for 10s`; here is `17.07s`
+9:44: `apart` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 60f9ccc5
+2:18: a pattern says how long it lasts, as in `for 10s`; here is `forshow17`
+8:87: `opacity` needs a number or an input, and `opacity` is neither
+11:1: this } closes nothing
+= 3ff32e6b
+5:3: inputs come first in the outermost pattern
+9:26: this { is never closed: a } is missing
+12:1: this } closes nothing
+8:27: this { is never closed: a } is missing
+8:9: 0 needs a unit: write `every 0s {` for seconds; a count is written `every 4th`
+7:48: `zoom20` is not known; did you mean `zoom`?
+5:26: `zom` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:18: an input needs plain numbers here, not `theme`
+10:20: `from` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:42: `0.05` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+1:1: a pattern starts with `pattern NAME for 10s {`, not `>`
+8:15: a `{` is missing here, before `0.27s`
+6:23: an input needs its range, as in `input picture_time 0..1 = 0.5`; here is `.`
+= debee337
+= debee337
+= 19249714
+4:3: `input3rdwords` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 19249714
+6:38: an input needs plain numbers here, not `.`
+5:42: `ease` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:21: a pattern says how long it lasts, as in `for 10s`; here is `17`
+3:18: the range has to rise: 0..0 does not
+18:1: this } closes nothing
+11:3: this } closes nothing
+8:78: a fade also needs `out`, as in `fade in 0.1s out 0.1s`; here is `out0`
+3:19: an input needs plain numbers here, not `.`
+= debee337
+1:26: the length of a pattern needs a time such as 0.5s, not `.`
+= debee337
+8:43: this { is never closed: a } is missing
+2:22: a pattern says how long it lasts, as in `for 10s`; here is `8.53s`
+11:67: `sometimes` takes chance, every, for and apart, and then a {; here is `spiral`
+17:1: this } closes nothing
+8:9: `every 53s` is longer than its block, which lasts 17.0667s
+= 06a0cf34
+12:3: `07s` is not known here; the line before it takes speed; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= ee808a27
+4:23: an input needs a value to start at, as in `= 0`; here is `1`
+= 3ff32e6b
+7:16: a `{` is missing here, before `from`
+5:27: `>` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 06a0cf34
+7:9: 0 needs a unit: write `every 0s {` for seconds; a count is written `every 4th`
+8:48: `zoomspiral0` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:26: `0.5` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:33: `show` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:15: a `{` is missing here, before `53s`
+8:11: `theme` is a word of the language; choose another name
+= 60f9ccc5
+3:22: an input needs a value to start at, as in `= 0`; here is `.`
+4:16: an input needs its range, as in `input words 0..1 = 0.5`; here is `.`
+= 06a0cf34
+3:25: `..` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:18: an input needs plain numbers here, not `.`
+11:43: `chance` needs a number or an input, and `chance` is neither
+12:33: this { is never closed: a } is missing
+3:14: an input needs plain numbers here, not `{`
+= 19249714
+13:34: `1` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+10:2: `swirlspiral` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+17:1: this } closes nothing
+7:5: `0.296s` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:5: `swirl` is not known; did you mean `spiral`?
+2:30: `for` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:52: this fade takes 7.2s, longer than its block, which lasts 0.5333s
+15:36: `words` is not known; did you mean `word`?
+10:17: `captioneasefrom` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:78: `zoom` needs a number, not `->`
+9:54: `>` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:42: `2` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= ee808a27
+3:15: an input needs plain numbers here, not `..`
+4:2: `0input` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:30: the sum needs a number or an input, and `speed` is neither
+7:9: 1 needs a unit: write `every 1s {` for seconds; a count is written `every 4th`
+= ee808a27
+6:1: `fade` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:22: the length of a pattern needs a time such as 0.5s, not `.`
+4:3: `approach` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:17: `speed` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:30: `from0` is not known; did you mean `from`?
+12:1: this } closes nothing
+10:1: this } closes nothing
+3:2: `everyinput` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:23: a pattern says how long it lasts, as in `for 10s`; here is `17.07s`
+= 68b85dd4
+5:24: `-` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 68b85dd4
+3:24: `0every625`: the only unit is s, for seconds
+2:22: 8 needs a unit: the length of a pattern is a time, so write 8s for seconds
+3:25: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:4: `picture_time` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:9: 0 needs a unit: write `every 0s {` for seconds; a count is written `every 4th`
+13:56: 0 needs a unit: `apart` is a time, so write 0s for seconds
+3:17: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+= 60f9ccc5
+4:20: an input needs a value to start at, as in `= 0`; here is `from`
+3:25: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 3ff32e6b
+2:18: a pattern says how long it lasts, as in `for 10s`; here is `sub_text`
+17:1: this } closes nothing
+6:37: 0 needs a unit: this input is a time, so write 0s for seconds
+11:43: `chance` needs a number or an input, and `either` is neither
+9:52: `zoom` needs a number or an input, and `zoom` is neither
+3:30: `3rd` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:26: this { is never closed: a } is missing
+16:4: `speed` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:19: an input needs its range, as in `input swirl 0..1 = 0.5`; here is `=`
+9:37: write `from theme 1`, `from theme 2` or `from either theme`; here is `10s`
+3:20: the range has to rise: 0.1..0 does not
+3:24: `0theme8`: the only unit is s, for seconds
+9:43: `>` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 19249714
+3:18: the range has to rise: 0..0 does not
+= 9c3ae3cb
+9:60: 0 needs a unit: `in` is a time, so write 0s for seconds
+2:29: `in` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 68b85dd4
+5:15: an input needs plain numbers here, not `chance`
+3:16: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+10:57: `early` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+11:3: `spiralapproachspeed` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:9: `swirl` is not known; did you mean `spiral`?
+9:27: a sum goes in brackets, as in `[depth / 2]`, so `/` cannot stand here
+7:60: `zoom` needs a number, not `}`
+14:45: `chance` needs a number, not `}`
+7:3: an input needs plain numbers here, not `every`
+10:48: `chance` needs a number, not `}`
+12:1: `usually { ... }` is followed by `sometimes`, not `show`
+10:39: two themes play at a time, so write `theme 1` or `theme 2`, not `chance`
+3:3: `inputopacitydepth` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 60f9ccc5
+8:34: `anim` is given twice
+13:29: `out` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+10:15: write `from theme 1`, `from theme 2` or `from either theme`; here is `from`
+3:15: an input needs plain numbers here, not `..`
+4:21: an input needs plain numbers here, not `..`
+11:30: write `from theme 1`, `from theme 2` or `from either theme`; here is `eithersometimestheme`
+3:24: `0max625`: the only unit is s, for seconds
+2:24: the length of a pattern needs a number or an input, and `spiral` is neither
+= 06a0cf34
+9:65: `theme` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:2: `apartusually` is not known; did you mean `usually`?
+5:19: an input needs plain numbers here, not `=`
+8:87: `opacity` cannot be 5: 1 is solid
+3:26: `0.625` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:22: an input needs plain numbers here, not `=`
+9:11: `->` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:15: an input needs plain numbers here, not `..`
+2:28: 9 needs a unit: the length of a pattern is a time, so write 9s for seconds
+9:43: two themes play at a time, so write `theme 1` or `theme 2`, not `theme`
+8:80: `0.5` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:5: `0.53s` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+11:3: `every0` is not known; did you mean `every`?
+3:38: `for` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= ee808a27
+2:9: this } closes nothing
+5:35: `show` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:17: a pattern says how long it lasts, as in `for 10s`; here is `8.53s`
+4:43: `swirl` is not known; did you mean `spiral`?
+3:24: an input needs a value to start at, as in `= 0`; here is `0.5`
+= 60f9ccc5
+= 3ff32e6b
+= 60f9ccc5
+3:43: `apart` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+17:1: this } closes nothing
+= 19249714
+4:33: `0.05` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 19249714
+4:27: `-` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:19: an input needs plain numbers here, not `.`
+= 68b85dd4
+3:17: an input needs its range, as in `input depth 0..1 = 0.5`; here is `0`
+8:14: a `{` is missing here, before `8s`
+8:62: `every` needs a time such as 0.5s, not `>`
+3:17: an input needs its range, as in `input depth 0..1 = 0.5`; here is `0.1`
+3:18: the range has to rise: 0..0 does not
+2:1: a pattern starts with `pattern NAME for 10s {`, not `pattern0`
+6:43: `53s` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:21: `after` needs a time such as 0.5s, not `.`
+2:22: 17 needs a unit: the length of a pattern is a time, so write 17s for seconds
+2:1: a pattern starts with `pattern NAME for 10s {`, not `patternwordsflash_text`
+5:11: `input` needs a name of letters, digits and _, not `0`
+= 9c3ae3cb
+5:17: an input needs its range, as in `input swirl 0..1 = 0.5`; here is `0`
+7:19: `from` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:26: `0.5` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+10:15: this { is never closed: a } is missing
+13:5: `out` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+10:5: a sum goes in brackets, as in `[depth / 2]`, so `-` cannot stand here
+3:9: `chance` is a word of the language; choose another name
+= 60f9ccc5
+= ee808a27
+= debee337
+3:25: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:55: `>` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:22: an input needs plain numbers here, not `ease`
+6:44: this { is never closed: a } is missing
+6:22: an input needs plain numbers here, not `for`
+= 60f9ccc5
+3:5: `depth` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:24: a `{` is missing here, before `.`
+3:20: the range has to rise: 0.1..0 does not
+12:30: `sometimes` takes chance, every, for and apart, and then a {; here is `0.07s`
+8:69: `anim` is given twice
+6:23: an input needs its range, as in `input picture_time 0..1 = 0.5`; here is `.`
+9:60: `0usually07s`: the only unit is s, for seconds
+10:28: `from` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:1: `2` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+12:1: this } closes nothing
+5:28: `early` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 60f9ccc5
+3:9: `input` needs a name of letters, digits and _, not `=`
+3:21: an input needs a value to start at, as in `= 0`; here is `/`
+8:22: this { is never closed: a } is missing
+3:26: `8` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+12:1: this } closes nothing
+9:77: `in` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:10: `for` is a word of the language; choose another name
+3:3: `input7depth` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 60f9ccc5
+11:43: `chancewords` is not known here; the line before it takes from, chance, every and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+12:1: this } closes nothing
+7:59: this } closes nothing
+2:1: a pattern starts with `pattern NAME for 10s {`, not `pattern27sflash_text`
+4:22: an input needs plain numbers here, not `anim`
+2:29: this { is never closed: a } is missing
+8:88: this { is never closed: a } is missing
+= 68b85dd4
+7:35: write `from either theme`; here is `either`
+= 68b85dd4
+4:16: an input needs its range, as in `input words 0..1 = 0.5`; here is `.`
+9:9: `every` needs a number or an input, and `after` is neither
+6:37: 0 needs a unit: this input is a time, so write 0s for seconds
+7:22: `.` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:25: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:16: a `{` is missing here, before `from`
+= 9c3ae3cb
+7:39: write `from theme 1`, `from theme 2` or `from either theme`; here is `from`
+= 3ff32e6b
+12:62: this { is never closed: a } is missing
+6:29: 2 needs a unit: this input is a time, so write 2s for seconds
+5:3: an input needs plain numbers here, not `input`
+= 68b85dd4
+5:18: an input needs plain numbers here, not `]`
+6:22: an input needs plain numbers here, not `sometimes`
+= 60f9ccc5
+4:4: `words` is not known; did you mean `word`?
+13:16: `1out`: the only unit is s, for seconds
+10:55: `zoom` needs a number or an input, and `zoom` is neither
+3:2: `approachinput` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:22: 17 needs a unit: the length of a pattern is a time, so write 17s for seconds
+4:20: an input needs a value to start at, as in `= 0`; here is `1`
+12:1: this } closes nothing
+3:17: an input needs its range, as in `input depth 0..1 = 0.5`; here is `0`
+3:1: `early` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+16:1: this } closes nothing
+= 68b85dd4
+3:18: both ends of the range need the same unit
+6:23: an input needs its range, as in `input picture_time 0..1 = 0.5`; here is `.`
+5:3: an input needs plain numbers here, not `input`
+10:4: this { is never closed: a } is missing
+= debee337
+3:23: an input needs a value to start at, as in `= 0`; here is `0.5`
+= 60f9ccc5
+5:16: an input needs its range, as in `input swirl 0..1 = 0.5`; here is `.`
+= debee337
+= 19249714
+3:24: `0accelerate4`: the only unit is s, for seconds
+= debee337
+= debee337
+3:17: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+= 68b85dd4
+12:1: this } closes nothing
+= debee337
+11:1: this } closes nothing
+3:18: the range has to rise: 0..0 does not
+= debee337
+2:25: a pattern says how long it lasts, as in `for 10s`; here is `17.07s`
+12:27: `4.27sdepth`: the only unit is s, for seconds
+6:37: an input needs plain numbers here, not `.`
+3:41: `approach` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:40: write `from theme 1`, `from theme 2` or `from either theme`; here is `}`
+8:21: `0in27s`: the only unit is s, for seconds
+7:58: `zoom` needs a number or an input, and `depthforanim` is neither
+= 19249714
+4:30: `then` joins two patterns: `pattern a for 2s { ... } then pattern b for 1s { ... }`
+= debee337
+= 9c3ae3cb
+= 9c3ae3cb
+15:25: the sum needs a `]` here, not `swirl`
+= 19249714
+7:58: `zoom` goes up to 9 when depth is 9: 1 is as close as it gets
+9:35: `2` is not known here; the line before it takes from, chance, every and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 9c3ae3cb
+= debee337
+2:28: 9 needs a unit: the length of a pattern is a time, so write 9s for seconds
+4:3: `inputoutwords` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 60f9ccc5
+3:15: an input needs plain numbers here, not `..`
+8:57: `zoom` needs a number or an input, and `chancedepth` is neither
+5:24: `[` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= debee337
+1:1: a pattern starts with `pattern NAME for 10s {`, not `animpattern`
+9:60: `in` needs a number or an input, and `in` is neither
+7:43: `0` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 19249714
+7:9: 0 needs a unit: write `every 0s {` for seconds; a count is written `every 4th`
+8:35: `10s` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 19249714
+7:57: `zoom` needs a number or an input, and `mindepth` is neither; did you mean `depth`?
+7:48: `1` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+13:43: `0zoom`: the only unit is s, for seconds
+6:10: `picture_time` is not known here; the line before it takes speed; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+12:1: this } closes nothing
+3:3: `0` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:31: `over` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:75: `3rd2opacity`: the only unit is s, for seconds
+2:9: `every` is a word of the language; choose another name
+3:18: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+7:3: a `{` is missing here, before `every`
+5:15: an input needs plain numbers here, not `swirl`
+= debee337
+5:18: `8caption`: the only unit is s, for seconds
+4:2: `0input` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:9: `every` is a time, but `depth` is a number without a unit
+7:29: `imagefrom` is not known; did you mean `image`?
+12:1: this } closes nothing
+2:20: a pattern says how long it lasts, as in `for 10s`; here is `for10s17`
+10:10: `speedswirl` is not known here; the line before it takes speed; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 9c3ae3cb
+17:1: this } closes nothing
+9:14: `after 875.53s` has to be shorter than its `every 0.8s`
+9:33: two themes play at a time, so write `theme 1` or `theme 2`, not `theme`
+9:11: `fromtheme` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 06a0cf34
+2:24: 25 needs a unit: the length of a pattern is a time, so write 25s for seconds
+3:8: `input` needs a name of letters, digits and _, not `>`
+13:19: `imageearlyfrom` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:38: `opacity` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:43: `approach` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:22: 8 needs a unit: the length of a pattern is a time, so write 8s for seconds
+5:15: `0show`: the only unit is s, for seconds
+11:3: `spiralspeed` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:13: `theme` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:15: an input needs plain numbers here, not `..`
+= 06a0cf34
+13:16: `speed` needs a number or an input, and `swirlspiral` is neither
+8:41: write `from theme 1`, `from theme 2` or `from either theme`; here is `2`
+= 23b67ca7
+2:9: `for` is a word of the language; choose another name
+8:1: `-` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:41: `depth` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:2: `animinput` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:18: the range has to rise: 0..0 does not
+7:58: `zoom` needs a number or an input, and `approach` is neither
+5:15: an input needs plain numbers here, not `speed`
+13:2: `anim` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+13:1: this } closes nothing
+3:9: `chance` is a word of the language; choose another name
+7:16: a `{` is missing here, before `>`
+7:15: a `{` is missing here, before `out`
+6:45: two themes play at a time, so write `theme 1` or `theme 2`, not `1zoom00`
+4:19: an input needs its range, as in `input words 0..1 = 0.5`; here is `=`
+9:52: `depth` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 0929ab73
+2:24: a pattern says how long it lasts, as in `for 10s`; here is `forin9`
+= 3ff32e6b
+= ee808a27
+8:22: a `{` is missing here, before `picture_time`
+= 06a0cf34
+4:9: `input` is a word of the language; choose another name
+8:26: a `{` is missing here, before `0.05`
+4:1: `theme` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+15:2: `3rdevery` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:19: a `{` is missing here, before `theme`
+8:26: this { is never closed: a } is missing
+4:23: an input needs plain numbers here, not `.`
+= ee808a27
+= 06a0cf34
+5:22: `3theme`: the only unit is s, for seconds
+6:22: `0.07sanim`: the only unit is s, for seconds
+= 9c3ae3cb
+7:33: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 5f7df36d
+7:45: two themes play at a time, so write `theme 1` or `theme 2`, not `theme`
+4:23: an input needs plain numbers here, not `..`
+11:9: `0` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 9c3ae3cb
+4:20: an input needs a value to start at, as in `= 0`; here is `zom`
+10:60: `out` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:4: `swirl` is not known; did you mean `spiral`?
+2:1: a pattern starts with `pattern NAME for 10s {`, not `]`
+12:1: this } closes nothing
+2:24: the length of a pattern needs a time such as 0.5s, not `..`
+= 68b85dd4
+8:27: this { is never closed: a } is missing
+5:20: an input needs a value to start at, as in `= 0`; here is `8`
+9:53: `zoom` needs a number or an input, and `zoom` is neither
+3:32: `approach` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+12:1: this } closes nothing
+2:10: `for` is a word of the language; choose another name
+9:48: `0` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:9: `every` needs a time such as 0.5s, not `{`
+8:9: `0.53sapproachafter`: the only unit is s, for seconds
+5:22: an input needs plain numbers here, not `..`
+2:26: a pattern says how long it lasts, as in `for 10s`; here is `9.6s`
+7:34: `anim` is given twice
+4:20: an input needs a value to start at, as in `= 0`; here is `0`
+5:20: an input needs its range, as in `input swirl 0..1 = 0.5`; here is `=`
+6:28: the range has to rise: 7s..0.53s does not
+3:43: `chance` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:5: `0` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 68b85dd4
+12:1: this } closes nothing
+5:9: `input` is a word of the language; choose another name
+= 06a0cf34
+4:15: an input needs plain numbers here, not `..`
+2:9: `pattern` is a word of the language; choose another name
+5:19: an input needs its range, as in `input swirl 0..1 = 0.5`; here is `=`
+13:43: `0theme`: the only unit is s, for seconds
+8:75: `every` needs a time such as 0.5s, not `{`
+9:57: `zoom` needs a number or an input, and `depthopacity` is neither
+= debee337
+10:19: `captionfrom` is not known; did you mean `caption`?
+10:7: a `{` is missing here, before `approach`
+= 9c3ae3cb
+6:3: an input needs plain numbers here, not `input`
+3:18: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+9:81: `0for07s`: the only unit is s, for seconds
+8:82: `out` needs a time such as 0.5s, not `.`
+9:72: `1875` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:33: `out` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:18: the range has to rise: 0..0 does not
+= 68b85dd4
+= 68b85dd4
+4:15: an input needs plain numbers here, not `..`
+7:9: 0 needs a unit: write `every 0s {` for seconds; a count is written `every 4th`
+5:8: `input` needs a name of letters, digits and _, not `]`
+= 3ff32e6b
+3:25: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+11:16: `speed` needs a number or an input, and `approach` is neither
+7:47: `image` takes no `speed`; it takes from, zoom, approach, opacity, anim, fade and show
+5:20: an input needs plain numbers here, not `=`
+9:15: this { is never closed: a } is missing
+8:24: `/` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:11: `input` needs a name of letters, digits and _, not `0`
+= 06a0cf34
+6:9: this { is never closed: a } is missing
+13:5: `image10sfrom` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:20: an input needs plain numbers here, not `..`
+11:1: this } closes nothing
+9:53: `zoom` needs a number, not `->`
+10:3: `show` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:3: `inputswirl` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:28: `swirlcaption` is not known; did you mean `caption`?
+7:9: `every` needs a number or an input, and `over` is neither
+= debee337
+= 9c3ae3cb
+12:9: 0 needs a unit: write `every 0s {` for seconds; a count is written `every 4th`
+7:35: this picture hides the `caption` above it, because later lines are drawn on top: move it up, or give it `opacity` or `fade`
+= 9c3ae3cb
+8:60: `zoom` needs a number, not `fade`
+2:1: a pattern starts with `pattern NAME for 10s {`, not `patternslow_flash`
+6:22: an input needs plain numbers here, not `pattern`
+7:48: `>` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:15: an input needs plain numbers here, not `depth`
+11:37: two themes play at a time, so write `theme 1` or `theme 2`, not `chance`
+8:9: 1 needs a unit: write `every 1s {` for seconds; a count is written `every 4th`
+14:1: this } closes nothing
+2:18: a pattern says how long it lasts, as in `for 10s`; here is `for8`
+5:19: an input needs a value to start at, as in `= 0`; here is `-`
+4:15: an input needs plain numbers here, not `..`
+9:5: this { is never closed: a } is missing
+9:2: `afterevery` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:26: this { is never closed: a } is missing
+3:14: an input needs plain numbers here, not `->`
+= ee808a27
+3:2: `0.05input` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:26: a pattern says how long it lasts, as in `for 10s`; here is `9.6s`
+2:24: a pattern says how long it lasts, as in `for 10s`; here is `for9`
+5:19: an input needs plain numbers here, not `=`
+4:27: `10s` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 3ff32e6b
+4:19: an input needs its range, as in `input words 0..1 = 0.5`; here is `=`
+5:26: `0` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+6:30: an input needs plain numbers here, not `.`
+3:44: `1` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:21: an input needs plain numbers here, not `sometimes1`
+8:9: 0 needs a unit: write `every 0s {` for seconds; a count is written `every 4th`
+= 68b85dd4
+9:12: `0either`: the only unit is s, for seconds
+9:19: `1` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:16: an input needs plain numbers here, not `..`
+4:24: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 3ff32e6b
+4:3: `0` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+13:21: `speed` needs a number or an input, and `swirlover` is neither; did you mean `swirl`?
+7:36: `theme` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 3ff32e6b
+3:18: `0caption9`: the only unit is s, for seconds
+9:57: `chance` goes up to 10 when words is 10: 1 is always
+9:42: the sum needs a `]` here, not `.`
+7:9: `0subtext8s`: the only unit is s, for seconds
+3:9: `input` is a word of the language; choose another name
+3:25: an input needs plain numbers here, not `.`
+= ee808a27
+= 68b85dd4
+6:27: an input needs its range, as in `input picture_time 0..1 = 0.5`; here is `]`
+8:31: `from` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+10:55: `0hold0625`: the only unit is s, for seconds
+= 9c3ae3cb
+3:32: `-` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:16: an input needs its range, as in `input swirl 0..1 = 0.5`; here is `.`
+= 60f9ccc5
+7:68: `every2nd` is not known; did you mean `every`?
+10:45: `chance` needs a number or an input, and `wordsmin` is neither; did you mean `words`?
+12:17: `pattern` needs a name of letters, digits and _, not `]`
+2:20: a pattern says how long it lasts, as in `for 10s`; here is `foranim17`
+4:29: `min` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= debee337
+7:69: `anim` is given twice
+9:48: two themes play at a time, so write `theme 1` or `theme 2`, not `out`
+= ee808a27
+4:15: an input needs plain numbers here, not `..`
+3:25: `->` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:18: the range has to rise: 0..0 does not
+4:23: an input needs plain numbers here, not `.`
+5:2: `eitherinput` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:20: a pattern says how long it lasts, as in `for 10s`; here is `8.53s`
+2:21: the length of a pattern needs a time such as 0.5s, not `.`
+5:15: an input needs plain numbers here, not `..`
+5:2: `imageinput` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:15: `0fade`: the only unit is s, for seconds
+17:1: this } closes nothing
+2:24: the length of a pattern needs a number or an input, and `min` is neither
+= 3ff32e6b
+5:15: `0usually8`: the only unit is s, for seconds
+13:17: this { is never closed: a } is missing
+11:21: two themes play at a time, so write `theme 1` or `theme 2`, not `1show`
+5:33: `picture_time` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 06a0cf34
+8:48: `0` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:45: two themes play at a time, so write `theme 1` or `theme 2`, not `3rd`
+5:20: an input needs a value to start at, as in `= 0`; here is `27s`
+3:16: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+7:31: `imagefrom` is not known; did you mean `image`?
+7:17: `imagecaptionfrom` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:25: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:39: write `from theme 1`, `from theme 2` or `from either theme`; here is `theme1`
+7:58: `zoom` needs a number or an input, and `depthanim` is neither; did you mean `depth`?
+13:11: `every` needs a number or an input, and `every` is neither
+3:19: an input needs plain numbers here, not `.`
+8:9: 0 needs a unit: write `every 0s {` for seconds; a count is written `every 4th`
+= 60f9ccc5
+4:43: `input` needs a name of letters, digits and _, not `0`
+3:18: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+11:30: write `from theme 1`, `from theme 2` or `from either theme`; here is `->`
+5:20: an input needs a value to start at, as in `= 0`; here is `fade`
+3:24: an input needs plain numbers here, not `.`
+= b9e4621f
+= 06a0cf34
+8:44: write `from either theme`; here is `zoom`
+4:38: `fade` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+10:18: `every` is a time, but `swirl` is a number without a unit
+7:16: a `{` is missing here, before `word`
+4:22: an input needs a value to start at, as in `= 0`; here is `1`
+17:1: this } closes nothing
+5:38: `in` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:3: `inputfromdepth` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:14: an input needs plain numbers here, not `.`
+6:27: an input needs its range, as in `input picture_time 0..1 = 0.5`; here is `.`
+5:16: this { is never closed: a } is missing
+8:58: `zoom` needs a number or an input, and `min` is neither
+= debee337
+11:9: 0 needs a unit: write `every 0s {` for seconds; a count is written `every 4th`
+15:12: `speedfrom` is not known; did you mean `speed`?
+3:16: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+8:29: this { is never closed: a } is missing
+= 68b85dd4
+3:9: `input` is a word of the language; choose another name
+4:7: `every` needs a number or an input, and `input` is neither
+14:13: `0.13s` is not known here; the line before it takes from, chance, every and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 60f9ccc5
+8:9: `every` goes up to 213s when picture_time is 213s, longer than its block, which lasts 8.5333s
+15:35: `0.05` is not known here; the line before it takes from, chance, every and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+10:17: `wordfrom` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+12:1: `min` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 06a0cf34
+2:23: a pattern says how long it lasts, as in `for 10s`; here is `8.53s`
+2:28: a `{` is missing here, before `53s`
+8:8: `every` needs a time such as 0.5s, not `]`
+9:71: `0.13sout`: the only unit is s, for seconds
+5:3: `inputanimswirl` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:21: `0over53s`: the only unit is s, for seconds
+5:35: `0` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 19249714
+5:15: an input needs plain numbers here, not `swirl`
+4:18: an input needs plain numbers here, not `zoom`
+6:1: `0` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 06a0cf34
+11:17: `zom` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+10:15: this { is never closed: a } is missing
+= debee337
+4:3: `inputwords` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:60: `in` needs a number or an input, and `in` is neither
+6:22: `0.13schance`: the only unit is s, for seconds
+3:43: `speed` is a word of the language; choose another name
+9:60: `0.07shold`: the only unit is s, for seconds
+= 3ff32e6b
+3:19: the range has to rise: 1..0.9 does not
+2:1: a pattern starts with `pattern NAME for 10s {`, not `->`
+6:27: an input needs its range, as in `input picture_time 0..1 = 0.5`; here is `.`
+7:33: this { is never closed: a } is missing
+3:19: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+17:1: this } closes nothing
+7:11: `picture_time` is not known here; the line before it takes from, chance, every and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:65: to let every fourth picture move, write `anim every 4th`
+10:40: `chancespiralwords` is not known here; the line before it takes from, chance, every and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+6:27: an input needs its range, as in `input picture_time 0..1 = 0.5`; here is `.`
+= 19249714
+4:17: an input needs its range, as in `input words 0..1 = 0.5`; here is `0`
+6:47: `chance` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:28: this { is never closed: a } is missing
+2:29: a `{` is missing here, before `53s`
+15:25: the sum needs a `]` here, not `swirl`
+7:46: two themes play at a time, so write `theme 1` or `theme 2`, not `theme`
+8:45: `3rd` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:17: an input needs its range, as in `input words 0..1 = 0.5`; here is `0`
+3:3: `inputdepth` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:80: `0.5` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:5: `swirl` is not known; did you mean `spiral`?
+5:20: an input needs a value to start at, as in `= 0`; here is `8`
+= 9c3ae3cb
+5:25: `27s` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:25: `[` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 06a0cf34
+9:11: `every` needs a number or an input, and `zoom` is neither
+4:15: an input needs plain numbers here, not `words`
+4:20: an input needs plain numbers here, not `=`
+7:40: this { is never closed: a } is missing
+9:31: `then` joins two patterns: `pattern a for 2s { ... } then pattern b for 1s { ... }`
+3:29: `-` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+11:23: `show 0..0` ends before it starts
+5:17: an input needs its range, as in `input swirl 0..1 = 0.5`; here is `.`
+11:1: this } closes nothing
+10:18: a sum goes in brackets, as in `[depth / 2]`, so `-` cannot stand here
+= 9c3ae3cb
+5:23: this { is never closed: a } is missing
+7:10: `every` needs a time such as 0.5s, not `.`
+3:3: a `{` is missing here, before `input`
+5:3: inputs come first in the outermost pattern
+4:1: `-` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+12:4: `usually { ... }` is followed by `sometimes`, not `chance`
+4:24: `3rd` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:2: `forevery` is not known; did you mean `every`?
+8:15: `after 53s` has to be shorter than its `every 1.07s`
+2:1: this pattern shows nothing: put an `image`, `word` or `spiral` in it
+4:30: `depth` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:3: `input` is a word of the language; choose another name
+= 68b85dd4
+2:31: this { is never closed: a } is missing
+2:22: 17 needs a unit: the length of a pattern is a time, so write 17s for seconds
+4:3: `every` needs a number or an input, and `input` is neither
+= debee337
+= ee808a27
+5:29: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:19: an input needs plain numbers here, not `=`
+7:2: `patternevery` is not known; did you mean `pattern`?
+2:23: a pattern says how long it lasts, as in `for 10s`; here is `[`
+= 06a0cf34
+13:79: `over` needs the name of a pattern around it (slow_flash and fast), not `fastfrom`
+7:28: `zomimage` is not known; did you mean `image`?
+5:3: `->` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 06a0cf34
+2:1: a pattern starts with `pattern NAME for 10s {`, not `patternsuper_parallel`
+10:58: `chance` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:52: `fadein` is not known; did you mean `fade`?
+= 9c3ae3cb
+7:15: a `{` is missing here, before `}`
+3:18: the range has to rise: 0..0 does not
+2:9: `pattern` needs a name of letters, digits and _, not `07s`
+= 3ff32e6b
+3:15: an input needs plain numbers here, not `..`
+= 19249714
+9:54: `0` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:30: the sum needs a number or an input, and `pattern` is neither
+= debee337
+4:34: `opacity` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 06a0cf34
+5:16: an input needs plain numbers here, not `..`
+9:46: `words` is not known; did you mean `word`?
+= 06a0cf34
+9:45: two themes play at a time, so write `theme 1` or `theme 2`, not `210szoom`
+5:24: `4` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:24: `0.05` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:5: `chance` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:16: an input needs its range, as in `input swirl 0..1 = 0.5`; here is `}`
+2:24: 25 needs a unit: the length of a pattern is a time, so write 25s for seconds
+= 9c3ae3cb
+7:65: `image` takes no `chance`; it takes from, zoom, approach, opacity, anim, fade and show
+9:33: two themes play at a time, so write `theme 1` or `theme 2`, not `2chance`
+7:15: a `{` is missing here, before `53s`
+10:58: `min` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+10:62: a sum goes in brackets, as in `[depth / 2]`, so `-` cannot stand here
+5:3: an input needs plain numbers here, not `input`
+3:16: an input needs plain numbers here, not `..`
+= debee337
+2:22: a pattern says how long it lasts, as in `for 10s`; here is `17.07s`
+= 60f9ccc5
+= 9c3ae3cb
+7:1: `53s` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:16: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+3:24: 5 is outside the range 0..0.9
+7:42: `0` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:33: this { is never closed: a } is missing
+= 19249714
+9:38: write `from theme 1`, `from theme 2` or `from either theme`; here is `1`
+5:46: `0.5s` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:34: `chance` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:30: `max` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= debee337
+2:20: a pattern says how long it lasts, as in `for 10s`; here is `flash_text`
+4:27: `chance` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:19: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+5:22: an input needs plain numbers here, not `/`
+9:9: `0.8spatternafter`: the only unit is s, for seconds
+7:16: a `{` is missing here, before `>`
+3:9: `input` needs a name of letters, digits and _, not `.`
+4:40: `2` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 60f9ccc5
+8:9: `0out53s`: the only unit is s, for seconds
+= 60f9ccc5
+2:1: this pattern shows nothing: put an `image`, `word` or `spiral` in it
+7:28: `imageeitherfrom` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:17: an input needs its range, as in `input swirl 0..1 = 0.5`; here is `0`
+= debee337
+4:16: an input needs its range, as in `input words 0..1 = 0.5`; here is `{`
+9:72: `.` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:87: `opacity` needs a number, not `.`
+2:20: a pattern says how long it lasts, as in `for 10s`; here is `8.53s`
+3:25: an input needs plain numbers here, not `.`
+7:52: `zoom` needs a number or an input, and `after` is neither
+8:21: 0 needs a unit: `after` is a time, so write 0s for seconds
+2:24: the length of a pattern needs a number or an input, and `for` is neither
+7:8: `every` needs a time such as 0.5s, not `.`
+4:24: `53s` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:31: a `{` is missing here, before `over`
+4:31: `min` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:27: this { is never closed: a } is missing
+3:15: `010s1`: the only unit is s, for seconds
+= 68b85dd4
+8:58: `zoom` needs a number or an input, and `depth2fade` is neither
+6:29: 2 needs a unit: this input is a time, so write 2s for seconds
+2:22: 8 needs a unit: the length of a pattern is a time, so write 8s for seconds
+3:16: an input needs plain numbers here, not `.`
+2:9: `from` is a word of the language; choose another name
+8:5: `approach` and `zoom` together go up to 1.9 when depth is 0.9: 1 is as close as it gets
+2:1: this } closes nothing
+7:16: `inimage` is not known; did you mean `image`?
+8:48: `0` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:15: an input needs plain numbers here, not `swirl`
+3:44: `speed` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 60f9ccc5
+= 60f9ccc5
+7:27: this { is never closed: a } is missing
+6:37: 0 needs a unit: this input is a time, so write 0s for seconds
+7:46: two themes play at a time, so write `theme 1` or `theme 2`, not `pattern`
+= debee337
+5:20: an input needs a value to start at, as in `= 0`; here is `hold`
+9:61: `animearlyevery` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:18: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+8:10: `every` needs a time such as 0.5s, not `.`
+7:46: two themes play at a time, so write `theme 1` or `theme 2`, not `1zoom`
+8:9: `every 10s` is longer than its block, which lasts 8.5333s
+6:30: an input needs plain numbers here, not `.`
+= 3ff32e6b
+= debee337
+4:2: `depth` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:40: write `from theme 1`, `from theme 2` or `from either theme`; here is `theme2`
+3:11: `input` needs a name of letters, digits and _, not `0`
+3:26: `0.7rarity`: the only unit is s, for seconds
+7:27: a `{` is missing here, before `image`
+= 98bbb27f
+10:48: `chance` needs a number, not `}`
+= 06a0cf34
+6:3: an input needs plain numbers here, not `input`
+8:54: `accelerate` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:29: `image1from` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:27: `{` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:15: an input needs plain numbers here, not `..`
+= 3ff32e6b
+5:18: `8chance`: the only unit is s, for seconds
+4:23: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+11:15: this { is never closed: a } is missing
+3:9: `early` is a word of the language; choose another name
+3:25: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= debee337
+8:59: `>` is not known here; the line before it takes from, chance, every and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:24: `25.6schance`: the only unit is s, for seconds
+= debee337
+2:22: a pattern says how long it lasts, as in `for 10s`; here is `17.07s`
+7:9: 1 needs a unit: write `every 1s {` for seconds; a count is written `every 4th`
+4:35: `zom` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 68b85dd4
+5:15: `0anim`: the only unit is s, for seconds
+7:26: a `{` is missing here, before `2`
+= ee808a27
+= 06a0cf34
+13:1: this } closes nothing
+4:20: an input needs plain numbers here, not `=`
+1:1: a pattern starts with `pattern NAME for 10s {`, not `->`
+3:18: the range has to rise: 0..0 does not
+5:37: `-` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+6:3: `inputdepthpicture_time` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+17:1: this } closes nothing
+2:20: a pattern says how long it lasts, as in `for 10s`; here is `3rd`
+6:37: an input needs plain numbers here, not `=`
+3:16: an input needs plain numbers here, not `..`
+= 3ff32e6b
+9:57: `chance` needs a number or an input, and `wordsfrom` is neither; did you mean `words`?
+5:35: `0` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:22: an input needs a value to start at, as in `= 0`; here is `3`
+= 68b85dd4
+= 60f9ccc5
+5:29: `after` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+6:1: `apart` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:22: an input needs plain numbers here, not `show`
+7:58: `zoom` needs a number or an input, and `anim` is neither
+8:24: `imagefrom` is not known; did you mean `image`?
+8:82: `out` needs a number or an input, and `out` is neither
+8:16: write `from theme 1`, `from theme 2` or `from either theme`; here is `eitherapproachtheme`
+5:19: an input needs its range, as in `input swirl 0..1 = 0.5`; here is `=`
+2:19: a pattern says how long it lasts, as in `for 10s`; here is `forzoom8`
+12:1: this } closes nothing
+3:25: `->` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:10: `input` needs a name of letters, digits and _, not `0`
+4:20: an input needs a value to start at, as in `= 0`; here is `apart`
+7:41: `min` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+10:39: the sum needs a number or an input here, not `.`
+2:30: this { is never closed: a } is missing
+= ee808a27
+4:3: inputs come first in the outermost pattern
+8:2: `speedevery` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+12:17: this { is never closed: a } is missing
+= 9c3ae3cb
+= 60f9ccc5
+2:24: the length of a pattern needs a number or an input, and `for` is neither
+= 9c3ae3cb
+5:16: an input needs its range, as in `input swirl 0..1 = 0.5`; here is `.`
+= 60f9ccc5
+8:78: a fade also needs `out`, as in `fade in 0.1s out 0.1s`; here is `outdepthword`
+7:24: a `{` is missing here, before `over`
+8:21: `after` needs a number or an input, and `after` is neither
+7:16: a `{` is missing here, before `2nd`
+= debee337
+2:22: 8 needs a unit: the length of a pattern is a time, so write 8s for seconds
+5:9: a `{` is missing here, before `input`
+7:20: an input needs plain numbers here, not `=`
+8:55: `0` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 19249714
+= ee808a27
+4:3: `input` is a word of the language; choose another name
+8:40: write `from theme 1`, `from theme 2` or `from either theme`; here is `themefor2`
+12:1: this } closes nothing
+11:10: `from0theme` is not known here; the line before it takes from, chance, every and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+6:37: `0theme53s`: the only unit is s, for seconds
+2:31: this { is never closed: a } is missing
+7:49: `0` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:3: `2` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+17:1: this } closes nothing
+8:28: `approachimage` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:24: `chance` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+11:12: `depth` is not known here; the line before it takes speed; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:39: the sum needs a `]` here, not `.`
+4:3: inputs come first in the outermost pattern
+3:18: an input needs plain numbers here, not `chance`
+5:19: an input needs plain numbers here, not `=`
+= 3ff32e6b
+= debee337
+2:28: a `{` is missing here, before `0`
+3:24: 1.5 is outside the range 0..0.9
+6:29: 2 needs a unit: this input is a time, so write 2s for seconds
+10:6: `picture_time` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+10:32: `fromeither` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:20: an input needs plain numbers here, not `=`
+= 06a0cf34
+13:34: `anim` is given twice
+4:3: `inputwords` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:24: 17 needs a unit: the length of a pattern is a time, so write 17s for seconds
+5:20: an input needs a value to start at, as in `= 0`; here is `8`
+3:11: `input` needs a name of letters, digits and _, not `0`
+7:62: a sum goes in brackets, as in `[depth / 2]`, so `-` cannot stand here
+7:41: `theme` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:29: `[` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:8: `input` needs a name of letters, digits and _, not `[`
+10:27: write `from theme 1`, `from theme 2` or `from either theme`; here is `subtext`
+6:28: write `from theme 1`, `from theme 2` or `from either theme`; here is `approach`
+= ee808a27
+13:30: write `from theme 1`, `from theme 2` or `from either theme`; here is `theme2`
+= 19249714
+= 06a0cf34
+= 06a0cf34
+9:1: `zom` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:30: `zoom` needs a number, not `depth`
+8:22: this { is never closed: a } is missing
+8:36: `theme` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:24: an input needs plain numbers here, not `out`
+8:28: `imagefrom` is not known; did you mean `image`?
+10:27: `fromimagetheme` is not known here; the line before it takes from, chance, every and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+6:28: an input needs its range, as in `input picture_time 0..1 = 0.5`; here is `07s`
+4:18: `1apart`: the only unit is s, for seconds
+10:16: `fromtheme` is not known here; the line before it takes from, chance, every and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 19249714
+9:25: `(` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 19249714
+5:28: `speed` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:28: 9 needs a unit: the length of a pattern is a time, so write 9s for seconds
+3:18: the range has to rise: 0..0 does not
+4:9: `input` is a word of the language; choose another name
+= 06a0cf34
+7:52: `zoom` needs a number or an input, and `chance` is neither
+7:53: `zoom` is a number, but `00.5s` is a time
+11:2: the pattern ended above, but here is `after`; a file holds one pattern, with everything inside its { }
+= debee337
+7:47: `zoom0` is not known; did you mean `zoom`?
+5:15: an input needs plain numbers here, not `..`
+17:1: this } closes nothing
+5:32: `show` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+11:3: `zom` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 60f9ccc5
+8:40: write `from theme 1`, `from theme 2` or `from either theme`; here is `themefade2`
+7:46: `0word`: the only unit is s, for seconds
+4:21: an input needs plain numbers here, not `either1`
+10:3: `everyease0` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 3ff32e6b
+9:35: a sum goes in brackets, as in `[depth / 2]`, so `*` cannot stand here
+2:36: inputs come first in the outermost pattern
+2:29: a pattern says how long it lasts, as in `for 10s`; here is `.`
+2:19: this { is never closed: a } is missing
+8:54: `zoom` needs a number, not `->`
+3:24: an input needs plain numbers here, not `=`
+17:3: this } closes nothing
+8:22: this { is never closed: a } is missing
+9:34: two themes play at a time, so write `theme 1` or `theme 2`, not `chance`
+4:18: an input needs plain numbers here, not `hold`
+5:40: `10s` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:2: `frominput` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:16: an input needs its range, as in `input words 0..1 = 0.5`; here is `.`
+12:5: `thenpattern` is not known; did you mean `pattern`?
+7:14: a `{` is missing here, before `after0`
+2:23: a pattern says how long it lasts, as in `for 10s`; here is `25.6s`
+3:25: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:24: an input needs a value to start at, as in `= 0`; here is `0.875`
+3:23: an input needs plain numbers here, not `caption0`
+= debee337
+= 9c3ae3cb
+5:24: `early` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= ee808a27
+12:56: `apart` needs a time such as 0.5s, not `.`
+2:11: `for` is a word of the language; choose another name
+7:38: this { is never closed: a } is missing
+= debee337
+10:32: `over` needs the name of a pattern around it (accelerate), not `accelerateapproach`
+2:9: `pattern` is a word of the language; choose another name
+17:1: this } closes nothing
+8:19: a pattern says how long it lasts, as in `for 10s`; here is `8.53s`
+4:19: an input needs plain numbers here, not `=`
+= 9c3ae3cb
+6:1: `2` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:20: an input needs plain numbers here, not `..`
+8:48: `zoomin0` is not known; did you mean `zoom`?
+8:35: `theme` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:16: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+= 06a0cf34
+9:9: `every` needs a time such as 0.5s, not `.`
+2:23: `8.53sword`: the only unit is s, for seconds
+8:13: `either` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+13:54: a `,` is missing here, before `.`: min and max take two numbers
+9:47: `zoomchance0` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 06a0cf34
+7:40: write `from theme 1`, `from theme 2` or `from either theme`; here is `]`
+3:17: an input needs its range, as in `input depth 0..1 = 0.5`; here is `0.1`
+= 36913f87
+5:18: an input needs plain numbers here, not `[`
+= debee337
+= ee808a27
+8:3: `every1` is not known; did you mean `every`?
+4:10: `input` needs a name of letters, digits and _, not `0`
+4:20: an input needs plain numbers here, not `=`
+8:2: `3rdevery` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:3: `8` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 19249714
+17:1: this } closes nothing
+5:19: an input needs plain numbers here, not `.`
+10:31: write `from theme 1`, `from theme 2` or `from either theme`; here is `1`
+3:16: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+= ee808a27
+= ee808a27
+5:22: an input needs plain numbers here, not `=`
+4:16: an input needs plain numbers here, not `..`
+10:50: `1` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 3ff32e6b
+= ee808a27
+= 9c3ae3cb
+5:31: `show` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:53: `0opacity`: the only unit is s, for seconds
+4:16: an input needs its range, as in `input words 0..1 = 0.5`; here is `]`
+2:20: this } closes nothing
+12:1: this } closes nothing
+3:24: an input needs plain numbers here, not `=`
+5:9: `input` is a word of the language; choose another name
+5:32: `in` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= debee337
+2:23: 8 needs a unit: the length of a pattern is a time, so write 8s for seconds
+8:64: `depth` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:3: `inputrarity` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:64: `0.5` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+12:1: this } closes nothing
+4:10: `input` needs a name of letters, digits and _, not `0`
+3:25: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+11:1: this } closes nothing
+3:9: `input` is a word of the language; choose another name
+= 06a0cf34
+2:20: a pattern says how long it lasts, as in `for 10s`; here is `for8`
+7:15: a `{` is missing here, before `53s`
+4:3: `sometimes` takes chance, every, for and apart, and then a {; here is `input`
+= debee337
+7:27: this { is never closed: a } is missing
+6:22: `0.13smax`: the only unit is s, for seconds
+7:71: a `{` is missing here, before `every`
+= 3ff32e6b
+4:18: an input needs plain numbers here, not `max`
+= debee337
+4:27: `8` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:48: `zoom` needs a number or an input, and `fade` is neither
+5:3: an input needs plain numbers here, not `input`
+2:18: the range has to rise: 0..0 does not
+4:29: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+10:65: `zoom` needs a number or an input, and `word` is neither; did you mean `words`?
+= 9c3ae3cb
+4:29: `[` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:49: `zoomease0` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+11:51: `chance` needs a number, not `}`
+4:15: `0sometimes`: the only unit is s, for seconds
+10:7: `sometimes` takes chance, every, for and apart, and then a {; here is `approach`
+3:18: an input needs plain numbers here, not `word`
+13:29: `animspiralzoom` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+17:1: this } closes nothing
+2:20: a pattern says how long it lasts, as in `for 10s`; here is `super_fast`
+8:55: a sum goes in brackets, as in `[depth / 2]`, so `-` cannot stand here
+12:45: `0fade8s`: the only unit is s, for seconds
+8:15: a `{` is missing here, before `afterimage0`
+5:15: `0sometimes`: the only unit is s, for seconds
+3:29: `0` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:3: inputs come first in the outermost pattern
+3:24: an input needs a value to start at, as in `= 0`; here is `0.5`
+3:39: `zoom` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:13: `0` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+13:1: this } closes nothing
+3:18: the range has to rise: 0..0 does not
+9:10: `every` needs a time such as 0.5s, not `.`
+3:30: `depth` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+6:28: the range has to rise: 13s..2.13s does not
+4:32: `for` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:23: a pattern says how long it lasts, as in `for 10s`; here is `17.07s`
+= 3ff32e6b
+4:15: `0caption`: the only unit is s, for seconds
+= 06a0cf34
+5:20: an input needs a value to start at, as in `= 0`; here is `caption`
+10:9: `every` needs a number or an input, and `pattern` is neither
+11:1: this } closes nothing
+= 06a0cf34
+9:25: `minimage` is not known; did you mean `image`?
+9:38: `0.8depth`: the only unit is s, for seconds
+5:20: an input needs a value to start at, as in `= 0`; here is `zom`
+= 19249714
+= 06a0cf34
+7:19: `every` needs a time such as 0.5s, not `.`
+= 68b85dd4
+2:20: a pattern says how long it lasts, as in `for 10s`; here is `8.53s`
+13:1: this } closes nothing
+13:1: this } closes nothing
+13:32: `over` needs the name of a pattern around it (accelerate), not `spiral`
+13:34: `anim` is given twice
+= 06a0cf34
+8:22: this { is never closed: a } is missing
+= 60f9ccc5
+3:15: `03rd`: the only unit is s, for seconds
+9:9: 0 needs a unit: write `every 0s {` for seconds; a count is written `every 4th`
+12:1: this } closes nothing
+= ee808a27
+4:20: an input needs plain numbers here, not `=`
+3:24: `0.5from`: the only unit is s, for seconds
+9:39: write `from theme 1`, `from theme 2` or `from either theme`; here is `from`
+= ee808a27
+3:3: `inputafterdepth` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:2: `speedinput` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:9: `every` needs a time such as 0.5s, not `.`
+= 3ff32e6b
+12:2: the pattern ended above, but here is `max`; a file holds one pattern, with everything inside its { }
+7:11: `every 53s` is longer than its block, which lasts 17.0667s
+9:44: `zoom` needs a number or an input, and `speeddepth` is neither
+9:3: the pattern ended above, but here is `every`; a file holds one pattern, with everything inside its { }
+7:17: a `{` is missing here, before `pattern`
+= 9c3ae3cb
+= 19249714
+13:2: `chancespiral` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:20: an input needs a value to start at, as in `= 0`; here is `8`
+3:3: `chance` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 60f9ccc5
+8:53: `0theme`: the only unit is s, for seconds
+3:18: `0out9`: the only unit is s, for seconds
+3:3: `inputslowdepth` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+15:9: `every` needs a number or an input, and `every` is neither
+6:35: an input needs a value to start at, as in `= 0.13s`; here is `min`
+7:19: 0 needs a unit: `every` is a time, so write 0s for seconds
+7:77: `every` needs a number or an input, and `every` is neither
+8:58: `zoom` needs a number or an input, and `spiral` is neither; did you mean `swirl`?
+8:26: this { is never closed: a } is missing
+6:28: an input needs its range, as in `input picture_time 0..1 = 0.5`; here is `.`
+5:9: `input` needs a name of letters, digits and _, not `.`
+3:16: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+8:5: `0.53s` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+11:32: write `from theme 1`, `from theme 2` or `from either theme`; here is `eitherfortheme`
+5:10: `input` needs a name of letters, digits and _, not `0`
+17:3: this } closes nothing
+8:9: `every` needs a time such as 0.5s, not `.`
+3:22: an input needs a value to start at, as in `= 0`; here is `9`
+6:1: `53s` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:3: `inputdepth` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+11:3: `everyword0` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:9: `input` needs a name of letters, digits and _, not `1`
+8:29: `imagefrom` is not known; did you mean `image`?
+4:3: `ease` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:24: an input needs plain numbers here, not `word`
+6:24: an input needs its range, as in `input picture_time 0..1 = 0.5`; here is `0.13s`
+= 19249714
+8:44: `4th` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:16: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+4:15: an input needs plain numbers here, not `words`
+6:19: an input needs plain numbers here, not `=`
+4:9: `image` is a word of the language; choose another name
+4:3: `depth` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:71: 0 needs a unit: `hold` is a time, so write 0s for seconds
+5:16: an input needs plain numbers here, not `..`
+5:19: an input needs a value to start at, as in `= 0`; here is `.`
+17:1: this } closes nothing
+8:51: `image` takes no `speed`; it takes from, zoom, approach, opacity, anim, fade and show
+9:66: this { is never closed: a } is missing
+5:3: `inputswirl` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:2: `10severy` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 60f9ccc5
+= 60f9ccc5
+2:20: a pattern says how long it lasts, as in `for 10s`; here is `forword8`
+14:1: this } closes nothing
+2:31: a `{` is missing here, before `0.05`
+= 06a0cf34
+= 9c3ae3cb
+8:9: `every` needs a time such as 0.5s, not `.`
+= 06a0cf34
+7:69: `every3rd` is not known; did you mean `every`?
+5:36: an input needs a value to start at, as in `= 0.13s`; here is `0.53s`
+2:1: this pattern shows nothing: put an `image`, `word` or `spiral` in it
+2:1: this pattern shows nothing: put an `image`, `word` or `spiral` in it
+7:9: 0 needs a unit: write `every 0s {` for seconds; a count is written `every 4th`
+4:40: `1` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:26: this { is never closed: a } is missing
+4:25: `theme` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= debee337
+1:1: a pattern starts with `pattern NAME for 10s {`, not `.`
+= 06a0cf34
+3:18: the range has to rise: 0..0 does not
+6:29: 0.2 needs a unit: this input is a time, so write 0.2s for seconds
+4:20: an input needs its range, as in `input words 0..1 = 0.5`; here is `=`
+5:24: `theme` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:59: `in` needs a number or an input, and `from` is neither
+3:24: an input needs a value to start at, as in `= 0`; here is `0.5`
+= ee808a27
+3:10: `input` needs a name of letters, digits and _, not `0`
+= ee808a27
+4:23: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:3: `inputwordwords` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 98bbb27f
+9:70: `3rd` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:55: a sum goes in brackets, as in `[depth / 2]`, so `-` cannot stand here
+5:1: `approach` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+16:2: `earlyspiral` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:30: `words` is not known; did you mean `word`?
+9:38: a pattern inside another block needs one whose length is fixed; this one's varies
+= debee337
+4:17: an input needs its range, as in `input words 0..1 = 0.5`; here is `.`
+= 68b85dd4
+10:17: this { is never closed: a } is missing
+6:1: `out` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:55: `0` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:24: the length of a pattern needs a number or an input, and `for` is neither
+4:43: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:20: an input needs plain numbers here, not `=`
+4:22: 5 is outside the range 0..1
+2:23: a pattern says how long it lasts, as in `for 10s`; here is `8.53s`
+7:55: `>` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+6:37: an input needs a value to start at, as in `= 0.13s`; here is `0.53s`
+8:46: `every` is a word of the language; choose another name
+5:10: `input` needs a name of letters, digits and _, not `0`
+2:24: `17.07simage`: the only unit is s, for seconds
+3:21: an input needs plain numbers here, not `.`
+3:15: an input needs plain numbers here, not `..`
+= 60f9ccc5
+6:9: `input` is a word of the language; choose another name
+16:16: `speed` needs a number, not `swirl`
+9:81: `out` needs a number or an input, and `in` is neither
+7:29: a `{` is missing here, before `early`
+6:29: 0 needs a unit: this input is a time, so write 0s for seconds
+11:36: `chancezomwords` is not known here; the line before it takes from, chance, every and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 06a0cf34
+9:5: `everymaxpicture_time` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:27: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:22: a pattern says how long it lasts, as in `for 10s`; here is `17.07s`
+7:4: `1.07s` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 3ff32e6b
+= 60f9ccc5
+5:16: an input needs its range, as in `input swirl 0..1 = 0.5`; here is `.`
+5:20: an input needs a value to start at, as in `= 0`; here is `8`
+4:20: an input needs a value to start at, as in `= 0`; here is `1`
+6:29: 0 needs a unit: this input is a time, so write 0s for seconds
+9:9: `every` needs a number or an input, and `every` is neither
+= 19249714
+7:17: a `{` is missing here, before `>`
+17:1: this } closes nothing
+17:1: this } closes nothing
+= 06a0cf34
+12:1: this } closes nothing
+8:69: `every3rd` is not known; did you mean `every`?
+5:2: `easeinput` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:52: `zoom` needs a number or an input, and `zoom` is neither
+= 19249714
+= 9c3ae3cb
+7:60: `zoom` needs a number or an input, and `anim` is neither
+8:24: write `from either theme`; here is `anim`
+9:5: `everypicture_time` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:23: `>` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:18: the range has to rise: 0..0 does not
+8:69: `anim` is given twice
+3:59: `early` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:21: an input needs plain numbers here, not `[`
+2:29: this { is never closed: a } is missing
+17:1: this } closes nothing
+9:14: `0` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 62e3b3a5
+3:1: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 3ff32e6b
+7:9: `every` needs a time such as 0.5s, not `.`
+5:20: an input needs plain numbers here, not `=`
+3:25: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 19249714
+5:11: `input` needs a name of letters, digits and _, not `0`
+= ee808a27
+= ee808a27
+3:11: `input` needs a name of letters, digits and _, not `0`
+= 3ff32e6b
+2:22: 17 needs a unit: the length of a pattern is a time, so write 17s for seconds
+8:9: 1 needs a unit: write `every 1s {` for seconds; a count is written `every 4th`
+4:3: `every` needs a number or an input, and `input` is neither
+3:24: `010s875`: the only unit is s, for seconds
+5:15: an input needs plain numbers here, not `.`
+= debee337
+3:33: `{` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:40: write `from theme 1`, `from theme 2` or `from either theme`; here is `zom`
+8:22: this { is never closed: a } is missing
+= 9c3ae3cb
+7:9: 0 needs a unit: write `every 0s {` for seconds; a count is written `every 4th`
+15:5: `spiralspeed` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:80: `{` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:7: `from` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:66: `every2nd` is not known; did you mean `every`?
+= 60f9ccc5
+9:38: the sum needs a number or an input here, not `*`
+3:18: an input needs plain numbers here, not `min`
+3:16: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+2:24: 25 needs a unit: the length of a pattern is a time, so write 25s for seconds
+8:65: to let every fourth picture move, write `anim every 4th`
+12:1: this } closes nothing
+9:17: a `{` is missing here, before `out`
+3:24: an input needs plain numbers here, not `.`
+9:2: a `{` is missing here, before `0.53s`
+8:21: `0.4simage`: the only unit is s, for seconds
+12:13: `sometimes` takes chance, every, for and apart, and then a {; here is `sometimes`
+3:19: an input needs plain numbers here, not `.`
+2:3: a pattern starts with `pattern NAME for 10s {`, not `sub_text`
+3:24: an input needs plain numbers here, not `=`
+= debee337
+11:1: this } closes nothing
+= 60f9ccc5
+2:9: `pattern` is a word of the language; choose another name
+10:5: `[` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:58: `zoom` needs a number, not `>`
+9:20: `0in53s`: the only unit is s, for seconds
+4:22: an input needs plain numbers here, not `{`
+2:28: 9 needs a unit: the length of a pattern is a time, so write 9s for seconds
+= 3ff32e6b
+4:18: an input needs plain numbers here, not `anim`
+4:9: `input` needs a name of letters, digits and _, not `-`
+5:43: `2nd` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= debee337
+7:42: `swirl` is not known; did you mean `spiral`?
+3:25: an input needs plain numbers here, not `.`
+3:9: `input` is a word of the language; choose another name
+13:1: this } closes nothing
+7:57: `zoom` goes up to 9 when depth is 9: 1 is as close as it gets
+9:58: `chance` needs a number, not `}`
+9:26: a `{` is missing here, before `}`
+3:28: `4` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:15: an input needs plain numbers here, not `for`
+= 68b85dd4
+2:24: 17 needs a unit: the length of a pattern is a time, so write 17s for seconds
+2:9: `pattern` needs a name of letters, digits and _, not `[`
+11:1: this } closes nothing
+7:69: `every3rd` is not known; did you mean `every`?
+4:16: an input needs its range, as in `input words 0..1 = 0.5`; here is `.`
+2:30: this { is never closed: a } is missing
+5:3: inputs come first in the outermost pattern
+4:31: `show` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:18: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+7:9: 0 needs a unit: write `every 0s {` for seconds; a count is written `every 4th`
+7:52: `zoom` needs a number, not `/`
+5:19: an input needs plain numbers here, not `.`
+4:1: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:5: `apart` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:21: an input needs a value to start at, as in `= 0`; here is `2`
+= ee808a27
+10:27: `depth` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:18: a pattern says how long it lasts, as in `for 10s`; here is `for8`
+6:22: an input needs plain numbers here, not `speed`
+5:22: an input needs a value to start at, as in `= 0`; here is `2`
+9:63: `opacity3rd0` is not known; did you mean `opacity`?
+11:12: `speedswirl` is not known here; the line before it takes speed; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:20: the range has to rise: 0.1..0 does not
+6:32: an input needs a value to start at, as in `= 0.07s`; here is `.`
+3:11: `input` needs a name of letters, digits and _, not `0`
+7:55: a sum goes in brackets, as in `[depth / 2]`, so `-` cannot stand here
+9:76: a fade also needs `out`, as in `fade in 0.1s out 0.1s`; here is `}`
+13:1: `speed` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:18: the range has to rise: 0..0 does not
+= 19249714
+4:20: an input needs plain numbers here, not `..`
+7:36: `theme` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:9: `anim` is a word of the language; choose another name
+7:9: 0 needs a unit: write `every 0s {` for seconds; a count is written `every 4th`
+5:26: `out` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:16: an input needs plain numbers here, not `..`
+3:15: `0max`: the only unit is s, for seconds
+= 06a0cf34
+7:9: `03rd53s`: the only unit is s, for seconds
+7:9: 0 needs a unit: write `every 0s {` for seconds; a count is written `every 4th`
+6:27: an input needs its range, as in `input picture_time 0..1 = 0.5`; here is `.`
+3:18: the range has to rise: 0..0 does not
+3:18: the range has to rise: 0..0 does not
+5:20: an input needs a value to start at, as in `= 0`; here is `}`
+= 60f9ccc5
+3:19: an input needs plain numbers here, not `.`
+4:2: `wordinput` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= ee808a27
+5:9: `input` is a word of the language; choose another name
+4:19: an input needs plain numbers here, not `=`
+9:34: `zom` is not known; did you mean `zoom`?
+5:44: `0.5s` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:18: an input needs plain numbers here, not `.`
+12:20: `1rarity`: the only unit is s, for seconds
+= debee337
+= debee337
+6:29: 2 needs a unit: this input is a time, so write 2s for seconds
+9:71: 0 needs a unit: `hold` is a time, so write 0s for seconds
+8:3: `sometimes` takes chance, every, for and apart, and then a {; here is `pattern`
+8:30: `from` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:31: `0` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:4: `fromevery` is not known; did you mean `every`?
+7:22: an input needs plain numbers here, not `..`
+5:18: `8from`: the only unit is s, for seconds
+11:3: `max` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:9: `0.53safter`: the only unit is s, for seconds
+= 60f9ccc5
+7:28: `chanceimage` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+12:9: `then` is followed by another pattern, as in `then pattern b for 1s {`, not `]`
+7:44: two themes play at a time, so write `theme 1` or `theme 2`, not `early`
+= 60f9ccc5
+8:29: this picture hides the `every` above it, because later lines are drawn on top: move it up, or give it `opacity` or `fade`
+2:25: the length of a pattern needs a time such as 0.5s, not `.`
+3:24: 4 is outside the range 0..0.9
+3:33: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:16: this { is never closed: a } is missing
+11:9: `speedswirl` is not known here; the line before it takes speed; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:20: an input needs its range, as in `input swirl 0..1 = 0.5`; here is `=`
+= 9c3ae3cb
+5:28: `early` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:1: a pattern starts with `pattern NAME for 10s {`, not `patternslow_flash`
+= 06a0cf34
+17:1: this } closes nothing
+4:31: `over` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= ee808a27
+= 68b85dd4
+2:9: `chance` is a word of the language; choose another name
+10:44: write `from either theme`; here is `themeeasezoom`
+= 06a0cf34
+5:18: an input needs plain numbers here, not `..`
+= 9c3ae3cb
+= 9c3ae3cb
+5:20: an input needs its range, as in `input swirl 0..1 = 0.5`; here is `=`
+8:26: this { is never closed: a } is missing
+5:15: an input needs plain numbers here, not `max`
+9:72: `2ndcaption`: the only unit is s, for seconds
+10:62: `0625` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:45: `max` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:24: `0then8`: the only unit is s, for seconds
+4:29: `8` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:2: a pattern starts with `pattern NAME for 10s {`, not `super_parallel`
+13:46: `zoom` needs a number, not `>`
+14:44: `chance` needs a number or an input, and `show` is neither
+5:15: an input needs plain numbers here, not `swirl`
+13:18: a sum goes in brackets, as in `[depth / 2]`, so `-` cannot stand here
+5:10: `input` needs a name of letters, digits and _, not `0`
+5:19: an input needs plain numbers here, not `.`
+9:41: `words` is not known; did you mean `word`?
+= 68b85dd4
+13:30: write `from theme 1`, `from theme 2` or `from either theme`; here is `from`
+= 68b85dd4
+8:17: a pattern says how long it lasts, as in `for 10s`; here is `8.53s`
+= ee808a27
+11:1: this } closes nothing
+= debee337
+4:21: an input needs a value to start at, as in `= 0`; here is `1`
+3:3: `opacity` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:18: the range has to rise: 0..0 does not
+3:16: an input needs its range, as in `input depth 0..1 = 0.5`; here is `=`
+5:5: `swirl` is not known; did you mean `spiral`?
+6:28: an input needs its range, as in `input picture_time 0..1 = 0.5`; here is `07s`
+3:38: `zoom` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:16: an input needs plain numbers here, not `..`
+= ebec561e
+= 68b85dd4
+12:56: `apart` needs a time such as 0.5s, not `.`
+3:15: an input needs plain numbers here, not `..`
+4:22: 5 is outside the range 0..1
+= ee808a27
+6:20: an input needs plain numbers here, not `..`
+= ee808a27
+7:27: this { is never closed: a } is missing
+10:16: `wordword` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:3: a `{` is missing here, before `input`
+4:16: an input needs its range, as in `input words 0..1 = 0.5`; here is `.`
+5:1: `apart` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+6:36: an input needs plain numbers here, not `every0`
+= 19249714
+7:31: `from` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+11:23: `show0` is not known; did you mean `show`?
+5:1: `anim` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:1: a pattern starts with `pattern NAME for 10s {`, not `patternchancesuper_fast`
+10:53: `speed` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:11: a `{` is missing here, before `words`
+= debee337
+12:56: `0.53smin`: the only unit is s, for seconds
+13:43: `>` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+13:39: `zoom` needs a number or an input, and `zoom` is neither
+2:1: this pattern shows nothing: put an `image`, `word` or `spiral` in it
+11:49: `words` is not known; did you mean `word`?
+9:9: 0 needs a unit: write `every 0s {` for seconds; a count is written `every 4th`
+5:15: an input needs plain numbers here, not `swirl`
+9:38: `theme` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:36: the sum needs a `]` here, not `0`
+= 9c3ae3cb
+4:33: `hold` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:30: `from` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+17:1: this } closes nothing
+9:2: `zoom` needs a number, not `->`
+2:9: `pattern` is a word of the language; choose another name
+5:3: `sometimes` takes chance, every, for and apart, and then a {; here is `input`
+8:9: `every` needs a time such as 0.5s, not `/`
+3:20: the range has to rise: 0.1..0 does not
+8:5: `approach` and `zoom` together go up to 1.9 when depth is 0.9: 1 is as close as it gets
+4:3: inputs come first in the outermost pattern
+5:16: an input needs plain numbers here, not `..`
+8:64: this fade takes 53.53s, longer than its block, which lasts 1.0667s
+5:15: an input needs plain numbers here, not `..`
+2:22: the length of a pattern needs a number or an input, and `for` is neither
+= debee337
+= 19249714
+4:3: `/` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:9: 1 needs a unit: write `every 1s {` for seconds; a count is written `every 4th`
+13:64: a `)` is missing here, before `depth`: min and max take two numbers
+7:9: `every` needs a number or an input, and `image` is neither
+= 68b85dd4
+= 9c3ae3cb
+3:8: `input` needs a name of letters, digits and _, not `->`
+5:34: `{` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+12:1: this } closes nothing
+5:3: an input needs plain numbers here, not `input`
+6:37: an input needs plain numbers here, not `=`
+9:17: a pattern says how long it lasts, as in `for 10s`; here is `8.53s`
+4:22: an input needs plain numbers here, not `.`
+6:8: `input` needs a name of letters, digits and _, not `->`
+8:9: `0from8s`: the only unit is s, for seconds
+7:9: `every` needs a number or an input, and `every` is neither
+3:18: the range has to rise: 0..0 does not
+5:9: `input` needs a name of letters, digits and _, not `0`
+= 3ff32e6b
+8:27: this { is never closed: a } is missing
+8:72: `in` needs a time such as 0.5s, not `.`
+7:53: `zoom` needs a number, not `anim`
+5:2: this { is never closed: a } is missing
+5:3: an input needs plain numbers here, not `input`
+3:32: `07s` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 60f9ccc5
+= debee337
+8:55: a sum goes in brackets, as in `[depth / 2]`, so `-` cannot stand here
+3:23: an input needs plain numbers here, not `..`
+3:22: an input needs a value to start at, as in `= 0`; here is `10s`
+8:46: two themes play at a time, so write `theme 1` or `theme 2`, not `theme`
+3:24: an input needs a value to start at, as in `= 0`; here is `0.8`
+9:81: `out` needs a number or an input, and `out` is neither
+4:16: an input needs its range, as in `input words 0..1 = 0.5`; here is `-`
+4:3: `after` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:16: an input needs its range, as in `input words 0..1 = 0.5`; here is `}`
+13:1: this } closes nothing
+= 06a0cf34
+4:46: `after` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:24: this { is never closed: a } is missing
+9:43: a sum goes in brackets, as in `[depth / 2]`, so `-` cannot stand here
+3:21: an input needs plain numbers here, not `..`
+9:33: two themes play at a time, so write `theme 1` or `theme 2`, not `0.5s`
+5:3: inputs come first in the outermost pattern
+2:1: a pattern starts with `pattern NAME for 10s {`, not `patternoverflash_text`
+6:37: 0 needs a unit: this input is a time, so write 0s for seconds
+4:11: `0` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:22: an input needs plain numbers here, not `=`
+7:46: two themes play at a time, so write `theme 1` or `theme 2`, not `1subtextzoom`
+3:2: `captioninput` is not known; did you mean `caption`?
+5:19: an input needs plain numbers here, not `=`
+2:19: a pattern says how long it lasts, as in `for 10s`; here is `=`
+3:24: an input needs plain numbers here, not `.`
+4:4: `words` is not known; did you mean `word`?
+13:83: `after` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:31: `from` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:16: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+= 19249714
+= 9c3ae3cb
+4:3: inputs come first in the outermost pattern
+4:20: an input needs a value to start at, as in `= 0`; here is `1`
+= ee808a27
+5:2: `imageinput` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:1: a pattern starts with `pattern NAME for 10s {`, not `patternsuper_parallel`
+11:15: this { is never closed: a } is missing
+4:9: `input` is a word of the language; choose another name
+4:2: `showinput` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:27: this { is never closed: a } is missing
+7:17: a `{` is missing here, before `.`
+12:1: this } closes nothing
+9:7: `zoomin0` is not known; did you mean `zoom`?
+4:3: `input3rdwords` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:3: `everytheme0` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:22: `2max`: the only unit is s, for seconds
+= 3ff32e6b
+4:47: `1` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:25: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:20: an input needs plain numbers here, not `=`
+4:15: `0sometimes`: the only unit is s, for seconds
+11:5: `max` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= ee808a27
+4:17: an input needs its range, as in `input words 0..1 = 0.5`; here is `.`
+4:22: an input needs plain numbers here, not `=`
+= 60f9ccc5
+13:53: write `min(A, B)`
+= 3ff32e6b
+8:59: `zoom` needs a number or an input, and `fade` is neither
+2:9: `word` is a word of the language; choose another name
+= 68b85dd4
+12:33: a `{` is missing here, before `27s`
+3:31: this { is never closed: a } is missing
+8:59: `zoom` needs a number or an input, and `fade` is neither
+8:65: `in` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:15: `0.53s0`: the only unit is s, for seconds
+2:24: a pattern says how long it lasts, as in `for 10s`; here is `for9`
+11:1: this } closes nothing
+5:4: `swirl` is not known; did you mean `spiral`?
+7:15: this { is never closed: a } is missing
+3:15: an input needs plain numbers here, not `early`
+8:25: a `{` is missing here, before `}`
+4:2: `sometimesinput` is not known; did you mean `sometimes`?
+= ee808a27
+3:1: `anim` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:18: the range has to rise: 0..0 does not
+5:19: an input needs its range, as in `input swirl 0..1 = 0.5`; here is `=`
+= 06a0cf34
+11:1: this } closes nothing
+9:29: `zoom` needs a number or an input, and `zoom` is neither
+10:27: `fromcaptiontheme` is not known here; the line before it takes from, chance, every and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 60f9ccc5
+= 60f9ccc5
+12:1: this } closes nothing
+5:9: `speed` is a word of the language; choose another name
+8:66: to let every fourth picture move, write `anim every 4th`
+3:28: `min` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:37: `for` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:18: the range has to rise: 0..0 does not
+8:29: `imagefrom` is not known; did you mean `image`?
+5:9: `either` is a word of the language; choose another name
+11:10: `depth` is not known here; the line before it takes speed; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:4: `depth` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:18: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+8:53: `for` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 68b85dd4
+3:23: -0.625 is outside the range 0..0.9
+11:9: `every` needs a number or an input, and `every` is neither
+13:56: 0 needs a unit: `apart` is a time, so write 0s for seconds
+9:66: `0` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+6:22: `010s13s`: the only unit is s, for seconds
+7:64: `depth` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 06a0cf34
+10:11: `every` goes up to 53s when picture_time is 53s, longer than its block, which lasts 17.0667s
+= 9c3ae3cb
+4:19: an input needs its range, as in `input words 0..1 = 0.5`; here is `=`
+8:36: `theme` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:18: `0.9either`: the only unit is s, for seconds
+3:14: an input needs plain numbers here, not `]`
+6:3: `{` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:54: a sum goes in brackets, as in `[depth / 2]`, so `-` cannot stand here
+3:16: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+3:9: `input` is a word of the language; choose another name
+8:48: `2` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:3: `every` needs a number or an input, and `input` is neither
+2:24: `1710s07s`: the only unit is s, for seconds
+2:9: `every` is a word of the language; choose another name
+= debee337
+12:1: this } closes nothing
+7:42: `1` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+10:25: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+11:2: `-` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+14:17: this { is never closed: a } is missing
+10:4: `wordevery` is not known; did you mean `every`?
+9:38: `0.8after`: the only unit is s, for seconds
+2:24: the length of a pattern needs a number or an input, and `wordspattern07s` is neither
+= 60f9ccc5
+= debee337
+= 60f9ccc5
+2:24: 17 needs a unit: the length of a pattern is a time, so write 17s for seconds
+3:47: `picture_time` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:35: `fromtheme` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:3: `every053s` is not known; did you mean `every`?
+= 60f9ccc5
+8:9: `0.8sdepthafter`: the only unit is s, for seconds
+9:36: the sum needs a `]` here, not `depth`
+2:1: a pattern starts with `pattern NAME for 10s {`, not `0.5s`
+4:23: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:35: `0.5s` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= debee337
+6:29: 2 needs a unit: this input is a time, so write 2s for seconds
+14:1: this } closes nothing
+= 3ff32e6b
+3:26: an input needs plain numbers here, not `=`
+8:64: `depth` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 06a0cf34
+= 3ff32e6b
+5:24: an input needs plain numbers here, not `anim`
+4:43: `13s` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:9: `every` needs a time such as 0.5s, not `]`
+4:9: `pattern` is a word of the language; choose another name
+8:3: `from` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 60f9ccc5
+3:25: an input needs a value to start at, as in `= 0.1`; here is `0.7`
+8:22: a pattern says how long it lasts, as in `for 10s`; here is `8.53s`
+6:27: an input needs its range, as in `input picture_time 0..1 = 0.5`; here is `.`
+4:30: `0` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:35: `fromovertheme` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:32: `approach` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:17: an input needs plain numbers here, not `..`
+= 9c3ae3cb
+4:22: an input needs plain numbers here, not `after`
+8:88: `.` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:53: `zoom` needs a number or an input, and `in` is neither
+11:10: `speedswirl` is not known here; the line before it takes speed; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+6:39: this { is never closed: a } is missing
+7:17: an input needs its range, as in `input rarity 0..1 = 0.5`; here is `.`
+11:1: this } closes nothing
+7:26: `{` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 19249714
+13:1: this } closes nothing
+3:19: an input needs plain numbers here, not `.`
+2:30: this { is never closed: a } is missing
+= b4a56c3b
+= 3ff32e6b
+2:1: this pattern shows nothing: put an `image`, `word` or `spiral` in it
+4:3: `1` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+10:16: `speed` needs a number or an input, and `swirlimage` is neither
+= 19249714
+= ee808a27
+7:24: an input needs plain numbers here, not `word`
+5:39: `zoom` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+11:22: two themes play at a time, so write `theme 1` or `theme 2`, not `show`
+3:3: `inputdepth` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:23: the length of a pattern needs a time such as 0.5s, not `.`
+4:10: `input` needs a name of letters, digits and _, not `0`
+9:66: `every3rd2nd` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:1: this pattern shows nothing: put an `image`, `word` or `spiral` in it
+4:2: `.` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:34: this picture hides the `image` above it, because later lines are drawn on top: move it up, or give it `opacity` or `fade`
+= ee808a27
+5:3: `every` needs a number or an input, and `input` is neither
+2:27: a `{` is missing here, before `]`
+7:40: write `from theme 1`, `from theme 2` or `from either theme`; here is `from`
+= 9c3ae3cb
+7:79: `-` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:18: the range has to rise: 1..0.9 does not
+7:9: `every 3rd` goes with `anim`, `word`, `caption` or `subtext`; a block needs a time, as in `every 0.5s {`
+4:16: an input needs its range, as in `input words 0..1 = 0.5`; here is `.`
+7:40: write `from theme 1`, `from theme 2` or `from either theme`; here is `0`
+3:43: `hold` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= a2be92bd
+3:18: an input needs plain numbers here, not `.`
+11:1: this } closes nothing
+10:18: a sum goes in brackets, as in `[depth / 2]`, so `-` cannot stand here
+4:44: `0` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 60f9ccc5
+= 06a0cf34
+9:72: `.` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:9: `every` needs a number or an input, and `hold` is neither
+3:11: `sometimes` takes chance, every, for and apart, and then a {; here is `input`
+3:19: an input needs plain numbers here, not `.`
+3:18: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+= 06a0cf34
+= 68b85dd4
+7:29: this picture hides the `caption` above it, because later lines are drawn on top: move it up, or give it `opacity` or `fade`
+= 9c3ae3cb
+= 06a0cf34
+11:21: two themes play at a time, so write `theme 1` or `theme 2`, not `speed`
+5:37: `)` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 9c3ae3cb
+9:9: `every 53s` is longer than its block, which lasts 8.5333s
+= ee808a27
+= 9c3ae3cb
+= dba83a72
+5:31: `speed` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:22: an input needs plain numbers here, not `=`
+9:23: `min` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:19: an input needs its range, as in `input words 0..1 = 0.5`; here is `=`
+8:12: `either` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:24: a pattern says how long it lasts, as in `for 10s`; here is `forzoom9`
+2:29: `chance` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 60f9ccc5
+3:19: an input needs plain numbers here, not `.`
+2:1: this pattern shows nothing: put an `image`, `word` or `spiral` in it
+4:22: an input needs plain numbers here, not `..`
+= 68b85dd4
+12:1: this } closes nothing
+3:26: 0 is outside the range 0.1..0.9
+14:9: `0.13searly`: the only unit is s, for seconds
+= 9c3ae3cb
+= e66fad81
+8:22: this { is never closed: a } is missing
+4:3: `inputwords` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:33: `1` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:58: `zoom` needs a number or an input, and `depth0` is neither; did you mean `depth`?
+5:20: an input needs plain numbers here, not `=`
+1:1: a pattern starts with `pattern NAME for 10s {`, not `zoompattern`
+4:5: `words` is not known; did you mean `word`?
+4:16: an input needs its range, as in `input words 0..1 = 0.5`; here is `.`
+= 9c3ae3cb
+5:26: `apart` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= ee808a27
+2:2: a pattern starts with `pattern NAME for 10s {`, not `super_parallel`
+13:5: this picture hides the `image` above it, because later lines are drawn on top: move it up, or give it `opacity` or `fade`
+1:1: a pattern starts with `pattern NAME for 10s {`, not `frompattern`
+2:29: a `{` is missing here, before `0`
+3:18: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+3:41: `->` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+10:47: `chance` needs a number or an input, and `chance` is neither
+9:19: `caption9from` is not known; did you mean `caption`?
+6:23: an input needs its range, as in `input picture_time 0..1 = 0.5`; here is `.`
+3:2: `everyinput` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:26: a pattern says how long it lasts, as in `for 10s`; here is `9.6s`
+= ee808a27
+= 9c3ae3cb
+4:9: `input` needs a name of letters, digits and _, not `}`
+3:17: an input needs its range, as in `input depth 0..1 = 0.5`; here is `0`
+7:28: write `from theme 1`, `from theme 2` or `from either theme`; here is `eithereverytheme`
+3:18: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+13:1: this } closes nothing
+5:2: `afterinput` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:47: `1` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+8:87: `opacity` cannot be 5: 1 is solid
+7:17: `imagethenfrom` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:30: `approach` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:41: `from` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+9:81: `out` needs a time such as 0.5s, not `->`
+4:2: an input needs a value to start at, as in `= 0.1`; here is `0.7`
+= ee808a27
+4:25: `then` joins two patterns: `pattern a for 2s { ... } then pattern b for 1s { ... }`
+5:38: `either` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:9: `input` needs a name of letters, digits and _, not `0`
+9:47: `zoom00` is not known; did you mean `zoom`?
+= 19249714
+4:19: an input needs plain numbers here, not `=`
+= 3ff32e6b
+= 68b85dd4
+8:51: `zoom` needs a number or an input, and `zoom` is neither
+2:30: a `{` is missing here, before `6s`
+2:33: a `{` is missing here, before `0`
+2:28: a pattern says how long it lasts, as in `for 10s`; here is `25.6s`
+8:48: `zoomthen0` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+7:75: `3rd`: the only unit is s, for seconds
+8:11: `pattern` is a word of the language; choose another name
+3:16: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+7:68: `everyspiral2nd` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:10: `for` is a word of the language; choose another name
+7:34: this picture hides the `image` above it, because later lines are drawn on top: move it up, or give it `opacity` or `fade`
+11:50: `chance` needs a number or an input, and `chance` is neither
+9:37: write `from theme 1`, `from theme 2` or `from either theme`; here is `from`
+5:34: `2` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= 68b85dd4
+= ee808a27
+3:18: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+6:9: `input` needs a name of letters, digits and _, not `10s`
+7:68: `anim` is given twice
+= debee337
+4:11: `words` is not known; did you mean `word`?
+5:22: 30 is outside the range 0..8
+4:15: `0word`: the only unit is s, for seconds
+= 06a0cf34
+= debee337
+8:3: `pattern` is a word of the language; choose another name
+5:15: an input needs plain numbers here, not `over`
+= debee337
+11:16: `spiralcaption` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:22: `3hold`: the only unit is s, for seconds
+3:19: an input needs plain numbers here, not `.`
+10:2: `0.5s` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:9: `anim` is a word of the language; choose another name
+12:1: this } closes nothing
+6:1: `3rd` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:14: an input needs plain numbers here, not `]`
+3:26: `0.5` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+10:7: `show` needs a number or an input, and `approach` is neither
+9:42: two themes play at a time, so write `theme 1` or `theme 2`, not `]`
+8:4: `slow` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+3:16: an input needs its range, as in `input depth 0..1 = 0.5`; here is `.`
+8:26: this { is never closed: a } is missing
+8:55: `0` is not known here; the line before it takes from, zoom, approach, opacity, anim, fade and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+= ee808a27
+3:15: an input needs plain numbers here, not `from`
+6:4: `picture_time` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+5:16: an input needs its range, as in `input swirl 0..1 = 0.5`; here is `.`
+3:26: `5` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+4:18: an input needs plain numbers here, not `in`
+5:15: `0.27s8`: the only unit is s, for seconds
+9:12: `over` cannot stand here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+12:22: `swirl` is not known; did you mean `spiral`?
+3:32: `words` is not known; did you mean `word`?
+5:2: `2input` is not known here; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+2:22: 17 needs a unit: the length of a pattern is a time, so write 17s for seconds
+14:22: `fromeithertheme` is not known here; the line before it takes from, chance, every and show; a block holds image, word, caption, subtext, spiral, every, pattern, usually and sometimes
+12:13: `sometimes` takes chance, every, for and apart, and then a {; here is `chancemin1`; did you mean `chance`?
+4:3: inputs come first in the outermost pattern
