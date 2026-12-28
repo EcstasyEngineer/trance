@@ -511,6 +511,23 @@ test "memory stays within its bounds with large pictures and films, however smal
     }
 }
 
+test "a renderer with little time gets there too, and never shows half a picture" {
+    let b = a_bank(300)
+    // One row at a time, copied by another thread.
+    let s = Stage { budget: 1, porter: true, delay: 1.0 / 30.0 }
+    b.apply(told([a_theme(1, 1, some_files(1, "64x48-*.png", 5), some_files(1, "32x16x4-*.gif", 2, 500))]))
+    let shown: u64 = 0
+    for _ in 0..6000u64 {
+        b.advance_frames()
+        let p = b.get_image(false).picture
+        s.check(p)
+        s.check(b.get_animation(true))
+        if p.id != 0 { shown += 1 }
+        s.turn(mut b, 1_000_000)
+    }
+    assert shown > 5000 && b.themes[0].resident.len() == 5
+}
+
 test "a picture is decoded as large as it is shown and no larger" {
     let hd = Fit { width: 1920, height: 1080, grow: 1.0, want: 1 << 30, cap: 1 << 30 }
     assert hd.side(4032, 3024) == 1440
@@ -548,6 +565,8 @@ priv fn mix_up(seed: u64) {
             3 => { let _ = b.change_themes() }
             4 => s.slow = !s.slow
             5 => b.change_animation(rng.below(2) == 0)
+            7 => s.budget = 1 + rng.below(3_000_000)
+            8 => s.porter = !s.porter
             6 => s.held = [b.get_image(rng.below(2) == 0).picture.id]
             _ => {}
         }
@@ -559,6 +578,8 @@ priv fn mix_up(seed: u64) {
     }
     // Everything lent is either in use or on its way.
     s.slow = false
+    s.porter = false
+    s.budget = 1 << 40
     s.settle(mut b)
     assert s.lent.len() <= 8
 }

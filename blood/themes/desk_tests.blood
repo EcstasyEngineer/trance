@@ -30,6 +30,11 @@ struct Stage {
     slow: bool = false
     waiting: Vec<Done> = []
     loads: u64 = 0
+    /// Bytes sent in a frame, and pieces another thread is still copying.
+    budget: u64 = 1_000_000_000_000
+    copying: Vec<Piece> = []
+    /// Copies take until the next frame.
+    porter: bool = false
     delay: f32 = 0.1
     most_graphics: u64 = 0
     most_main: u64 = 0
@@ -107,17 +112,14 @@ fn Stage.turn(mut s: Stage, mut b: Bank, ns: u64) {
         assert s.textures.any({ t => t.0.id == id })
         s.textures.retain { t => t.0.id != id }
     }
-    while b.piece(1 << 20) is .Some(p) {
+    for p in move std.mem.take(mut s.copying) { s.finish(mut b, p) }
+    let left = s.budget
+    while left > 0 && b.piece(if s.porter { 5000 } else { 1 << 20 }) is .Some(p) {
+        left = left.saturating_sub(p.bytes)
         // The memory it points into is still lent.
         assert s.lent.any({ l => p.at >= l.0 && p.at + p.bytes <= l.0 + l.1 })
         if p.first_row == 0 { s.textures.push((p.picture, 0)) }
-        for t in mut s.textures {
-            if t.0.id == p.picture.id {
-                assert t.1 == p.first_row
-                t.1 += p.rows
-            }
-        }
-        b.placed(p)
+        if s.porter { s.copying.push(p) } else { s.finish(mut b, p) }
     }
     let bytes: u64 = 0
     for t in s.textures { bytes += weight_of(t.0) }
@@ -125,6 +127,17 @@ fn Stage.turn(mut s: Stage, mut b: Bank, ns: u64) {
     assert f.graphics == bytes
     s.most_graphics = std.num.max(s.most_graphics, bytes)
     s.most_main = std.num.max(s.most_main, f.main)
+}
+
+priv fn Stage.finish(mut s: Stage, mut b: Bank, p: Piece) {
+    assert s.lent.any({ l => p.at >= l.0 && p.at + p.bytes <= l.0 + l.1 })
+    for t in mut s.textures {
+        if t.0.id == p.picture.id {
+            assert t.1 == p.first_row
+            t.1 += p.rows
+        }
+    }
+    b.placed(p)
 }
 
 /// What is about to be drawn is there, all of it.

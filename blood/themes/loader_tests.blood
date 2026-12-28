@@ -14,9 +14,13 @@ priv fn picture(w: u32, h: u32) -> Vec<u8> {
 
 /// Turns until `enough`, for some seconds at most.
 priv fn play(mut l: Loader, mut b: Bank, enough: (mut Bank) -> bool) -> bool needs { Os, std.sys.Clock } {
-    let until = std.sys.Clock.now() + 20 * SECOND
-    while std.sys.Clock.now() < until {
-        b.update(1_000_000)
+    let last = std.sys.Clock.now()
+    let until = last + 20 * SECOND
+    while last < until {
+        // Real time: on a busy computer something else can have a new file open, and it is tried again after a while.
+        let now = std.sys.Clock.now()
+        b.update(now - last)
+        last = now
         l.turn(mut b)
         while b.piece(1 << 20) is .Some(p) { b.placed(p) }
         let gone: Vec<u64> = []
@@ -49,7 +53,9 @@ test "files are read, decoded and shown, and what is wrong with the others is to
         let b = bank_at(root)
         let l = started()
         b.apply(told([a_theme(1, 1, [one(1, "a.png"), one(2, "b.png"), one(3, "gone.png")], [one(4, "é.gif")])]))
-        assert play(mut l, mut b, { mut b => b.get_image(false).picture.height > 1 && b.notes().len() == 2 })
+        let _ = play(mut l, mut b, { mut b => b.get_image(false).picture.height > 1 && b.notes().len() == 2 })
+        let why = std.text.join(["${n.file}: ${n.text}" for n in b.notes()], "; ")
+        assert "${b.notes().len()} notes, ${b.figures().pictures[0]} pictures; $why" == "2 notes, 1 pictures; $why"
         // Fitted to 800 by 600, and as much larger as the zoom asks for.
         let p = b.get_image(false).picture
         assert p.height > 600 && p.height < 900 && p.width == (p.height * 2 + 1) / 3

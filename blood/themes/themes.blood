@@ -17,6 +17,12 @@
 ///     }
 ///     loader.close()
 ///
+/// The threads that decode films run at normal priority and the one for pictures below it, so give the frame loop's thread a
+/// higher one: a small computer may have fewer cores than there are threads.
+///
+/// A program that makes a film instead of playing one waits while `bank.hungry()`: `loader.wait(ms)`, then the same turn again
+/// with no time passed.
+///
 /// # Handing pictures to the graphics card
 ///
 /// `piece(most)` lends the next rows to send, at most `most` bytes and at least one row. `first_row` 0 is a new picture, whose
