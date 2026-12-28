@@ -12,8 +12,8 @@ Package {
             "themes_worker", "CreateThread", "SetThreadPriority", "GetCurrentThread", "WaitForSingleObject", "CloseHandle"
             "CreateEventA", "SetEvent", "GetProcessHeap", "HeapAlloc", "HeapFree", "RtlMoveMemory", "memmove"
             "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive", "CreateFileW", "GetFileSizeEx", "SetFilePointerEx"
-            "ReadFile", "GetLastError", "GlobalMemoryStatusEx"
+            "ReadFile", "GetLastError", "GlobalMemoryStatusEx", "AvSetMmThreadCharacteristicsA", "AvSetMmThreadPriority", "GetCurrentProcess", "SetPriorityClass", "GetPriorityClass", "GetThreadPriority"
         ]
-        windows: Link { libs: ["kernel32"] }
+        windows: Link { libs: ["kernel32", "avrt"] }
     }
 }

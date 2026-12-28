@@ -1,7 +1,8 @@
 /// `measure FOLDER WIDTH HEIGHT SECONDS [MB of RAM to pretend] [PORT]` plays a show as `trance.exe` does, but draws it into a
 /// picture of that size, silently and in a window that never shows, and says what it cost. Programs on this computer can steer it
 /// as they would the real one; with a port, remotes on this computer can too, with the code `K7QD-M2XP-9RTW-4HJC`. A width of 0
-/// shows the real window, and the word `hidden` at the end starts it hidden.
+/// shows the real window, and the word `hidden` at the end starts it hidden. The folder `nothing` only clears and shows: what that
+/// loses, the display, the driver or Windows took.
 namespace measure
 
 /// The smallest number above 0. The drone is made and played as always, but every sample comes out as 0.
@@ -20,6 +21,7 @@ pub fn main() -> u8 {
     } {
         let args = std.os.args()
         if args.len() < 4 { std.sys.Stdio.eprintln("measure FOLDER WIDTH HEIGHT SECONDS [MB] [PORT]"); return 1 }
+        if args[0] == "nothing" { control(std.num.parse_u64(args[3]) ?? 10); return 0 }
         let number: fn(str) -> u64 = { s => std.num.parse_u64(s) ?? 0 }
         let mb = if args.len() > 4 { number(args[4]) } else { 0 }
         let figures = trance.Figures { keep: true }
@@ -38,6 +40,7 @@ pub fn main() -> u8 {
         let took = (std.perf.now_ns() - began) / 1_000_000
         std.sys.Stdio.eprintln("window after ${figures.window / 1_000_000} ms, first picture after ${figures.picture / 1_000_000}; ${figures.frames} frames in $took ms, ${figures.late} late, ${figures.missing} drawn without a picture, ${figures.clips} frames of films late")
         if !figures.late_at.is_empty() { std.sys.Stdio.eprintln("late in seconds ${figures.late_at}; the display was said to do ${figures.hz} a second") }
+        gaps(figures.ticks)
         figures.work.sort()
         let n = figures.work.len()
         if n > 0 { std.sys.Stdio.eprintln("work in a frame: ${figures.work[n / 2]} us middle, ${figures.work[n * 99 / 100]} for 99 in 100, ${figures.work[n * 999 / 1000]} for 999 in 1000, ${figures.work[n - 1]} most") }
@@ -46,4 +49,48 @@ pub fn main() -> u8 {
         std.sys.Stdio.eprintln("sound: rate ${sound.rate}, ran dry ${sound.underruns} times, error ${sound.error}")
         0
     } }
+}
+
+/// The same window with nothing to do but clear and swap: what the display, the driver and Windows do by themselves.
+priv fn control(seconds: u64) needs { stage.Win32, stage.WglCall, stage.Gl11, themes.Os, std.sys.Stdio } {
+    themes.hurry()
+    let screen = stage.Screen.open(c"control", stage.Options { mode: .Fullscreen, unmapped: true }) catch { _ => return }
+    let ticks: Vec<trance.Tick> = []
+    let start = std.perf.now_ns()
+    loop {
+        let began = std.perf.now_ns()
+        if began - start > seconds * 1_000_000_000 { break }
+        while screen.poll() is .Some(_) {}
+        let heard = std.perf.now_ns()
+        stage.Gl11.clear(stage.COLOR_BUFFER_BIT)
+        let work = std.perf.now_ns()
+        screen.present()
+        ticks.push(trance.Tick { at: (began - start) / 1000, heard: ((heard - began) / 1000).to_u32(), work: ((work - heard) / 1000).to_u32(), present: ((std.perf.now_ns() - work) / 1000).to_u32() })
+    }
+    screen.close()
+    gaps(ticks)
+}
+
+/// Says how even the frames came, and what the long gaps were spent on.
+priv fn gaps(ticks: Vec<trance.Tick>) needs { std.sys.Stdio } {
+    if ticks.len() < 200 { return }
+    let all: Vec<u32> = []
+    for i in 120..ticks.len() - 1 { all.push((ticks[i + 1].at - ticks[i].at).to_u32()) }
+    let sorted = all.clone()
+    sorted.sort()
+    let n = sorted.len()
+    let usual = sorted[n / 2]
+    let span = ticks[ticks.len() - 1].at - ticks[120].at
+    let (long, lost, calm) = (0u64, 0u64, 0u64)
+    for g in all { if g > usual * 3 / 2 { long += 1; lost += ((g + usual / 2) / usual - 1).to_u64() } }
+    for t in ticks[120..] { if t.present < 1000 { calm += 1 } }
+    std.sys.Stdio.eprintln("gaps: ${n * 1_000_000 / span} a second (${n * 1_000_000_000 / span} in 1000 s), middle $usual us, 1 in 100 over ${sorted[n * 99 / 100]}, most ${sorted[n - 1]}; $long long ones, $lost refreshes lost; present returned at once $calm times")
+    let shown: u32 = 0
+    for i in 120..ticks.len() - 1 {
+        let g = (ticks[i + 1].at - ticks[i].at).to_u32()
+        if g <= usual * 3 / 2 && ticks[i].late == 0 || shown == 25 { continue }
+        shown += 1
+        let (a, b, z) = (ticks[i - 1], ticks[i], ticks[i + 1])
+        std.sys.Stdio.eprintln("  at ${b.at / 1000} ms gap $g us: heard ${b.heard}, work ${b.work}, present ${b.present}, then slept ${z.slept} of ${z.asked}; present before ${a.present}, after ${z.present}; late ${b.late}")
+    }
 }
