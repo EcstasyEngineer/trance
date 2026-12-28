@@ -18,6 +18,7 @@ Package {
         }
     }
     deps: [
+        Dep { name: "icon", allow_ffi: true },
         Dep { name: "live" },
         Dep { name: "wire", allow_ffi: true },
         Dep { name: "menu", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Stdio] },

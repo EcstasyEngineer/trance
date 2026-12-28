@@ -15,6 +15,7 @@ Package {
         }
     }
     deps: [
+        Dep { name: "icon", allow_ffi: true },
         Dep { name: "core" }, Dep { name: "lang" }, Dep { name: "live" }, Dep { name: "engine", allow_ffi: true }, Dep { name: "glyphs" }, Dep { name: "media" }
         Dep { name: "stage", allow_ffi: true }, Dep { name: "render", allow_ffi: true }, Dep { name: "xr", allow_ffi: true }
         Dep { name: "wire", allow_ffi: true }

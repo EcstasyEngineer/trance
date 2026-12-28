@@ -20,6 +20,7 @@ One directory is one package.
 | Control | `wire` (the network door), `menu` (menus), `tist` (the remote) |
 | The player | `trance` (joins all of the above: `player.blood` draws, `keeper.blood` keeps the folder, `desk.blood` answers the tray, the menus and remotes) |
 | Checks | `flash` (tests a film for flashing, changes nothing), `joined` (measures bank and renderer together), `measure` (the whole player, unseen and silent) |
+| Icon | `icon` (the same for every program; to change it see `icon.c`) |
 
 ## Rules
 
