@@ -208,7 +208,9 @@ priv fn keep_text(mut x: Entry, move read: Result<str, str>, bad: Option<Fault>)
         .Ok(text) => {
             x.fault = ""
             if x.kind is .Words {
-                x.lines = phrases(text)
+                let cut: u64 = 0
+                x.lines = phrases(text, mut cut)
+                if cut > 0 { x.fault = "has ${if cut == 1 { "a line" } else { "$cut lines" }} of more than $LONGEST letters, which ${if cut == 1 { "ends" } else { "end" }} there. Every line is a phrase of its own." }
             } else if bad is .Some(b) {
                 x.fault = ":${b.line}:${b.col}: ${b.why}"
             } else {
