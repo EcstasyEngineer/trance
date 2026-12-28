@@ -1,9 +1,13 @@
-/// PostScript outlines: just enough of CFF and Type 2 charstrings to draw a glyph. Hints are skipped.
+/// PostScript outlines: just enough of CFF and Type 2 charstrings to draw a glyph. Hints are skipped. A charstring is
+/// a small program, so its steps, calls, operands and output are all counted.
 namespace glyphs
 
 priv const MAX_CALLS: u32 = 10
 priv const MAX_STACK: u64 = 513
-priv const MAX_OPS: u32 = 1_000_000
+/// Real letters take a few hundred steps, the most ornate a few thousand.
+priv const MAX_OPS: u32 = 100_000
+priv const MAX_SEGS: u64 = 20_000
+priv const MAX_DICT: u64 = 65_536
 
 /// An INDEX: `count` byte strings addressed by an offset array.
 @derive(Copy)
@@ -49,6 +53,7 @@ priv const OP_FD_SELECT: u32 = 0x0c25
 
 /// The last two operands of `op` in a DICT, or zeros. Every operator read here takes offsets or sizes.
 priv fn dict(d: [u8], span: (u64, u64), op: u32) -> (u64, u64) fails { BadFont } {
+    if span.1 - span.0 > MAX_DICT { fail .Truncated }
     let at = span.0
     let prev: i32 = 0
     let last: i32 = 0
@@ -117,6 +122,8 @@ priv fn open_cff(d: [u8], cff: u64) -> CffTable fails { BadFont } {
         return CffTable { strings, globals, locals: move locals, select: 0 }
     }
     let fonts = Index.open(d, cff + fonts_at)?
+    // A glyph names its dict with one byte.
+    if fonts.count > 256 { fail .Truncated }
     for i in 0..fonts.count { locals.push(local_subrs(d, cff, fonts.item(d, i)?)?) }
     let select = dict(d, top, OP_FD_SELECT)?.1
     if select == 0 { fail .Truncated }
@@ -223,7 +230,7 @@ priv fn CffTable.run(
         let b = u8_at(d, at)?
         at += 1
         p.ops += 1
-        if p.ops > MAX_OPS || p.stack.len() >= MAX_STACK { fail .Truncated }
+        if p.ops > MAX_OPS || p.stack.len() >= MAX_STACK || out.len() > MAX_SEGS { fail .Truncated }
         if b >= 32 || b == 28 {
             let value: f32 = if b == 28 {
                 at += 2

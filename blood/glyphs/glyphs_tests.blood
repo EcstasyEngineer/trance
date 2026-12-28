@@ -62,11 +62,14 @@ priv fn toy() -> Font { Font.from_bytes("toy.ttf", 1, toy_font()) }
 
 priv fn box(s: Size) -> (f32, f32) { (s.x, s.y) }
 
+/// The alpha `dx` and `dy` texels into a letter whose corner is `v`, from the patches the renderer has not fetched.
 priv fn alpha(f: Font, v: Vertex, dx: u32, dy: u32) -> u8 {
-    let .Some(a) = f.atlas(100) else { return 0 }
-    let x = (v.u * a.size.to_f32()).to_u32() + dx
-    let y = (v.v * a.size.to_f32()).to_u32() + dy
-    a.alpha[(y * a.size + x).to_u64()]
+    let x = v.u.to_u32() + dx
+    let y = v.v.to_u32() + dy
+    for page in f.pages {
+        for p in page.patches { if x >= p.x && x < p.x + p.w && y >= p.y && y < p.y + p.h { return p.alpha[((y - p.y) * p.w + x - p.x).to_u64()] } }
+    }
+    0
 }
 
 test "a glyph is measured by its box, not its advance" {
@@ -146,30 +149,33 @@ test "a font that fails to load draws nothing and says why" {
     assert out.is_empty()
 }
 
-test "the atlas grows without losing glyphs and reports what to upload" {
+test "letters are handed over once, and keep their places when the atlas grows" {
     let f = toy()
-    f.measure("A", 100)
-    let first = if f.atlas(100) is .Some(a) { a.generation } else { 0 }
-    f.uploaded(100)
-    f.measure("A", 100)
-    if f.atlas(100) is .Some(a) {
-        assert a.generation == first && a.dirty_from >= a.dirty_to
-    }
-    // At 20 pixels it starts at 128 across, and 80 letters do not fit that.
     let out: Vec<Vertex> = []
     f.quads("A", 20, mut out)
+    let (size, first) = f.patches(20)
+    // 10 by 14 pixels, and two more on every side.
+    assert size == 128 && first.len() == 1 && first[0].w == 14 && first[0].h == 18
+    f.quads("AA", 20, mut out)
+    assert f.patches(20).1.is_empty()
+    // 80 letters do not fit 128 by 128.
     let text = "A"
     for i in 0..80u32 {
         let code = 0x5000 + i
         if f.face is .Some(face) && loan_of(face, 'A') is .Some(loan) { lend(mut f, Loan { char: code, segs: loan.segs.clone(), advance: loan.advance, upem: loan.upem, found: true }) }
         text.push(std.text.from_utf8([0xE5, (0x80 + i / 64).to_u8(), (0x80 + i % 64).to_u8()])?)
     }
+    out.clear()
     f.quads(text, 20, mut out)
-    assert out.len() == 4 * 82
-    let .Some(a) = f.atlas(20) else { assert false }
-    assert a.size == 256 && a.alpha.len() == 256 * 256 && a.dirty_from == 0
-    // The first letter kept its place in texels, though not in shares of the atlas.
-    assert out[4].u == out[0].u / 2.0 && a.alpha[((out[4].v * 256.0).to_u64() * 256 + (out[4].u * 256.0).to_u64())] == 255
+    let (grown, more) = f.patches(20)
+    assert grown == 256 && more.len() == 80
+    assert out[0].u.to_u32() == first[0].x + 2 && out[0].v.to_u32() == first[0].y + 2
+    // No two of them share a texel.
+    for i in 0..80u64 { for j in 0..i {
+        let a = more[i]
+        let b = more[j]
+        assert a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y
+    } }
 }
 
 test "a new spot is on screen and clearly elsewhere" (seed: u64, mut t: std.Tape) {
@@ -268,9 +274,9 @@ test "the cache reuses and drops the least recently used font" {
         for name in ["a.ttf", "b.ttf", "c.ttf"] { std.sys.Fs.write("/root/$name", toy_font())? }
         let c = FontCache.new("/root", session_with(["a.ttf", "b.ttf", "a.ttf", "c.ttf"]), 600, 2)
         assert c.large == 200 && c.small == 50
-        assert c.fonts.len() == 2 && c.fonts[0].path == "b.ttf" && c.evicted.is_empty() && c.wanted.is_empty()
-        while !c.idle() {}
-        assert c.fonts[0].error.is_none() && c.fonts[1].atlas(200).is_some() && c.fonts[1].atlas(50).is_some()
+        assert c.fonts.len() == 2 && c.fonts[0].path == "b.ttf" && c.evicted.is_empty() && c.jobs.is_empty()
+        while !c.idle() { work(mut c) }
+        assert c.fonts[0].error.is_none() && c.fonts[1].patches(200).1.len() == 4 && c.fonts[1].patches(50).1.len() == 4
 
         c.load("a.ttf")
         assert c.fonts[0].path == "a.ttf" && c.fonts.len() == 2
@@ -293,47 +299,130 @@ test "with no root folder, a font's path is used as it is" {
     }
 }
 
-test "a font is asked for once, and used when it is delivered" {
-    let c = FontCache.open("", 600, 2)
-    assert !c.choose("a.ttf") && !c.choose("a.ttf") && !c.ready("A", 100)
-    assert c.wanted == ["a.ttf"]
-    c.wanted.clear()
-    c.deliver("a.ttf", toy_font())
-    assert c.choose("a.ttf") && c.fonts[0].error.is_none() && c.wanted.is_empty()
-    // Nobody asked for this one.
-    c.deliver("b.ttf", toy_font())
-    assert c.fonts.len() == 1
+/// Runs what the cache asked for, as another thread would, and answers how many files that read.
+priv fn work(mut c: FontCache) -> u64 needs { std.sys.Fs } {
+    let read: u64 = 0
+    for j in move std.mem.take(mut c.jobs) {
+        if j.work is .Read { .. } { read += 1 }
+        let done = j.run("/root")
+        c.finish(move done)
+    }
+    read
+}
+
+test "a font is asked for once, and used when it has been read" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/root")?
+        std.sys.Fs.write("/root/a.ttf", toy_font())?
+        let c = FontCache.open("/root", 600, 2)
+        assert !c.choose("a.ttf") && !c.choose("a.ttf") && !c.ready("A", 100)
+        assert c.jobs.len() == 1 && work(mut c) == 1
+        assert c.choose("a.ttf") && c.fonts[0].error.is_none() && c.jobs.is_empty()
+    }
 }
 
 test "a missing character is looked for in one system font after another, and only once" {
-    let c = FontCache.open("", 600, 2)
-    let _ = c.choose("broken.ttf")
-    c.deliver("broken.ttf", [])
-    c.wanted.clear()
-    assert !c.ready("AB\u{e9}", 100)
-    assert c.wanted == ["C:/Windows/Fonts/segoeui.ttf"]
-    let reads: u64 = 0
-    while !c.ready("AB\u{e9}", 100) {
-        for path in move std.mem.take(mut c.wanted) {
-            reads += 1
-            c.deliver(path, if reads == 1 { toy_font() } else { [] })
-        }
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("C:/Windows/Fonts")?
+        std.sys.Fs.write("C:/Windows/Fonts/segoeui.ttf", toy_font())?
+        let c = FontCache.open("/root", 600, 2)
+        c.load("broken.ttf")
+        let read: u64 = 0
+        while !c.ready("AB\u{e9}", 100) { read += work(mut c) }
+        // The toy has A and B; no font has the third, which took all four to find out.
+        assert read == 4
+        let out: Vec<Vertex> = []
+        let size = c.fonts[0].quads("AB", 100, mut out)
+        assert out.len() == 8 && size.x == 160.0
+        assert c.ready("BA\u{e9}", 100) && c.jobs.is_empty()
     }
-    // The toy has A and B; no font has the third, which took all four to find out.
-    assert reads == 4
-    let out: Vec<Vertex> = []
-    let size = c.fonts[0].quads("AB", 100, mut out)
-    assert out.len() == 8 && size.x == 160.0
-    assert c.ready("BA\u{e9}", 100) && c.wanted.is_empty()
 }
 
-test "a long text is drawn over several calls" {
-    let c = FontCache.open("", 6000, 1)
-    let _ = c.choose("a.ttf")
-    c.deliver("a.ttf", toy_font())
-    let calls: u64 = 1
-    while !c.ready("ABC", 1000) { calls += 1 }
-    assert calls == 3
+test "letters are drawn as jobs, each once, and come out as they would here and now" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/root")?
+        std.sys.Fs.write("/root/a.ttf", toy_font())?
+        let c = FontCache.open("/root", 600, 1)
+        c.load("a.ttf")
+        // The second time they are already asked for.
+        assert !c.ready("ABCA", 100) && !c.ready("CAB", 100) && c.jobs.len() == 3
+        assert work(mut c) == 0 && c.ready("ABCA", 100) && c.jobs.is_empty()
+        let there = toy()
+        let a: Vec<Vertex> = []
+        let b: Vec<Vertex> = []
+        c.fonts[0].quads("ABCA", 100, mut a)
+        there.quads("ABCA", 100, mut b)
+        assert a == b
+        for (dx, dy) in [(3u32, 4u32), (49, 69), (50, 50)] { for i in 0..4u64 { assert alpha(c.fonts[0], a[i * 4], dx, dy) == alpha(there, b[i * 4], dx, dy) } }
+        // A letter for a font that has gone is forgotten.
+        assert !c.ready("ABC", 40)
+        let late = std.mem.take(mut c.jobs)
+        c.load("other.ttf")
+        for j in move late {
+            let done = j.run("/root")
+            c.finish(move done)
+        }
+        assert c.fonts.len() == 1 && c.fonts[0].pages.is_empty()
+    }
+}
+
+/// `n` copies of `code` as one charstring, calling itself with `subr`.
+priv fn runaway(code: Vec<u8>, n: u64, subr: Vec<u8>) -> (bool, u64) {
+    let data: Vec<u8> = [4]
+    data.push_u32_be(1)
+    data.push_u32_be((1 + code.len() * n).to_u32())
+    data.push_bytes([1, 1, (1 + subr.len()).to_u8()])
+    let start = data.len()
+    for _ in 0..n { data.push_bytes(code) }
+    data.push_bytes(subr)
+    let strings = Index { count: 1, size: 4, offsets: 1, data: start - 1, end: 0 }
+    let local = Index { count: 1, size: 1, offsets: 10, data: start + code.len() * n - 1, end: 0 }
+    let out: Vec<Seg> = []
+    let ok = try {
+        cff_outline(CffTable { strings, globals: Index {}, locals: [local], select: 0 }, data, 0, mut out)?
+        true
+    } catch { BadFont.Truncated | BadFont.UnknownFormat | BadFont.NoUnicodeMap => false }
+    (ok, out.len())
+}
+
+test "a hostile charstring runs out of steps, calls, operands and output" {
+    // `1 hlineto` over and over: fine while short, stopped by its output when long.
+    assert runaway([140, 6], 1000, [11]) == (true, 1000)
+    let (drawn, pieces) = runaway([140, 6], 1_000_000, [11])
+    assert !drawn && pieces <= 20_001
+    // Hints draw nothing, so only the steps stop them.
+    assert runaway([140, 140, 1], 1000, [11]) == (true, 0) && runaway([140, 140, 1], 1_000_000, [11]) == (false, 0)
+    // A subroutine that calls itself, and numbers without an operator.
+    assert runaway([32, 10], 1, [32, 10]) == (false, 0)
+    assert runaway([140], 600, [11]) == (false, 0)
+}
+
+test "a glyph of glyphs that never ends stops, and so does one too large to draw" {
+    let data = toy_font()
+    // Points the C at itself instead of at the A.
+    let at: u64 = 0
+    for i in 0..data.len() - 6 { if data[i] == 0 && data[i + 1] == 3 && data[i + 2] == 0 && data[i + 3] == 2 && data[i + 4] == 0 && data[i + 5] == 100 { at = i } }
+    assert at > 0
+    data[at + 3] = 4
+    let f = Font.from_bytes("loop.ttf", 1, move data)
+    let out: Vec<Vertex> = []
+    f.quads("C", 100, mut out)
+    assert out.is_empty()
+    let g = toy()
+    lend(mut g, Loan { char: 0x5000, segs: [.Move(P { x: 0.0, y: 0.0 }), .Line(P { x: 9000.0, y: 0.0 }), .Line(P { x: 0.0, y: 100.0 })], advance: 0, upem: 1000, found: true })
+    g.quads("\u{5000}", 100, mut out)
+    assert out.is_empty()
+}
+
+test "kerning tables laid over each other do not fill the memory" {
+    // 65535 subtables of no length, so all of them are the first, with 1000 pairs each.
+    let t: Vec<u8> = []
+    for v in [0u16, 65535, 0, 0, 1, 1000, 0, 0, 0] { t.push_u16_be(v) }
+    for _ in 0..3000u64 { t.push_u16_be(1) }
+    assert (read_kern(t, Table { at: 0, len: 0 }) ?? []).is_empty()
+    let whole: Vec<u8> = [0, 0]
+    whole.push_bytes(t)
+    assert (try { read_kern(whole, Table { at: 2, len: 0 })? }) is .Err(_)
 }
 
 test "capitals beyond ASCII" {
@@ -377,9 +466,9 @@ test "Windows' fonts fill in what Arial and Impact lack" {
             c.load(path)
             let rounds: u64 = 0
             while !c.ready(text, c.large) && rounds < 40 {
-                for want in move std.mem.take(mut c.wanted) {
-                    let data = read_font("", want)
-                    c.deliver(want, move data)
+                for j in move std.mem.take(mut c.jobs) {
+                    let done = j.run("")
+                    c.finish(move done)
                 }
                 rounds += 1
             }

@@ -8,6 +8,8 @@ priv enum BadFont { UnknownFormat, NoUnicodeMap, Truncated }
 
 priv const MAX_COMPONENTS: u32 = 256
 priv const MAX_POINTS: u64 = 65_536
+/// More kerning pairs than any font has, so that tables laid over each other cannot fill the memory.
+priv const MAX_PAIRS: u64 = 131_072
 priv const TAG_CMAP: u32 = 0x636d6170
 priv const TAG_HEAD: u32 = 0x68656164
 priv const TAG_HHEA: u32 = 0x68686561
@@ -214,6 +216,7 @@ priv fn read_kern(d: [u8], t: Table) -> Vec<KernPair> fails { BadFont } {
         let coverage = u16_at(d, at + 4)?
         if coverage & ~0x8 == 1 {
             for i in 0..u16_at(d, at + 6)?.to_u64() {
+                if out.len() >= MAX_PAIRS { fail .Truncated }
                 let pair = at + 14 + i * 6
                 out.push(KernPair { key: u32_at(d, pair)?, value: i16_at(d, pair + 4)? })
             }
