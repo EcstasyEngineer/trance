@@ -434,7 +434,11 @@ pub fn Bank.ask_for_themes(mut b: Bank) -> bool {
 
 /// Bytes on the graphics card for each slot. A theme in two slots has both. Two pictures' worth is kept back for new ones, which
 /// come before those they replace have gone.
-priv fn Bank.share(b: Bank) -> u64 { (b.memory.graphics - std.num.min(b.typical * 2, b.memory.graphics / 4)) / 3 }
+priv fn Bank.share(b: Bank) -> u64 {
+    let spare: u64 = 0
+    for s in 0..3u64 { if b.in_slot(s) is .Some(i) && !b.themes[i].pictures.is_empty() { spare = std.num.min(b.typical * 2, b.memory.graphics / 4) } }
+    (b.memory.graphics - spare) / 3
+}
 
 /// Bytes theme `i` may have in pictures: its share, less what clips take of it, in slots that need any.
 priv fn Bank.room(b: Bank, i: u64) -> u64 {
@@ -1002,9 +1006,10 @@ pub fn Bank.hungry(b: Bank) -> bool {
         let .Some(i) = b.in_slot(s) else { continue }
         let r = b.reel_of[s]
         if b.reels[r].dry() { return true }
-        if b.themes[i].resident.is_empty() && !b.reels[r].shows(b.slots[s]) {
-            if !b.settled(i) || !b.themes[i].clips.is_empty() && !b.themes[i].clips_spent { return true }
-        }
+        if b.reels[r].shows(b.slots[s]) { continue }
+        let opening = b.reels[r].tracks[0].state != .Idle || b.reels[r].tracks[1].state != .Idle
+        if !b.themes[i].clips.is_empty() && (opening || !b.themes[i].clips_spent) { return true }
+        if b.themes[i].resident.is_empty() && !b.settled(i) { return true }
     }
     false
 }

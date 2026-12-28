@@ -585,3 +585,31 @@ priv fn mix_up(seed: u64) {
 }
 
 test "whatever happens, nothing incomplete is drawn and nothing is lost" { for seed in 1..=60u64 { mix_up(seed) } }
+
+test "a program that waits while the bank is hungry never misses a frame, however slow the decoder" {
+    let b = a_bank(300)
+    let s = Stage { delay: 1.0 / 60.0 }
+    b.apply(told([a_theme(1, 1, some_files(1, "64x48-*.png", 5), some_files(1, "640x480x500-*.webm", 1, 500))]))
+    let last: u64 = 0
+    let changes: u64 = 0
+    let waits: u64 = 0
+    for i in 0..3000u64 {
+        // Answers come once in forty turns, twenty frames' worth of time.
+        s.slow = (i + waits) % 40 != 0
+        s.turn(mut b, 8_333_333)
+        while b.hungry() {
+            waits += 1
+            s.slow = (i + waits) % 40 != 0
+            s.turn(mut b, 0)
+        }
+        assert i == 0 || b.get_image(false).picture.id != 0
+        b.advance_frames()
+        let now = b.get_animation(false).id
+        if now != last { changes += 1 }
+        last = now
+    }
+    assert waits > 100
+    assert b.figures().late == 0
+    // 3000 ticks at 120 a second of a film with 60.
+    assert changes >= 1498 && changes <= 1502
+}

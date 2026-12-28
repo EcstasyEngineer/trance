@@ -161,6 +161,8 @@ pub fn Loader.close(move l: Loader) needs { Os } {
             clear_away(desks[i])
             continue
         }
+        // It may be waiting its turn behind other programs.
+        let _ = Os.priority(threads[i], 1)
         if Os.wait(threads[i], if abandoned { 0 } else { GRACE_MS }) == 0 {
             clear_away(desks[i])
         } else {
