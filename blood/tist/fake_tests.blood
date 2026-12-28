@@ -5,8 +5,6 @@ pub fn start(id: u32, folder: str) -> std.sys.Thread<()> needs { wire.Win, show.
     live(wire.open_as(id)?, folder)?
 }
 
-pub const CODE: str = "K7QD-M2XP-9RTW-4HJC"
-
 /// The same, and other computers may call it at `port`, as far as this computer's own loopback address is another.
 pub fn start_shared(id: u32, folder: str, port: u16) -> std.sys.Thread<()> needs { wire.Win, show.Disk, std.sys.Threads, std.sys.Fs, std.sys.Clock } fails { wire.Error, std.sys.IoError } {
     let door = wire.open_as(id)?

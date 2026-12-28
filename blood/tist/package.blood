@@ -11,7 +11,11 @@ Package {
             "ReadConsoleW", "GetConsoleOutputCP", "SetConsoleOutputCP",
         ]
         // libvcruntime: see menu/package.blood.
-        windows: Link { libs: ["kernel32", "libvcruntime"] }
+        // What only the window needs is loaded with the window, so a command is not slowed by it.
+        windows: Link {
+            libs: ["kernel32", "libvcruntime"]
+            ld_flags: ["-Wl,/DELAYLOAD:d3d12.dll", "-Wl,/DELAYLOAD:dxgi.dll", "-Wl,/DELAYLOAD:dwrite.dll", "-Wl,/DELAYLOAD:dcomp.dll", "-Wl,/DELAYLOAD:dwmapi.dll", "-Wl,/DELAYLOAD:imm32.dll", "-Wl,/DELAYLOAD:oleaut32.dll", "-Wl,/DELAYLOAD:ole32.dll"]
+        }
     }
     deps: [
         Dep { name: "live" },

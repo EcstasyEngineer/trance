@@ -8,11 +8,14 @@ priv const ANSWER_MS: u64 = 10000
 /// How long to listen for players on this network.
 priv const FIND_MS: u64 = 700
 
+@derive(Eq)
 priv struct Goal { place: str, code: str }
 
 priv linear struct Line {
     client: Option<wire.Client>
     calling: Option<std.sys.Thread<std.Result<wire.Client, wire.Error>>>
+    /// Whom `calling` calls. Somebody may choose another meanwhile.
+    called: Option<Goal>
     finding: Option<std.sys.Thread<Vec<menu.Seat>>>
     /// The player chosen, which is called again when it is lost.
     goal: Option<Goal>
@@ -28,7 +31,7 @@ priv linear struct Line {
 }
 
 priv fn new_line(book: str) -> Line {
-    Line { book: book.clone(), client: .None, calling: .None, finding: .None, goal: .None, joined: false, next: .None, asked_at: 0, waiting: false, seats: [] }
+    Line { book: book.clone(), client: .None, calling: .None, called: .None, finding: .None, goal: .None, joined: false, next: .None, asked_at: 0, waiting: false, seats: [] }
 }
 
 priv fn clock() -> u64 { std.perf.now_ns() / 1_000_000 }
@@ -69,7 +72,8 @@ priv fn call(goal: Goal) -> wire.Client needs { wire.Win } fails { wire.Error } 
 
 priv fn Line.dial(mut l: Line) needs { wire.Win, std.sys.Threads } {
     if l.calling is .Some(_) { return }
-    let .Some(goal) = l.goal else { return }
+    let .Some(goal) = l.goal.clone() else { return }
+    l.called = .Some(goal.clone())
     match std.sys.Thread.spawn(Goal { place: goal.place.clone(), code: goal.code.clone() }, { move goal => try call(goal) }) {
         .Ok(t) => if move std.mem.replace(mut l.calling, .Some(move t)) is .Some(old) { give_up(move old) }
         .Err(_) => {}
@@ -125,7 +129,7 @@ priv fn give_up(move t: std.sys.Thread<std.Result<wire.Client, wire.Error>>) nee
 priv fn drop_client(mut l: Line) needs { wire.Win } { if move l.client.take() is .Some(c) { c.close() } }
 
 /// The next thing to tell the menus, if there is one. Never waits.
-priv fn hear_line(mut l: Line) -> Option<menu.Answer> needs { wire.Win } {
+priv fn hear_line(mut l: Line) -> Option<menu.Answer> needs { wire.Win, std.sys.Threads } {
     let found = if l.finding is .Some(t) { t.is_finished() } else { false }
     if found {
         if move l.finding.take() is .Some(t) {
@@ -139,11 +143,15 @@ priv fn hear_line(mut l: Line) -> Option<menu.Answer> needs { wire.Win } {
         if move l.calling.take() is .Some(t) {
             match std.sys.Thread.join(move t) {
                 .Ok(c) => {
-                    // Meanwhile somebody may have pressed another button.
-                    if l.goal is .None { c.close(); return .None }
+                    if l.goal != l.called { c.close(); l.dial(); return .None }
                     l.take_client(move c)
                 }
-                .Err(e) => { l.next = .None; l.waiting = false; return .Some(.Gone { why: sentence("$e") }) }
+                .Err(e) => {
+                    if l.goal != l.called { l.dial(); return .None }
+                    l.next = .None
+                    l.waiting = false
+                    return .Some(.Gone { why: sentence("$e") })
+                }
             }
         }
     }

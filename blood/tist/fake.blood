@@ -2,12 +2,15 @@
 /// testing the console, and for working on the menus without the player.
 ///
 ///     blood build tist.fake.main -o trance.exe
-///     trance.exe FOLDER [SECONDS]
+///     trance.exe FOLDER [SECONDS [PORT]]
+///
+/// With a port it also takes remotes there, as far as this computer's own loopback address, with the code `CODE`.
 namespace tist.fake
 
 /// One that a test left behind ends by itself.
 priv const LONGEST_LIFE_S: u64 = 60
 priv const TURN_MS: u64 = 4
+pub const CODE: str = "K7QD-M2XP-9RTW-4HJC"
 
 /// An input on its way. `glide` is in seconds.
 priv struct Dial { name: str, at: live.Bounds, glide: f64, set: bool }
@@ -31,7 +34,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdi
             .Err(e) => { std.sys.Stdio.eprintln(e.why); return 1 }
         }
         match try wire.open() {
-            .Ok(door) => { serve(move door, move stage, seconds); 0 }
+            .Ok(door) => {
+                if args.len() > 2 { door.share_at(wire.Rules { allow: true, code: CODE }, 0x0100_007F, (std.num.parse_u64(args[2]) ?? 0).to_u16()) }
+                serve(move door, move stage, seconds)
+                0
+            }
             .Err(e) => { strike(move stage); std.sys.Stdio.eprintln("$e"); 1 }
         }
     }

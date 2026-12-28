@@ -344,6 +344,10 @@ test "every example given to people and agents is a pattern the player reads" {
     }
 }
 
+test "what the menus start a new pattern with is one the player reads" {
+    assert fault_in(menu.starter()) is .None && fault_in(menu.DRIFT) is .None
+}
+
 test "every setting and input name the guide uses exists" {
     let names: Vec<str> = []
     for b in lang.BUILTINS {

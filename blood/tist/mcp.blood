@@ -288,7 +288,7 @@ priv fn wants(args: std.json.Value, name: str) -> bool fails { Trouble } {
     }
 }
 
-priv fn see_tool(args: std.json.Value) -> std.json.Value needs { Player, Os, std.sys.Fs } fails { Trouble } {
+priv fn see_tool(args: std.json.Value) -> std.json.Value needs { Player } fails { Trouble } {
     only(args, ["player"])?
     let bytes = Player.picture(wire.LARGEST_PICTURE)?
     let picture = small(bytes) catch { e => fail trouble("the player took a picture that is damaged: $e") }

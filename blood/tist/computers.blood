@@ -47,7 +47,7 @@ priv fn pair_in(book: str, words: Vec<str>) -> str needs { wire.Win } fails { Tr
     let c = wire.call(place, code, SOON) catch { e => fail trouble("$e") }
     c.close()
     if (try keep_in(book, Computer { name: place.clone(), place: place.clone(), code })) is .Err(e) { fail trouble("the code is right, but could not be kept: $e") }
-    "paired with $place; now for example: at $place look\n"
+    "paired with $place; now for example: tist at $place look\n"
 }
 
 /// The target for `at NAME`.
