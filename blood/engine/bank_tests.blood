@@ -40,11 +40,12 @@ impl Bank for Script {
         out.push(if b.phrases % 2 == 0 { "sinking\nslowly down" } else { "a long and winding phrase that never quite comes to its end" })
     }
     fn font(mut b: Self, mut out: str) { out.push(if b.side[0] % 2 == 1 { "C:/some/folder/of/fonts/one.ttf" } else { "C:/some/folder/of/fonts/two.ttf" }) }
-    fn change_themes(mut b: Self) -> bool {
-        if !b.ready || b.themes < 3 { return false }
+    fn change_themes(mut b: Self) -> Turned {
+        if b.themes < 3 { return .Alone }
+        if !b.ready { return .Loading }
         b.side = [b.side[1], b.side[1] % b.themes + 1]
         b.changes += 1
-        true
+        .Changed
     }
     fn tick(mut b: Self) { b.ticks += 1 }
 }

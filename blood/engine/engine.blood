@@ -15,8 +15,11 @@
 /// The helper thread should be the one that keeps the show's folder, so that it never opens an older text than the one the
 /// engine was last told of.
 ///
-/// `frame` and `film` do not allocate, except to make room for a phrase, or a frame of layers, longer than any before it. They
-/// free the memory of a pattern that has ended.
+/// `frame` and `film` do not allocate, except to make room for a phrase longer than any before it. They free the memory of a
+/// pattern that has ended.
+///
+/// For a film to come out the same each time, serve every order and wait until the bank has the next themes loaded before
+/// each picture.
 namespace engine
 
 /// When the next pair of themes is due. Time is counted in ticks, so a film gets the same as a player.
@@ -31,6 +34,8 @@ priv struct Turns {
     hit: bool = false
     /// Somebody asked for the next.
     asked: bool = false
+    /// It is time, but they are not loaded yet.
+    waits: bool = false
 }
 
 /// An input on its way to where the show has it, for the next pattern with one of that name to go on from.
@@ -54,8 +59,8 @@ pub struct Engine<B> {
 
 pub fn Engine.new<B: Bank>(move bank: B, seed: u64) -> Engine<B> { Engine { scene: Scene.new(move bank, seed), cast: Cast.new() } }
 
-/// Takes over what differs in `s` and leaves everything else as it is. Inputs take `seconds` to get where they are sent.
-pub fn Engine.apply<B>(mut e: Engine<B>, s: live.Show, seconds: f32 = 1.0) {
+/// Takes over what differs in `s` and leaves everything else as it is. Inputs take `over` seconds to get where they are sent.
+pub fn Engine.apply<B>(mut e: Engine<B>, s: live.Show, over: live.Seconds = live.GLIDE) {
     let still = s.paused || s.screen == .Hidden
     if e.still && !still { e.resumed = true }
     e.still = still
@@ -66,6 +71,7 @@ pub fn Engine.apply<B>(mut e: Engine<B>, s: live.Show, seconds: f32 = 1.0) {
     e.turns.chance = chance
     e.scene.reverse = s.spiral.reverse
     e.scene.whole = !s.words.say.is_empty()
+    let seconds: f32 = over
     e.steer(s.inputs, seconds)
 }
 
@@ -152,14 +158,18 @@ priv fn Engine.turn<B: Bank>(mut e: Engine<B>) {
         .Chance => t.hit
         .Off => false
     }
-    if (due || t.asked) && e.scene.bank.change_themes() {
-        e.turns.age = 0.0
-        e.turns.hit = false
-        e.turns.asked = false
-        e.scene.restyle()
-    } else if e.scene.font.is_empty() || e.scene.small_font.is_empty() {
-        e.scene.change_fonts()
+    e.turns.waits = false
+    if due || t.asked {
+        match e.scene.bank.change_themes() {
+            .Changed => {
+                e.turns = Turns { age: 0.0, hit: false, asked: false, ..e.turns }
+                e.scene.restyle()
+            }
+            .Loading => e.turns.waits = true
+            .Alone => e.turns.asked = false
+        }
     }
+    if e.scene.font.is_empty() || e.scene.small_font.is_empty() { e.scene.change_fonts() }
     e.turns.age = std.num.min(e.turns.age + step, t.after)
 }
 
@@ -184,6 +194,9 @@ pub fn Engine.held<B>(e: Engine<B>, mut out: Vec<u64>) {
     for c in e.scene.commands { if c is .Picture { picture, .. } { out.push(picture.id) } }
 }
 
+/// It is time for other themes and they are not loaded yet, for `live.Now.loading`.
+pub fn Engine.loading<B>(e: Engine<B>) -> bool { e.turns.waits }
+
 /// The name of the pattern on screen, or "" before the first.
 pub fn Engine.pattern<B>(e: Engine<B>) -> str {
     if e.cast.who is .Own { id, .. } { for x in e.cast.pool { if x.id == id { return x.name.clone() } } }
@@ -196,7 +209,7 @@ pub fn Engine.holding<B>(e: Engine<B>) -> bool { e.cast.holding }
 /// What the pattern on screen lets one steer, for `live.Now.inputs`.
 pub fn Engine.inputs<B>(e: Engine<B>) -> Vec<live.Input> {
     if e.cast.now.is_empty() { return [] }
-    [live.Input { name: d.name.clone(), at: live.Bounds { low: d.low, high: d.high, start: d.start, now: d.now, goal: d.goal } } for d in e.cast.now[0].inputs()]
+    [live.Input { name: d.name.clone(), at: live.Bounds { low: d.low, high: d.high, start: d.start, now: d.now, goal: d.goal }, time: d.time } for d in e.cast.now[0].inputs()]
 }
 
 /// How to draw the show.

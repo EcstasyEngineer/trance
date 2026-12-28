@@ -4,6 +4,10 @@ namespace engine
 @derive(Copy, Eq)
 pub enum Use { Title, Caption, Rows }
 
+/// What came of asking for the next themes. `Alone`: there is no other to change to.
+@derive(Copy, Eq)
+pub enum Turned { Changed, Loading, Alone }
+
 /// Where pictures, films, words and fonts come from. `second` is theme 2. No call may wait.
 pub trait Bank {
     /// The next picture; the empty one if there is nothing yet.
@@ -18,8 +22,8 @@ pub trait Bank {
     fn phrase(mut b: Self, second: bool, use_: Use, mut out: str)
     /// Adds the path of a font of theme 1, or nothing before there is a theme.
     fn font(mut b: Self, mut out: str)
-    /// Brings in the next theme. False when it is not loaded yet, or when there is no other.
-    fn change_themes(mut b: Self) -> bool
+    /// Brings in the next theme, if it is loaded.
+    fn change_themes(mut b: Self) -> Turned
     /// A tick of content has passed.
     fn tick(mut b: Self)
 }
@@ -61,7 +65,7 @@ pub struct Scene<B> {
 }
 
 fn Scene.new<B: Bank>(move bank: B, seed: u64) -> Scene<B> {
-    let s = Scene { bank: move bank, commands: Vec.with_capacity(256), rows: Vec.filled(ROWS, ""), rng: std.rand.seeded(seed) }
+    let s = Scene { bank: move bank, commands: Vec.with_capacity(64), rows: Vec.filled(ROWS, ""), rng: std.rand.seeded(seed) }
     // Longer phrases make more room once.
     for r in mut s.rows { std.text.reserve(mut r, 256) }
     std.text.reserve(mut s.phrase, 256)

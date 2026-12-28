@@ -54,6 +54,7 @@ impl std.Eq for Moment { fn eq(a: Self, b: Self) -> bool { a.key == b.key } }
 impl std.Hash for Moment { fn hash(m: Self) -> u64 { m.key.hash() } }
 
 /// `mistake` is one that is made on purpose; 0 is none.
+@derive(Copy)
 priv struct Watch { edits: bool = false, switches: bool = false, plays: bool = false, pauses: bool = false, themes: bool = false, mistake: u32 = 0, most: u64 = 1 }
 
 /// Seeds with which the first two draws come out in each of the four ways.
