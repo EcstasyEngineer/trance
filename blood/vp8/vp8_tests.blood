@@ -196,16 +196,17 @@ test "blocks fetched from anywhere match the definition" (seed: u64) {
     for _ in 0..400 {
         // One plane as wide as a row, or two side by side.
         let other = [0u64, 24][r.below(2)]
+        let l = layout(0, 0, stride, r.below(2).to_u32())
         let plane = Plane { start: 0, w: if other == 0 { 48 } else { 24 }, h: 32 }
-        let size = [4u64, 8, 16][r.below(if other == 0 { 3 } else { 2 })]
-        let two = r.below(2) == 0
-        let taps: [i16] = if two { TWO_TAP } else { SIX_TAP }
+        let s = l.shapes[if other == 0 { r.below(3) } else { 3 + r.below(2) }]
+        let size = s.w
+        let taps: [i16] = if l.two { TWO_TAP } else { SIX_TAP }
         let x = r.below(plane.w.to_u64() / size) * size
         let y = r.below(32 / size) * size
         let vx = r.below(700).to_i32() - 350
         let vy = r.below(700).to_i32() - 350
         let out: Vec<u8> = Vec.filled(stride * 32 + 32, 7)
-        fetch(from, plane, other, stride, x.to_i64(), y.to_i64(), vy, vx, two, mut words, mut patch, mut out, y * stride + x, size, size)
+        fetch(from, l, plane, s, x.to_i64(), y.to_i64(), vy, vx, mut words, mut patch, mut out)
         for i in 0..stride * 32 {
             let col = i % stride
             let row = i / stride

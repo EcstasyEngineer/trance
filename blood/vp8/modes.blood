@@ -35,8 +35,6 @@ priv struct Reading {
     golden: u8 = 0
     /// For each reference, whether its vectors point the other way in time.
     flipped: [bool; 4] = [false; 4]
-    level: i32
-    version: u32
 }
 
 /// Probabilities that carry over from frame to frame.
@@ -191,13 +189,13 @@ priv fn lay_out(p: Probs, mut odds: [u8; 4096]) {
     }
 }
 
-/// Reads one macroblock's modes. `above`, `left` and `corner` are its neighbours; `beside` holds the vectors and submodes of
-/// the blocks along their edges, which count only if the neighbour is made of blocks. `vectors` is filled if this one is
+/// Reads one macroblock's modes. `above`, `left` and `corner` are its neighbours; `over[col]` and `beside`
+/// hold the vectors and submodes of the blocks along the edges of the first two, which count only if the neighbour is made of blocks. `vectors` is filled if this one is
 /// split, and `submodes` if it is `Sub`. `segment` is what an earlier frame left there.
 @overflow(wrap)
 priv fn modes(
     mut b: Bits, h: Reading, p: Probs, segment_tree: [u8; 3], segment: u8, reach: Reach
-    above: Block, left: Block, corner: Block, over: Edge, beside: Edge, mut vectors: [Vector; 16], mut submodes: [u8; 16]
+    above: Block, left: Block, corner: Block, over: Vec<Edge>, col: u64, beside: Edge, mut vectors: [Vector; 16], mut submodes: [u8; 16]
 ) -> Block {
     let m = Block { segment }
     let s = b.state
@@ -247,7 +245,7 @@ priv fn modes(
             return m
         }
         split(
-            mut b, p.mv, start, if above.mode == .Split { over.vectors } else { [above.vector; 4] }
+            mut b, p.mv, start, if above.mode == .Split { over[col].vectors } else { [above.vector; 4] }
             if left.mode == .Split { beside.vectors } else { [left.vector; 4] }, mut vectors
         )
         m.vector = vectors[15]
@@ -258,7 +256,7 @@ priv fn modes(
     m.mode = INTRA[leaf.to_u64()]
     if m.mode == .Sub {
         if h.key {
-            let up = if above.mode == .Sub { over.submodes } else { [like(above.mode); 4] }
+            let up = if above.mode == .Sub { over[col].submodes } else { [like(above.mode); 4] }
             let side = if left.mode == .Sub { beside.submodes } else { [like(left.mode); 4] }
             for i in 0..16 {
                 let a = if i < 4 { up[i] } else { submodes[i - 4] }

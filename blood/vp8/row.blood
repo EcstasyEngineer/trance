@@ -7,10 +7,11 @@ namespace vp8
 priv fn submodes_luma(
     modes: [u8; 16], counts: [u8; 32], mut coef: [i16; 512], mut out: [u8], to: u64, stride: u64, top: [u8], t: u64, first_col: bool
 ) {
+    let changed = false
     for i in 0..16 {
         let x = (i & 3) * 4
         let y = i >> 2
-        if x == 0 { transform(mut coef, y, std.bytes.load_u32_le(counts, 1 + y * 4), false) }
+        if x == 0 { transform(mut coef, y, std.bytes.load_u32_le(counts, 1 + y * 4), false) { changed = true } }
         let at = to + y * 4 * stride + x
         // The corner and the 8 pixels after it in the row above, of which the last 4 may belong to the macroblock above.
         let row = at - stride - 1
@@ -31,59 +32,52 @@ priv fn submodes_luma(
         submode(modes[i], mut near, mut out, at, stride)
         if counts[1 + i] > 0 { add_block(coef, y, i & 3, mut out, at, stride) }
     }
-    for i in 0..256 { coef[i] = 0 }
+    if !changed { return }
+    let i: u64 = 0
+    while i < 256 {
+        std.simd.i16x16.splat(0).store_slice(mut coef, i)
+        i += 16
+    }
 }
 
-/// Transforms group `g`, whose blocks cover `counts` places, a byte each. `averages` says that first coefficients came from
-/// elsewhere. Returns whether there is anything to add.
-@inline(always) @overflow(wrap)
-priv fn transform(mut coef: [i16; 512], g: u64, counts: u32, averages: bool) -> bool {
-    if counts & 0xfefefefe != 0 {
-        invert(mut coef, g)
-        true
-    } else if counts != 0 || averages {
-        invert_flat(mut coef, g)
-        true
-    } else {
-        false
+/// Transforms group `g`, whose blocks cover `counts` places, a byte each, and calls `add` if there is anything to add.
+/// `averages` says that first coefficients came from elsewhere.
+@inline @overflow(wrap)
+priv fn transform(mut coef: [i16; 512], g: u64, counts: u32, averages: bool, add: () -> ()) {
+    if counts != 0 || averages {
+        if counts & 0xfefefefe != 0 { invert(mut coef, g) } else { invert_flat(mut coef, g) }
+        add()
     }
 }
 
 /// Predicts a macroblock from picture `from`.
-@overflow(wrap)
-priv fn inter(from: [u8], m: Block, vectors: [Vector; 16], version: u32, mut words: [u8; 4096], mut patch: [u8; 2048], mut out: [u8], col: u64, row: u64, cols: u64, rows: u64, stride: u64) {
-    let two = version != 0
-    let grid: i32 = if version == 3 { -8 } else { -1 }
-    let x = col * 16
-    let y = row * 16
-    let luma = Plane { start: LEAD, w: (cols * 16).to_i64(), h: (rows * 16).to_i64() }
-    let half = stride / 2
-    let chroma = Plane { start: LEAD + rows * 16 * stride, w: (cols * 8).to_i64(), h: (rows * 8).to_i64() }
+@inline(never) @overflow(wrap)
+priv fn inter(from: [u8], l: Layout, m: Block, vectors: [Vector; 16], mut words: [u8; 4096], mut patch: [u8; 2048], mut out: [u8], col: u64, row: u64) {
+    let grid: i32 = if l.whole { -8 } else { -1 }
+    let x = (col * 16).to_i64()
+    let y = (row * 16).to_i64()
     if m.mode != .Split {
         let vy = m.vector.y.to_i32()
         let vx = m.vector.x.to_i32()
-        fetch(from, luma, 0, stride, x.to_i64(), y.to_i64(), vy, vx, two, mut words, mut patch, mut out, luma.start + y * stride + x, 16, 16)
-        vy = halved_down(vy) & grid
-        vx = halved_down(vx) & grid
-        fetch(from, chroma, half, stride, (x / 2).to_i64(), (y / 2).to_i64(), vy, vx, two, mut words, mut patch, mut out, chroma.start + y / 2 * stride + x / 2, 8, 8)
+        fetch(from, l, l.luma, l.shapes[0], x, y, vy, vx, mut words, mut patch, mut out)
+        fetch(from, l, l.chroma, l.shapes[3], x >> 1, y >> 1, halved_down(vy) & grid, halved_down(vx) & grid, mut words, mut patch, mut out)
         return
     }
     for i in [0u64, 2, 8, 10] {
         let v = vectors[i]
         let even = v == vectors[i + 1] && v == vectors[i + 4] && v == vectors[i + 5]
         for k in [i, i + 1, i + 4, i + 5] {
-            let bx = x + (k & 3) * 4
-            let by = y + (k >> 2) * 4
-            let size: u64 = if even { 8 } else { 4 }
+            let bx = x + ((k & 3) * 4).to_i64()
+            let by = y + ((k >> 2) * 4).to_i64()
             let w = vectors[k]
-            fetch(from, luma, 0, stride, bx.to_i64(), by.to_i64(), w.y.to_i32(), w.x.to_i32(), two, mut words, mut patch, mut out, luma.start + by * stride + bx, size, size)
+            fetch(from, l, l.luma, l.shapes[if even { 1u64 } else { 2 }], bx, by, w.y.to_i32(), w.x.to_i32(), mut words, mut patch, mut out)
             if even { break }
         }
         let vy = eighth(v.y.to_i32() + vectors[i + 1].y.to_i32() + vectors[i + 4].y.to_i32() + vectors[i + 5].y.to_i32()) & grid
         let vx = eighth(v.x.to_i32() + vectors[i + 1].x.to_i32() + vectors[i + 4].x.to_i32() + vectors[i + 5].x.to_i32()) & grid
-        let bx = x / 2 + (i & 3) * 2
-        let by = y / 2 + (i >> 2) * 2
-        fetch(from, chroma, half, stride, bx.to_i64(), by.to_i64(), vy, vx, two, mut words, mut patch, mut out, chroma.start + by * stride + bx, 4, 4)
+        let bx = (x >> 1) + ((i & 3) * 2).to_i64()
+        let by = (y >> 1) + ((i >> 2) * 2).to_i64()
+        fetch(from, l, l.chroma, l.shapes[4], bx, by, vy, vx, mut words, mut patch, mut out)
     }
 }
 
@@ -118,7 +112,7 @@ priv fn decode_row(
         let above = d.above[col]
         let m = modes(
             mut b, h, d.probs, tree, d.segment_of[row * cols + col], reach_at(col, row, cols, d.rows), above, left, corner
-            d.over[col], beside, mut vectors, mut submodes
+            d.over, col, beside, mut vectors, mut submodes
         )
         if h.segments { d.segment_of[row * cols + col] = m.segment }
         let averaged = m.mode != .Sub && m.mode != .Split
@@ -148,7 +142,7 @@ priv fn decode_row(
         let u = chroma + col * 8
         let v = u + half
         if m.source != 0 {
-            inter(d.pictures[d.references[m.source.to_u64()]], m, vectors, h.version, mut d.words, mut d.patch, mut out, col, row, cols, d.rows, stride)
+            inter(d.pictures[d.references[m.source.to_u64()]], d.layout, m, vectors, mut d.words, mut d.patch, mut out, col, row)
         } else {
             let t = 1 + col * 16
             if m.mode == .Sub {
@@ -165,18 +159,19 @@ priv fn decode_row(
                 let averages = averaged && counts[0] > 0
                 if averages { spread(mut d.coef, counts[0]) }
                 for g in 0..4 {
-                    if transform(mut d.coef, g, std.bytes.load_u32_le(counts, 1 + g * 4), averages) {
-                        let at = y + g * 4 * stride
-                        add_group(mut d.coef, g, mut out, at, at + 8, stride)
-                    }
+                    let present = false
+                    transform(mut d.coef, g, std.bytes.load_u32_le(counts, 1 + g * 4), averages) { present = true }
+                    let at = y + g * 4 * stride
+                    if present { add_group(mut d.coef, g, mut out, at, at + 8, stride) }
                 }
             }
+            // Both blocks of a row come first for one plane, then for the other.
+            let c = std.bytes.load_u64_le(counts, 17)
+            let of_row = [(c & 0xffff) | (c >> 16 & 0xffff0000), (c >> 16 & 0xffff) | (c >> 32 & 0xffff0000)]
             for g in 0..2 {
-                let of_u = std.bytes.load_u16_le(counts, 17 + g * 2).to_u32()
-                let of_v = std.bytes.load_u16_le(counts, 21 + g * 2).to_u32()
-                if transform(mut d.coef, 4 + g, of_u | (of_v << 16), false) {
-                    add_group(mut d.coef, 4 + g, mut out, u + g * 4 * stride, v + g * 4 * stride, stride)
-                }
+                let present = false
+                transform(mut d.coef, 4 + g, of_row[g].to_u32(), false) { present = true }
+                if present { add_group(mut d.coef, 4 + g, mut out, u + g * 4 * stride, v + g * 4 * stride, stride) }
             }
         }
         corner = above

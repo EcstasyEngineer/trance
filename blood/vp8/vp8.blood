@@ -99,6 +99,7 @@ pub linear struct Decoder {
     priv odds: [u8; 4096]
     /// See `motion_kit`.
     priv words: [u8; 4096]
+    priv layout: Layout
     /// See `fetch_edge`.
     priv patch: [u8; 2048]
     /// By filter level.
@@ -111,7 +112,7 @@ pub fn Decoder.new() -> Decoder {
     Decoder {
         ready: false, started: false, width: 0, height: 0, cols: 0, rows: 0, stride: 0, pictures: [[], [], [], []], shown: 0, references: [0; 4]
         probs: Probs {}, segments: Segments {}, nudges: Nudges {}, segment_of: [], above: [], over: [], filled: [], edge: [], next_edge: [], levels: [], level_table: [0; 64]
-        coef: [0; 512], odds: [0; 4096], words: motion_kit(), patch: [0; 2048], forces: [Smoothing {}; 64], strip: [0; 2048]
+        coef: [0; 512], odds: [0; 4096], words: motion_kit(), layout: Layout {}, patch: [0; 2048], forces: [Smoothing {}; 64], strip: [0; 2048]
     }
 }
 
@@ -252,7 +253,7 @@ priv fn frame(mut d: Decoder, data: [u8], tag: u32) fails { Error } {
     for i in 0..1056 {
         if read(mut b, COEF_UPDATE[i]) { d.probs.coef[i] = number(mut b, 8).to_u8() }
     }
-    let h = Reading { key, segments: map, skips: flag(mut b), flipped, level, version: if tag & 8 != 0 { 0 } else { (tag >> 1) & 3 } }
+    let h = Reading { key, segments: map, skips: flag(mut b), flipped }
     if h.skips { h.skip = number(mut b, 8).to_u8() }
     if !key {
         h.inter = number(mut b, 8).to_u8()
@@ -295,6 +296,7 @@ priv fn frame(mut d: Decoder, data: [u8], tag: u32) fails { Error } {
     for t in mut d.above { t = Block {} }
     for t in mut d.filled { t = [0; 16] }
     lay_out(d.probs, mut d.odds)
+    d.layout = layout(d.cols, d.rows, d.stride, if tag & 8 != 0 { 0 } else { (tag >> 1) & 3 })
     d.level_table = levels_of(d, level)
     for p in mut d.edge { p = 127 }
     for i in 0..64 { d.forces[i] = smoothing(i.to_u8(), sharpness, simple, key) }

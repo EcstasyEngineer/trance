@@ -23,9 +23,50 @@ priv fn motion_kit() -> [u8; 4096] {
     s
 }
 
-/// A shape: `count` steps of two runs of `w` pixels, `gap` apart.
+/// A shape: `count` steps of two runs of `w` pixels, `gap` apart, that make a block `h` high.
 @derive(Copy)
-priv struct Shape { w: u64, count: u64, gap: u64, step: u64, out_gap: u64, out_step: u64, two_rows: bool }
+priv struct Shape {
+    w: u64 = 0
+    h: u64 = 0
+    count: u64 = 0
+    gap: u64 = 0
+    step: u64 = 0
+    out_gap: u64 = 0
+    out_step: u64 = 0
+    two_rows: bool = false
+}
+
+/// What stays the same for a whole frame.
+@derive(Copy)
+priv struct Layout {
+    luma: Plane = Plane {}
+    chroma: Plane = Plane {}
+    /// Luma blocks of 16, 8 and 4, then blocks of 8 and 4 in both chroma planes.
+    shapes: [Shape; 5] = [Shape {}; 5]
+    stride: u64 = 0
+    /// Whether to use the shorter filters, and vectors of whole pixels for chroma.
+    two: bool = false
+    whole: bool = false
+}
+
+@overflow(wrap)
+priv fn layout(cols: u64, rows: u64, stride: u64, version: u32) -> Layout {
+    let half = stride / 2
+    Layout {
+        luma: Plane { start: LEAD, w: (cols * 16).to_i64(), h: (rows * 16).to_i64() }
+        chroma: Plane { start: LEAD + rows * 16 * stride, w: (cols * 8).to_i64(), h: (rows * 8).to_i64() }
+        shapes: [
+            Shape { w: 16, h: 16, count: 16, gap: 8, step: stride, out_gap: 8, out_step: stride, two_rows: false }
+            Shape { w: 8, h: 8, count: 4, gap: stride, step: stride * 2, out_gap: stride, out_step: stride * 2, two_rows: true }
+            Shape { w: 4, h: 4, count: 2, gap: stride, step: stride * 2, out_gap: stride, out_step: stride * 2, two_rows: true }
+            Shape { w: 8, h: 8, count: 8, gap: half, step: stride, out_gap: half, out_step: stride, two_rows: false }
+            Shape { w: 4, h: 4, count: 4, gap: half, step: stride, out_gap: half, out_step: stride, two_rows: false }
+        ]
+        stride
+        two: version != 0
+        whole: version == 3
+    }
+}
 
 /// Hands on the 32 bytes of each step, two places at a time. Places are checked once here, against the last that has 16
 /// bytes, which proves the loads.
@@ -241,34 +282,29 @@ priv fn blend(from: [u8], at: u64, s: Shape, fx: u64, fy: u64, two: bool, mut wo
 
 /// One plane of a reference: `w` by `h` pixels from `start`. Beyond its edges the edge pixels repeat for ever.
 @derive(Copy)
-priv struct Plane { start: u64, w: i64, h: i64 }
+priv struct Plane { start: u64 = 0, w: i64 = 0, h: i64 = 0 }
 
-/// Predicts one shape, a block of `w` by `h` pixels at `(x, y)` moved by `v` eighths, in one plane or, when `other` is not 0,
-/// in the plane that far behind too.
+/// Predicts the block of shape `s` at `(x, y)` of a plane, moved by `v` eighths of a pixel, at the same place in `out`.
 @inline(never) @overflow(wrap)
 priv fn fetch(
-    from: [u8], plane: Plane, other: u64, stride: u64, x: i64, y: i64, vy: i32, vx: i32, two: bool, mut words: [u8; 4096]
-    mut patch: [u8; 2048], mut out: [u8], to: u64, w: u64, h: u64
+    from: [u8], l: Layout, plane: Plane, s: Shape, x: i64, y: i64, vy: i32, vx: i32, mut words: [u8; 4096], mut patch: [u8; 2048]
+    mut out: [u8]
 ) {
     let fx = (vx & 7).to_u64()
     let fy = (vy & 7).to_u64()
     let left = x + (vx >> 3).to_i64()
     let above = y + (vy >> 3).to_i64()
-    let s = if w == 16 {
-        Shape { w, count: 16, gap: 8, step: stride, out_gap: 8, out_step: stride, two_rows: false }
-    } else if other != 0 {
-        Shape { w, count: h, gap: other, step: stride, out_gap: other, out_step: stride, two_rows: false }
-    } else {
-        Shape { w, count: h / 2, gap: stride, step: stride * 2, out_gap: stride, out_step: stride * 2, two_rows: true }
-    }
-    if left < 2 || above < 2 || left + w.to_i64() + 3 > plane.w || above + h.to_i64() + 4 > plane.h {
-        let whole_inside = fx + fy == 0 && left >= 0 && above >= 0 && left + w.to_i64() <= plane.w && above + h.to_i64() <= plane.h
+    let w = s.w.to_i64()
+    let h = s.h.to_i64()
+    let to = plane.start + x.to_u64() + y.to_u64() * l.stride
+    if left < 2 || above < 2 || left + w + 3 > plane.w || above + h + 4 > plane.h {
+        let whole_inside = fx + fy == 0 && left >= 0 && above >= 0 && left + w <= plane.w && above + h <= plane.h
         if !whole_inside {
-            fetch_edge(from, plane, stride, left - 2, above - 2, fx, fy, two, s, mut words, mut patch, mut out, to, w, h)
+            fetch_edge(from, plane, l.stride, left - 2, above - 2, fx, fy, l.two, s, mut words, mut patch, mut out, to)
             return
         }
     }
-    blend(from, plane.start + left.to_u64() + above.to_u64() * stride, s, fx, fy, two, mut words, mut out, to)
+    blend(from, plane.start + left.to_u64() + above.to_u64() * l.stride, s, fx, fy, l.two, mut words, mut out, to)
 }
 
 /// Hands on where to read 16 bytes of a row, and how to order them, to get the pixels from `x` on with the edge pixels
@@ -289,7 +325,7 @@ priv fn held(x: i64, w: i64, then: (u64, simd<u8, 16>) -> ()) {
 @inline(never) @overflow(wrap)
 priv fn fetch_edge(
     from: [u8], plane: Plane, stride: u64, x: i64, y: i64, fx: u64, fy: u64, two: bool, s: Shape
-    mut words: [u8; 4096], mut patch: [u8; 2048], mut out: [u8], to: u64, w: u64, h: u64
+    mut words: [u8; 4096], mut patch: [u8; 2048], mut out: [u8], to: u64
 ) {
     let t = s
     let planes: u64 = 1
@@ -298,7 +334,7 @@ priv fn fetch_edge(
         t.step = 64
     } else {
         t.step = 32
-        if w < 16 {
+        if s.w < 16 {
             t.gap = 736
             planes = 2
         }
@@ -308,7 +344,7 @@ priv fn fetch_edge(
     held(x, plane.w) { a, order => held(x + 8, plane.w) { b, later =>
         for k in 0..planes {
             let start = plane.start + k * s.gap
-            for j in 0..h + 6 {
+            for j in 0..s.h + 6 {
                 let row = start + inside(y + j.to_i64(), plane.h) * stride
                 let put = (k * 736 + j * 32) & 2016
                 if row + a > last || row + b > last { return }
