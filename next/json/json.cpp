@@ -23,6 +23,7 @@ void each_field(const Note*, F&& f) {
 template <class F>
 void each_field(const Now*, F&& f) {
     f("folder", &Now::folder);
+    f("file", &Now::file);
     f("pattern", &Now::pattern);
     f("held", &Now::held);
     f("themes", &Now::themes);
@@ -686,6 +687,10 @@ template <class T>
 void put_object(string& out, const T& value) {
     char before = '{';
     each_field(&value, [&](std::string_view name, auto member, const auto&...) {
+        if constexpr (std::is_same_v<T, Now>) {
+            // Left out as older players do, who have no such name.
+            if (name == "file" && value.file.empty()) return;
+        }
         put_name(out, name, before);
         put_value(out, value.*member);
     });
@@ -1113,6 +1118,21 @@ std::size_t skip_space(std::string_view text, std::size_t at) {
     return at;
 }
 
+std::size_t char_size(std::string_view s, std::size_t at) {
+    const auto c = static_cast<unsigned char>(s[at]);
+    if (c < 0x80) return 1;
+    const std::size_t more = c >= 0xC2 && c < 0xE0 ? 1 : c >= 0xE0 && c < 0xF0 ? 2 : c >= 0xF0 && c < 0xF5 ? 3 : 0;
+    if (!more || at + more >= s.size()) return 0;
+    std::uint32_t point = c & (0x3Fu >> more);
+    for (std::size_t k = 1; k <= more; ++k) {
+        const auto next = static_cast<unsigned char>(s[at + k]);
+        if ((next & 0xC0) != 0x80) return 0;
+        point = point << 6 | (next & 0x3F);
+    }
+    if ((more == 2 && (point < 0x800 || (point >= 0xD800 && point < 0xE000))) || (more == 3 && (point < 0x10000 || point > 0x10FFFF))) return 0;
+    return more + 1;
+}
+
 bool read_text(std::string_view all, std::size_t& at, std::string& out) {
     out.clear();
     std::size_t i = at + 1;
@@ -1154,17 +1174,10 @@ bool read_text(std::string_view all, std::size_t& at, std::string& out) {
         }
         if (c != '\\') {
             // Only whole characters get in: everything behind this may count on it.
-            const std::size_t more = c >= 0xC2 && c < 0xE0 ? 1 : c >= 0xE0 && c < 0xF0 ? 2 : c >= 0xF0 && c < 0xF5 ? 3 : 0;
-            if (!more || i + more >= all.size()) return false;
-            std::uint32_t point = c & (0x3Fu >> more);
-            for (std::size_t k = 1; k <= more; ++k) {
-                const auto next = static_cast<unsigned char>(all[i + k]);
-                if ((next & 0xC0) != 0x80) return false;
-                point = point << 6 | (next & 0x3F);
-            }
-            if ((more == 2 && (point < 0x800 || (point >= 0xD800 && point < 0xE000))) || (more == 3 && (point < 0x10000 || point > 0x10FFFF))) return false;
-            out.append(all, i, more + 1);
-            i += more + 1;
+            const std::size_t size = char_size(all, i);
+            if (!size) return false;
+            out.append(all, i, size);
+            i += size;
             continue;
         }
         if (++i >= all.size()) return false;

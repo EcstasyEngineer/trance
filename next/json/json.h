@@ -38,6 +38,8 @@ std::string base64(const std::vector<std::uint8_t>& bytes);
 
 // For all parts of `json`: past spaces, tabs and line ends.
 std::size_t skip_space(std::string_view text, std::size_t at);
+// Bytes of the character at `at`, or 0 when it is not UTF-8.
+std::size_t char_size(std::string_view text, std::size_t at);
 // The text between two quotes that begins at `at`, and where it ends. False when it is none.
 bool read_text(std::string_view all, std::size_t& at, std::string& out);
 
