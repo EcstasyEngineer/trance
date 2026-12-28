@@ -203,6 +203,70 @@ test "changing, saving and resetting" {
     }
 }
 
+test "a save that would replace what somebody else has written since asks once" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Disk.Plain } {
+        let path = "/s/show.json"
+        file("/s/a.png", "1")?
+        file(path, "{ \"fps\": 90, \"zoom\": 0.5, \"themes\": { \"a\": { \"weight\": 2 } } }")?
+        let f = open("/s", plain())?
+        defer f.close()
+        let c = Catalog {}
+        let _ = all_news(mut f, mut c)
+        f.change(std.json.decode<std.json.Value>("{\"fps\":30,\"themes\":{\"a\":{\"weight\":4}}}")?)?
+        // Another setting of theirs is taken in, and there is nothing to ask.
+        file(path, "{ \"fps\": 90, \"zoom\": 0.25, \"themes\": { \"a\": { \"weight\": 2, \"on\": false } } }")?
+        let _ = all_news(mut f, mut c)
+        assert !f.notes().any({ n => n.contains("replaces") })
+        f.save()?
+        assert f.show().fps == 30 && f.show().zoom == 0.25 && f.show().themes.get("a")? == live.Theme { on: false, weight: 4 }
+        let _ = all_news(mut f, mut c)
+
+        f.change(std.json.decode<std.json.Value>("{\"fps\":40}")?)?
+        let theirs = "{ \"fps\": 80, \"zoom\": 0.25 }"
+        file(path, theirs)?
+        let _ = all_news(mut f, mut c)
+        assert f.show().fps == 40 && f.notes().any({ n => n.contains("replaces") && n.ends_with("fps") })
+        // One more edit of theirs, elsewhere in the file, does not make them forget the first.
+        theirs = "{ \"fps\": 80, \"zoom\": 0.75 }"
+        file(path, theirs)?
+        let _ = all_news(mut f, mut c)
+        let first = try f.save()
+        assert first is .Err(e) && e.why.contains("fps") && !e.why.contains("zoom")
+        assert std.sys.Fs.read_text(path)? == theirs && f.changed()
+        f.save()?
+        assert std.sys.Fs.read_text(path)? == "{ \"fps\": 40, \"zoom\": 0.75 }"
+        let _ = all_news(mut f, mut c)
+        assert f.notes().is_empty()
+
+        // Undoing ours, or both wanting the same, leaves nothing to ask.
+        f.change(std.json.decode<std.json.Value>("{\"fps\":50}")?)?
+        file(path, "{ \"fps\": 60 }")?
+        let _ = all_news(mut f, mut c)
+        f.reset()
+        let _ = all_news(mut f, mut c)
+        assert f.show().fps == 60 && f.notes().is_empty()
+        f.change(std.json.decode<std.json.Value>("{\"zoom\":0.7}")?)?
+        file(path, "{ \"zoom\": 0.70 }")?
+        let _ = all_news(mut f, mut c)
+        assert f.notes().is_empty()
+    }
+}
+
+test "settings too long to be read again are not written" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Disk.Plain } {
+        file("/s/a.png", "1")?
+        file("/s/show.json", "{ \"fps\": 90 }")?
+        let f = open("/s", plain())?
+        defer f.close()
+        let c = Catalog {}
+        let _ = all_news(mut f, mut c)
+        let long = std.json.decode<std.json.Value>("{\"words\":{\"say\":[\"${"x".repeat(LONGEST_TEXT)}\"]}}")?
+        f.change(long)?
+        assert (try f.save()) is .Err(e) && e.why.contains("over 1 MB")
+        assert std.sys.Fs.read_text("/s/show.json")? == "{ \"fps\": 90 }" && f.changed()
+    }
+}
+
 test "the folder itself goes and comes back" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Disk.Plain } {
         match try open("/nowhere", plain()) {
