@@ -74,10 +74,13 @@ struct Note {
     std::string file;
     std::uint64_t line = 0, col = 0;
     std::string text;
+    bool operator==(const Note&) const = default;
 };
 
 struct Now {
     std::string folder;
+    // The name of the settings file in it. Empty from a player that does not say.
+    std::string file;
     std::string pattern;
     // `play` holds one pattern in place of the show's own choice.
     bool held = false;
