@@ -1,0 +1,50 @@
+namespace themes
+
+/// One line of a words file: an idea, and the ways to put it.
+struct Line { raw: str, wordings: Vec<str>, turn: u64 = 0, lists: Vec<u32> = [] }
+
+/// Splits at `|`. `show` has broken a long line in two at the space nearest its middle, which is only right for a line with
+/// one wording, so the parts are broken again here.
+fn wordings(raw: str) -> Vec<str> {
+    if !raw.contains("|") { return [raw.clone()] }
+    let all: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..=raw.len() {
+        if i < raw.len() && raw.byte(i) != '|' { continue }
+        let part = raw[from..i].trim()
+        if !part.is_empty() { all.push(in_two(part)) }
+        from = i + 1
+    }
+    if all.is_empty() { all.push(raw.clone()) }
+    all
+}
+
+/// `phrase` on two lines, broken at the space nearest its middle; on one if it is a single word.
+priv fn in_two(phrase: str) -> str {
+    let letters: u64 = 0
+    for _c in phrase.chars() { letters += 1 }
+    let out = std.bytes.of_str(phrase)
+    let best: Option<u64> = .None
+    let nearest = letters
+    let at: u64 = 0
+    // Bytes that continue a letter are not letters of their own.
+    for i in 0..out.len() {
+        if out[i] == '\n' { out[i] = ' ' }
+        if out[i] == ' ' {
+            let off = if at * 2 > letters { at * 2 - letters } else { letters - at * 2 }
+            if off <= nearest {
+                nearest = off
+                best = .Some(i)
+            }
+        }
+        if out[i] & 0xC0 != 0x80 { at += 1 }
+    }
+    if best is .Some(i) { out[i] = '\n' }
+    out.to_str() ?? phrase.clone()
+}
+
+/// The next way to say it.
+fn Line.say(mut l: Line) -> u64 {
+    l.turn = (l.turn + 1) % l.wordings.len()
+    l.turn
+}

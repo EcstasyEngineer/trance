@@ -1,99 +1,90 @@
-/// The theme bank: which pictures, animations, words, fonts and audio are on screen, and what is loading next.
+/// The theme bank: what is on screen, what comes next, and getting it off the disk in time.
 ///
-/// `Bank` never decodes. It emits `Job`s and takes back `Done`s, so the same bank runs against a worker task
-/// (`work` and `Bank.exchange`), inline with a bounded number of jobs per call (`Bank.pump`), or in a test.
+/// `Bank` decides and never waits. `Loader` reads and decodes on threads of its own. A player holds one of each:
+///
+///     let bank = themes.Bank.new(themes.Options { side: 1920, seed })     // the longest side of the screen
+///     let loader = themes.Loader.start(folder)
+///     // whenever show.Folder.poll gives an Update: files, weights, words and settings
+///     bank.apply(update)
+///     // once a frame, paused or not
+///     bank.update(elapsed_ns)
+///     loader.turn(mut bank)
+///     // once per content tick, not while paused: clips move on
+///     bank.advance_frames()
+///     // the pattern draws: get_image, get_animation, get_text and so on
+///     bank.drain(held, mut ops)                                           // ops go to render, before drawing
+///     // at the end
+///     bank.close(mut ops)
+///     loader.close()                                                      // waits for the file being decoded, if any
+///
+/// **Two sides.** Everything a pattern draws comes from the primary theme or, with `alternate`, the other one. Words and
+/// pictures asked for with the same `alternate` are of the same theme.
+///
+/// **Order.** A picture, a clip, a phrase, a sound or a font comes back only after 16 others of its theme, or after three
+/// quarters of them if there are fewer; see `Deck`. Pictures are drawn that way ahead of time and decoded in that order, so
+/// a large folder is seen whole before anything returns. Only a pattern that cuts faster than pictures can be decoded sees
+/// some again earlier, the one shown longest ago first.
+///
+/// **Phrases.** A line `drift down | sinking | going under` is one phrase in three wordings: each showing has the next one.
+/// `get_text` gives whole phrases; a line break in one is where it is broken on screen, not where it ends.
+///
+/// **Memory.** `Options.memory` bounds the pixels of all pictures and clip frames together, wherever they are. A picture is
+/// decoded no larger than the screen, and smaller if otherwise too few would fit. A clip that fits in its share is decoded
+/// once and loops from memory; a longer one is decoded as it plays, round and round.
+///
+/// **Changes.** `apply` touches only what differs. A changed picture is shown as it was until the new one is decoded; a
+/// removed one stays on screen until the pattern moves on. A file that cannot be decoded is dropped with a note, and comes
+/// back when it changes. A theme is out of the rotation while its weight is 0 or it has nothing to show, and is replaced
+/// as soon as another is loaded.
 namespace themes
 
-/// How long a frame shows when its file does not say.
-pub const DEFAULT_DELAY: f32 = 0.05
+pub struct Options {
+    /// The longest side of the screen or window, in pixels.
+    pub side: u32
+    /// Most bytes of pixels to hold.
+    pub memory: u64 = 671_088_640
+    /// For themes with no font of their own; see `system_font`.
+    pub system_font: str = ""
+    pub seed: u64
+    /// Picture ids start after this. A bank that takes another's place in the same renderer passes `last_id` of the old one.
+    pub after: u64 = 0
+}
 
-/// One decoded picture: RGBA8, top row first, `width * height * 4` bytes. `delay` is in seconds and only read for
-/// animation frames.
-pub struct Frame { pub width: u32, pub height: u32, pub rgba: Vec<u8>, pub delay: f32 = DEFAULT_DELAY }
+/// One decoded picture: RGBA8, top row first, `width * height * 4` bytes. `delay` is in seconds and only read for clips.
+pub struct Frame { pub width: u32, pub height: u32, pub rgba: Vec<u8>, pub delay: f32 = 0.05 }
 
 fn Frame.valid(f: Frame) -> bool { f.width > 0 && f.height > 0 && f.rgba.len() == f.width.to_u64() * f.height.to_u64() * 4 }
 
-/// Streams a `Decoder` may be asked to hold open at once: two per lane.
-pub const STREAMS: u32 = 4
-
-/// Reads media. Paths are as the session wrote them, relative to its root, which the implementation adds.
-pub trait Decoder {
-    /// `.None` when the file cannot be read; it is not asked for again.
-    fn load_still(mut d: Self, path: str) -> Option<Frame>
-    /// Opens `path` as stream `slot`, below `STREAMS`. False when it is not a readable animation.
-    fn open_animation(mut d: Self, slot: u32, path: str) -> bool
-    /// The next frame, or `.None` at the end of the file, on an error, or when `slot` is not open.
-    fn next_frame(mut d: Self, slot: u32) -> Option<Frame>
-    /// Must accept a slot that is not open.
-    fn close_animation(mut d: Self, slot: u32)
-}
-
-/// One step of decoding. `epoch` tells a late answer for a reused slot from a current one.
+/// One step of decoding. `epoch` tells a late answer for a reused slot from a current one. A picture may be decoded a little
+/// smaller or larger than `side`, never much larger.
 pub enum Job {
-    Still { theme: u32, image: u32, path: str }
-    Open { slot: u32, epoch: u32, path: str }
+    Still { file: u32, rev: u32, path: str, side: u32 }
+    Open { slot: u32, epoch: u32, path: str, side: u32 }
+    /// Gives a frame, or says that the clip is at its end, after which the next one is its first again.
     Next { slot: u32, epoch: u32 }
     Close { slot: u32 }
-    /// Pixels nobody saw. Giving back a whole animation of them takes milliseconds, so a frame should not.
-    Free { pixels: Vec<Vec<u8>> }
 }
 
 pub enum Done {
-    Still { theme: u32, image: u32, frame: Option<Frame> }
-    Opened { slot: u32, epoch: u32, ok: bool }
-    Next { slot: u32, epoch: u32, frame: Option<Frame> }
-    Closed
+    Still { file: u32, rev: u32, side: u32, frame: Frame }
+    /// The file cannot be shown, for the reason given.
+    Bad { file: u32, rev: u32, why: str }
+    Next { slot: u32, epoch: u32, frame: Frame }
+    /// The end of a clip. `why` is what was wrong with it on the way, or empty.
+    End { slot: u32, epoch: u32, why: str }
+    /// The clip cannot be played.
+    Broken { slot: u32, epoch: u32, why: str }
 }
 
-pub fn run_job<D: Decoder>(mut d: D, move job: Job) -> Done {
-    match move job {
-        .Still { theme, image, path } => .Still { theme, image, frame: d.load_still(path) },
-        .Open { slot, epoch, path } => .Opened { slot, epoch, ok: d.open_animation(slot, path) },
-        .Next { slot, epoch } => .Next { slot, epoch, frame: d.next_frame(slot) },
-        .Close { slot } => {
-            d.close_animation(slot)
-            .Closed
-        },
-        .Free { .. } => .Closed,
-    }
-}
+/// Clips that may be open at once: for each side the one playing and the one to follow it.
+pub const SLOTS: u32 = 4
 
-/// The decode task's body: answers jobs in order until `jobs` is closed. Fork it beside the frame loop.
-pub fn work<D: Decoder>(mut d: D, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>) {
-    while (try jobs.recv()).ok() is .Some(job) {
-        if done.send(run_job(mut d, move job)).is_err() { return }
-    }
-}
-
-/// Why a pin was refused. `message` is the text the command channel sends back.
-pub enum PinError { NoneNamed, Unknown { name: str }, Undrawable { name: str } }
-
-pub fn PinError.message(e: PinError) -> str {
-    match e {
-        .NoneNamed => "no theme named",
-        .Unknown { name } => "no theme named '$name' (send `themes` for the list)",
-        .Undrawable { name } => "theme '$name' has nothing to draw (empty folder, or its media is missing)",
-    }
-}
-
-/// The font to use for themes that name none, or "" if there is none. `is_file` answers for the file system, which
-/// this package cannot see.
+/// The font for themes that name none, or "". `is_file` answers for the file system.
 pub fn system_font(is_file: str -> bool) -> str {
-    let windows: [str; 3] = ["arial.ttf", "segoeui.ttf", "calibri.ttf"]
-    for name in windows {
+    let names: [str; 3] = ["arial.ttf", "segoeui.ttf", "calibri.ttf"]
+    for name in names {
         let path = "C:/Windows/Fonts/$name"
         if is_file(path) { return path }
-    }
-    let dirs: [str; 6] = [
-        "/usr/share/fonts", "/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/truetype/liberation",
-        "/usr/share/fonts/truetype/ubuntu", "/usr/share/fonts/truetype/freefont", "/usr/local/share/fonts",
-    ]
-    let names: [str; 4] = ["DejaVuSans.ttf", "LiberationSans-Regular.ttf", "Ubuntu-R.ttf", "FreeSans.ttf"]
-    for dir in dirs {
-        for name in names {
-            let path = "$dir/$name"
-            if is_file(path) { return path }
-        }
     }
     ""
 }

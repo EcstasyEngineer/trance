@@ -1,7 +1,11 @@
-/// `themes`: the theme bank. Pure logic; decoding arrives through `themes.Decoder`.
+/// `themes`: which pictures, clips, words, sounds and fonts come next, and the threads that decode them.
 Package {
     name: "themes"
-    deps: [Dep { name: "core" }]
-    caps: []
-    test_caps: [.Scheduler]
+    deps: [Dep { name: "core" }, Dep { name: "live" }, Dep { name: "show", allow_ffi: true }, Dep { name: "media" }, Dep { name: "webm" }]
+    caps: [.Scheduler]
+    test_caps: [.Fs, .Env, .Clock]
+    ffi: Ffi {
+        symbols: ["CreateFileW", "CloseHandle", "GetFileSizeEx", "SetFilePointerEx", "ReadFile"]
+        windows: Link { libs: ["kernel32"] }
+    }
 }
