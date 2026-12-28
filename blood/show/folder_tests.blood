@@ -296,3 +296,27 @@ test "the folder itself goes and comes back" {
         assert f.notes().is_empty() && named(c, "a").pictures.len() == 1 && named(c, "a").pictures[0] == was[0].pictures[0]
     }
 }
+
+test "a clash with somebody else's settings is still asked about after the file was broken for a while" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Disk.Plain } {
+        file("/s/a/x.png", "1")?
+        file("/s/show.json", "{\"fps\": 60}")?
+        let f = open("/s", plain())?
+        defer f.close()
+        let c = Catalog {}
+        let _ = all_news(mut f, mut c)
+        f.change(std.json.decode<std.json.Value>("{\"fps\": 90}")?)?
+        file("/s/show.json", "{\"fps\": 100}")?
+        let _ = all_news(mut f, mut c)
+        assert f.notes()[0].contains("outside trance")
+        file("/s/show.json", "{\"fps\": 100")?
+        let _ = all_news(mut f, mut c)
+        // Both are worth knowing.
+        assert f.notes().any({ n => n.starts_with("show.json:1:") }) && f.notes().any({ n => n.contains("outside trance") })
+        file("/s/show.json", "{\"fps\": 100}")?
+        let _ = all_news(mut f, mut c)
+        assert f.notes()[0].contains("outside trance") && f.notes()[0].contains("fps")
+        assert (try f.save()) is .Err(e) && e.why.contains("Save again")
+        assert (try f.save()) is .Ok(_) && std.sys.Fs.read_text("/s/show.json")?.contains("90")
+    }
+}

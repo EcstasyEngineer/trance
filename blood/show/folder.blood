@@ -84,6 +84,8 @@ pub linear struct Folder {
     priv stamp: Stamp = Stamp {}
     priv text: str = ""
     priv fault: str = ""
+    /// Settings for which the file got new values under changes that have others. `save` asks once, and then replaces them.
+    priv clash: Vec<str> = []
     priv layer: std.json.Value
     priv show: live.Show
     priv catalog: Catalog = Catalog {}

@@ -378,6 +378,7 @@ priv fn notes_of(f: Folder) -> Vec<str> {
     let notes: Vec<str> = []
     if f.missing { notes.push("${f.root} is not there now. What was loaded keeps playing until it is back.") }
     if f.fault != "" { notes.push("${f.file}${f.fault}") }
+    if clashing(f) { notes.push("${f.file} was also changed outside trance. Saving replaces what was written there for ${std.text.join(f.clash, ", ")}") }
     let endings: Vec<str> = []
     let counts: Vec<u64> = []
     let sounds: u64 = 0
