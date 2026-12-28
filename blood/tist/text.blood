@@ -1,5 +1,5 @@
 /// What a person reads: the show at a glance, one setting, help and the ends of half-typed words.
-namespace ctl
+namespace tist
 
 /// Names listed before `look` says how many more there are.
 priv const MANY: u64 = 30
@@ -121,8 +121,11 @@ priv fn push_table(mut out: str, rows: Vec<(str, str)>) {
 }
 
 /// Commands that are not `live.Request`s. Those come from the schema.
-priv const OWN: [(str, str); 7] = [
+priv const OWN: [(str, str); 10] = [
     ("-", "Do each line that comes in on standard input, as it comes, for scripts. # starts a comment."),
+    ("prompt", "Ask what to do, line by line, with completion on Tab."),
+    ("at COMPUTER", "Talk to the player on another computer. Goes first: at living-room fps 90."),
+    ("pair COMPUTER CODE", "Get to know another computer, once. trance shows the code there, under Remote control."),
     ("player NUMBER|FOLDER", "Which player to talk to, by its number or part of its folder, when several run. Goes first."),
     ("check FOLDER|FILE", "Everything wrong with a show or a pattern file, without playing it."),
     ("import OLD.json [FOLDER]", "Turn a session of the old version into a show, beside it or in another folder. Never replaces a file."),
@@ -183,7 +186,7 @@ pub fn help_text(place: Option<Place>) -> str {
     match place {
         .Some(p) => describe(dotted(p.path), p.schema, usual(p.path, p.schema), mut rows)
         .None => {
-            out.push("trancectl plays a show, looks at it and changes it while it plays. Start here:\n\n")
+            out.push("tist steers trance while it plays. Alone it opens the menus; with words after it, it does what they say. Start here:\n\n")
             push_table(mut out, [
                 ("open FOLDER", "play a folder of pictures, starting the player if need be"),
                 ("look", "what is on, and what can be steered"),
@@ -192,7 +195,7 @@ pub fn help_text(place: Option<Place>) -> str {
             push_table(mut out, [(e.0.clone(), e.1.clone()) for e in EXAMPLES])
             out.push("\n")
             push_table(mut out, [(c.0.clone(), if c.0.starts_with("play ") { PLAY_HERE.clone() } else { c.1.clone() }) for c in commands()])
-            out.push("\n--json at the start answers in JSON. With nothing after it, trancectl asks what to do.\n")
+            out.push("\n--json at the start answers in JSON.\n")
             out.push("The exit status is 0 when it worked, 1 when something was refused or is wrong, 2 when no player runs.\n")
         }
     }

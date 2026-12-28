@@ -150,7 +150,7 @@ priv fn painted(w: u64, h: u64) -> Vec<u8> {
 /// One question and its answer, if there is one to ask.
 priv fn converse(mut p: Menu, mut f: Fake) { if p.take() is .Some(q) { p.give(answer_of(mut f, q)) } }
 
-priv fn try_out(remote: bool) -> u8 needs { ui.WindowHost, Wall, show.Disk, std.sys.Fs } {
+priv fn try_out(remote: bool) -> u8 needs { ui.WindowHost, show.Disk, std.sys.Fs } {
     if (try furnish()) is .Err(_) { return 1 }
     let f = sample(300)
     let p = open(remote, true)
@@ -164,5 +164,5 @@ namespace menu.demo
 /// The menus as they are inside `trance.exe`, or with any argument, as `tist.exe`.
 pub fn main() -> u8 needs { std.sys.Env } {
     let remote = !std.os.args().is_empty()
-    provide { ui.WindowHost, menu.Wall, std.sys.MemFs, show.Disk.Plain } { menu.try_out(remote) }
+    provide { ui.WindowHost, std.sys.MemFs, show.Disk.Plain } { menu.try_out(remote) }
 }

@@ -1,5 +1,5 @@
 /// Talking to the player: finding it, asking it, starting it, and moving its settings over time.
-namespace ctl
+namespace tist
 
 /// How long an answer may take. The player answers between two frames; a picture or another folder takes longer.
 priv const SOON: u64 = 5000
@@ -10,21 +10,73 @@ priv const START_MS: u64 = 10000
 /// Said to a person and to an agent, who both have something called `open`.
 priv const NOBODY: str = "no player is running; open starts one on a folder"
 
-/// The player this console controls. It is a service so that everything above it can be tried without a pipe.
+/// Which player is meant. On this computer `pick` is its number or part of its folder, and empty is the only one there
+/// is. With a `place` it runs on another computer, and `code` lets us in.
+@derive(Eq)
+pub struct Target { pub pick: str = "", pub place: str = "", pub code: str = "" }
+
+/// The player this console controls. It is a service so that everything above it can be tried without one.
 pub service Player {
     fn ask(request: live.Request) -> live.Reply from {} fails { Trouble }
+    /// What is on screen, as a PNG at most `side` pixels wide and high.
+    fn picture(side: u32) -> Vec<u8> from {} fails { Trouble }
+    /// Whether it runs on another computer, where only a part of all this is allowed.
+    fn far() -> bool
 }
 
-/// The real one. `pick` is a player's number or part of its folder; empty means the only one there is. It connects anew
-/// for each request, so a player may come and go between two lines at the prompt.
-pub layer Player.Piped(move pick: str): Player needs { wire.Win } {
+/// The real one. On this computer it connects anew for each request, so a player may come and go between two lines at the
+/// prompt. A connection to another computer takes several trips over the network, so it is kept for as long as this
+/// lasts: gliding sends thirty changes a second.
+pub layer Player.To(move who: Target): Player needs { wire.Win } {
+    let line: std.sync.Shared<std.sync.Mutex<Vec<wire.Client>>> = std.sync.Shared.new_mutex(Vec.new_linear<wire.Client>())
+    defer hang_up(move line)
     fn ask(request: live.Request) -> live.Reply fails { Trouble } {
-        let id = find(pick)?
+        if !who.place.is_empty() {
+            if request is .Open { .. } | .Quit | .See { .. } { fail trouble("only someone at ${who.place} can do that") }
+            return if over(line, who, .Say(request.clone()))? is .Reply(reply) { reply } else { fail trouble("${who.place} answered something else") }
+        }
+        let id = find(who.pick)?
         let c = wire.connect(id) catch { e => fail Trouble { why: "$e", nobody: e is .NoPlayer } }
         defer c.close()
         let ms = if request is .See { .. } | .Open { .. } { LATER } else { SOON }
         c.ask(request, ms) catch { e => fail trouble("$e") }
     }
+    fn picture(side: u32) -> Vec<u8> fails { Trouble } {
+        if !who.place.is_empty() { return if over(line, who, .Show(side))? is .Picture(png) { png } else { fail trouble("${who.place} answered something else") } }
+        let id = find(who.pick)?
+        let c = wire.connect(id) catch { e => fail Trouble { why: "$e", nobody: e is .NoPlayer } }
+        defer c.close()
+        c.ask_picture(side, LATER) catch { e => fail trouble("$e") }
+    }
+    fn far() -> bool { !who.place.is_empty() }
+}
+
+priv enum Wish { Say(live.Request), Show(u32) }
+
+/// Does one thing over the kept connection, making it first if need be. One that broke is not used again.
+priv fn over(line: std.sync.Shared<std.sync.Mutex<Vec<wire.Client>>>, who: Target, wish: Wish) -> wire.Heard needs { wire.Win } fails { Trouble } {
+    std.sync.Shared.with_mutex(line) { mut held =>
+        if held.is_empty() {
+            let c = wire.call(who.place, who.code, SOON) catch { e => fail Trouble { why: "$e", nobody: e is .Unreachable { .. } } }
+            held.push_linear(move c)
+        }
+        match try grant(mut held[0], wish) {
+            .Ok(heard) => heard
+            .Err(e) => {
+                let old = std.mem.replace(mut held, Vec.new_linear<wire.Client>())
+                old.drain_with() { move c => c.close() }
+                fail trouble("$e")
+            }
+        }
+    }
+}
+
+priv fn grant(mut c: wire.Client, wish: Wish) -> wire.Heard needs { wire.Win } fails { wire.Error } {
+    match wish { .Say(request) => .Reply(c.ask(request, SOON)?), .Show(side) => .Picture(c.ask_picture(side, LATER)?) }
+}
+
+priv fn hang_up(move line: std.sync.Shared<std.sync.Mutex<Vec<wire.Client>>>) needs { wire.Win } {
+    std.sync.Shared.release_mutex_with(move line) { move held => held.drain_with() { move c => c.close() } }
 }
 
 priv fn find(pick: str) -> u32 needs { wire.Win } fails { Trouble } {

@@ -1,9 +1,10 @@
 /// The few things only Windows can do for this program.
-namespace ctl
+namespace tist
 
 pub extern service Os {
     priv fn full_path(@ptr path: [u16], most: u32, @ptr mut full: [u16], name: u64) -> u32 = "GetFullPathNameW"
-    priv fn temp_path(most: u32, @ptr mut path: [u16]) -> u32 = "GetTempPathW"
+    priv fn console_programs(@ptr mut ids: [u32], most: u32) -> u32 = "GetConsoleProcessList"
+    priv fn leave_console() -> i32 = "FreeConsole"
     priv fn std_handle(which: u32) -> u64 = "GetStdHandle"
     priv fn read_console(console: u64, @ptr mut text: [u16], most: u32, mut read: u32, control: Control) -> i32 = "ReadConsoleW"
     priv fn code_page() -> u32 = "GetConsoleOutputCP"
@@ -31,10 +32,11 @@ pub fn whole_path(path: str) -> str needs { Os } {
     if n == 0 || n >= 32768 { path.clone() } else { std.utf16.utf16_to_utf8_lossy(full[..n]) }
 }
 
-pub fn temp_folder() -> str needs { Os } {
-    let path = Vec.filled<u16>(300, 0)
-    let n = Os.temp_path(300, mut path).to_u64()
-    if n == 0 || n >= 300 { ".\\" } else { std.utf16.utf16_to_utf8_lossy(path[..n]) }
+/// Closes the console window that Windows made only for us, as it does for a double-click. One that somebody typed in
+/// stays.
+pub fn close_own_console() needs { Os } {
+    let ids = Vec.filled<u32>(4, 0)
+    if Os.console_programs(mut ids, 4) == 1 { let _ = Os.leave_console() }
 }
 
 /// Reads a line at the console, whose own editing and history keep working. Tab calls `help_with` with the text so far;

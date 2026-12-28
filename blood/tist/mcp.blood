@@ -3,7 +3,7 @@
 ///
 /// Blood's own `mcp` package would add the protocol revision without a handshake, and is not used because it is not among
 /// the packages this workspace has fetched.
-namespace ctl
+namespace tist
 
 /// Protocol revisions whose handshake, tool list and tool results this serves. The first is offered to anyone else.
 priv const REVISIONS: [str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
@@ -26,7 +26,7 @@ priv const WHICH: str = "Only when several players run: which one, by its number
 priv const SEE: str = "A picture of what is on screen right now, at most 1200 pixels on a side. What is shown changes many times a second, so look at several to judge a pattern."
 
 /// Serves until the host closes standard input.
-pub fn serve(pick: str) -> u8 needs { Os, wire.Win, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
+pub fn serve(who: Target) -> u8 needs { Os, wire.Win, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let received = std.bytes.Bytes.new()
     let scanned: u64 = 0
     loop {
@@ -36,7 +36,7 @@ pub fn serve(pick: str) -> u8 needs { Os, wire.Win, std.sys.Fs, std.sys.Stdio, s
         loop {
             let end = std.bytes.find_byte(received.view_of(), scanned, received.len(), '\n')
             if end == received.len() { break }
-            let answer = message(received.view_of()[..end], pick)
+            let answer = message(received.view_of()[..end], who)
             received.consume(end + 1)
             scanned = 0
             if answer.is_empty() { continue }
@@ -53,8 +53,8 @@ pub fn serve(pick: str) -> u8 needs { Os, wire.Win, std.sys.Fs, std.sys.Stdio, s
     }
 }
 
-/// The answer to one message, or nothing for a notification. `pick` is the player meant when a call names none.
-pub fn message(line: [u8], pick: str) -> str needs { Os, wire.Win, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+/// The answer to one message, or nothing for a notification. `who` is the player meant when a call names none.
+pub fn message(line: [u8], who: Target) -> str needs { Os, wire.Win, std.sys.Fs, std.sys.Clock } {
     if std.json.skip_ws(line, 0) == line.len() { return "" }
     let root = std.json.decode_bytes<std.json.Value>(line) catch { bad => return problem(.Null, -32700, "not JSON: ${bad.format()}") }
     let method = if part(root, "method") is .Some(.Str { value }) { value } else {
@@ -82,8 +82,10 @@ pub fn message(line: [u8], pick: str) -> str needs { Os, wire.Win, std.sys.Fs, s
             let name = if part(params, "name") is .Some(.Str { value }) { value } else { "" }
             let args = part(params, "arguments") ?? object([])
             if name != "look" && name != "change" && name != "see" { return problem(id, -32602, "there is no tool called $name; there are look, change and see") }
-            let which = if part(args, "player") is .Some(p) { if p is .Str { value } { value.clone() } else { p.encode() } } else { pick.clone() }
-            let done = provide { Player.Piped(move which) } {
+            let which = if part(args, "player") is .Some(p) { if p is .Str { value } { value.clone() } else { p.encode() } } else { "" }
+            // An agent that names a player means one on this computer, whatever the program was started with.
+            let target = if which.is_empty() { who.clone() } else { Target { pick: which } }
+            let done = provide { Player.To(move target) } {
                 match name {
                     "look" => try look_tool(args)
                     "change" => try change_tool(args)
@@ -286,12 +288,9 @@ priv fn wants(args: std.json.Value, name: str) -> bool fails { Trouble } {
     }
 }
 
-priv fn see_tool(args: std.json.Value) -> std.json.Value needs { Player, Os, std.sys.Fs, std.sys.Process } fails { Trouble } {
+priv fn see_tool(args: std.json.Value) -> std.json.Value needs { Player, Os, std.sys.Fs } fails { Trouble } {
     only(args, ["player"])?
-    let path = "${temp_folder()}trance-see-${std.sys.Process.pid()}.png"
-    defer forget(path)
-    tell(.See { path: path.clone() })?
-    let bytes = std.sys.Fs.read(path) catch { e => fail trouble("the player took a picture that cannot be read: $e") }
+    let bytes = Player.picture(wire.LARGEST_PICTURE)?
     let picture = small(bytes) catch { e => fail trouble("the player took a picture that is damaged: $e") }
     let data = std.enc.base64_str(picture, .Standard)
     list([object([("type", text("image")), ("data", text(data)), ("mimeType", text("image/jpeg"))])])
@@ -306,5 +305,3 @@ priv fn small(png: [u8]) -> Vec<u8> fails { image.Error } {
     let h = std.num.max(whole.h.to_u64() * LONGEST_SIDE / most, 1).to_u32()
     image.jpeg_encode(image.resize(whole, w, h)?, 85)?
 }
-
-priv fn forget(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(path) }

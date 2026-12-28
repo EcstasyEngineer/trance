@@ -1,0 +1,37 @@
+namespace tist.fake
+
+/// Runs one on a thread, under a number of its own.
+pub fn start(id: u32, folder: str) -> std.sys.Thread<()> needs { wire.Win, show.Disk, std.sys.Threads, std.sys.Fs, std.sys.Clock } fails { wire.Error, std.sys.IoError } {
+    live(wire.open_as(id)?, folder)?
+}
+
+pub const CODE: str = "K7QD-M2XP-9RTW-4HJC"
+
+/// The same, and other computers may call it at `port`, as far as this computer's own loopback address is another.
+pub fn start_shared(id: u32, folder: str, port: u16) -> std.sys.Thread<()> needs { wire.Win, show.Disk, std.sys.Threads, std.sys.Fs, std.sys.Clock } fails { wire.Error, std.sys.IoError } {
+    let door = wire.open_as(id)?
+    door.share_at(wire.Rules { allow: true, code: CODE }, 0x0100_007F, port)
+    live(move door, folder)?
+}
+
+priv fn live(move door: wire.Server, folder: str) -> std.sys.Thread<()> needs { wire.Win, show.Disk, std.sys.Threads, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    match std.sys.Thread.spawn(Life { door: move door, folder: folder.clone() }, { move life => live_it(move life) }) {
+        .Ok(thread) => thread
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error } = move refused
+            let Life { door, .. } = move arg
+            door.close()
+            fail error
+        }
+    }
+}
+
+priv linear struct Life { door: wire.Server, folder: str }
+
+priv fn live_it(move life: Life) needs { wire.Win, show.Disk, std.sys.Fs, std.sys.Clock } {
+    let Life { door, folder } = move life
+    match try set(folder) {
+        .Ok(stage) => serve(move door, move stage, LONGEST_LIFE_S)
+        .Err(_) => door.close()
+    }
+}

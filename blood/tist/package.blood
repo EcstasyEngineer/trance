@@ -1,0 +1,28 @@
+/// `tist`: the remote control. With nothing after it, the menus for whoever runs a session, here or from another computer;
+/// with words after it, the same from a command line; `tist mcp` serves an agent.
+Package {
+    name: "tist"
+    entry: "tist.main"
+    caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler]
+    test_caps: [.Process]
+    ffi: Ffi {
+        symbols: [
+            "GetFullPathNameW", "GetStdHandle", "GetConsoleProcessList", "FreeConsole",
+            "ReadConsoleW", "GetConsoleOutputCP", "SetConsoleOutputCP",
+        ]
+        // libvcruntime: see menu/package.blood.
+        windows: Link { libs: ["kernel32", "libvcruntime"] }
+    }
+    deps: [
+        Dep { name: "live" },
+        Dep { name: "wire", allow_ffi: true },
+        Dep { name: "menu", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Stdio] },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "lang" },
+        Dep { name: "show", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Stdio] },
+        Dep { name: "media" },
+        Dep { name: "decode", allow_ffi: true },
+        Dep { name: "webm" },
+        Dep { name: "image", source: .Blood },
+    ]
+}

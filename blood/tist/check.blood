@@ -1,5 +1,5 @@
 /// `check`: everything wrong with a show, found the way the player finds it but without playing.
-namespace ctl
+namespace tist
 
 /// Files read at the same time.
 priv const HANDS: u64 = 8

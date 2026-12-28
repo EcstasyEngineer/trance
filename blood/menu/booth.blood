@@ -17,7 +17,7 @@ pub enum Note {
 priv enum FromMenus { Asked { ask: Ask }, Closed }
 
 @derive(bind.Pack)
-priv enum ToMenus { Answer { answer: Answer }, Show { on: bool }, Stop }
+priv enum ToMenus { Answer { answer: Answer }, Show { on: bool }, Remote, Stop }
 
 // The block: the lock, the event, then the first and last letter of each queue. A letter is the address of the next one,
 // its length, and its bytes.
@@ -113,6 +113,13 @@ pub fn Booth.show(mut b: Booth, on: bool) -> bool needs { Wall } {
     true
 }
 
+/// Opens them on the page for remote control. For the tray: whoever allows it there needs the code that is on that page.
+pub fn Booth.show_remote(mut b: Booth) -> bool needs { Wall } {
+    if !b.show(true) { return false }
+    tell_menus(b.block, .Remote)
+    true
+}
+
 pub fn Booth.is_up(b: Booth) -> bool { b.up }
 
 /// The next thing from the menus, or nothing. Never waits, and costs nothing before the first `show`.
@@ -164,19 +171,25 @@ priv fn stay(block: u64, visible: bool) needs { Wall, ui.WindowHost, show.Disk }
         while !wanted {
             let _ = Wall.wait(load_word(block + AT_EVENT), std.u32.MAX)
             while next_letter(block) is .Some(letter) {
-                match letter { .Show { on } => wanted = on, .Stop => return, .Answer { .. } => {} }
+                match letter { .Show { on } => wanted = on, .Remote => go(mut m, .Remote), .Stop => return, .Answer { .. } => {} }
             }
         }
         let p = open_with(move m, visible)
         // Whatever was asked before the window closed has no answer coming that anyone waits for.
         p.m.sent = .None
+        // Asked before the window is there, so that the first picture in it is already the right one.
+        if take_ask(mut p) is .Some(ask) {
+            tell_player(block, .Asked { ask })
+            let _ = Wall.wait(load_word(block + AT_EVENT), 60)
+        }
         let stop = false
         while !stop && wanted {
-            if !p.turn() { tell_player(block, .Closed); break }
             while next_letter(block) is .Some(letter) {
-                match move letter { .Answer { answer } => p.give(move answer), .Show { on } => wanted = on, .Stop => stop = true }
+                match move letter { .Answer { answer } => p.give(move answer), .Show { on } => wanted = on, .Remote => { go(mut p.m, .Remote); p.runner.invalidate_all() }, .Stop => stop = true }
             }
+            if stop || !wanted { break }
             if take_ask(mut p) is .Some(ask) { tell_player(block, .Asked { ask }) }
+            if !p.turn() { tell_player(block, .Closed); break }
         }
         p.close()
         if stop { return }

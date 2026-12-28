@@ -143,6 +143,13 @@ test "pictures that cannot be read say so, and text in any encoding is shown" {
     }
 }
 
+test "the tray has a tick for every state and only for states" {
+    let on = TrayState { hidden: true, paused: true, overlay: true, remote: true }
+    let all = tray()
+    assert all.len() == 6
+    for e in all { assert ticked(on, e.does) == e.state && !ticked(TrayState {}, e.does) }
+}
+
 test "every question and answer comes through the bytes between two threads as it was" {
     let f = sample(3)
     let asks: Vec<Ask> = [

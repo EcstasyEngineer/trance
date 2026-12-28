@@ -25,7 +25,6 @@ pub shareable extern service Wall {
     priv fn unlock(at: u64) = "ReleaseSRWLockExclusive"
     priv fn store(to: u64, @ptr from: [u8], bytes: u64) = "RtlMoveMemory"
     priv fn load(@ptr mut to: [u8], from: u64, bytes: u64) = "RtlMoveMemory"
-    priv fn set_environment(name: std.ffi.CStr, value: std.ffi.CStr) -> i32 = "SetEnvironmentVariableA"
     priv fn sleep(ms: u32) = "Sleep"
 }
 
@@ -135,7 +134,7 @@ pub struct Menu {
 
 /// Opens the window. `remote` is for `tist.exe`, whose menus first ask which player they are for. `visible: false` is for
 /// tests, which must not put anything on the desktop.
-pub fn open(remote: bool, visible: bool) -> Menu needs { ui.WindowHost, Wall } {
+pub fn open(remote: bool, visible: bool) -> Menu needs { ui.WindowHost } {
     // Start with the question already on its way, so the first picture is soon the right one.
     let m = Model { remote, finding: remote, gone: if remote { "" } else { "Looking for it." } }
     if remote { m.asks.push(.Find) }
@@ -143,11 +142,7 @@ pub fn open(remote: bool, visible: bool) -> Menu needs { ui.WindowHost, Wall } {
 }
 
 /// Opens a window on menus that were closed, on the page they were on.
-priv fn open_with(move m: Model, visible: bool) -> Menu needs { ui.WindowHost, Wall } {
-    // Drawn by the processor. A window like this redraws a few times a second at most, and asking for the graphics
-    // cards loads the driver of every one of them: 380 ms and 151 MB against 70 ms and 57 MB, when measured, and it
-    // would share the card with the pictures.
-    let _ = Wall.set_environment(c"BLOOD_UI_PREFER_WARP", c"1")
+priv fn open_with(move m: Model, visible: bool) -> Menu needs { ui.WindowHost } {
     m.image = ui.ImageId.none()
     m.image_name = ""
     m.shot_image = ui.ImageId.none()

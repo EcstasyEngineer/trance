@@ -55,8 +55,7 @@ priv fn save(mut m: Model, name: str) -> bool needs { ui.WindowHost } {
     ok
 }
 
-priv fn shoot_all() -> bool needs { ui.WindowHost, Wall, show.Disk, std.sys.Fs } {
-    let _ = Wall.set_environment(c"BLOOD_UI_PREFER_WARP", c"1")
+priv fn shoot_all() -> bool needs { ui.WindowHost, show.Disk, std.sys.Fs } {
     if (try furnish()) is .Err(_) { return false }
     let ok = true
     for s in SECTIONS {
@@ -111,5 +110,5 @@ namespace menu.shots
 
 /// 0 when every page was written.
 pub fn main() -> u8 {
-    provide { ui.WindowHost, menu.Wall, std.sys.MemFs, show.Disk.Plain } { if menu.shoot_all() { 0 } else { 1 } }
+    provide { ui.WindowHost, std.sys.MemFs, show.Disk.Plain } { if menu.shoot_all() { 0 } else { 1 } }
 }

@@ -7,7 +7,7 @@ Package {
         symbols: [
             "trance_menu_thread", "CreateThread", "SetThreadPriority", "CreateEventA", "SetEvent", "WaitForSingleObject", "CloseHandle",
             "GetProcessHeap", "HeapAlloc", "HeapFree", "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive", "RtlMoveMemory",
-            "SetEnvironmentVariableA", "Sleep",
+            "Sleep",
         ]
         // libvcruntime puts the few functions C code needs into the program, instead of asking for vcruntime140.dll,
         // which is not part of Windows.

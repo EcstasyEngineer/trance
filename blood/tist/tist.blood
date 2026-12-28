@@ -1,57 +1,62 @@
-/// `trancectl`: one rule, `PATH VALUE`, and the handful of things that are not settings.
+/// `tist`: the menus when nothing is asked, and otherwise one rule, `PATH VALUE`, and the handful of things that are not
+/// settings.
 ///
-///     blood build ctl.main -o trancectl.exe
-namespace ctl
+///     blood build tist.main -o tist.exe
+namespace tist
 
 /// Exit status: 0 when everything worked, 1 when something was refused or is wrong, 2 when no player is running.
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Threads } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Threads } {
     let words = std.os.args()
     let json = !words.is_empty() && words[0] == "--json"
     if json { words = words[1..].to_vec() }
     // `check` hears sounds the way the player does, and Windows decodes MP3 through addresses it hands out.
-    provide { std.Unsafe } { provide { wire.Win, Os, show.Native, decode.Win } { begin(move words, json) } }
+    provide { std.Unsafe } { provide { wire.Win, Os, show.Native, decode.Win, ui.WindowHost } { begin(move words, json) } }
 }
 
-priv fn begin(move words: Vec<str>, json: bool) -> u8 needs { Os, wire.Win, show.Native, decode.Win, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Threads } {
-    let pick = ""
-    match try take_player(mut words, mut pick) {
+priv fn begin(move words: Vec<str>, json: bool) -> u8 needs { ui.WindowHost, Os, wire.Win, show.Native, decode.Win, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Threads } {
+    if words.is_empty() && !json {
+        close_own_console()
+        return show_menus(true)
+    }
+    let who = Target {}
+    match try take_target(mut words, mut who) {
         .Ok(_) => {}
         .Err(t) => {
             std.sys.Stdio.eprintln(t.why)
             return 1
         }
     }
-    if words.len() == 1 && words[0] == "mcp" { return serve(pick) }
+    if words.len() == 1 && words[0] == "mcp" { return serve(who) }
     // Names and paths can hold any letter, and a console otherwise shows bytes in an old code page.
     let page = if std.sys.Stdio.is_tty(1) { Os.code_page() } else { 0 }
     if page != 0 { let _ = Os.set_code_page(65001) }
-    // Without a console, waiting for lines nobody means to send would hang whoever ran this to see what it is.
-    if words.is_empty() && !(std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)) { words = [if wire.players().is_empty() { "help" } else { "look" }] }
-    let status = if words.is_empty() { converse(pick, json) } else if words == ["-"] { follow(pick, json) } else {
-        provide { Player.Piped(pick.clone()) } { run(words, std.text.join(words, " "), json) }
+    if words.is_empty() { words = ["look"] }
+    let status = if words == ["prompt"] { converse(who, json) } else if words == ["-"] { follow(who, json) } else {
+        provide { Player.To(who.clone()) } { run(words, std.text.join(words, " "), json) }
     }
     if page != 0 { let _ = Os.set_code_page(page) }
     status
 }
 
-/// Takes `player NAME` off the front.
-priv fn take_player(mut words: Vec<str>, mut pick: str) fails { Trouble } {
-    if words.is_empty() || words[0] != "player" { return }
-    if words.len() < 2 { fail trouble("player needs a number or part of a folder, as look lists them when several run") }
-    pick = words[1].clone()
+/// Takes `player NAME` or `at COMPUTER` off the front.
+priv fn take_target(mut words: Vec<str>, mut who: Target) needs { wire.Win } fails { Trouble } {
+    if words.is_empty() || (words[0] != "player" && words[0] != "at") { return }
+    let far = words[0] == "at"
+    if words.len() < 2 { fail trouble(if far { "at needs the name of a computer you have paired with" } else { "player needs a number or part of a folder, as look lists them when several run" }) }
+    who = if far { target_at(words[1])? } else { Target { pick: words[1].clone() } }
     words = words[2..].to_vec()
 }
 
 /// Asks what to do until told to leave.
-priv fn converse(pick: str, json: bool) -> u8 needs { Os, wire.Win, show.Native, decode.Win, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Threads } {
-    let talk = Talk { pick: pick.clone(), json }
-    provide { Player.Piped(pick.clone()) } {
+priv fn converse(who: Target, json: bool) -> u8 needs { Os, wire.Win, show.Native, decode.Win, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Threads } {
+    let talk = Talk { who: who.clone(), json }
+    provide { Player.To(who.clone()) } {
         say(match try sight() { .Ok(s) => status_text(s), .Err(t) => "${t.why}\n" })
     }
     say("\nTab completes, help explains, exit leaves this and lets the show go on.\n")
     let warned = false
     loop {
-        let line = provide { Player.Piped(talk.pick.clone()) } {
+        let line = provide { Player.To(talk.who.clone()) } {
             read_line("> ", { so_far => ways_on(so_far) }) ?? .None
         }
         let .Some(line) = line else { return 0 }
@@ -69,8 +74,8 @@ priv fn converse(pick: str, json: bool) -> u8 needs { Os, wire.Win, show.Native,
 
 /// Does each line as it comes in, until the input ends, so that a script can steer for as long as it likes. Answers the
 /// worst that happened.
-priv fn follow(pick: str, json: bool) -> u8 needs { Os, wire.Win, show.Native, decode.Win, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Threads } {
-    let talk = Talk { pick: pick.clone(), json }
+priv fn follow(who: Target, json: bool) -> u8 needs { Os, wire.Win, show.Native, decode.Win, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Threads } {
+    let talk = Talk { who: who.clone(), json }
     let worst: u8 = 0
     let received = std.bytes.Bytes.new()
     loop {
@@ -91,21 +96,21 @@ priv fn follow(pick: str, json: bool) -> u8 needs { Os, wire.Win, show.Native, d
 }
 
 /// A run of lines, which may turn to another player on the way.
-priv struct Talk { pick: str, json: bool }
+priv struct Talk { who: Target, json: bool }
 
 priv fn Talk.take(mut t: Talk, line: str) -> u8 needs { Os, wire.Win, show.Native, decode.Win, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Threads } {
     let words = split_words(line)
-    let named = !words.is_empty() && words[0] == "player"
-    if (try take_player(mut words, mut t.pick)) is .Err(wrong) {
+    let named = !words.is_empty() && (words[0] == "player" || words[0] == "at")
+    if (try take_target(mut words, mut t.who)) is .Err(wrong) {
         std.sys.Stdio.eprintln(wrong.why)
         return 1
     }
     if words.is_empty() { return 0 }
-    provide { Player.Piped(t.pick.clone()) } { run(words, if named { std.text.join(words, " ") } else { line.clone() }, t.json) }
+    provide { Player.To(t.who.clone()) } { run(words, if named { std.text.join(words, " ") } else { line.clone() }, t.json) }
 }
 
 priv fn Talk.unsaved(t: Talk) -> bool needs { wire.Win } {
-    provide { Player.Piped(t.pick.clone()) } { (try sight()) is .Ok(s) && s.now.changed }
+    provide { Player.To(t.who.clone()) } { (try sight()) is .Ok(s) && s.now.changed }
 }
 
 /// The words of a line, where quotes at the start of a word hold it together. Settings read their line for themselves, so
@@ -155,6 +160,7 @@ priv fn obey(words: Vec<str>, line: str, json: bool) -> Done needs { Player, Os,
         "help" => return done(if rest == "settings" { settings_text() } else { help_text(if rest.is_empty() { .None } else { .Some(blank().place(rest)?) }) })
         "guide" => return done(GUIDE)
         "mcp" => fail trouble("mcp is for agents, and has to be the only thing on the command line")
+        "pair" => return done(pair_in(book(), words[1..].to_vec())?)
         "import" => return done(import(words[1..].to_vec())?)
         "check" => {
             if rest.is_empty() { fail trouble("check needs a folder or a pattern file: check C:\\shows\\sea") }
@@ -260,6 +266,12 @@ priv fn request_of(word: str, rest: str) -> Option<live.Request> needs { Os } fa
 
 priv fn ask_for(request: live.Request, json: bool) -> str needs { Player, wire.Win, std.sys.Fs, std.sys.Clock } fails { Trouble } {
     if request is .Open { folder } && !(std.sys.Fs.exists(folder) ?? false) { fail trouble("there is no $folder") }
+    // From another computer the picture itself comes, and is written here.
+    if request is .See { path } && Player.far() {
+        let png = Player.picture(wire.LARGEST_PICTURE)?
+        if (try std.sys.Fs.write(path, png)) is .Err(e) { fail trouble("$e") }
+        return if json { "${std.json.encode(live.Reply.Ok)}\n" } else { "$path\n" }
+    }
     let reply = Player.ask(request) catch { t => {
         if !(t.nobody && request is .Open { .. }) { fail t }
         let .Open { folder } = request else { fail t }

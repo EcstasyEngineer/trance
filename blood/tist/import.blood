@@ -1,5 +1,5 @@
 /// `import`: a session of the old version as a show. `show.convert` does the work; this reads and writes.
-namespace ctl
+namespace tist
 
 /// Says what was written and what is different now. Either every file is written or none is.
 priv fn import(args: Vec<str>) -> str needs { Os, std.sys.Fs } fails { Trouble } {

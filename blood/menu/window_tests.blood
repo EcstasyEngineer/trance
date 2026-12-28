@@ -26,7 +26,7 @@ priv fn idle(mut p: Menu) needs { ui.WindowHost } {
 
 test "the desktop loop types into the editor, resizes the page, and rests without allocating" {
     let f = sample(300)
-    provide { ui.WindowHost, Wall, std.sys.MemFs, show.Disk.Plain } {
+    provide { ui.WindowHost, std.sys.MemFs, show.Disk.Plain } {
         furnish()?
         let p = open(false, false)
         defer p.close()

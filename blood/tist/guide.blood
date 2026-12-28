@@ -1,6 +1,6 @@
 /// What a person or an agent needs to write a pattern. A test reads every example in it with the player's own parser, so
 /// what stands here works.
-namespace ctl
+namespace tist
 
 pub const GUIDE: str = r##"HOW TO WRITE A PATTERN
 
