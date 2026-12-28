@@ -1,4 +1,4 @@
-/// Settings by path, such as `sound.volume` or `themes.coast/night.on`. Everything here is worked out from the schema of
+/// Settings by path, such as `sound.bed_db` or `themes.coast/night.on`. Everything here is worked out from the schema of
 /// `live.Show`, so a setting added there needs nothing here.
 namespace tist
 
