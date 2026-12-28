@@ -22,7 +22,7 @@ priv const SETTINGS_NS: u64 = 1_000_000_000
 /// How long a loop with nothing to draw listens for something new. Keys wait as long; a hidden window gets none.
 priv const STILL_NS: u64 = 12_000_000
 priv const HIDDEN_NS: u64 = 30_000_000
-/// Frames after which a picture has come back from the graphics card.
+/// Frames after which a picture has as good as surely come back from the graphics card, so that nobody has to wait long to make sure.
 priv const BACK: u32 = 4
 /// As in the C++. Only a headset shows it.
 priv const EYE_SPACING: f32 = 0.0625
@@ -71,12 +71,16 @@ struct Figures {
     graphics: u64 = 0
 }
 
-/// A picture that somebody asked for, on its way back.
-priv struct Coming { back: stage.ReadBack, width: u32, height: u32, path: str, left: u32 }
+/// A picture that somebody asked for, on its way back. It is there once the graphics card has passed `mark`; `asked` whether it has.
+priv struct Coming { back: stage.ReadBack, width: u32, height: u32, path: str, left: u32, mark: u64, asked: bool = false }
 
-/// A picture for a remote, in the canvas for such: drawn, on its way, or being looked at.
+/// A picture for a remote, in the canvas for such: drawn, once the graphics card has passed `mark`; on its way; or being looked at.
 @derive(Copy, Eq)
-priv enum Stage { Free, Drawn { size: (u32, u32), left: u32 }, Sent { size: (u32, u32) }, Lent }
+priv enum Stage { Free, Drawn { size: (u32, u32), left: u32, mark: u64 }, Sent { size: (u32, u32) }, Lent }
+
+/// Whose an answer from `Renderer.came_back` is. They come in turn.
+@derive(Copy, Eq)
+priv enum Asked { Small, Large }
 
 /// All of the show that is not on the graphics card.
 struct Play {
@@ -286,8 +290,6 @@ priv fn on_stage(o: Setup, lines: Lines, voice: sound.Sound, mut p: Play, mut lo
         let carrier = fork { render.carry(orders, answers) }
         let headset = xr.Headset.new(std.sys.Clock.now())
         run(o, lines, voice, porter, gl, mut r, mut p, mut loader, mut screen, mut headset, mut w, place)
-        // Nobody should have to look at a picture that stands still while everything is put away.
-        if !p.unseen() { screen.hide() }
         headset.close()
         porter.close()
         std.tasks.Task.join_ok(move carrier)
@@ -336,6 +338,9 @@ priv fn run(
     let ids: Vec<u64> = Vec.with_capacity(256)
     let gone: Vec<u64> = Vec.with_capacity(64)
     let coming: Vec<Coming> = []
+    let asked: Vec<Asked> = []
+    // Pictures that are with the one who copies them.
+    let lent: u64 = 0
     let paced = false
     let last = std.perf.now_ns()
     let drawn = last
@@ -461,23 +466,42 @@ priv fn run(
                 let (x, y) = if size.0 == 0 || size.1 == 0 { (1280u32, 720u32) } else { size }
                 let fits = fitted(x, y, std.num.min(side, wire.LARGEST_PICTURE))
                 paint(render.Target { framebuffer: c.framebuffer, width: fits.0, height: fits.1 }, notice, mut r, mut letters, p.e.scene)
-                stage.Gl11.flush()
-                remote = .Drawn { size: fits, left: 2 }
+                remote = .Drawn { size: fits, left: 2, mark: gl.mark() }
             } else {
                 develop_later(side, path, size, own, small, shown, notice, gl, mut r, mut letters, p.e.scene, lines.shots, mut coming)
             }
         }
         if small is .Some(c) && room is .Some(back) {
             match remote {
-                .Drawn { size: fits, left } => remote = if left > 0 { .Drawn { size: fits, left: left - 1 } } else {
-                    r.bring_back(porter, c, back)
+                .Drawn { size: fits, left, mark } => remote = if left > 0 { .Drawn { size: fits, left: left - 1, mark } } else {
+                    r.bring_back(porter, c, back, mark)
+                    asked.push(.Small)
                     .Sent { size: fits }
                 }
-                .Sent { size: fits } => if r.came_back() {
-                    let _ = lines.shots.send(Shot { pixels: .Back(back), width: fits.0, height: fits.1, row: c.width, path: "" })
-                    remote = .Lent
+                .Sent { .. } | .Free | .Lent => {}
+            }
+        }
+        for x in mut coming {
+            if x.left > 0 { x.left -= 1 } else if !x.asked {
+                r.ask(porter, x.mark)
+                asked.push(.Large)
+                x.asked = true
+            }
+        }
+        while r.came_back() is .Some(good) {
+            match (try asked.remove(0)).ok() {
+                .Some(.Small) => if remote is .Sent { size: fits } && small is .Some(c) && room is .Some(back) {
+                    let _ = lines.shots.send(Shot { pixels: if good { .Back(back) } else { .None }, width: fits.0, height: fits.1, row: c.width, path: "" })
+                    remote = if good { .Lent } else { .Free }
+                    if good { lent += 1 }
                 }
-                .Free | .Lent => {}
+                // The oldest is the first that was asked about.
+                .Some(.Large) => if (try coming.remove(0)).ok() is .Some(x) {
+                    let Coming { back, width, height, path, .. } = move x
+                    if good { lent += 1 } else { gl.drop_read(back) }
+                    let _ = lines.shots.send(Shot { pixels: if good { .Back(back) } else { .None }, width, height, row: width, path: move path })
+                }
+                .None => {}
             }
         }
         let e = std.perf.now_ns()
@@ -492,14 +516,10 @@ priv fn run(
                 present: us(e, std.perf.now_ns()), late: (beat.late - before).to_u32()
             })
         }
-        for x in mut coming { x.left = x.left.saturating_sub(1) }
-        while !coming.is_empty() && coming[0].left == 0 {
-            if (try coming.remove(0)).ok() is .Some(x) {
-                let Coming { back, width, height, path, .. } = move x
-                let _ = lines.shots.send(Shot { pixels: .Back(back), width, height, row: width, path: move path })
-            }
+        for back in move std.mem.take(mut p.took) {
+            lent -= 1
+            if room is .Some(x) && x.at == back.at { remote = .Free } else { gl.drop_read(back) }
         }
-        for back in move std.mem.take(mut p.took) { if room is .Some(x) && x.at == back.at { remote = .Free } else { gl.drop_read(back) } }
 
         if draw && !still {
             let f = p.figures
@@ -518,8 +538,32 @@ priv fn run(
             if (move lines.play.recv_timeout(if w.hidden { HIDDEN_NS } else { STILL_NS })).ok() is .Some(m) { p.take(move m, lines.keeper) }
         }
     }
+    // Nobody should have to look at a picture that stands still while everything is put away.
+    if !p.unseen() { screen.hide() }
+    // The memory for pictures goes with the window. First whoever writes to it or reads from it has to be done.
+    while r.awaits() {
+        let _ = r.reclaim(porter, mut p.e.scene.bank)
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    for back in move std.mem.take(mut p.took) {
+        lent -= 1
+        if !(room is .Some(x) && x.at == back.at) { gl.drop_read(back) }
+    }
+    while lent > 0 {
+        match move (try lines.play.recv()).ok() {
+            .Some(.Took { back }) => {
+                lent -= 1
+                if !(room is .Some(x) && x.at == back.at) { gl.drop_read(back) }
+            }
+            .Some(_) => {}
+            .None => break
+        }
+    }
+    if remote is .Drawn { mark, .. } { gl.drop_mark(mark) }
     for x in move coming {
-        let Coming { back, .. } = move x
+        // All that were asked about have been answered for.
+        let Coming { back, mark, .. } = move x
+        gl.drop_mark(mark)
         gl.drop_read(back)
     }
     p.figures.late = beat.late
@@ -561,7 +605,8 @@ priv fn develop_later(
     match gl.room_for(w.to_u64() * h.to_u64() * 4) {
         .Some(back) => {
             gl.read_back(back, w, h)
-            coming.push(Coming { back: move back, width: w, height: h, path: path.clone(), left: BACK })
+            let mark = gl.mark()
+            coming.push(Coming { back: move back, width: w, height: h, path: path.clone(), left: BACK, mark })
         }
         .None => {
             let rgba = Vec.zeroed_u8(w.to_u64() * h.to_u64() * 4)

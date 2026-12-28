@@ -1,0 +1,63 @@
+/// The whole player, drawing where nobody sees it and without a sound.
+namespace trance
+
+/// Asks for pictures of the screen and has the player end while they are still being made. Gives what the player said.
+priv fn quit_while_asked(root: str, number: u32, files: u32, previews: u32, pause_ms: i64) -> str needs {
+    stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, themes.Os, xr.Native, std.Unsafe, sound.Wasapi, wire.Win, menu.Wall, Names
+    show.Disk, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio
+} {
+    let pipe = 0x6000_0000 + (std.perf.now_ns() % 0xFFFF).to_u32() * 16 + number
+    let figures = Figures {}
+    let why = ""
+    let o = Setup { path: root.clone(), how: Manner { alone: true, pipe }, began: std.perf.now_ns(), ram: 4 << 30, canvas: .Some((1920, 1080)), gain: 1.0e-45, seconds: 20 }
+    scope {
+        let caller = fork {
+            for _ in 0..100 {
+                std.sys.Clock.sleep(std.time.millis(50))
+                match move try wire.connect(pipe) {
+                    .Err(_) => {}
+                    .Ok(c) => {
+                        let c = move c
+                        let _ = try c.ask(.Look, 5000)
+                        std.sys.Clock.sleep(std.time.millis(500))
+                        // Over a line for each, for one line is served one request after another.
+                        let lines: Vec<wire.Client> = Vec.new_linear<wire.Client>()
+                        for i in 0..files + previews {
+                            let .Some(one) = move (try wire.connect(pipe)).ok() else { break }
+                            let one = move one
+                            if i < files { let _ = try one.send(.See { path: "$root/shot$i.png" }) } else { let _ = try one.send_picture(384) }
+                            lines.push_linear(move one)
+                        }
+                        std.sys.Clock.sleep(std.time.millis(pause_ms))
+                        let _ = try c.ask(.Quit, 5000)
+                        lines.drain_with { move x => x.close() }
+                        c.close()
+                        break
+                    }
+                }
+            }
+        }
+        why = start(o, mut figures).0
+        std.tasks.Task.join_ok(move caller)
+    }
+    // What was asked for is there, and not of memory that has gone.
+    for i in 0..files {
+        let still = try media.load_still((try std.sys.Fs.read("$root/shot$i.png")).ok() ?? [])
+        if !(still is .Ok(p) && p.width == 1920 && p.rgba.any({ x => x != 0 && x != 255 })) && pause_ms > 100 { return "shot $i is missing" }
+    }
+    if figures.frames == 0 { "it drew nothing" } else { why }
+}
+
+test "pictures that are still being made outlive the window" {
+    provide { std.sys.Host, std.Unsafe } { provide {
+        stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, themes.Os, xr.Native, sound.Wasapi, wire.Win, menu.Wall, Names, show.Native, std.tasks.PoolTasks
+    } {
+        let dir = std.r#test.TempDir.with_prefix("trance")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.write_text(dir.join("show.json")?, "{\"sound\": {\"mute\": true}}")?
+        std.sys.Fs.write(dir.join("a.png")?, media.png_encode(64, 64, Vec.filled<u8>(64 * 64 * 4, 200)))?
+        // Several, so that some wait for the first when the end comes; and one after another time, so that it comes at any stage of one.
+        assert quit_while_asked(dir.path(), 1, 6, 0, 250) == ""
+        for i in 0..4u32 { assert quit_while_asked(dir.path(), 2 + i, 1, 2, 20 * i.to_i64()) == "" }
+    } }
+}
