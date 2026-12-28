@@ -11,7 +11,8 @@ struct Setup {
     ram: u64
     /// Draw into a picture of this size and never show a window.
     canvas: Option<(u32, u32)> = .None
-    mute: bool = false
+    /// How loud, against what the show says.
+    gain: f32 = 1.0
     /// End after so many seconds, or never.
     seconds: u64 = 0
 }
@@ -339,11 +340,14 @@ priv fn run(
             letters = Letters.new(root, place.size.1, place.plain, letters.clear(mut r))
         }
 
+        let heard = std.perf.now_ns()
         p.arrange(mut w)
         let change = screen.reconcile(mut w)
         if change.showed || change.engaged || change.focused { p.draws = 3 }
         if change.showed || change.hid { beat.tune(screen.refresh_hz()) }
+        let placed = std.perf.now_ns()
         headset.update(std.sys.Clock.now())
+        let looked = std.perf.now_ns()
         if headset.paces() != paced {
             paced = headset.paces()
             screen.pace_externally(paced)
@@ -354,7 +358,7 @@ priv fn run(
         let still = p.still()
         if p.voice && p.known {
             p.voice = false
-            if o.mute { voice.set(live.Sound { mute: true, bed_db: p.show.sound.bed_db, bed: p.show.sound.bed.clone() }, still) } else { voice.set(p.show.sound, still) }
+            voice.set(p.show.sound, still, o.gain)
             r.style = render.Style { eye_spacing: EYE_SPACING, ..engine.style(p.show) }
         }
 
@@ -431,7 +435,7 @@ priv fn run(
             if f.keep { f.work.push((work / 1000).to_u32()) }
             if work > f.worst && f.frames > 120 {
                 f.worst = work
-                f.worst_at = "frame ${f.frames}: before ${(a - began) / 1000}, engine ${(b - a) / 1000}, letters ${(c - b) / 1000}, trade ${(d - c) / 1000}, draw ${(e - d) / 1000}"
+                f.worst_at = "frame ${f.frames}: heard ${(heard - began) / 1000}, window ${(placed - heard) / 1000}, headset ${(looked - placed) / 1000}, bank ${(a - looked) / 1000}, engine ${(b - a) / 1000}, letters ${(c - b) / 1000}, trade ${(d - c) / 1000}, draw ${(e - d) / 1000}"
             }
             p.figures = move f
         }

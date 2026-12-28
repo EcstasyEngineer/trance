@@ -21,6 +21,8 @@ struct Beat {
     /// Frames ahead of the clock.
     ahead: f64 = 0.0
     late: u64 = 0
+    /// The first frames find the rhythm; there is little to see yet.
+    young: u32 = 30
 }
 
 /// Frames that may wait in the driver's queue.
@@ -62,7 +64,8 @@ fn Beat.step(mut b: Beat, now: u64) -> u64 {
     let took = seconds / period
     b.ahead = std.num.clamp(b.ahead + 1.0 - seconds / (b.said * 0.98), 0.0, QUEUE + 1.0)
     b.drift += took - 1.0
-    b.least = std.num.min(b.least + 0.002, b.drift)
+    b.least = if b.young > 0 { b.drift } else { std.num.min(b.least + 0.002, b.drift) }
+    b.young = b.young.saturating_sub(1)
     b.over = if b.drift - b.least > 0.7 { b.over + 1 } else { 0 }
     if b.over == SETTLED {
         b.late += std.num.max((b.drift - b.least).round(), 1.0).to_u64()

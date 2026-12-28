@@ -3,6 +3,9 @@
 /// as they would the real one; with a port, remotes on this computer can too, with the code `K7QD-M2XP-9RTW-4HJC`.
 namespace measure
 
+/// The smallest number above 0. The drone is made and played as always, but every sample comes out as 0.
+priv const INAUDIBLE: f32 = 1.0e-45
+
 pub extern service Gauge {
     fn process() -> u64 = "GetCurrentProcess"
     fn memory(process: u64, @ptr mut out: [u64], bytes: u32) -> i32 = "K32GetProcessMemoryInfo"
@@ -21,7 +24,7 @@ pub fn main() -> u8 {
         let figures = trance.Figures { keep: true }
         let seconds = number(args[3])
         let (why, sound) = trance.start(trance.Setup {
-            path: args[0].clone(), began, ram: if mb > 0 { mb << 20 } else { themes.ram() }, canvas: .Some((number(args[1]).to_u32(), number(args[2]).to_u32())), mute: true, seconds
+            path: args[0].clone(), began, ram: if mb > 0 { mb << 20 } else { themes.ram() }, canvas: .Some((number(args[1]).to_u32(), number(args[2]).to_u32())), gain: INAUDIBLE, seconds
             how: trance.Manner { alone: true, port: if args.len() > 5 { number(args[5]).to_u16() } else { 0 }, code: "K7QD-M2XP-9RTW-4HJC" }
         }, mut figures)
         if !why.is_empty() { std.sys.Stdio.eprintln(why); return 1 }

@@ -317,8 +317,20 @@ pub fn Gl.unit0(g: Gl) needs { GlCall } { GlCall.unit_u32(g.active_texture, 0x84
 /// Storage with linear filtering and `GL_CLAMP` edges; contents undefined. `alpha` stores one byte per texel and
 /// samples as white with that alpha. Leaves the texture bound.
 pub fn Gl.texture(g: Gl, w: u32, h: u32, alpha: bool) -> u32 needs { Gl11 } {
+    let id = g.texture_name()
+    g.make_texture(id, w, h, alpha)
+    id
+}
+
+/// A name for `make_texture`. This asks OpenGL, and so may wait for the display; a program that must not wait gets its names early.
+pub fn Gl.texture_name(g: Gl) -> u32 needs { Gl11 } {
     let id: u32 = 0
     Gl11.gen_textures(1, mut id)
+    id
+}
+
+/// Gives texture `id` this size, instead of what it was before. Never waits.
+pub fn Gl.make_texture(g: Gl, id: u32, w: u32, h: u32, alpha: bool) needs { Gl11 } {
     Gl11.bind_texture(TEXTURE_2D, id)
     Gl11.tex_parameter(TEXTURE_2D, 0x2802, 0x2900)
     Gl11.tex_parameter(TEXTURE_2D, 0x2803, 0x2900)
@@ -332,7 +344,6 @@ pub fn Gl.texture(g: Gl, w: u32, h: u32, alpha: bool) -> u32 needs { Gl11 } {
     } else {
         Gl11.tex_image(TEXTURE_2D, 0, 0x8058, w.to_i32(), h.to_i32(), 0, RGBA, UNSIGNED_BYTE, .None)
     }
-    id
 }
 
 pub fn Gl.bind_texture(g: Gl, id: u32) needs { Gl11 } { Gl11.bind_texture(TEXTURE_2D, id) }
@@ -439,6 +450,19 @@ pub fn Gl.framebuffer(g: Gl, texture: u32) -> Option<u32> needs { GlCall } {
     if GlCall.u32_u32(g.framebuffer_status, FRAMEBUFFER) == FRAMEBUFFER_COMPLETE { return .Some(id) }
     g.drop_framebuffer(id)
     .None
+}
+
+/// Puts another texture behind framebuffer `id` and leaves it bound, without asking whether the driver likes it.
+pub fn Gl.look_at(g: Gl, id: u32, texture: u32) needs { GlCall } {
+    g.use_framebuffer(id)
+    GlCall.framebuffer_texture(g.framebuffer_texture, FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, texture, 0)
+}
+
+/// A framebuffer with nothing behind it yet.
+pub fn Gl.framebuffer_name(g: Gl) -> u32 needs { GlCall } {
+    let id: u32 = 0
+    GlCall.gen(g.gen_framebuffers, 1, mut id)
+    id
 }
 
 pub fn Gl.use_framebuffer(g: Gl, id: u32) needs { GlCall } { GlCall.unit_u32x2(g.bind_framebuffer, FRAMEBUFFER, id) }
