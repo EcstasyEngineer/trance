@@ -38,12 +38,18 @@ pub fn Error.message(e: Error, path: str) -> str {
 /// Decodes JPEG, PNG, GIF, WebP and BMP by content, never by extension; of an animation, the first frame.
 /// Turned upright if its EXIF data says it is not. `max_side` is the longest side worth having, usually the
 /// screen's or the texture limit; larger pictures are shrunk to it, and smaller ones left alone.
-pub fn load_still(bytes: [u8], max_side: u32 = MAX_SIDE) -> Still fails { Error } {
-    if bytes.starts_with(b"\xff\xd8") { return jpeg_decode(bytes, max_side)? }
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") { return png_decode(bytes, max_side)? }
-    if bytes.starts_with(b"GIF8") { return gif_first(bytes, max_side)? }
-    if bytes.starts_with(b"RIFF") && bytes.len() >= 12 && bytes[8..12].eq(b"WEBP") { return webp_decode(bytes, max_side)? }
-    if bytes.starts_with(b"BM") { return bmp_decode(bytes, max_side)? }
+pub fn load_still(bytes: [u8], max_side: u32 = MAX_SIDE) -> Still fails { Error } { decode(bytes, false, { _, _ => max_side })? }
+
+/// `load_still` for whoever can say how large only when the size is known: `side` gets the width and height the picture is
+/// shown at. A JPEG may come out up to a quarter smaller than that, where it can be decoded at such a size straight away.
+pub fn load_fitted(bytes: [u8], side: (u32, u32) -> u32) -> Still fails { Error } { decode(bytes, true, side)? }
+
+priv fn decode(bytes: [u8], loose: bool, side: (u32, u32) -> u32) -> Still fails { Error } {
+    if bytes.starts_with(b"\xff\xd8") { return jpeg_decode(bytes, loose, side)? }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") { return png_decode(bytes, side)? }
+    if bytes.starts_with(b"GIF8") { return gif_first(bytes, side)? }
+    if bytes.starts_with(b"RIFF") && bytes.len() >= 12 && bytes[8..12].eq(b"WEBP") { return webp_decode(bytes, side)? }
+    if bytes.starts_with(b"BM") { return bmp_decode(bytes, side)? }
     fail .Unknown
 }
 

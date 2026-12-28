@@ -42,7 +42,7 @@ pub fn ram() -> u64 needs { Os } {
 }
 
 priv const NO_FILE: u64 = 0xffff_ffff_ffff_ffff
-/// Nothing decodes a picture or keeps a GIF of this size.
+/// Nothing decodes a picture of this size.
 priv const LARGEST: u64 = 1 << 30
 
 /// Why a file cannot be used, and whether that may pass.

@@ -36,6 +36,8 @@ priv struct Side {
     movie: u64 = NOWHERE
     /// Seconds since anything asked for its movie.
     idle: f32 = 0.0
+    /// It has had a picture.
+    begun: bool = false
 }
 
 priv struct Load {
@@ -533,7 +535,9 @@ priv fn Bank.fit(b: Bank, share: u64, many: u64, few: u64) -> Fit {
 
 /// Has the most needed picture loaded.
 priv fn Bank.load(mut b: Bank) {
-    if b.loads.len() >= LOADS || b.out.waiting > b.memory.main { return }
+    if b.loads.len() >= LOADS { return }
+    // The next frame of a clip needs the room more, unless there is nothing to look at yet.
+    if b.themes.any({ t => !t.resident.is_empty() }) && b.out.waiting + b.coming() + b.typical * (b.loads.len() + 1) > b.memory.main { return }
     // A file that has changed.
     for s in 0..3u64 {
         let .Some(i) = b.in_slot(s) else { continue }
@@ -735,29 +739,30 @@ priv fn Bank.clip_path(b: Bank, theme: u32, file: u32) -> str {
 }
 
 /// Sees to the clips of a slot: starts what is ready, chooses what follows, asks for frames.
-priv fn Bank.turn_reel(mut b: Bank, slot: u64) {
+priv fn Bank.turn_reel(mut b: Bank, slot: u64, mut spare: u64) {
     let r = b.reel_of[slot]
     let .Some(i) = b.in_slot(slot) else { return }
     let theme = b.themes[i].id
     let before = b.reels[r].on
     b.reels[r].install(theme, false, mut b.out)
     if b.reels[r].on != before { b.themes[i].clips_spent = false }
-    // One that nobody sees yet needs its start and no more.
     let seen = b.watched(r)
     if b.reels[r].tracks[1 - b.reels[r].on].state == .Idle && !b.themes[i].clips_spent && !b.themes[i].clips.is_empty() {
         if (if seen { b.reels[r].wants_next(theme) } else { !b.reels[r].shows(theme) || b.reels[r].tracks[b.reels[r].on].stale }) { b.queue_clip(i, r) }
     }
-    if b.reels[r].shows(theme) && (!seen || b.quiet(r)) { return }
-    let spare = b.memory.main.saturating_sub(b.out.waiting)
-    let share = b.share() / 2
-    if b.themes[i].pictures.is_empty() {
-        share = b.share()
-        // If the next theme has only clips too, it needs no more than the start of one.
-        if slot != NEXT && b.in_slot(NEXT) is .Some(n) && b.themes[n].pictures.is_empty() {
-            share += share.saturating_sub(b.reels[b.reel_of[NEXT]].needs()) / 2
-        }
+    if seen && b.reels[r].shows(theme) && b.quiet(r) { return }
+    b.reels[r].feed(seen, b.clip_share(slot, i), mut spare, mut b.out)
+}
+
+/// Bytes the clips of the theme in `slot` may have of its share: half, and up to three quarters if they would be late otherwise.
+priv fn Bank.clip_share(b: Bank, slot: u64, i: u64) -> u64 {
+    let share = b.share()
+    if !b.themes[i].pictures.is_empty() { return std.num.clamp(b.reels[b.reel_of[slot]].wants(), share / 2, share / 4 * 3) }
+    // If the next theme has only clips too, it needs no more than the start of one.
+    if slot != NEXT && b.in_slot(NEXT) is .Some(n) && b.themes[n].pictures.is_empty() {
+        share += share.saturating_sub(b.reels[b.reel_of[NEXT]].needs()) / 2
     }
-    b.reels[r].feed(share, mut spare, mut b.out)
+    share
 }
 
 /// Nothing has asked for a frame of it in a while.
@@ -798,16 +803,8 @@ pub fn Bank.update(mut b: Bank, elapsed_ns: u64) {
     if !b.incoming.is_empty() || !b.scrap.is_empty() || !b.scrap_words.is_empty() { b.take_in() }
     b.retry()
     b.settle()
-    for s in 0..3u64 {
-        b.turn_reel(s)
-        b.weigh(s)
-    }
-    // Movies of themes that have left play on until their side cuts.
-    for r in 0..REELS {
-        if b.in_slots(r) || !b.watched(r) { continue }
-        let spare = b.memory.main.saturating_sub(b.out.waiting)
-        b.reels[r].feed(b.share() / 2, mut spare, mut b.out)
-    }
+    b.feed()
+    for s in 0..3u64 { b.weigh(s) }
     // Clips may have come to need more than when these were loaded.
     for s in 0..3u64 {
         let .Some(i) = b.in_slot(s) else { continue }
@@ -820,11 +817,27 @@ pub fn Bank.update(mut b: Bank, elapsed_ns: u64) {
     b.load()
 }
 
+priv fn Bank.coming(b: Bank) -> u64 {
+    let sum: u64 = 0
+    for r in b.reels { sum += r.coming() }
+    sum
+}
+
+/// Has the clips decoded further.
+priv fn Bank.feed(mut b: Bank) {
+    // What may still be put in main memory, less what is on its way there.
+    let spare = b.memory.main.saturating_sub(b.out.waiting + b.coming())
+    for s in 0..3u64 { b.turn_reel(s, mut spare) }
+    // Movies of themes that have left play on until their side cuts.
+    for r in 0..REELS { if b.watched(r) && !b.in_slots(r) { b.reels[r].feed(true, b.share() / 2, mut spare, mut b.out) } }
+}
+
 /// One tick of content time, before the pattern's. Not called while paused.
 pub fn Bank.advance_frames(mut b: Bank) {
     b.age += b.tick.to_f64()
     if b.due() { let _ = b.change_themes() }
-    for r in 0..REELS { if b.watched(r) && !b.quiet(r) { b.reels[r].advance(b.tick, mut b.out) } }
+    let moved = false
+    for r in 0..REELS { if b.watched(r) && !b.quiet(r) && b.reels[r].advance(b.tick, mut b.out) { moved = true } }
     for s in 0..2u64 {
         b.sides[s].idle += b.tick
         if b.sides[s].movie != b.reel_of[s] && b.sides[s].movie != NOWHERE && b.sides[s].idle > GONE {
@@ -832,6 +845,8 @@ pub fn Bank.advance_frames(mut b: Bank) {
             b.clear_reels()
         }
     }
+    // The frame that follows is asked for at once, not at the next `update`.
+    if moved { b.feed() }
 }
 
 // Drawing
@@ -891,15 +906,17 @@ fn Bank.frame(mut b: Bank, s: u64) -> core.Picture {
 }
 
 /// A new picture for a cut: one of the side's theme if it has any, else its movie. The empty one if nothing is ready; then what
-/// is on screen should stay.
+/// is on screen should stay. At the very start a side takes one of the other's rather than leave the screen black.
 pub fn Bank.get_image(mut b: Bank, alternate: bool) -> core.Picture {
-    let picture = b.still(alternate)
-    if picture.id != 0 { return picture }
     let s = side(alternate)
-    if !b.reels[b.reel_of[s]].shows(b.slots[s]) { return core.Picture {} }
-    // A cut asks for something new, so a theme of clips moves on to the next one.
-    b.change_animation(alternate)
-    b.frame(s)
+    let picture = b.still(alternate)
+    if picture.id == 0 && b.reels[b.reel_of[s]].shows(b.slots[s]) {
+        // A cut asks for something new, so a theme of clips moves on to the next one.
+        b.change_animation(alternate)
+        picture = b.frame(s)
+    }
+    if picture.id != 0 { b.sides[s].begun = true } else if !b.sides[s].begun { return b.still(!alternate) }
+    picture
 }
 
 /// A cut in the side's movie. It goes over to the theme that is on that side now, and to the next clip if this one has come to

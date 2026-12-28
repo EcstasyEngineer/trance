@@ -55,6 +55,42 @@ test "a GIF cut short plays the frames it has" {
     }
 }
 
+test "read a stretch at a time, a GIF plays the same" {
+    // Frames of noise, so that they are large, one of them larger than a stretch.
+    let file = b"GIF89a\x00\x08\x00\x04\x80\x00\x00\x00\x00\x00\xff\xff\xff".to_vec()
+    let rng = std.rand.seeded(3)
+    for size in [900u64, 700_000, 1_500_000, 400_000, 10, 1_200_000] {
+        file.push_bytes(b"\x21\xf9\x04\x00\x05\x00\x00\x00\x2c\x00\x00\x00\x00\x00\x08\x00\x04\x00\x02")
+        for _ in 0..size / 255 {
+            file.push_byte(255)
+            for k in 0..255u64 { file.push_byte(if k == 0 { 0x44 } else { (rng.below(2) * 0x49).to_u8() }) }
+        }
+        file.push_byte(0)
+    }
+    file.push_byte(';')
+    let whole = Gif.open(file.clone())?
+    let most: u64 = 0
+    let parts = Gif.stream(file.len(), { _, _ => MAX_SIDE }, { at, len, mut into => gif_part(file, at, len, mut into) })?
+    assert whole.at_least() == 6 && parts.at_least() >= 2 && parts.at_least() <= 6
+    for _ in 0..2 {
+        let n: u64 = 0
+        while whole.next() {
+            assert parts.next_from({ at, len, mut into => gif_part(file, at, len, mut into) })
+            assert parts.rgba().eq(whole.rgba()) && parts.delay() == whole.delay()
+            most = std.num.max(most, parts.bytes.len())
+            n += 1
+        }
+        assert n == 6 && !parts.next_from({ at, len, mut into => gif_part(file, at, len, mut into) })
+        whole.reset()
+        parts.reset()
+    }
+    assert most <= 2 * STRETCH && file.len() > 3 * STRETCH
+    // A file that cannot be read any more ends.
+    assert parts.next_from({ at, len, mut into => gif_part(file, at, len, mut into) })
+    while parts.next() {}
+    assert !parts.next()
+}
+
 test "moving pictures are told from still ones without unpacking" {
     assert gif_moves(moving())
     let one = HEAD.to_vec()

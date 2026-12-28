@@ -22,11 +22,13 @@ priv fn png_channels(color: u8) -> u64 { match color { 2 => 3, 4 => 2, 6 => 4, _
 
 priv fn png_row_bytes(p: Png, w: u64) -> u64 { (w * png_channels(p.color) * p.depth + 7) / 8 }
 
-priv fn png_decode(d: [u8], max_side: u32) -> Still fails { Error } {
+priv fn png_decode(d: [u8], side: (u32, u32) -> u32) -> Still fails { Error } {
     let p = png_read(d)?
     // How far back a filter looks: the same byte of the pixel before.
     let span = std.num.max(png_channels(p.color) * p.depth / 8, 1)
     if p.w > WIDEST { fail .TooBig { width: p.w.to_u32(), height: p.h.to_u32() } }
+    let (w, h) = (p.w.to_u32(), p.h.to_u32())
+    let max_side = if p.way > 4 { side(h, w) } else { side(w, h) }
     let most = png_row_bytes(p, p.w)
     let z = inflate_new(2, most + 1)
     let row: Vec<u8> = Vec.filled(most + 40, 0)

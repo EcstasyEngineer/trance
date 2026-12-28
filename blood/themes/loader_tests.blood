@@ -90,23 +90,6 @@ test "threads that have work close at once, over and over" {
     }
 }
 
-test "the size of a picture is found in its first bytes" {
-    assert measure(picture(300, 20)) == .Some((300, 20))
-    assert measure(std.text.from_hex(GIF.replace("\n", "")) ?? []) == .Some((2, 1))
-    // A JPEG on its side: EXIF orientation 6 before a frame of 4000 by 3000.
-    let jpeg = std.text.from_hex("ffd8ffe10022457869660000 4d4d002a00000008 0001 0112 0003 00000001 0006 0000 00000000 ffc0 0011 08 0bb8 0fa0 03".replace(" ", "")) ?? []
-    assert measure(jpeg) == .Some((3000, 4000))
-    assert measure(b"far too short") == .None
-}
-
-test "a GIF's frames are counted without unpacking them" {
-    let gif = std.text.from_hex(GIF.replace("\n", "")) ?? []
-    assert gif_frames(gif) == 2
-    // Cut anywhere, it is counted as far as it goes.
-    for n in 0..gif.len() { assert gif_frames(gif[..n]) <= 2 }
-    assert gif_frames(picture(10, 10)) == 0
-}
-
 test "messages come out of a ring as they went in, and none is lost when it is full" {
     provide { Os } {
         let desk = Os.allocate(Os.heap(), 8, DESK)

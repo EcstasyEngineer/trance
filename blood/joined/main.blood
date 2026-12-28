@@ -13,13 +13,14 @@ pub extern service Gauge {
     @indirect fn timing(fp: u64, window: u64, @ptr mut info: [u8]) -> i32
 }
 
-/// Main memory of this program's own, now and at most, in MB.
+/// Memory of this program in MB: in use at most, and set aside at most. The second counts what the graphics driver keeps, and
+/// all textures once more, wherever they are.
 fn memory() -> (u64, u64) needs { Gauge } {
-    // PROCESS_MEMORY_COUNTERS: two 32-bit words and eight of 64; the last two are private bytes now and at most.
+    // PROCESS_MEMORY_COUNTERS: two 32-bit words and eight of 64. The second word is the most in use, the last the most set aside.
     let m: [u64; 9] = [0; 9]
     m[0] = 72
     let _ = Gauge.memory(Gauge.process(), mut m, 72)
-    (m[7] >> 20, m[8] >> 20)
+    (m[1] >> 20, m[8] >> 20)
 }
 
 /// Milliseconds of processor time so far.
@@ -71,13 +72,18 @@ fn watch(folder: str, out: std.sync.Channel<show.Update>) needs { std.sys.Fs, st
 @derive(Copy)
 struct Plan { width: u32, height: u32, seconds: u64, ram: u64, stay: f32, start: u64 }
 
-fn play(o: Plan, root: str, updates: std.sync.Channel<show.Update>, porter: render.Porter, mut r: render.Renderer, mut h: Host, mut loader: themes.Loader, mut screen: stage.Screen) needs { stage.Win32, stage.Gl11, stage.GlCall, themes.Os, Gauge, std.sys.Stdio } {
-    let _ = root
+fn Plan.with_stay(o: Plan, move u: show.Update) -> show.Update {
+    if u.show is .Some(s) && o.stay > 0.0 { u.show = .Some(live.Show { theme_seconds: live.Seconds(o.stay), ..s.clone() }) }
+    move u
+}
+
+fn play(o: Plan, updates: std.sync.Channel<show.Update>, porter: render.Porter, mut r: render.Renderer, mut h: Host, mut loader: themes.Loader, mut screen: stage.Screen) needs { stage.Win32, stage.Gl11, stage.GlCall, themes.Os, Gauge, std.sys.Stdio } {
     let canvas = r.canvas(o.width, o.height) ?? render.Canvas { framebuffer: 0, texture: 0, width: 0, height: 0 }
     let target = render.Target { framebuffer: canvas.framebuffer, width: o.width, height: o.height }
     // No letters here: words are chosen, and nothing is laid out for them.
     let sources = [lang.builtin(k) for k in [core.VisualType.Accelerate, core.VisualType.Parallel, core.VisualType.SuperParallel, core.VisualType.Animation, core.VisualType.SlowFlash, core.VisualType.SuperFast]]
     let playing = visual.Playing.open(sources[0]) catch { _ => return }
+    let began = std.perf.now_ns()
     let period = refresh_ns()
     let frames = (o.seconds.to_f64() * 1.0e9 / period).to_u64()
     let (all, bank, trade, draw, gaps) = (Vec.with_capacity<u64>(frames), Vec.with_capacity<u64>(frames), Vec.with_capacity<u64>(frames), Vec.with_capacity<u64>(frames), Vec.with_capacity<u64>(frames))
@@ -90,17 +96,15 @@ fn play(o: Plan, root: str, updates: std.sync.Channel<show.Update>, porter: rend
     let held: Vec<u64> = []
     let gone: Vec<u64> = []
     let worst = (0u64, 0u64, "")
+    // When the first picture was decoded, and when it was on the graphics card.
+    let steps = [0u64; 2]
     let last = std.perf.now_ns()
     for i in 0..frames {
         let a = std.perf.now_ns()
         while screen.poll() is .Some(_) {}
-        while updates.try_recv().ok() is .Some(u) {
-            let u = move u
-            if u.show is .Some(s) && o.stay > 0.0 { u.show = .Some(live.Show { theme_seconds: live.Seconds(o.stay), ..s.clone() }) }
-            h.bank.apply(move u)
-        }
+        while updates.try_recv().ok() is .Some(u) { h.bank.apply(o.with_stay(move u)) }
+        r.trade(porter, mut h.bank)
         h.bank.update(a - last)
-        loader.turn(mut h.bank)
         last = a
         // Content moves by the display's clock, so that it is even.
         h.seconds = period / 1.0e9
@@ -115,6 +119,8 @@ fn play(o: Plan, root: str, updates: std.sync.Channel<show.Update>, porter: rend
             }
             playing.tick(mut h)
         }
+        // After the ticks, so that what they asked for is under way at once.
+        loader.turn(mut h.bank)
         h.commands.clear()
         playing.render(mut h)
         let b = std.perf.now_ns()
@@ -130,6 +136,8 @@ fn play(o: Plan, root: str, updates: std.sync.Channel<show.Update>, porter: rend
         r.play(h.commands)
         r.end_pass()
         let d = std.perf.now_ns()
+        if steps[0] == 0 && h.bank.figures().main > 0 { steps[0] = b }
+        if steps[1] == 0 && h.bank.figures().pictures[0] + h.bank.figures().frames[0] > 0 { steps[1] = b }
         if first == 0 && !r.layers.is_empty() { first = d - o.start }
         screen.present()
         let e = std.perf.now_ns()
@@ -153,15 +161,15 @@ fn play(o: Plan, root: str, updates: std.sync.Channel<show.Update>, porter: rend
     // What cannot be caught up is falling behind the display's own count, which is what a missed blank does.
     let missed = behind(gaps, period)
     let g = h.bank.figures()
-    let (now_mb, most_mb) = memory()
-    std.sys.Stdio.eprintln("  ${frames} refreshes, $missed missed; first picture ${first / 1_000_000} ms; ${g.late} clip frames late; ${changes} times other themes; ${r.missing} drawn without a picture")
+    let (in_use, set_aside) = memory()
+    std.sys.Stdio.eprintln("  ${frames} refreshes, $missed missed; first picture ${first / 1_000_000} ms (window ${(began - o.start) / 1_000_000}, decoded ${(steps[0] - o.start) / 1_000_000}, sent ${(steps[1] - o.start) / 1_000_000}); ${g.late} clip frames late; ${changes} times other themes; ${r.missing} drawn without a picture")
     say("frame thread", mut all)
     say("  ticks and bank", mut bank)
     say("  trade", mut trade)
     say("  draw", mut draw)
     std.sys.Stdio.eprintln("  worst frame was ${worst.1}: ${worst.2}")
     std.sys.Stdio.eprintln("  graphics memory: pictures ${most >> 20} MB at most of ${themes.Memory.of(o.ram).graphics >> 20}, all textures ${most_textures >> 20}; pixels on their way ${most_main >> 20} MB at most of ${themes.Memory.of(o.ram).main >> 20}")
-    std.sys.Stdio.eprintln("  main memory of the program: $now_mb MB now, $most_mb at most; processor ${worked() * 100 / (o.seconds * 1000)}% of one core; pictures ${g.pictures[0]} ${g.pictures[1]} ${g.pictures[2]}, clip frames ${g.frames[0]} ${g.frames[1]} ${g.frames[2]}")
+    std.sys.Stdio.eprintln("  main memory of the program: $in_use MB in use at most, $set_aside set aside with the driver's; processor ${worked() * 100 / (o.seconds * 1000)}% of one core; pictures ${g.pictures[0]} ${g.pictures[1]} ${g.pictures[2]}, clip frames ${g.frames[0]} ${g.frames[1]} ${g.frames[2]}")
     for n in h.bank.notes() { std.sys.Stdio.eprintln("  - ${n.file} ${n.text}") }
     r.drop_canvas(canvas)
 }
@@ -180,51 +188,56 @@ fn behind(ends: Vec<u64>, period: f64) -> u64 {
     std.f64.max(0.0, std.f64.floor(left - ahead + 0.5)).to_u64()
 }
 
-fn run(o: Plan, folder: str) -> u8 needs { stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, themes.Os, Gauge, show.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
-    let updates: std.sync.Channel<show.Update> = std.sync.Channel.new(64)
-    defer std.sync.Channel.release(move updates)
-    let screen = stage.Screen.open(c"trance joined", stage.Options { mode: .Windowed { width: 640, height: 360 }, unmapped: true, grab_cursor: false }) catch { _ => return 2 }
+/// Opens the window and plays in it. Everything the renderer was lent is back when this returns.
+fn perform(o: Plan, updates: std.sync.Channel<show.Update>, mut h: Host, mut loader: themes.Loader) -> bool needs { stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, themes.Os, Gauge, std.tasks.Tasks, std.sys.Stdio } {
+    let screen = stage.Screen.open(c"trance joined", stage.Options { mode: .Windowed { width: 640, height: 360 }, unmapped: true, grab_cursor: false }) catch { _ => return false }
     defer screen.close()
-    let gl = stage.load_gl() catch { _ => return 2 }
-    let memory = themes.Memory.of(o.ram)
+    let gl = stage.load_gl() catch { _ => return false }
     let porter = render.Porter.new()
     let r = render.Renderer.new(gl, porter) catch { _ => {
         porter.drop()
-        return 2
+        return false
     } }
-    let loader = themes.Loader.start() catch { themes.NoThreads {} => {
-        let none = NoPictures {}
-        r.close(move porter, mut none)
-        return 2
-    } }
-    let bank = themes.Bank.new(themes.Options { root: folder.replace("\\", "/"), width: o.width, height: o.height, memory, seed: 1 })
-    let h = Host.new(move bank, 2)
     themes.hurry()
     let orders = porter.orders()
     let answers = porter.answers()
     scope {
-        let watcher = fork { watch(folder, updates) }
         let carrier = fork { render.carry(orders, answers) }
-        play(o, folder, updates, porter, mut r, mut h, mut loader, mut screen)
-        std.sync.Channel.close(updates)
+        play(o, updates, porter, mut r, mut h, mut loader, mut screen)
         porter.close()
         std.tasks.Task.join_ok(move carrier)
-        std.tasks.Task.join_ok(move watcher)
     }
-    let start = std.perf.now_ns()
-    let Host { bank, .. } = move h
-    r.close(move porter, mut bank)
-    loader.close(move bank)
-    std.sys.Stdio.eprintln("  closed in ${us(std.perf.now_ns() - start)} us")
-    0
+    r.close(move porter, mut h.bank)
+    true
 }
 
-/// Lends nothing.
-struct NoPictures {}
-impl core.Lender for NoPictures {
-    fn piece(mut l: Self, most: u64) -> Option<core.Piece> { .None }
-    fn placed(mut l: Self, move p: core.Piece) { let _ = p.end() }
-    fn waiting(l: Self) -> u64 { 0 }
+fn run(o: Plan, folder: str) -> u8 needs { stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, themes.Os, Gauge, show.Native, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let updates: std.sync.Channel<show.Update> = std.sync.Channel.new(64)
+    defer std.sync.Channel.release(move updates)
+    let loader = themes.Loader.start() catch { themes.NoThreads {} => return 2 }
+    let bank = themes.Bank.new(themes.Options { root: folder.replace("\\", "/"), width: o.width, height: o.height, memory: themes.Memory.of(o.ram), seed: 1 })
+    let h = Host.new(move bank, 2)
+    let good = false
+    let ended: u64 = 0
+    scope {
+        let watcher = fork { watch(folder, updates) }
+        // Opening the window takes longer than decoding a picture, so the first ones are begun before.
+        for _ in 0..50u64 {
+            while updates.try_recv().ok() is .Some(u) { h.bank.apply(o.with_stay(move u)) }
+            h.bank.update(1_000_000)
+            loader.turn(mut h.bank)
+            if !h.bank.names().is_empty() { break }
+            std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 })
+        }
+        good = perform(o, updates, mut h, mut loader)
+        ended = std.perf.now_ns()
+        std.sync.Channel.close(updates)
+        std.tasks.Task.join_ok(move watcher)
+    }
+    let Host { bank, .. } = move h
+    loader.close(move bank)
+    std.sys.Stdio.eprintln("  threads and folder closed in ${us(std.perf.now_ns() - ended)} us")
+    if good { 0 } else { 2 }
 }
 
 pub fn main() -> u8 {

@@ -91,6 +91,10 @@ priv fn canvas_next(mut c: Canvas) {
 /// Colour is weighted by alpha, so what is invisible does not bleed.
 @overflow(wrap)
 priv fn squeeze(row: [u8], mut line: [f32], w: u64, out_w: u64) {
+    if solid(row) {
+        squeeze_solid(row, mut line, w, out_w)
+        return
+    }
     let unit = out_w.to_f32()
     let x: u64 = 0
     let left = unit
@@ -111,6 +115,59 @@ priv fn squeeze(row: [u8], mut line: [f32], w: u64, out_w: u64) {
             }
         }
         std.simd.f32x4.store_slice(sum, mut line, o * 4)
+    }
+}
+
+priv fn solid(row: [u8]) -> bool {
+    let all: u32 = 0xffff_ffff
+    for x in 0..row.len() / 4 { all &= std.bytes.load_u32_le(row, x * 4) }
+    all >> 24 == 255
+}
+
+/// The same for a row without transparency, in whole numbers: two channels at a time where a pixel counts in full.
+@overflow(wrap)
+priv fn squeeze_solid(row: [u8], mut line: [f32], w: u64, out_w: u64) {
+    let x: u64 = 0
+    // What is left of pixel `x`.
+    let left = out_w
+    for o in 0..out_w {
+        let room = w
+        let (r, g, b) = (0u64, 0u64, 0u64)
+        if left < out_w || room < out_w {
+            let take = std.num.min(left, room)
+            let p = std.bytes.load_u32_le(row, x * 4)
+            r = (p & 255).to_u64() * take
+            g = (p >> 8 & 255).to_u64() * take
+            b = (p >> 16 & 255).to_u64() * take
+            room -= take
+            left -= take
+            if left == 0 {
+                x += 1
+                left = out_w
+            }
+        }
+        // Red and blue in one, green in the other.
+        let (some, others) = (0u64, 0u64)
+        let full = room / out_w
+        for k in x..x + full {
+            let p = std.bytes.load_u32_le(row, k * 4).to_u64()
+            some += p & 255 | (p & 0xff_0000) << 16
+            others += p >> 8 & 255
+        }
+        x += full
+        room -= full * out_w
+        r += (some & 0xffff_ffff) * out_w
+        b += (some >> 32) * out_w
+        g += others * out_w
+        if room > 0 && x < w {
+            let p = std.bytes.load_u32_le(row, x * 4)
+            r += (p & 255).to_u64() * room
+            g += (p >> 8 & 255).to_u64() * room
+            b += (p >> 16 & 255).to_u64() * room
+            left = out_w - room
+        }
+        // Weighted by an alpha of 255, as `squeeze` has it.
+        std.simd.f32x4.store_slice(std.simd.f32x4.from_array([r.to_f32() * 255.0, g.to_f32() * 255.0, b.to_f32() * 255.0, w.to_f32() * 255.0]), mut line, o * 4)
     }
 }
 

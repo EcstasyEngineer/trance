@@ -114,6 +114,46 @@ test "a large picture comes out at the size asked for" {
     assert fitted(20000, 10000, MAX_SIDE).0 <= 8192 && fitted(5, 7, 100) == (5, 7)
 }
 
+/// The largest difference in a byte between two pictures of the same size.
+priv fn apart(a: Still, b: Still) -> u64 {
+    assert a.width == b.width && a.height == b.height
+    let most: u64 = 0
+    for i in 0..a.rgba.len() { most = std.num.max(most, (if a.rgba[i] > b.rgba[i] { a.rgba[i] - b.rgba[i] } else { b.rgba[i] - a.rgba[i] }).to_u64()) }
+    most
+}
+
+test "a JPEG decoded at any number of eighths looks like the whole one shrunk" {
+    let jpeg = smooth_jpeg()
+    let whole = load_still(jpeg)?
+    assert whole.width == 64 && whole.height == 48
+    for n in 1..8u32 {
+        let small = load_fitted(jpeg, { w, h => w * n / 8 + h - h })?
+        assert small.width == 8 * n && small.height == 6 * n
+        let shrunk = canvas_whole(64, 48, whole.rgba.clone(), 8 * n)
+        assert apart(small, shrunk) <= 14
+    }
+    // Up to a quarter smaller than asked where that saves a step, and never larger.
+    assert load_fitted(jpeg, { _, _ => 38 })?.width == 32 && load_fitted(jpeg, { _, _ => 11 })?.width == 11 && load_fitted(jpeg, { _, _ => 63 })?.width == 56
+    // Not for whoever asks for a size.
+    assert load_still(jpeg, 36)?.width == 36
+}
+
+test "a solid row is shrunk as any other" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    for _ in 0..40u64 {
+        let w = 1 + rng.below(90)
+        let out_w = 1 + rng.below(w)
+        let row: Vec<u8> = []
+        for _ in 0..w { row.push_u32_le(0xff00_0000 | rng.below(1 << 24).to_u32()) }
+        let (a, b): (Vec<f32>, Vec<f32>) = (Vec.filled(out_w * 4, 0.0), Vec.filled(out_w * 4, 0.0))
+        squeeze_solid(row, mut a, w, out_w)
+        // One pixel that is not solid, out of the way, sends it the long way round.
+        row.push_u32_le(0)
+        squeeze(row, mut b, w, out_w)
+        for i in 0..a.len() { assert (a[i] - b[i]).abs() <= b[i] * 0.0001 + 0.5 }
+    }
+}
+
 test "what is invisible does not bleed when shrunk" {
     let c = canvas_whole(2, 1, [255, 0, 0, 255, 0, 255, 0, 0], 1)
     assert c.rgba == [255, 0, 0, 128]
@@ -163,3 +203,31 @@ test "damaged pictures never trap" (seed: u64, mut t: std.Tape) {
     }
     assert sound
 }
+
+/// 64 by 48 pixels without hard edges, made with Pillow at quality 90, 4:2:0.
+priv fn smooth_jpeg() -> Vec<u8> { std.text.from_hex(SMOOTH.replace("\n", "").replace(" ", "")) ?? [] }
+priv const SMOOTH: str = """
+    ffd8ffe000104a46494600010100000100010000ffdb0043000302020302020303030304030304050805050404050a070706080c0a0c0c
+    0b0a0b0b0d0e12100d0e110e0b0b1016101113141515150c0f171816141812141514ffdb00430103040405040509050509140d0b0d1414
+    141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414ffc00011080030
+    004003012200021101031101ffc4001f0000010501010101010100000000000000000102030405060708090a0bffc400b5100002010303
+    020403050504040000017d01020300041105122131410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a
+    25262728292a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a838485868788898a9293
+    9495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2
+    f3f4f5f6f7f8f9faffc4001f0100030101010101010101010000000000000102030405060708090a0bffc400b511000201020404030407
+    05040400010277000102031104052131061241510761711322328108144291a1b1c109233352f0156272d10a162434e125f11718191a26
+    2728292a35363738393a434445464748494a535455565758595a636465666768696a737475767778797a82838485868788898a92939495
+    969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae2e3e4e5e6e7e8e9eaf2f3f4f5f6
+    f7f8f9faffda000c03010002110311003f00fa8341d662f97e615dc69dacc5b4722be58d07e20ae17f79fad771a77c415da3f7bfad7f10
+    cf86aa736c7d170e70ed6f66b43dfe4d662d9f785606adacc5b4f22bcbe4f882367facfd6b0355f882bb4fef3f5afa0cb786aa732d0f67
+    3be1dadec5e8767adeb317cdc8ae2752d662dc7e615c3eb7f1057e6fde8fceb87d4be20aee3fbcfd6bf6ac9f86aa59687f1ef1670ed6e7
+    9687ad8d662ddd456de95acc5b87cc2be751f10577ff00acfd6b6b4af882bb87ef3f5afd129f0d54e5d8fcb703c3d5bdb2d0f2dd07c70f
+    85f9cfe75dce9de386da3f787f3af9f341925c2f5aee34e925da3935e54f23a3cdb1fed470e65343d9ad0f5a93c70fb3ef9fceb0355f1c
+    3ed3fbc3f9d7292492ecea6b0356925da7ad7d065b91d1e65a1ece779450f62f42feb7e387f9be735c46a5e387dc7f787f3accd6de5f9b
+    935c46a524bb8f5afdab27c8e8d9687f1e716653439e5a1da8f1c3efff00587f3adbd2bc70fb87ce7f3af1a124bbbbd6de9524bb875afd
+    0e9e47479763f2ec0e5143dbad0f7ed07c172617e4fd2bb9d3bc1726d1f21fcabd8741f86e3e5fddfe95dc69df0e06d1fbafd2bf8aa79d
+    46fb9fd69c39c5d0f66bde3e767f05c9b3ee1fcab0355f05c9b5be4fd2beb893e1b8dbfeabf4ac0d5be1c0da7f77fa57d065b9d47996a7
+    b39df1743d8bf78f8af5bf05c9f37c87f2ae1f52f05c9b8fc9fa57da1adfc371f37eebf4ae2752f870371fddfe95fb564f9d46cb53f8f7
+    8b38ba1cf2f78f940782a4ddf73f4adbd2bc1726e1f21fcabdfc7c381bff00d5fe95b5a57c371b87eeff004afd129e751e5dcfcb703c5d
+    0f6ebde3ffd9
+    """

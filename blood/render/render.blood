@@ -157,8 +157,9 @@ pub fn Renderer.drop(mut r: Renderer, id: u64) needs { stage.Gl11 } {
     r.pictures.drop(r.gl, id)
 }
 
-/// Sends pictures on, by the task that runs `carry`. Call it every frame, before `begin_frame`. A picture
-/// can be drawn once its last row has been given back to the lender.
+/// Sends pictures on, by the task that runs `carry`. Call it at the start of every frame, to give back
+/// what has been sent, and again before `begin_frame`, to take what has come since: a frame of a movie then gets there a
+/// refresh sooner. A picture can be drawn once its last row has been given back to the lender.
 pub fn Renderer.trade<L: core.Lender>(mut r: Renderer, porter: Porter, mut lender: L) needs { stage.Gl11, stage.GlCall } {
     r.texture = 0
     r.pictures.fetch(r.gl, porter, mut lender)

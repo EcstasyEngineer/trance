@@ -94,7 +94,7 @@ priv const MB: u64 = 1_048_576
 pub fn Memory.of(ram: u64, video: u64 = 0) -> Memory {
     let graphics = std.num.clamp(ram / 12, 96 * MB, 768 * MB)
     if video > 0 { graphics = std.num.max(std.num.min(graphics, video / 2), 96 * MB) }
-    Memory { graphics, main: std.num.clamp(ram / 48, 32 * MB, 128 * MB) }
+    Memory { graphics, main: std.num.clamp(ram / 32, 48 * MB, 256 * MB) }
 }
 
 /// Pictures a theme holds at once, if there is room.

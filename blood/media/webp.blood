@@ -1,7 +1,7 @@
 /// WebP: the container, its alpha, and the lossless format. Of an animation, the first frame.
 namespace media
 
-priv fn webp_decode(d: [u8], max_side: u32) -> Still fails { Error } {
+priv fn webp_decode(d: [u8], side: (u32, u32) -> u32) -> Still fails { Error } {
     let at: u64 = 12
     let alpha: Option<(u64, u64)> = .None
     let picture: Option<Still> = .None
@@ -17,18 +17,18 @@ priv fn webp_decode(d: [u8], max_side: u32) -> Still fails { Error } {
         } else if picture is .None && kind == 0x414c_5048 {  // ALPH
             alpha = .Some((from, to))
         } else if picture is .None && kind == 0x5650_3820 {  // VP8
-            picture = .Some(webp_lossy(d[from..to], if alpha is .Some(a) { d[a.0..a.1] } else { d[..0] }, max_side)?)
+            picture = .Some(webp_lossy(d[from..to], if alpha is .Some(a) { d[a.0..a.1] } else { d[..0] }, side)?)
         } else if picture is .None && kind == 0x5650_384c {  // VP8L
-            picture = .Some(webp_lossless(d[from..to], max_side)?)
+            picture = .Some(webp_lossless(d[from..to], side)?)
         } else if kind == 0x4558_4946 { way = exif_orientation(d[from..to]) }  // EXIF
     }
     let .Some(p) = move picture else { fail .Damaged }
     upright(move p, way)
 }
 
-priv fn webp_lossy(d: [u8], alpha: [u8], max_side: u32) -> Still fails { Error } {
+priv fn webp_lossy(d: [u8], alpha: [u8], side: (u32, u32) -> u32) -> Still fails { Error } {
     let v = vp8_decode(d)?
-    let c = canvas_new(v.w, v.h, max_side)?
+    let c = canvas_new(v.w, v.h, side(v.w.to_u32(), v.h.to_u32()))?
     let cover = if alpha.is_empty() { [] } else { webp_alpha(alpha, v.w, v.h) }
     let line: Vec<i16> = Vec.filled(v.w + 40, 0)
     let us = line.clone()
@@ -74,7 +74,7 @@ priv fn webp_alpha(d: [u8], w: u64, h: u64) -> Vec<u8> {
     move out
 }
 
-priv fn webp_lossless(d: [u8], max_side: u32) -> Still fails { Error } {
+priv fn webp_lossless(d: [u8], side: (u32, u32) -> u32) -> Still fails { Error } {
     if d.len() < 5 || d[0] != 0x2f { fail .Damaged }
     let size = std.bytes.load_u32_le(d, 1)
     let w = (size & 0x3fff).to_u64() + 1
@@ -82,7 +82,7 @@ priv fn webp_lossless(d: [u8], max_side: u32) -> Still fails { Error } {
     let solid: u32 = if size >> 28 & 1 == 0 { 0xff00_0000 } else { 0 }
     let bits = Bits { at: 5 }
     let .Some(z) = lossless_open(d, mut bits, w, h) else { fail .Damaged }
-    let c = canvas_new(w, h, max_side)?
+    let c = canvas_new(w, h, side(w.to_u32(), h.to_u32()))?
     let row: Vec<u32> = Vec.filled(w + 8, 0)
     for _ in 0..h {
         if !lossless_row(d, mut z, mut row) { break }

@@ -7,17 +7,26 @@ priv const FAST_DELAY: f32 = 0.1
 @derive(Copy)
 priv struct Rect { x: u64 = 0, y: u64 = 0, w: u64 = 0, h: u64 = 0 }
 
-/// A GIF played one composited canvas at a time. It keeps the encoded file and a canvas, not every decoded
+/// Bytes read at a time, or more where one frame needs it.
+priv const STRETCH: u64 = 1_048_576
+
+/// A GIF played one composited canvas at a time. It keeps a stretch of the encoded file and a canvas, not every decoded
 /// frame. As in browsers, the background colour is ignored: what no frame covers is transparent, and
 /// whatever can be read of a damaged file plays.
+///
+/// Opened with `open` it has the whole file, and `next` plays it. Opened with `stream` it reads the file as it plays, through the
+/// caller's function, which fills `into` with exactly `len` bytes from `at` or answers false; then `next_from` plays it.
 pub struct Gif {
+    /// The file from `base` on, `size` bytes long as a whole.
     priv bytes: Vec<u8>
+    priv base: u64 = 0
+    priv size: u64
     priv width: u64
     priv height: u64
-    priv palette: u64
-    /// Colours in the shared palette, which starts at `palette`.
-    priv colors: u64
+    /// The shared colours, three bytes each.
+    priv palette: Vec<u8>
     priv start: u64
+    /// In the file, not in `bytes`.
     priv at: u64
     priv canvas: Vec<u8>
     /// What the last frame covered, if it wants that back.
@@ -33,12 +42,23 @@ pub struct Gif {
 
 /// `max_side` limits the frames as it does [[load_still]]'s result.
 pub fn Gif.open(move bytes: Vec<u8>, max_side: u32 = MAX_SIDE) -> Gif fails { Error } {
+    let size = bytes.len()
+    gif_open(move bytes, size, { _, _ => max_side })?
+}
+
+/// A file of `size` bytes, read as it plays. `side` says how large it is worth having, as for `load_fitted`.
+pub fn Gif.stream(size: u64, side: (u32, u32) -> u32, fetch: (u64, u64, mut Vec<u8>) -> bool) -> Gif fails { Error } {
+    let bytes: Vec<u8> = []
+    if !fetch(0, std.num.min(size, STRETCH), mut bytes) { fail .Damaged }
+    gif_open(move bytes, size, side)?
+}
+
+priv fn gif_open(move bytes: Vec<u8>, size: u64, side: (u32, u32) -> u32) -> Gif fails { Error } {
     if !bytes.view_of().starts_with(b"GIF8") { fail .Unknown }
     if bytes.len() < 13 { fail .Damaged }
     let width = std.bytes.load_u16_le(bytes, 6).to_u64()
     let height = std.bytes.load_u16_le(bytes, 8).to_u64()
-    let colors = gif_colors(bytes[10])
-    let start = 13 + colors * 3
+    let start = 13 + gif_colors(bytes[10]) * 3
     // Some encoders leave the size out; the first frame then sets it.
     let first = gif_find(bytes, start)
     if first >= bytes.len() { fail .Damaged }
@@ -48,10 +68,53 @@ pub fn Gif.open(move bytes: Vec<u8>, max_side: u32 = MAX_SIDE) -> Gif fails { Er
     }
     if width == 0 || height == 0 { fail .Damaged }
     if width * height > MAX_PIXELS { fail .TooBig { width: width.to_u32(), height: height.to_u32() } }
+    let max_side = side(width.to_u32(), height.to_u32())
     let (w, h) = fitted(width, height, max_side)
+    let palette = bytes.view_of()[13..start].to_vec()
     Gif {
-        bytes, width, height, palette: 13, colors, start, at: start, canvas: Vec.filled(width * height * 4, 0),
+        bytes, size, width, height, palette, start, at: start, canvas: Vec.filled(width * height * 4, 0),
         codes: Vec.filled(4097, 0), max_side, small: Still { width: w.to_u32(), height: h.to_u32(), rgba: [] },
+    }
+}
+
+/// It has at least this many frames: those that are in memory now, which is all of a small file.
+pub fn Gif.at_least(g: Gif) -> u32 {
+    let n: u32 = 0
+    let at = if g.base > 0 || g.bytes.len() < g.start { return 1 } else { g.start }
+    while gif_end(g.bytes, at) is .Some(end) && end > at {
+        n += 1
+        at = end
+    }
+    std.num.max(n, 1)
+}
+
+/// Where the frame at `at` ends with all that belongs to it, `at` itself if no frame is there, or `.None` if `d` ends first.
+priv fn gif_end(d: [u8], start: u64) -> Option<u64> {
+    let at = start
+    while at + 10 < d.len() && d[at] == 0x21 { at = gif_skip(d, at + 2) }
+    if at + 10 >= d.len() { return .None }
+    if d[at] != 0x2c { return .Some(start) }
+    at = gif_skip(d, at + 11 + gif_colors(d[at + 9]) * 3)
+    if at > d.len() { .None } else { .Some(at) }
+}
+
+/// Sees to it that the next frame is in memory, all of it, or as much as the file has.
+priv fn Gif.load(mut g: Gif, fetch: (u64, u64, mut Vec<u8>) -> bool) {
+    let want = STRETCH
+    while true {
+        let have = if g.at >= g.base && g.at <= g.base + g.bytes.len() { g.base + g.bytes.len() - g.at } else { 0 }
+        if g.at + have >= g.size && (have > 0 || g.at >= g.size) { return }
+        if have > 0 && gif_end(g.bytes.view_of()[g.at - g.base..], 0) is .Some(_) { return }
+        // A frame larger than that takes another turn.
+        while want <= have { want *= 2 }
+        if !fetch(g.at, std.num.min(want, g.size - g.at), mut g.bytes) {
+            // It plays as far as it could be read.
+            g.bytes.clear()
+            g.base = g.at
+            g.size = g.at
+            return
+        }
+        g.base = g.at
     }
 }
 
@@ -74,22 +137,28 @@ pub fn Gif.reset(mut g: Gif) {
 
 /// Composes the next frame into [[Gif.rgba]]; false after the last one until [[Gif.reset]]. Allocates
 /// nothing once its buffers have grown, unless frames have to be shrunk.
-pub fn Gif.next(mut g: Gif) -> bool {
+pub fn Gif.next(mut g: Gif) -> bool { g.next_from({ _, _, _ => false }) }
+
+/// `next` for a GIF opened with `stream`.
+pub fn Gif.next_from(mut g: Gif, fetch: (u64, u64, mut Vec<u8>) -> bool) -> bool {
+    g.load(fetch)
+    if g.at >= g.size || g.at < g.base { return false }
     let transparent: u32 = 256
     let dispose: u8 = 0
     let hundredths: u32 = 0
     let n = g.bytes.len()
-    while g.at + 10 < n && g.bytes[g.at] == 0x21 {
-        if g.bytes[g.at + 1] == 0xf9 && g.bytes[g.at + 2] >= 4 {
-            let flags = g.bytes[g.at + 3]
+    let at = g.at - g.base
+    while at + 10 < n && g.bytes[at] == 0x21 {
+        if g.bytes[at + 1] == 0xf9 && g.bytes[at + 2] >= 4 {
+            let flags = g.bytes[at + 3]
             dispose = flags >> 2 & 7
-            hundredths = std.bytes.load_u16_le(g.bytes, g.at + 4).to_u32()
-            transparent = if flags & 1 == 1 { g.bytes[g.at + 6].to_u32() } else { 256 }
+            hundredths = std.bytes.load_u16_le(g.bytes, at + 4).to_u32()
+            transparent = if flags & 1 == 1 { g.bytes[at + 6].to_u32() } else { 256 }
         }
-        g.at = gif_skip(g.bytes, g.at + 2)
+        at = gif_skip(g.bytes, at + 2)
     }
-    if g.at + 10 >= n || g.bytes[g.at] != 0x2c {
-        g.at = n
+    if at + 10 >= n || g.bytes[at] != 0x2c {
+        g.at = g.size
         return false
     }
     // First put back what the last frame borrowed.
@@ -102,15 +171,13 @@ pub fn Gif.next(mut g: Gif) -> bool {
             }
         }
     }
-    let x = std.bytes.load_u16_le(g.bytes, g.at + 1).to_u64()
-    let y = std.bytes.load_u16_le(g.bytes, g.at + 3).to_u64()
-    let w = std.bytes.load_u16_le(g.bytes, g.at + 5).to_u64()
-    let h = std.bytes.load_u16_le(g.bytes, g.at + 7).to_u64()
-    let flags = g.bytes[g.at + 9]
+    let x = std.bytes.load_u16_le(g.bytes, at + 1).to_u64()
+    let y = std.bytes.load_u16_le(g.bytes, at + 3).to_u64()
+    let w = std.bytes.load_u16_le(g.bytes, at + 5).to_u64()
+    let h = std.bytes.load_u16_le(g.bytes, at + 7).to_u64()
+    let flags = g.bytes[at + 9]
     let own = gif_colors(flags)
-    let palette = if own > 0 { g.at + 10 } else { g.palette }
-    let colors = std.num.min(if own > 0 { own } else { g.colors }, (n - palette) / 3)
-    let data = g.at + 10 + own * 3
+    let data = at + 10 + own * 3
 
     let left = std.num.min(x, g.width)
     let top = std.num.min(y, g.height)
@@ -124,14 +191,15 @@ pub fn Gif.next(mut g: Gif) -> bool {
         }
     }
     let lut = [0u32; 256]
+    let table: [u8] = if own > 0 { g.bytes.view_of()[at + 10..std.num.min(data, n)] } else { g.palette.view_of() }
     for i in 0..256u64 {
-        lut[i] = if i < colors { 0xff00_0000 | std.bytes.load_u24_le(g.bytes, palette + i * 3) } else { 0xff00_0000 }
+        lut[i] = if i * 3 + 3 <= table.len() { 0xff00_0000 | std.bytes.load_u24_le(table, i * 3) } else { 0xff00_0000 }
     }
     if transparent < 256 { lut[transparent] = 0 }
     if data < n && w > 0 {
         gif_draw(g.bytes, data, mut g.codes, mut g.canvas, g.width, g.last, w, h, flags & 0x40 != 0, lut)
     }
-    g.at = if data < n { gif_skip(g.bytes, data + 1) } else { n }
+    g.at = if data < n { g.base + gif_skip(g.bytes, data + 1) } else { g.size }
     g.delay = if hundredths > 1 { hundredths.to_f32() / 100.0 } else { FAST_DELAY }
     if g.small.width.to_u64() != g.width || g.small.height.to_u64() != g.height {
         g.small = canvas_whole(g.width, g.height, g.canvas.clone(), g.max_side)
@@ -139,10 +207,15 @@ pub fn Gif.next(mut g: Gif) -> bool {
     true
 }
 
-priv fn gif_first(d: [u8], max_side: u32) -> Still fails { Error } {
-    let g = Gif.open(d.to_vec(), max_side)?
-    if !g.next() { fail .Damaged }
+priv fn gif_first(d: [u8], side: (u32, u32) -> u32) -> Still fails { Error } {
+    let g = Gif.stream(d.len(), side, { at, len, mut into => gif_part(d, at, len, mut into) })?
+    if !g.next_from({ at, len, mut into => gif_part(d, at, len, mut into) }) { fail .Damaged }
     if g.small.rgba.is_empty() { Still { width: g.small.width, height: g.small.height, rgba: move g.canvas } } else { move g.small }
+}
+
+priv fn gif_part(d: [u8], at: u64, len: u64, mut into: Vec<u8>) -> bool {
+    into = d[at..at + len].to_vec()
+    true
 }
 
 /// Whether the file has a second frame, without unpacking any.

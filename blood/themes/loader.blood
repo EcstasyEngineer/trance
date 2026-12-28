@@ -196,7 +196,7 @@ priv fn decode_job(bytes: [u8]) -> Option<Job> {
 
 /// One of the two is there. A linear value cannot be in an `Option` that is looked into, hence the lists.
 ///
-/// `count` is how many frames a GIF has.
+/// `count` is how many frames a GIF has at least.
 priv linear struct Film { gif: Vec<media.Gif>, webm: Vec<webm.Streamer>, file: u64, count: u32 }
 
 priv linear struct Show {
@@ -224,8 +224,9 @@ fn worker(desk: u64) -> u32 {
 }
 
 priv fn work(desk: u64) needs { Os } {
-    // Pictures can wait; the next frame of a film cannot. The frame loop itself should be above both.
-    if word(desk + PATIENT_ONE) != 0 { let _ = Os.priority(Os.this_thread(), -1) }
+    // Pictures can wait; the next frame of a film cannot. The frame loop itself should be above both. The first pictures are
+    // waited for, though.
+    let eager: u64 = if word(desk + PATIENT_ONE) != 0 { 2 } else { 0 }
     let w = Worker { desk, shows: Vec.new_linear<Show>(), lent: [], spare: [], jobs: [], bytes: [] }
     let wake = word(desk + WAKE)
     while word(desk + STOP) == 0 {
@@ -235,7 +236,12 @@ priv fn work(desk: u64) needs { Os } {
         for job in move std.mem.take(mut w.jobs) {
             // A picture can take long.
             if word(desk + STOP) != 0 { break }
+            let still = job is .Still { .. }
             w.obey(move job)
+            if still && eager > 0 {
+                eager -= 1
+                if eager == 0 { let _ = Os.priority(Os.this_thread(), -1) }
+            }
         }
         // Looked at last of all: a message posted after this rings.
         if !w.step() && word(desk + JOBS) == word(desk + JOBS + 8) { let _ = Os.wait(wake, std.u32.MAX) }
@@ -362,8 +368,7 @@ priv fn close_show(move s: Show) needs { Os } {
 
 priv fn decode_still(path: str, fit: Fit) -> media.Still needs { Os } fails { Trouble } {
     let bytes = read_file(path)?
-    let (w, h) = measure(bytes) ?? (0, 0)
-    media.load_still(bytes, fit.side(w, h)) catch { e => fail Trouble { why: e.message("").trim().clone(), later: false } }
+    media.load_fitted(bytes, { w, h => fit.side(w, h) }) catch { e => fail Trouble { why: e.message("").trim().clone(), later: false } }
 }
 
 priv fn open_film(path: str, fit: Fit) -> Film needs { Os } fails { Trouble } {
@@ -371,12 +376,13 @@ priv fn open_film(path: str, fit: Fit) -> Film needs { Os } fails { Trouble } {
     let start: Vec<u8> = []
     let good = read_at(file, 0, std.num.min(size, 32), mut start)
     if good && start.view_of().starts_with(b"GIF8") {
-        shut(file)
-        let bytes = read_file(path)?
-        let (w, h) = measure(bytes) ?? (0, 0)
-        let count = std.num.max(gif_frames(bytes), 1)
-        let gif = media.Gif.open(move bytes, fit.side(w, h)) catch { e => fail Trouble { why: e.message("").trim().clone(), later: false } }
-        return Film { gif: [move gif], webm: Vec.new_linear<webm.Streamer>(), file: 0, count }
+        match try { media.Gif.stream(size, { w, h => fit.side(w, h) }, { at, len, mut into => read_at(file, at, len, mut into) })? } {
+            .Ok(gif) => { return Film { count: gif.at_least(), gif: [move gif], webm: Vec.new_linear<webm.Streamer>(), file } }
+            .Err(e) => {
+                shut(file)
+                fail Trouble { why: e.message("").trim().clone(), later: false }
+            }
+        }
     }
     match try { webm.Streamer.open(size, std.num.max(fit.width, fit.height), { at, len, mut into => read_at(file, at, len, mut into) })? } {
         .Ok(s) => {
@@ -394,15 +400,15 @@ priv fn open_film(path: str, fit: Fit) -> Film needs { Os } fails { Trouble } {
 }
 
 priv fn next_frame(mut f: Film, mut rgba: Vec<u8>) -> Option<webm.Frame> needs { Os } fails { Trouble } {
+    let file = f.file
     if !f.gif.is_empty() {
-        if !f.gif[0].next() { return .None }
+        if !f.gif[0].next_from({ at, len, mut into => read_at(file, at, len, mut into) }) { return .None }
         let g = f.gif[0]
         let n = g.rgba().len()
         if rgba.len() != n { rgba = Vec.zeroed_u8(n) }
         rgba.copy_from_slice(0, g.rgba(), 0, n)
         return .Some(webm.Frame { width: g.width(), height: g.height(), delay: g.delay() })
     }
-    let file = f.file
     f.webm[0].next_frame(mut rgba, { at, len, mut into => read_at(file, at, len, mut into) }) catch { e => fail Trouble { why: e.text(), later: false } }
 }
 
