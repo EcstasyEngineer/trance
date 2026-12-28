@@ -1,28 +1,21 @@
-// The tests of this part: `TEST(name) { CHECK(..); }`, all of them in one program.
+// What the tests of the pipe and of the network share.
 #pragma once
 
-#include <cstdio>
+#include <string>
 #include <vector>
 
-struct Test {
-    const char* name;
-    void (*run)();
-    static std::vector<Test>& all() {
-        static std::vector<Test> tests;
-        return tests;
+#include "core/codec.h"
+#include "wire/inside.h"
+
+using Said = std::vector<std::string>;
+
+// One turn of a player that answers with `reply`. Says what was asked.
+template <class F>
+Said work(wire::Server& s, F&& reply) {
+    Said seen;
+    while (auto asked = s.poll()) {
+        seen.push_back(core::write(asked->request));
+        s.answer(*asked, reply(asked->request));
     }
-    Test(const char* n, void (*r)()) : name(n), run(r) { all().push_back(*this); }
-};
-
-inline int failures = 0;
-
-#define TEST_2(line, name)                           \
-    static void test_##line();                       \
-    static const Test add_##line(name, test_##line); \
-    static void test_##line()
-#define TEST_1(line, name) TEST_2(line, name)
-#define TEST(name) TEST_1(__LINE__, name)
-#define CHECK(x) ((x) ? void() : (++failures, void(std::printf("  %s:%d: %s\n", __FILE__, __LINE__, #x))))
-
-// Runs those whose name has `only` in it.
-int run_tests(const char* only);
+    return seen;
+}

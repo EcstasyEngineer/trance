@@ -1,7 +1,7 @@
 #include <cstring>
 
+#include "json/check.h"
 #include "wire/lock.h"
-#include "wire/tests.h"
 
 using namespace wire;
 
