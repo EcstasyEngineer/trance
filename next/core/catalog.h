@@ -64,6 +64,8 @@ struct Update {
     std::shared_ptr<const Show> show;
     // Everything worth telling the owner, when that changed.
     std::optional<std::vector<Note>> notes;
+    // More is still being found. The last one of a search says false, even if nothing else is in it.
+    bool more = false;
 };
 
 }  // namespace core::catalog

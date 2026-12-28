@@ -115,12 +115,41 @@ public:
     virtual void tick() = 0;
 };
 
-// Rows of a picture on their way to the graphics card: RGBA8, tightly packed, top row first.
+// How a picture's pixels lie in its texture.
+enum class Layout : std::uint8_t {
+    // RGBA8, not premultiplied.
+    Rgba,
+    // A frame of a film as it was decoded, a byte a texel: `height` rows of brightness, and below them half as many (rounded up)
+    // with the blue difference in the left half and the red one in the right, each at half the size.
+    Planes,
+    // The same, and below that `height` rows of how solid it is.
+    PlanesAlpha,
+};
+
+// The size of its texture, in texels. A sheet of planes is an even number across. Whoever draws one keeps what is sampled half a
+// texel inside each part, or its neighbour shows at the edge.
+constexpr std::uint32_t texels_across(const Picture& p, Layout l) { return l == Layout::Rgba ? p.width : (p.width + 1) & ~1u; }
+constexpr std::uint32_t texels_down(const Picture& p, Layout l) {
+    return l == Layout::Rgba ? p.height : p.height + (p.height + 1) / 2 + (l == Layout::PlanesAlpha ? p.height : 0);
+}
+constexpr std::size_t row_bytes(const Picture& p, Layout l) { return std::size_t{texels_across(p, l)} * (l == Layout::Rgba ? 4 : 1); }
+constexpr std::size_t picture_bytes(const Picture& p, Layout l) { return row_bytes(p, l) * texels_down(p, l); }
+
+// What makes colours of planes, all from 0 to 1: with y less `black`, times `y`, and u and v less 128/255, red is y + rv v, green
+// is y + gu u + gv v, and blue is y + bu u.
+struct Colours {
+    float black = 0, y = 1, rv = 0, gu = 0, gv = 0, bu = 0;
+    bool operator==(const Colours&) const = default;
+};
+
+// Rows of a picture's texture on their way to the graphics card, tightly packed, top row first.
 struct Rows {
     Picture picture;
     std::uint32_t first_row = 0;
     std::uint32_t rows = 0;
     std::span<const std::byte> bytes;
+    Layout layout = Layout::Rgba;
+    Colours colours = {};
 };
 
 // Rows that are lent. They go back when this is gone, by which time the graphics card must have been told of them.
