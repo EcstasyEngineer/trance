@@ -113,3 +113,12 @@ test "messages come out of a ring as they went in, and none is lost when it is f
         let _ = Os.free(Os.heap(), 0, desk)
     }
 }
+
+test "the frame loop and the program with it go before others that keep the processors busy" {
+    provide { Os } {
+        hurry()
+        // ABOVE_NORMAL_PRIORITY_CLASS: the graphics driver's own thread is in this process too.
+        assert Os.priority_class(Os.this_process()) == 0x8000
+        assert Os.priority_of(Os.this_thread()) > 0
+    }
+}

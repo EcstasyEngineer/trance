@@ -7,6 +7,12 @@ pub shareable extern service Os {
     priv fn create_thread(attributes: u64, stack: u64, start: std.ffi.CFn<fn(u64) -> u32>, param: u64, flags: u32, id: u64) -> u64 = "CreateThread"
     priv fn this_thread() -> u64 = "GetCurrentThread"
     priv fn priority(thread: u64, level: i32) -> i32 = "SetThreadPriority"
+    priv fn this_process() -> u64 = "GetCurrentProcess"
+    priv fn process_priority(process: u64, class: u32) -> i32 = "SetPriorityClass"
+    priv fn priority_class(process: u64) -> u32 = "GetPriorityClass"
+    priv fn priority_of(thread: u64) -> i32 = "GetThreadPriority"
+    priv fn enlist(task: std.ffi.CStr, mut index: u32) -> u64 = "AvSetMmThreadCharacteristicsA"
+    priv fn raise(entry: u64, level: i32) -> i32 = "AvSetMmThreadPriority"
     priv fn wait(handle: u64, ms: u32) -> u32 = "WaitForSingleObject"
     priv fn close_handle(handle: u64) -> i32 = "CloseHandle"
     priv fn create_event(attributes: u64, manual: i32, set: i32, name: u64) -> u64 = "CreateEventA"
@@ -30,8 +36,18 @@ pub shareable extern service Os {
     priv fn memory_status(@ptr mut out: [u64]) -> i32 = "GlobalMemoryStatusEx"
 }
 
-/// Puts the calling thread above the ones that decode. For the frame loop.
-pub fn hurry() needs { Os } { let _ = Os.priority(Os.this_thread(), 1) }
+/// Puts the calling thread above the ones that decode, and above other programs that keep every processor busy: Windows has a
+/// list for threads that owe somebody a picture or a sound at a fixed time. For the frame loop, which works for a small part of
+/// each frame and otherwise waits. It lasts until the thread ends.
+pub fn hurry() needs { Os } {
+    // ABOVE_NORMAL_PRIORITY_CLASS. The graphics driver has a thread of its own in here, and showing a picture waits for it. Under
+    // a full load that one was kept waiting for a fifth of a second at a time, however urgent this thread was.
+    let _ = Os.process_priority(Os.this_process(), 0x8000)
+    let index: u32 = 0
+    let entry = Os.enlist(c"Games", mut index)
+    // AVRT_PRIORITY_HIGH. Without that service the thread is at least above the ordinary ones.
+    if entry == 0 || Os.raise(entry, 1) == 0 { let _ = Os.priority(Os.this_thread(), 1) }
+}
 
 /// How much memory the computer has, for `Memory.of`.
 pub fn ram() -> u64 needs { Os } {

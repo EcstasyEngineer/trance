@@ -240,7 +240,8 @@ priv fn work(desk: u64) needs { Os } {
             w.obey(move job)
             if still && eager > 0 {
                 eager -= 1
-                if eager == 0 { let _ = Os.priority(Os.this_thread(), -1) }
+                // Two steps, because `hurry` raises the whole program by about as much: no higher than other programs.
+                if eager == 0 { let _ = Os.priority(Os.this_thread(), -2) }
             }
         }
         // Looked at last of all: a message posted after this rings.

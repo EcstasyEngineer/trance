@@ -31,6 +31,22 @@ priv const SMALL: u64 = wire.LARGEST_PICTURE.to_u64() * wire.LARGEST_PICTURE.to_
 /// Nothing new comes by itself, but a display that was off, or a driver that started anew, may have lost what was on it.
 priv const AGAIN_NS: u64 = 1_000_000_000
 
+/// Where the time between two frames went, in microseconds.
+@derive(Copy)
+pub struct Tick {
+    /// From the start of the program to the start of the frame.
+    pub at: u64
+    /// Waiting that `beat` asked for, and how long that took.
+    pub asked: u32 = 0
+    pub slept: u32 = 0
+    /// Windows' messages and those of the other threads; everything else up to `present`; and `present`.
+    pub heard: u32 = 0
+    pub work: u32 = 0
+    pub present: u32 = 0
+    /// Frames that count as late now.
+    pub late: u32 = 0
+}
+
 /// For the probe, and for whoever looks for what made a frame late.
 struct Figures {
     /// Nanoseconds from the start until the window was there, and until the first picture was drawn.
@@ -40,6 +56,7 @@ struct Figures {
     /// Work of each frame, but for `present`, in microseconds; only if `keep`.
     keep: bool = false
     work: Vec<u32> = []
+    ticks: Vec<Tick> = []
     worst: u64 = 0
     worst_at: str = ""
     late: u64 = 0
@@ -325,6 +342,7 @@ priv fn run(
     while !p.quit {
         // A headset waits by itself.
         let spare = if paced { 0 } else { beat.spare() }
+        let before_rest = std.perf.now_ns()
         if spare > 0 { std.sys.Clock.sleep(std.time.Duration { ns: spare.to_i64() }) }
         let began = std.perf.now_ns()
         if o.seconds > 0 && began - o.began > o.seconds * 1_000_000_000 { break }
@@ -465,6 +483,13 @@ priv fn run(
         if shown {
             screen.present()
             waits = false
+        }
+        if p.figures.keep {
+            let us: fn(u64, u64) -> u32 = { from, to => ((to - from) / 1000).to_u32() }
+            p.figures.ticks.push(Tick {
+                at: (began - o.began) / 1000, asked: (spare / 1000).to_u32(), slept: us(before_rest, began), heard: us(began, heard), work: us(heard, e)
+                present: us(e, std.perf.now_ns()), late: (beat.late - before).to_u32()
+            })
         }
         for x in mut coming { x.left = x.left.saturating_sub(1) }
         while !coming.is_empty() && coming[0].left == 0 {
