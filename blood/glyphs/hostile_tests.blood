@@ -1,0 +1,30 @@
+/// Fonts come from anywhere, and one that traps would end the program.
+namespace glyphs
+
+test "a curve along the last row stays in the picture" {
+    for h in 1..300u32 {
+        let y = -(h.to_f32())
+        for bend in [40.0f32, 90.0, 200.0] {
+            let segs: Vec<Seg> = [
+                .Move(P { x: 0.0, y: 0.0 }), .Quad(P { x: bend, y: 0.0 }, P { x: 10.0, y: 0.0 }), .Line(P { x: 10.0, y: y }),
+                .Cubic(P { x: bend, y: y }, P { x: bend / 2.0, y: y }, P { x: 0.0, y: y }),
+            ]
+            // Upside down, so that both flat curves are the last row once.
+            for scale in [1.0f64, -1.0] {
+                let some = segs.clone()
+                let box = fit(mut some, scale)
+                assert box.height == h
+                assert draw(Sketch { glyph: Glyph { index: 1, box }, segs: move some }).len() > 0
+            }
+        }
+    }
+}
+
+test "kerning that adds up to more than a number holds is held" {
+    // Three subtables of no length, so all of them are the first, with 40000 times the same pair.
+    let t: Vec<u8> = []
+    for v in [0u16, 0, 3, 0, 0, 1, 40000, 0, 0, 0] { t.push_u16_be(v) }
+    for _ in 0..120_000u64 { t.push_u16_be(0x7fff) }
+    let pairs = read_kern(t, Table { at: 2, len: 0 })?
+    assert pairs.len() == 1 && pairs[0].value == MAX_KERN
+}
