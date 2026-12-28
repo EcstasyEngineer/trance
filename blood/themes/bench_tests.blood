@@ -1,0 +1,58 @@
+/// What the bank costs a frame. Nothing here decodes or draws.
+namespace themes
+
+priv fn loaded(clips: bool) -> (Bank, Stage) {
+    let b = a_bank(300)
+    let s = Stage {}
+    let all: Vec<show.Theme> = []
+    for id in 1..=4u32 {
+        let own = if clips { some_files(id, "200x200x30-*.gif", 5, 500) } else { [] }
+        all.push(a_theme(id, 1, some_files(id, "400x300-*.png", 200), move own, ["LINE $i" for i in 0..100u32]))
+    }
+    b.apply(told(move all))
+    s.settle(mut b)
+    (b, s)
+}
+
+/// A frame in which nothing is asked for and nothing arrives.
+pub fn bench_idle_frame(mut b: std.perf.Bencher) -> u64 {
+    let (k, _) = loaded(true)
+    while b.step() {
+        k.update(1)
+        k.advance_frames()
+    }
+    k.out.last_id
+}
+
+/// A cut: a new picture from two hundred files, with the bookkeeping that keeps repeats apart.
+pub fn bench_pick_picture(mut b: std.perf.Bencher) -> u64 {
+    let (k, _) = loaded(false)
+    let sum: u64 = 0
+    while b.step() { sum += k.get_image(false).picture.id }
+    sum
+}
+
+pub fn bench_pick_phrase(mut b: std.perf.Bencher) -> u64 {
+    let (k, _) = loaded(false)
+    let sum: u64 = 0
+    while b.step() { sum += k.get_text(false, true).len() }
+    sum
+}
+
+pub fn bench_clip_frame(mut b: std.perf.Bencher) -> u64 {
+    let (k, _) = loaded(true)
+    let sum: u64 = 0
+    while b.step() { sum += k.get_animation(false).id }
+    sum
+}
+
+/// Taking in a changed list of ten thousand files, the whole of it; a frame does a twentieth.
+pub fn bench_apply_ten_thousand(mut b: std.perf.Bencher) -> u64 {
+    let (k, _) = loaded(false)
+    let files = some_files(1, "400x300-a longer name than fits in the string itself *.png", 10_000)
+    while b.step() {
+        k.apply(told([a_theme(1, 1, files.clone())]))
+        while !k.incoming.is_empty() || !k.scrap.is_empty() { k.take_in() }
+    }
+    k.themes.len()
+}

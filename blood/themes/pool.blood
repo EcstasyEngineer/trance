@@ -1,0 +1,127 @@
+/// One theme's files, and the pictures of it that are on the graphics card.
+namespace themes
+
+@derive(Copy)
+struct Resident {
+    file: u32
+    rev: u32
+    /// The folder it comes from.
+    home: u32
+    picture: core.Picture
+    /// It has been shown since it was loaded.
+    seen: bool = false
+    /// The file has changed since.
+    stale: bool = false
+}
+
+struct Entry { id: u32, rev: u32, path: str }
+
+/// What a theme has from one folder: its own, or one it inherits from.
+struct Source {
+    home: u32
+    /// Those before `head` have had their turn in this round.
+    entries: Vec<Entry> = []
+    head: u64 = 0
+    /// How many in a row could not be used. After two rounds of that there is nothing to choose.
+    misses: u64 = 0
+    recent: Recent = Recent {}
+}
+
+fn Source.spent(s: Source) -> bool { s.misses >= s.entries.len() * 2 }
+
+/// The next file of the round that `usable` accepts. Looks at a limited number of them, so `.None` can mean "ask again".
+fn Source.next(mut s: Source, mut rng: std.rand.Rng, usable: Entry -> bool) -> Option<u64> {
+    let n = s.entries.len()
+    for _ in 0..64u64 {
+        if s.spent() { return .None }
+        if s.head >= n { s.head = 0 }
+        let at = s.head
+        s.entries.swap(at, at + rng.below(n - at))
+        s.head += 1
+        if usable(s.entries[at]) {
+            s.misses = 0
+            return .Some(at)
+        }
+        s.misses += 1
+    }
+    .None
+}
+
+/// Any file that `usable` accepts and that has not been shown lately; failing that, any that it accepts.
+fn Source.deal(mut s: Source, mut rng: std.rand.Rng, usable: Entry -> bool) -> Option<u64> {
+    let n = s.entries.len()
+    if n == 0 { return .None }
+    let gap = apart(n)
+    // At least one in four will do, unless most cannot be used.
+    for _ in 0..32u64 {
+        let i = rng.below(n)
+        if !s.recent.holds(s.entries[i].id.to_u64(), gap) && usable(s.entries[i]) { return .Some(i) }
+    }
+    let from = rng.below(n)
+    for k in 0..n {
+        let i = (from + k) % n
+        if usable(s.entries[i]) { return .Some(i) }
+    }
+    .None
+}
+
+struct Theme {
+    id: u32
+    name: str = ""
+    /// How often it comes up; 0 is never.
+    weight: u32 = 0
+    /// How much of an heir's pictures are its own. As `weight`, but 1 where the theme does not come up by itself: to inherit
+    /// from it was a choice of its own.
+    mix: u32 = 1
+    /// Its folder is gone. It stays until nothing shows it.
+    gone: bool = false
+    pictures: Vec<Source> = []
+    clips: Vec<Source> = []
+    /// It has files, and none of them can be shown.
+    barren: bool = false
+    /// There is no other clip to choose.
+    clips_spent: bool = false
+    words: Words = Words {}
+    fonts: Vec<str> = []
+    sounds: Vec<str> = []
+    resident: Vec<Resident> = []
+}
+
+/// Fonts and sounds alone put nothing on screen.
+fn Theme.drawable(t: Theme) -> bool { !t.pictures.is_empty() || !t.clips.is_empty() || !t.words.lines.is_empty() }
+fn Theme.usable(t: Theme) -> bool { !t.gone && !t.barren && t.weight > 0 && t.drawable() }
+
+fn Theme.holds(t: Theme, file: u32) -> bool { t.resident.any({ r => r.file == file }) }
+
+fn Theme.bytes(t: Theme) -> u64 {
+    let sum: u64 = 0
+    for r in t.resident { sum += weight_of(r.picture) }
+    sum
+}
+
+/// All the pictures it can have are here.
+fn Theme.spent(t: Theme) -> bool {
+    for s in t.pictures { if !s.spent() { return false } }
+    true
+}
+
+/// Look again at files that could not be used.
+fn Theme.refresh(mut t: Theme) {
+    for s in mut t.pictures { s.misses = 0 }
+    t.clips_spent = false
+    t.barren = false
+}
+
+/// By lot over `weight`, which gives a weight for each of `count`; `.None` if they are all 0.
+fn by_lot(count: u64, mut rng: std.rand.Rng, weight: u64 -> u64) -> Option<u64> {
+    let total: u64 = 0
+    for i in 0..count { total += weight(i) }
+    if total == 0 { return .None }
+    let left = rng.below(total)
+    for i in 0..count {
+        let w = weight(i)
+        if left < w { return .Some(i) }
+        left -= w
+    }
+    .None
+}

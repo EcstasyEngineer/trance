@@ -1,0 +1,414 @@
+/// The threads that read and decode: one for pictures and one for the clips of each theme, so that a large photograph never
+/// holds up a film, nor one film another.
+///
+/// A thread and the frame loop share nothing but a desk: a block of Windows' own memory with an event and two rings of
+/// messages, one for each way. One side only writes a ring and the other only reads it, so there is no lock, and a thread that
+/// is held up in the middle of something never holds up the frame loop. Pixels are not copied into it. A thread keeps what it
+/// has decoded and passes on the address, until it hears that the pixels are done with; so the frame loop never frees a
+/// picture either, which can take a millisecond.
+namespace themes
+
+// A desk, in words of eight bytes: a lock for leaving it, the event that wakes the thread, the event that tells the loader of an
+// answer, whether to stop, whether this is the picture thread, and how much has been written to and read from each ring.
+priv const LOCK: u64 = 0
+priv const WAKE: u64 = 8
+priv const NEWS: u64 = 16
+priv const STOP: u64 = 24
+priv const PATIENT_ONE: u64 = 32
+priv const JOBS: u64 = 40
+priv const DONE: u64 = 56
+priv const RINGS: u64 = 72
+/// Bytes of one ring: hundreds of messages. A path may take up to 96 KB of them.
+priv const RING: u64 = 131_072
+priv const DESK: u64 = 72 + 2 * RING
+
+/// Values of `STOP`. The last one to leave the desk clears it away.
+priv const STOPPING: u64 = 1
+priv const LEFT: u64 = 2
+
+/// The picture thread and one for each reel.
+priv const THREADS: u64 = 4
+/// How long `close` waits for a thread that is in the middle of a picture.
+priv const GRACE_MS: u32 = 300
+
+priv fn word(at: u64) -> u64 needs { Os } {
+    let w: [u64; 1] = [0]
+    Os.load_words(mut w, at, 8)
+    w[0]
+}
+
+priv fn put_word(at: u64, v: u64) needs { Os } { Os.store_words(at, [v], 8) }
+
+priv fn ring_at(desk: u64, way: u64) -> u64 { desk + RINGS + (if way == JOBS { 0 } else { RING }) }
+
+/// Writes a message: its length and its bytes. False, and nothing written, while there is no room. Processors of this kind
+/// show writes to others in the order they were made, so whoever sees the new count sees the message.
+fn post(desk: u64, way: u64, bytes: [u8]) -> bool needs { Os } {
+    let written = word(desk + way)
+    let size = 8 + (bytes.len() + 7) / 8 * 8
+    if written + size - word(desk + way + 8) > RING { return false }
+    let ring = ring_at(desk, way)
+    put_word(ring + written % RING, bytes.len())
+    let at = (written + 8) % RING
+    let first = std.num.min(bytes.len(), RING - at)
+    Os.store(ring + at, bytes[..first], first)
+    if first < bytes.len() { Os.store(ring, bytes[first..], bytes.len() - first) }
+    put_word(desk + way, written + size)
+    true
+}
+
+/// Reads the next message into `bytes`, if there is one.
+fn collect(desk: u64, way: u64, mut bytes: Vec<u8>) -> bool needs { Os } {
+    let read = word(desk + way + 8)
+    if read == word(desk + way) { return false }
+    let ring = ring_at(desk, way)
+    let size = word(ring + read % RING)
+    if bytes.len() != size { bytes = Vec.zeroed_u8(size) }
+    let at = (read + 8) % RING
+    let first = std.num.min(size, RING - at)
+    Os.load(mut bytes, ring + at, first)
+    if first < size {
+        let rest: Vec<u8> = Vec.zeroed_u8(size - first)
+        Os.load(mut rest, ring, size - first)
+        bytes.copy_from_slice(first, rest, 0, size - first)
+    }
+    put_word(desk + way + 8, read + 8 + (size + 7) / 8 * 8)
+    true
+}
+
+priv fn clear_away(desk: u64) needs { Os } {
+    let _ = Os.close_handle(word(desk + WAKE))
+    let _ = Os.free(Os.heap(), 0, desk)
+}
+
+/// Windows would not start a thread.
+@derive(Copy)
+pub struct NoThreads {}
+
+/// The frame loop's end of the threads. Linear, so they cannot be forgotten.
+pub linear struct Loader { priv desks: [u64; 4], priv threads: [u64; 4], priv news: u64, priv bytes: Vec<u8> }
+
+/// Starts the threads. One loader serves one bank.
+pub fn Loader.start() -> Loader needs { Os } fails { NoThreads } {
+    let l = Loader { desks: [0; 4], threads: [0; 4], news: Os.create_event(0, 0, 0, 0), bytes: [] }
+    let good = l.news != 0
+    for i in 0..THREADS {
+        // 8 asks for zeroes: an unlocked lock and two empty rings.
+        let desk = Os.allocate(Os.heap(), 8, DESK)
+        if desk == 0 {
+            good = false
+            break
+        }
+        l.desks[i] = desk
+        put_word(desk + WAKE, Os.create_event(0, 0, 0, 0))
+        put_word(desk + NEWS, l.news)
+        put_word(desk + PATIENT_ONE, if i == 0 { 1 } else { 0 })
+        // 0x10000: the size is what may be used, not what is used from the start.
+        l.threads[i] = Os.create_thread(0, 4 << 20, Os.worker_address(), desk, 0x10000, 0)
+        if l.threads[i] == 0 {
+            good = false
+            break
+        }
+    }
+    if !good {
+        l.close()
+        fail NoThreads {}
+    }
+    move l
+}
+
+/// Hands the bank what is finished and the threads what it wants next. Never waits.
+pub fn Loader.turn(mut l: Loader, mut bank: Bank) needs { Os } {
+    for i in 0..THREADS {
+        while collect(l.desks[i], DONE, mut l.bytes) {
+            if decode_done(l.bytes) is .Some(done) { bank.deliver(move done) }
+        }
+    }
+    if bank.out.jobs.is_empty() { return }
+    let told: [bool; 4] = [false; 4]
+    let full = false
+    for (thread, job) in move std.mem.take(mut bank.out.jobs) {
+        if !full {
+            l.bytes.clear()
+            job.pack(mut l.bytes.items)
+            full = !post(l.desks[thread.to_u64()], JOBS, l.bytes)
+            told[thread.to_u64()] = true
+        }
+        // In the next frame, then, and those after it too, for the order matters.
+        if full { bank.out.tell(thread, move job) }
+    }
+    for i in 0..THREADS { if told[i] { let _ = Os.set_event(word(l.desks[i] + WAKE)) } }
+}
+
+/// Waits up to `ms` for something to be finished. For a program that makes a film; a player never waits.
+pub fn Loader.wait(l: Loader, ms: u32) needs { Os } { let _ = Os.wait(l.news, ms) }
+
+/// Stops the threads. One in the middle of a large picture is not waited for longer than a moment; it finishes and leaves by
+/// itself, or ends with the program.
+pub fn Loader.close(move l: Loader) needs { Os } {
+    let Loader { desks, threads, news, .. } = move l
+    for desk in desks {
+        if desk == 0 { continue }
+        Os.lock(desk + LOCK)
+        put_word(desk + STOP, STOPPING)
+        Os.unlock(desk + LOCK)
+        let _ = Os.set_event(word(desk + WAKE))
+    }
+    let abandoned = false
+    for i in 0..THREADS {
+        if desks[i] == 0 { continue }
+        if threads[i] == 0 {
+            clear_away(desks[i])
+            continue
+        }
+        // It may be waiting its turn behind other programs.
+        let _ = Os.priority(threads[i], 1)
+        if Os.wait(threads[i], if abandoned { 0 } else { GRACE_MS }) == 0 {
+            clear_away(desks[i])
+        } else {
+            Os.lock(desks[i] + LOCK)
+            let gone = word(desks[i] + STOP) == LEFT
+            put_word(desks[i] + STOP, LEFT)
+            Os.unlock(desks[i] + LOCK)
+            if gone { clear_away(desks[i]) } else { abandoned = true }
+        }
+        let _ = Os.close_handle(threads[i])
+    }
+    // A thread left behind may still ring it.
+    if news != 0 && !abandoned { let _ = Os.close_handle(news) }
+}
+
+priv fn decode_done(bytes: [u8]) -> Option<Done> {
+    let .Ok(r) = try bind.reader(bytes) else { return .None }
+    (try Done.unpack(bytes, mut r)).ok()
+}
+
+priv fn decode_job(bytes: [u8]) -> Option<Job> {
+    let .Ok(r) = try bind.reader(bytes) else { return .None }
+    (try Job.unpack(bytes, mut r)).ok()
+}
+
+// The threads
+
+/// One of the two is there. A linear value cannot be in an `Option` that is looked into, hence the lists.
+///
+/// `count` is how many frames a GIF has.
+priv linear struct Film { gif: Vec<media.Gif>, webm: Vec<webm.Streamer>, file: u64, count: u32 }
+
+priv linear struct Show {
+    track: u32
+    epoch: u32
+    film: Film
+    fit: Fit
+    /// Frames still wanted.
+    wanted: u32 = 0
+    first: bool = false
+    /// Its end has been reported, and nobody has asked for more yet.
+    ended: bool = false
+    any: bool = false
+}
+
+/// Pixels passed on by address.
+priv struct Lent { at: u64, rgba: Vec<u8> }
+
+priv linear struct Worker { desk: u64, shows: Vec<Show>, lent: Vec<Lent>, spare: Vec<Vec<u8>>, jobs: Vec<Job>, bytes: Vec<u8> }
+
+@c_fn("themes_worker")
+fn worker(desk: u64) -> u32 {
+    provide { Os } { work(desk) }
+    0
+}
+
+priv fn work(desk: u64) needs { Os } {
+    // Pictures can wait; the next frame of a film cannot. The frame loop itself should be above both.
+    if word(desk + PATIENT_ONE) != 0 { let _ = Os.priority(Os.this_thread(), -1) }
+    let w = Worker { desk, shows: Vec.new_linear<Show>(), lent: [], spare: [], jobs: [], bytes: [] }
+    let wake = word(desk + WAKE)
+    while word(desk + STOP) == 0 {
+        while collect(desk, JOBS, mut w.bytes) {
+            if decode_job(w.bytes) is .Some(job) { w.jobs.push(move job) }
+        }
+        for job in move std.mem.take(mut w.jobs) {
+            // A picture can take long.
+            if word(desk + STOP) != 0 { break }
+            w.obey(move job)
+        }
+        // Looked at last of all: a message posted after this rings.
+        if !w.step() && word(desk + JOBS) == word(desk + JOBS + 8) { let _ = Os.wait(wake, std.u32.MAX) }
+    }
+    let Worker { shows, .. } = move w
+    shows.drain_with { move s => close_show(move s) }
+    Os.lock(desk + LOCK)
+    let alone = word(desk + STOP) == LEFT
+    put_word(desk + STOP, LEFT)
+    Os.unlock(desk + LOCK)
+    if alone { clear_away(desk) }
+}
+
+priv fn Worker.answer(mut w: Worker, done: Done) needs { Os } {
+    w.bytes.clear()
+    done.pack(mut w.bytes.items)
+    // The frame loop may be held up for a while, but not for good.
+    while !post(w.desk, DONE, w.bytes) && word(w.desk + STOP) == 0 { let _ = Os.wait(word(w.desk + WAKE), 5) }
+    let _ = Os.set_event(word(w.desk + NEWS))
+}
+
+priv fn Worker.lend(mut w: Worker, width: u32, height: u32, move rgba: Vec<u8>) -> Pixels needs { Os } {
+    let at = Os.address(rgba, 0, 0)
+    w.lent.push(Lent { at, rgba: move rgba })
+    Pixels { at, width, height }
+}
+
+priv fn Worker.obey(mut w: Worker, move job: Job) needs { Os } {
+    match move job {
+        .Still { file, rev, path, fit } => {
+            let made = try { decode_still(path, fit)? }
+            match move made {
+                .Ok(s) => {
+                    let media.Still { width, height, rgba } = move s
+                    let pixels = w.lend(width, height, move rgba)
+                    w.answer(.Still { file, rev, pixels })
+                }
+                .Err(e) => w.answer(.Bad { file, rev, why: e.why, later: e.later })
+            }
+        }
+        .Open { track, epoch, path, fit } => {
+            w.stop(track)
+            match try { open_film(path, fit)? } {
+                .Ok(film) => w.shows.push_linear(Show { track, epoch, film: move film, fit })
+                .Err(e) => w.answer(.Broken { track, epoch, why: e.why, later: e.later })
+            }
+        }
+        .More { track, epoch, count, first } => {
+            for i in 0..w.shows.len_linear() {
+                if w.shows[i].track == track && w.shows[i].epoch == epoch {
+                    w.shows[i].wanted += count
+                    w.shows[i].first = first
+                }
+            }
+        }
+        .Again { track, epoch } => {
+            for i in 0..w.shows.len_linear() { if w.shows[i].track == track && w.shows[i].epoch == epoch { w.shows[i].ended = false } }
+        }
+        .Stop { track } => w.stop(track)
+        .Free { at } => {
+            if w.lent.find_index({ l => l.at == at }) is .Some(i) && w.lent.try_remove(i) is .Some(l) {
+                let Lent { rgba, .. } = move l
+                // The next frame of a film has the same size.
+                if w.shows.len_linear() > 0 && w.spare.len() < 2 { w.spare.push(move rgba) }
+            }
+        }
+    }
+}
+
+priv fn Worker.stop(mut w: Worker, track: u32) needs { Os } {
+    for i in 0..w.shows.len_linear() {
+        if w.shows[i].track == track {
+            if (try w.shows.swap_remove(i)).ok() is .Some(s) { close_show(move s) }
+            break
+        }
+    }
+    if w.shows.len_linear() == 0 { w.spare.clear() }
+}
+
+/// Decodes one frame, of the clip that needs it most. False if none does.
+priv fn Worker.step(mut w: Worker) -> bool needs { Os } {
+    let best: Option<u64> = .None
+    for i in 0..w.shows.len_linear() {
+        if w.shows[i].wanted == 0 || w.shows[i].ended { continue }
+        if best.is_none() || w.shows[i].first { best = .Some(i) }
+    }
+    let .Some(i) = best else { return false }
+    let (track, epoch) = (w.shows[i].track, w.shows[i].epoch)
+    let rgba = (try w.spare.pop()).ok() ?? []
+    match try { next_frame(mut w.shows[i].film, mut rgba)? } {
+        .Ok(.Some(f)) => {
+            w.shows[i].wanted -= 1
+            w.shows[i].any = true
+            let pixels = w.lend(f.width, f.height, move rgba)
+            let film = w.shows[i].film
+            let count = if film.count > 0 { film.count } else { (film.webm[0].at_least() / f.delay).to_u32() }
+            w.answer(.Frame { track, epoch, pixels, delay: f.delay, count })
+        }
+        .Ok(.None) => {
+            let any = w.shows[i].any
+            let why = rewind(mut w.shows[i].film)
+            w.shows[i].ended = true
+            if any {
+                w.answer(.End { track, epoch, why })
+            } else {
+                w.answer(.Broken { track, epoch, why: if why.is_empty() { "has nothing in it that can be shown" } else { why }, later: false })
+                w.stop(track)
+            }
+        }
+        .Err(e) => {
+            w.answer(.Broken { track, epoch, why: e.why.clone(), later: false })
+            w.stop(track)
+        }
+    }
+    true
+}
+
+priv fn close_show(move s: Show) needs { Os } {
+    let Show { film, .. } = move s
+    let Film { webm, file, .. } = move film
+    webm.drain_with { move m => m.close() }
+    if file != 0 { shut(file) }
+}
+
+priv fn decode_still(path: str, fit: Fit) -> media.Still needs { Os } fails { Trouble } {
+    let bytes = read_file(path)?
+    let (w, h) = measure(bytes) ?? (0, 0)
+    media.load_still(bytes, fit.side(w, h)) catch { e => fail Trouble { why: e.message("").trim().clone(), later: false } }
+}
+
+priv fn open_film(path: str, fit: Fit) -> Film needs { Os } fails { Trouble } {
+    let (file, size) = open_file(path)?
+    let start: Vec<u8> = []
+    let good = read_at(file, 0, std.num.min(size, 32), mut start)
+    if good && start.view_of().starts_with(b"GIF8") {
+        shut(file)
+        let bytes = read_file(path)?
+        let (w, h) = measure(bytes) ?? (0, 0)
+        let count = std.num.max(gif_frames(bytes), 1)
+        let gif = media.Gif.open(move bytes, fit.side(w, h)) catch { e => fail Trouble { why: e.message("").trim().clone(), later: false } }
+        return Film { gif: [move gif], webm: Vec.new_linear<webm.Streamer>(), file: 0, count }
+    }
+    match try { webm.Streamer.open(size, std.num.max(fit.width, fit.height), { at, len, mut into => read_at(file, at, len, mut into) })? } {
+        .Ok(s) => {
+            let (w, h) = s.size()
+            s.limit(fit.side(w.to_u32(), h.to_u32()))
+            let film = Film { gif: [], webm: Vec.new_linear<webm.Streamer>(), file, count: 0 }
+            film.webm.push_linear(move s)
+            film
+        }
+        .Err(e) => {
+            shut(file)
+            fail Trouble { why: e.text(), later: false }
+        }
+    }
+}
+
+priv fn next_frame(mut f: Film, mut rgba: Vec<u8>) -> Option<webm.Frame> needs { Os } fails { Trouble } {
+    if !f.gif.is_empty() {
+        if !f.gif[0].next() { return .None }
+        let g = f.gif[0]
+        let n = g.rgba().len()
+        if rgba.len() != n { rgba = Vec.zeroed_u8(n) }
+        rgba.copy_from_slice(0, g.rgba(), 0, n)
+        return .Some(webm.Frame { width: g.width(), height: g.height(), delay: g.delay() })
+    }
+    let file = f.file
+    f.webm[0].next_frame(mut rgba, { at, len, mut into => read_at(file, at, len, mut into) }) catch { e => fail Trouble { why: e.text(), later: false } }
+}
+
+/// Back to the start. Answers what was wrong on the way, or nothing.
+priv fn rewind(mut f: Film) -> str {
+    if !f.gif.is_empty() {
+        f.gif[0].reset()
+        return ""
+    }
+    let why = if f.webm[0].fault() is .Some(e) { "plays, but not all of it: it ${e.text()}" } else { "" }
+    f.webm[0].reset()
+    why
+}

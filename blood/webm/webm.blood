@@ -1,60 +1,36 @@
-/// WebM animation: a file's VP8 or VP9 track as RGBA frames with their durations. Decoding is libvpx, called
-/// straight from Blood; see `package.blood` for where the library comes from.
+/// WebM animation: a file's VP8 or VP9 track as RGBA frames with their durations.
+///
+///     let s = webm.Streamer.open(size, 1920, { at, len, mut into => read(file, at, len, mut into) })?
+///     while s.next_frame(mut rgba, { at, len, mut into => .. })? is .Some(f) { .. }    // f.width, f.height, f.delay
+///     s.reset()                                                                        // and round again
+///     s.close()
+///
+/// The film is read some seconds at a time through the caller's function, which fills `into` with exactly `len` bytes of
+/// the file or answers false.
+///
+/// Transparency is played when the file has it. Colours follow what the video says of itself: BT.601, BT.709, BT.2020 and
+/// SMPTE 240M, in the limited range of television or the full one. Damage costs the frames it touches and those built on
+/// them; what comes after the next key frame plays.
 namespace webm
 
-@repr(transparent) @derive(Copy)
-struct Interface { priv raw: u64 }
-
-@repr(transparent) @derive(Copy)
-struct ImageRef { priv raw: u64 }
-
-/// `vpx_codec_ctx_t`: seven words on 64-bit targets, none of which Blood reads.
-@repr(C) @derive(Copy)
-struct Context { words: [u64; 7] = [0; 7] }
-
-/// The head of `vpx_image_t`.
-@repr(C)
-struct Image {
-    fmt: u32 = 0, cs: u32 = 0, range: u32 = 0, w: u32 = 0, h: u32 = 0, bit_depth: u32 = 0
-    d_w: u32 = 0, d_h: u32 = 0, r_w: u32 = 0, r_h: u32 = 0, x_shift: u32 = 0, y_shift: u32 = 0
-    planes: [u64; 4] = [0; 4]
-    stride: [i32; 4] = [0; 4]
+/// Why a file will not play, to follow its name.
+@derive(Copy, Eq)
+pub enum Error {
+    File(webm.demux.Error)
+    Vp8(vp8.Error)
+    Vp9(vp9.Error)
+    /// Nothing in it can be shown, and no part of it says why.
+    Empty
 }
 
-priv const IMAGE_BYTES: u64 = 96
-
-/// `VPX_DECODER_ABI_VERSION` of the headers this was written against. A library with another layout refuses it.
-priv const ABI: i32 = 12
-
-/// The decoder. Provide this wherever a `Streamer` is used.
-pub shareable extern service Vpx {
-    fn vp8() -> Interface = "vpx_codec_vp8_dx"
-    fn vp9() -> Interface = "vpx_codec_vp9_dx"
-    fn init(mut c: Context, codec: Interface, config: u64, flags: i32, abi: i32) -> i32 = "vpx_codec_dec_init_ver"
-    fn decode(mut c: Context, @ptr data: [u8], len: u32, user: u64, deadline: i32) -> i32 = "vpx_codec_decode"
-    fn get_frame(mut c: Context, mut at: u64) -> Option<ImageRef> = "vpx_codec_get_frame"
-    fn destroy(mut c: Context) -> i32 = "vpx_codec_destroy"
-    fn error(c: Context) -> Option<std.ffi.CStr> = "vpx_codec_error"
-    fn detail(c: Context) -> Option<std.ffi.CStr> = "vpx_codec_error_detail"
-    fn copy_image(mut to: Image, from: ImageRef, bytes: std.ffi.CSize) -> u64 = "memcpy"
-    fn convert(
-        y: u64, y_len: u64, u: u64, u_len: u64, v: u64, v_len: u64, mut out: [u8]
-        w: u64, h: u64, y_stride: u64, u_stride: u64, v_stride: u64
-    ) = "trance_webm_convert"
+pub fn Error.text(e: Error) -> str {
+    match e {
+        .File(why) => why.text()
+        .Vp8(why) => "cannot be played: ${why.text()}"
+        .Vp9(why) => "cannot be played: ${why.text()}"
+        .Empty => "has no frames in it"
+    }
 }
-
-/// Going out through C and back in turns the decoder's raw planes into bounds-checked slices without `std.Unsafe`,
-/// which only a program's `main` could grant.
-@c_fn("trance_webm_convert")
-priv fn convert_entry(
-    y: [u8], u: [u8], v: [u8], mut out: [u8], w: u64, h: u64, y_stride: u64, u_stride: u64, v_stride: u64
-) {
-    webm.convert.frame(y, u, v, mut out, w, h, y_stride, u_stride, v_stride)
-}
-
-/// A complete message, worded as the C++ player prints it.
-@derive(Show)
-pub struct Error { pub message: str }
 
 /// Shown when the file does not give a rate.
 pub const DEFAULT_DELAY: f32 = 0.05
@@ -67,14 +43,11 @@ pub struct Frame {
     pub delay: f32
 }
 
-/// How long frames last: the track's declared rate, or else the gap between block timestamps, which is one frame late.
-@derive(Copy, Eq)
-struct Pace { delay: f32 = DEFAULT_DELAY, fixed: bool = false, previous_ns: Option<i64> = .None }
+/// A nonsense time would freeze one frame on screen or spin the decoder.
+priv fn sane(delay: f32) -> bool { delay >= 1.0 / 240.0 && delay <= 10.0 }
 
-/// A nonsense rate would freeze one frame on screen or spin the decoder.
-priv fn sane(delay: f32) -> bool { delay >= 1.0 / 240.0 && delay <= 2.0 }
-
-fn Pace.of(default_duration_ns: u64, frame_rate: f64) -> Pace {
+/// What the track declares, or the default.
+fn declared(default_duration_ns: u64, frame_rate: f64) -> f32 {
     let delay: f32 = if default_duration_ns > 0 {
         default_duration_ns.to_f32() / 1e9
     } else if frame_rate > 0.0 {
@@ -82,132 +55,174 @@ fn Pace.of(default_duration_ns: u64, frame_rate: f64) -> Pace {
     } else {
         0.0
     }
-    if sane(delay) { Pace { delay, fixed: true } } else { Pace {} }
+    if sane(delay) { delay } else { DEFAULT_DELAY }
 }
 
-fn Pace.show(mut p: Pace, time_ns: i64) {
-    if p.fixed { return }
-    if p.previous_ns is .Some(before) && time_ns > before {
-        let gap: f32 = (time_ns - before).to_f32() / 1e9
-        if sane(gap) { p.delay = gap }
+/// One decoder, in the list of its kind. A decoder inside an `enum` could not be used without moving it out and back.
+priv linear struct Codec { vp8: Vec<vp8.Decoder>, vp9: Vec<vp9.Decoder> }
+
+priv fn Codec.new(kind: webm.demux.Codec) -> Codec {
+    let c = Codec { vp8: Vec.new_linear<vp8.Decoder>(), vp9: Vec.new_linear<vp9.Decoder>() }
+    match kind {
+        .Vp8 => c.vp8.push_linear(vp8.Decoder.new())
+        .Vp9 => c.vp9.push_linear(vp9.Decoder.new())
     }
-    if time_ns >= 0 { p.previous_ns = .Some(time_ns) }
+    c
+}
+
+priv fn Codec.close(move c: Codec) {
+    let Codec { vp8, vp9 } = move c
+    vp8.drain_with { move d => d.close() }
+    vp9.drain_with { move d => d.close() }
+}
+
+/// Lends the picture in `packet` to `then`, if it has one to show.
+priv fn Codec.decode(mut c: Codec, packet: [u8], then: webm.convert.Planes -> ()) fails { Error } {
+    if c.vp8.len_linear() > 0 {
+        let shown = c.vp8[0].decode(packet) catch { e => fail .Vp8(e) }
+        let .Some(p) = shown else { return }
+        then(webm.convert.Planes { width: p.width.to_u64(), height: p.height.to_u64(), y: p.y, u: p.u, v: p.v, y_stride: p.stride, uv_stride: p.stride })
+        return
+    }
+    let _ = c.vp9[0].decode(packet) catch { e => fail .Vp9(e) }
+    let .Some(p) = c.vp9[0].picture() else { return }
+    then(webm.convert.Planes { width: p.width.to_u64(), height: p.height.to_u64(), y: p.y, u: p.u, v: p.v, y_stride: p.y_stride, uv_stride: p.uv_stride })
 }
 
 /// An open animation. Linear, so forgetting `close` does not compile.
 pub linear struct Streamer {
-    priv name: str
-    priv file: std.ReadMap
+    /// The part of the file being played.
+    priv chunk: Vec<u8>
     priv movie: webm.demux.Movie
     priv cursor: webm.demux.Cursor
-    priv codec: Context
-    /// Position in the frames of the last decoded packet, or `None` when the next packet is due.
-    priv drain: Option<u64>
-    priv packet_ns: i64
-    priv pace: Pace
-    priv failed: bool
+    priv codec: Codec
+    priv alpha: Codec
+    priv painter: webm.convert.Painter
+    priv colours: Colours
+    /// The last frame's, for one that does not say how long it lasts.
+    priv delay: f32
+    /// Frames shown since the start or the last `reset`, and the first thing that went wrong.
+    priv shown: u64
+    priv fault: Option<Error>
 }
 
-priv fn codec_error(name: str, what: str, codec: Context) -> Error needs { Vpx } {
-    let message = "couldn't load $name: $what"
-    if Vpx.error(codec) is .Some(e) { message.push(": ${e.to_str() ?? "?"}") }
-    if Vpx.detail(codec) is .Some(e) { message.push(": ${e.to_str() ?? "?"}") }
-    Error { message }
-}
-
-priv fn start(d: [u8], name: str) -> (webm.demux.Movie, Context) needs { Vpx } fails { Error } {
-    let movie = try { webm.demux.open(d)? } catch { e => fail Error { message: "couldn't load $name: ${e.text()}" } }
-    let codec = Context {}
-    let decoder = match movie.codec { .Vp8 => Vpx.vp8(), .Vp9 => Vpx.vp9() }
-    if Vpx.init(mut codec, decoder, 0, 0, ABI) != 0 { fail codec_error(name, "initialising codec", codec) }
-    (move movie, codec)
-}
-
-/// Plays `file`; `name` is only for messages.
-pub fn Streamer.new(move file: std.ReadMap, name: str) -> Streamer needs { Vpx } fails { Error } {
-    match try { start(file.view_of(), name)? } {
-        .Ok((movie, codec)) => {
-            let pace = Pace.of(movie.default_duration_ns, movie.frame_rate)
-            Streamer {
-                name: name.clone(), file, movie, cursor: webm.demux.Cursor.new(), codec
-                drain: .None, packet_ns: 0, pace, failed: false
-            }
-        }
-        .Err(e) => {
-            let _ = try file.close()
-            fail move e
-        }
+/// Opens a film of `size` bytes. `max_side` is the longest side worth having. A larger picture comes at a half, a quarter or
+/// an eighth of its size: the smallest of them that is still at least three quarters of `max_side`.
+pub fn Streamer.open(size: u64, max_side: u32, fetch: (u64, u64, mut Vec<u8>) -> bool) -> Streamer fails { Error } {
+    let movie = webm.demux.open(size, fetch) catch { e => fail .File(e) }
+    Streamer {
+        delay: declared(movie.default_duration_ns, movie.frame_rate)
+        colours: Colours { vp9: movie.codec is .Vp9, file: movie.colour, video: webm.demux.Colour {} }
+        codec: Codec.new(movie.codec), alpha: Codec.new(movie.codec), chunk: []
+        movie, cursor: webm.demux.Cursor.new(), painter: webm.convert.Painter.new(max_side), shown: 0, fault: .None
     }
 }
 
-/// Maps the file instead of reading it, so a long clip costs only the pages its current frame touches.
-pub fn Streamer.open(path: str) -> Streamer needs { std.sys.Fs, Vpx } fails { Error } {
-    let file = try { std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))? } catch {
-        std.sys.IoError { .. } => fail Error { message: "couldn't open $path" }
-    }
-    Streamer.new(move file, path)?
+pub fn Streamer.close(move s: Streamer) {
+    let Streamer { codec, alpha, .. } = move s
+    codec.close()
+    alpha.close()
 }
 
-pub fn Streamer.close(move s: Streamer) needs { Vpx } {
-    let Streamer { file, codec, .. } = move s
-    let _ = Vpx.destroy(mut codec)
-    let _ = try file.close()
-}
+/// The size the file declares, as it is stored and not as it will come out, or zeros.
+pub fn Streamer.size(s: Streamer) -> (u64, u64) { (s.movie.width, s.movie.height) }
 
-/// False once a frame has failed; `next_frame` then has nothing more to give.
-pub fn Streamer.success(s: Streamer) -> bool { !s.failed }
+/// The film is at least this many seconds long. 0 for a short one.
+pub fn Streamer.at_least(s: Streamer) -> f32 { s.movie.least_ns().to_f32() / 1e9 }
+
+/// Another limit on the size, from the next frame on.
+pub fn Streamer.limit(mut s: Streamer, max_side: u32) { s.painter.limit(max_side) }
 
 /// Back to the first frame.
 pub fn Streamer.reset(mut s: Streamer) {
     s.cursor = webm.demux.Cursor.new()
-    s.drain = .None
-    s.pace.previous_ns = .None
+    s.shown = 0
+    s.fault = .None
 }
 
-/// Decodes the next frame into `rgba` (RGBA8, top row first), which is resized only when the frame size changes.
-/// `None` is the end of the file. A failure is final.
-pub fn Streamer.next_frame(mut s: Streamer, mut rgba: Vec<u8>) -> Option<Frame> needs { Vpx } fails { Error } {
-    if s.failed { return .None }
-    errdefer mark_failed(mut s)
-    while true {
-        if s.drain is .Some(position) {
-            let at = position
-            let shown = Vpx.get_frame(mut s.codec, mut at)
-            s.drain = if shown.is_some() { .Some(at) } else { .None }
-            if shown is .Some(image) {
-                s.pace.show(s.packet_ns)
-                return present(image, s.pace.delay, mut rgba)
-            }
-        }
-        let next = try { webm.demux.next(s.movie, s.file.view_of(), mut s.cursor)? } catch {
-            e => fail Error { message: "couldn't load ${s.name}: ${e.text()}" }
-        }
-        let .Some(p) = next else { return .None }
-        let data = s.file.view_of()[p.at..p.at + p.len]
-        if Vpx.decode(mut s.codec, data, p.len.to_u32(), 0, 0) != 0 { fail codec_error(s.name, "decoding frame", s.codec) }
-        s.packet_ns = p.time_ns
-        s.drain = .Some(0)
+/// The first thing wrong since the start or the last `reset`, though the rest played.
+pub fn Streamer.fault(s: Streamer) -> Option<Error> { s.fault }
+
+/// Decodes the next frame into `rgba` (RGBA8, top row first, not premultiplied), which is resized only when the frame size
+/// changes. `None` is the end of the file. Fails only if the whole file gave nothing to show.
+pub fn Streamer.next_frame(mut s: Streamer, mut rgba: Vec<u8>, fetch: (u64, u64, mut Vec<u8>) -> bool) -> Option<Frame> fails { Error } {
+    loop {
+        let next = webm.demux.next(s.movie, mut s.chunk, mut s.cursor, fetch) catch { e => {
+            s.blame(.File(e))
+            .None
+        } }
+        let .Some(p) = next else { break }
+        let shown = try { s.paint(p, mut rgba)? } catch { e => {
+            s.blame(e)
+            .None
+        } }
+        let .Some((width, height)) = shown else { continue }
+        s.delay = s.lasts(p.time_ns)
+        s.shown += 1
+        return .Some(Frame { width: width.to_u32(), height: height.to_u32(), delay: s.delay })
     }
+    if s.shown == 0 { fail s.fault ?? .Empty }
     .None
 }
 
-priv fn mark_failed(mut s: Streamer) { s.failed = true }
+priv fn Streamer.blame(mut s: Streamer, why: Error) { if s.fault.is_none() { s.fault = .Some(why) } }
 
-priv fn present(image: ImageRef, delay: f32, mut rgba: Vec<u8>) -> Option<Frame> needs { Vpx } {
-    let i = Image {}
-    let _ = Vpx.copy_image(mut i, image, std.ffi.CSize.from_u64(IMAGE_BYTES))
-    if i.d_w == 0 || i.d_h == 0 { return .None }
-    let w = i.d_w.to_u64()
-    let h = i.d_h.to_u64()
-    if rgba.len() != w * h * 4 { rgba = Vec.filled(w * h * 4, 0) }
-    let rows = (h + 1) / 2 - 1
-    let half = (w + 1) / 2
-    let ys = i.stride[0].to_u64()
-    let us = i.stride[1].to_u64()
-    let vs = i.stride[2].to_u64()
-    Vpx.convert(
-        i.planes[0], (h - 1) * ys + w, i.planes[1], rows * us + half, i.planes[2], rows * vs + half, mut rgba
-        w, h, ys, us, vs
-    )
-    .Some(Frame { width: i.d_w, height: i.d_h, delay })
+/// What is known of the colours: from the file, and from the latest VP9 key frame that said.
+@derive(Copy)
+struct Colours { vp9: bool, file: webm.demux.Colour, video: webm.demux.Colour }
+
+/// The size of the picture now in `rgba`, or `None` if this packet only serves later ones.
+priv fn paint(mut codec: Codec, mut painter: webm.convert.Painter, colours: Colours, packet: [u8], mut rgba: Vec<u8>) -> Option<(u64, u64)> fails { Error } {
+    let size: Option<(u64, u64)> = .None
+    codec.decode(packet, { planes =>
+        size = .Some(painter.paint(planes, matrix_for(colours, planes.width, planes.height), mut rgba))
+    })?
+    size
+}
+
+/// Its decoder needs the hidden packets too. One that cannot be read leaves the picture solid.
+priv fn fade(mut codec: Codec, mut painter: webm.convert.Painter, packet: [u8], shown: bool, mut rgba: Vec<u8>) {
+    let _ = try codec.decode(packet, { planes => if shown { painter.fade(planes, mut rgba) } })
+}
+
+priv fn Streamer.paint(mut s: Streamer, p: webm.demux.Packet, mut rgba: Vec<u8>) -> Option<(u64, u64)> fails { Error } {
+    let packet = s.chunk[p.at..p.at + p.len]
+    if s.colours.vp9 && spoken_colour(packet) is .Some(c) { s.colours.video = c }
+    let size = paint(mut s.codec, mut s.painter, s.colours, s.chunk[p.at..p.at + p.len], mut rgba)?
+    if p.alpha_len > 0 && s.movie.alpha {
+        fade(mut s.alpha, mut s.painter, s.chunk[p.alpha_at..p.alpha_at + p.alpha_len], size.is_some(), mut rgba)
+    }
+    size
+}
+
+/// How long the frame at `time_ns` lasts: until the next one that shows.
+priv fn Streamer.lasts(s: Streamer, time_ns: i64) -> f32 {
+    let vp9 = s.colours.vp9
+    let .Some(next) = webm.demux.due(s.movie, s.chunk, s.cursor, { p => vp9 || p[0] & 16 != 0 }) else { return s.delay }
+    let gap: f32 = (next - time_ns).to_f32() / 1e9
+    if time_ns >= 0 && sane(gap) { gap } else { s.delay }
+}
+
+/// The colours a VP9 key frame declares, or `None` if it leaves them open or is no key frame. Its header starts with marker,
+/// profile, "show an old frame", "not a key frame", two flags, 24 fixed bits, three of colour space and one of range.
+fn spoken_colour(packet: [u8]) -> Option<webm.demux.Colour> {
+    if packet.len() < 5 || packet[0] & 0xFC != 0x80 || packet[1] != 0x49 || packet[2] != 0x83 || packet[3] != 0x42 { return .None }
+    let full = packet[4] & 16 != 0
+    let matrix: u64 = match packet[4] >> 5 { 1 => 6, 2 => 1, 3 => 6, 4 => 7, 5 => 9, _ => 0 }
+    if matrix == 0 && !full { return .None }
+    .Some(webm.demux.Colour { matrix, full })
+}
+
+/// The video's word first, then the file's. Where neither speaks, VP8 is BT.601 by its definition, and VP9 is what other
+/// players take it for: BT.709 in high definition and BT.601 below.
+fn matrix_for(c: Colours, width: u64, height: u64) -> webm.convert.Matrix {
+    let kind = if c.video.matrix != 0 { c.video.matrix } else { c.file.matrix }
+    let full = c.video.full || c.file.full
+    match kind {
+        1 => webm.convert.matrix(0.2126, 0.0722, full)
+        4 | 5 | 6 => webm.convert.matrix(0.299, 0.114, full)
+        7 => webm.convert.matrix(0.212, 0.087, full)
+        9 | 10 => webm.convert.matrix(0.2627, 0.0593, full)
+        _ => if c.vp9 && (width >= 1280 || height > 576) { webm.convert.matrix(0.2126, 0.0722, full) } else { webm.convert.matrix(0.299, 0.114, full) }
+    }
 }

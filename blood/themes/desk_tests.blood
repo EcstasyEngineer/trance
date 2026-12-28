@@ -1,0 +1,162 @@
+/// A stand-in for the threads and the renderer, so that the bank can be tested to the tick. It checks as it goes that no texture
+/// is used before it is complete or after it is dropped, and that every pixel lent is given back.
+namespace themes
+
+/// Files are what their names say: `4x3-a.png` is that size, `4x3x10-a.gif` has ten frames, and `broken.png` cannot be read.
+fn shape(path: str) -> Option<(u32, u32, u32)> {
+    let from: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' { from = i + 1 } }
+    let n: [u32; 3] = [0; 3]
+    let k: u64 = 0
+    for i in from..path.len() {
+        let c = path.byte(i)
+        if c >= '0' && c <= '9' { n[k] = n[k] * 10 + (c - '0').to_u32() } else if c == 'x' && k < 2 { k += 1 } else { break }
+    }
+    if n[0] == 0 || n[1] == 0 { .None } else { .Some((n[0], n[1], std.num.max(n[2], 1))) }
+}
+
+@derive(Copy)
+struct FakeClip { track: u32, epoch: u32, width: u32, height: u32, frames: u32, at: u32 = 0, wanted: u32 = 0, ended: bool = false }
+
+struct Stage {
+    clips: Vec<FakeClip> = []
+    next_at: u64 = 1_000_000
+    /// Addresses lent and not given back, with their bytes.
+    lent: Vec<(u64, u64)> = []
+    /// Texture ids, and how many rows each has.
+    textures: Vec<(core.Picture, u32)> = []
+    held: Vec<u64> = []
+    /// Answers wait here while `slow`.
+    slow: bool = false
+    waiting: Vec<Done> = []
+    loads: u64 = 0
+    /// Bytes sent in a frame, and pieces another thread is still copying.
+    budget: u64 = 1_000_000_000_000
+    copying: Vec<Piece> = []
+    /// Copies take until the next frame.
+    porter: bool = false
+    delay: f32 = 0.1
+    most_graphics: u64 = 0
+    most_main: u64 = 0
+    /// Longest any side of a decoded picture was.
+    longest: u32 = 0
+}
+
+fn Stage.lend(mut s: Stage, w: u32, h: u32) -> Pixels {
+    let p = Pixels { at: s.next_at, width: w, height: h }
+    s.next_at += p.bytes() + 64
+    s.lent.push((p.at, p.bytes()))
+    s.longest = std.num.max(s.longest, std.num.max(w, h))
+    p
+}
+
+priv fn Stage.obey(mut s: Stage, move job: Job) {
+    match move job {
+        .Still { file, rev, path, fit } => {
+            s.loads += 1
+            match shape(path) {
+                .None => s.waiting.push(.Bad { file, rev, why: "is damaged", later: path.contains("later") })
+                .Some((w, h, _)) => {
+                    let side = fit.side(w, h)
+                    let long = std.num.max(w, h)
+                    let (w, h) = if side < long { (std.num.max(w * side / long, 1), std.num.max(h * side / long, 1)) } else { (w, h) }
+                    let pixels = s.lend(w, h)
+                    s.waiting.push(.Still { file, rev, pixels })
+                }
+            }
+        }
+        .Open { track, epoch, path, .. } => {
+            s.clips.retain { c => c.track != track }
+            match shape(path) {
+                .None => s.waiting.push(.Broken { track, epoch, why: "is damaged", later: false })
+                .Some((width, height, frames)) => s.clips.push(FakeClip { track, epoch, width, height, frames })
+            }
+        }
+        .More { track, epoch, count, .. } => { for c in mut s.clips { if c.track == track && c.epoch == epoch { c.wanted += count } } }
+        .Again { track, epoch } => { for c in mut s.clips { if c.track == track && c.epoch == epoch { c.ended = false } } }
+        .Stop { track } => s.clips.retain { c => c.track != track }
+        .Free { at } => {
+            assert s.lent.any({ l => l.0 == at })
+            s.lent.retain { l => l.0 != at }
+        }
+    }
+}
+
+priv fn Stage.decode(mut s: Stage) {
+    for i in 0..s.clips.len() {
+        while s.clips[i].wanted > 0 && !s.clips[i].ended {
+            let (track, epoch) = (s.clips[i].track, s.clips[i].epoch)
+            if s.clips[i].at == s.clips[i].frames {
+                s.clips[i].at = 0
+                s.clips[i].ended = true
+                s.waiting.push(.End { track, epoch, why: "" })
+                continue
+            }
+            s.clips[i].at += 1
+            s.clips[i].wanted -= 1
+            let pixels = s.lend(s.clips[i].width, s.clips[i].height)
+            s.waiting.push(.Frame { track, epoch, pixels, delay: s.delay, count: if s.clips[i].frames > 100 { s.clips[i].frames } else { 0 } })
+        }
+    }
+}
+
+/// One frame of a player that has all the time in the world, without the pattern's part.
+fn Stage.turn(mut s: Stage, mut b: Bank, ns: u64) {
+    b.update(ns)
+    if !s.slow { for d in move std.mem.take(mut s.waiting) { b.deliver(move d) } }
+    for (_, job) in move std.mem.take(mut b.out.jobs) { s.obey(move job) }
+    s.decode()
+    let gone: Vec<u64> = []
+    b.drops(s.held, mut gone)
+    for id in gone {
+        assert s.textures.any({ t => t.0.id == id })
+        s.textures.retain { t => t.0.id != id }
+    }
+    for p in move std.mem.take(mut s.copying) { s.finish(mut b, p) }
+    let left = s.budget
+    while left > 0 && b.piece(if s.porter { 5000 } else { 1 << 20 }) is .Some(p) {
+        left = left.saturating_sub(p.bytes)
+        // The memory it points into is still lent.
+        assert s.lent.any({ l => p.at >= l.0 && p.at + p.bytes <= l.0 + l.1 })
+        if p.first_row == 0 { s.textures.push((p.picture, 0)) }
+        if s.porter { s.copying.push(p) } else { s.finish(mut b, p) }
+    }
+    let bytes: u64 = 0
+    for t in s.textures { bytes += weight_of(t.0) }
+    let f = b.figures()
+    assert f.graphics == bytes
+    s.most_graphics = std.num.max(s.most_graphics, bytes)
+    s.most_main = std.num.max(s.most_main, f.main)
+}
+
+priv fn Stage.finish(mut s: Stage, mut b: Bank, p: Piece) {
+    assert s.lent.any({ l => p.at >= l.0 && p.at + p.bytes <= l.0 + l.1 })
+    for t in mut s.textures {
+        if t.0.id == p.picture.id {
+            assert t.1 == p.first_row
+            t.1 += p.rows
+        }
+    }
+    b.placed(p)
+}
+
+/// What is about to be drawn is there, all of it.
+fn Stage.check(s: Stage, p: core.Picture) {
+    if p.id == 0 { return }
+    assert s.textures.any({ t => t.0.id == p.id && t.1 == p.height })
+}
+
+fn Stage.settle(mut s: Stage, mut b: Bank) { for _ in 0..200u64 { s.turn(mut b, 1_000_000) } }
+
+fn a_bank(mb: u64) -> Bank { Bank.new(Options { root: "", width: 1920, height: 1080, memory: Memory { graphics: mb * MB, main: 32 * MB }, seed: 7 }) }
+
+/// A theme of files, `count` of each name with `*` for a number. `home` is the folder they are in, and ids are its number in thousands.
+fn some_files(home: u32, name: str, count: u32, from: u32 = 1) -> Vec<show.File> {
+    [show.File { id: home * 1000 + from + i, rev: 1, home, path: "$home/${name.replace("*", "$i")}" } for i in 0..count]
+}
+
+fn a_theme(id: u32, weight: u32, move pictures: Vec<show.File>, move clips: Vec<show.File> = [], move words: Vec<str> = []) -> show.Theme {
+    show.Theme { id, name: "theme $id", weight, pictures, clips, sounds: [], fonts: [], words }
+}
+
+fn told(move themes: Vec<show.Theme>) -> show.Update { show.Update { themes } }

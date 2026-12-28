@@ -1,99 +1,179 @@
-/// The theme bank: which pictures, animations, words, fonts and audio are on screen, and what is loading next.
+/// The theme bank: what is on screen, what comes next, and getting it off the disk in time.
 ///
-/// `Bank` never decodes. It emits `Job`s and takes back `Done`s, so the same bank runs against a worker task
-/// (`work` and `Bank.exchange`), inline with a bounded number of jobs per call (`Bank.pump`), or in a test.
+/// `Bank` decides and never waits: every call is bookkeeping in memory. `Loader` reads and decodes on threads of its own. A
+/// player holds one of each and gives them a turn in every frame:
+///
+///     let bank = themes.Bank.new(themes.Options { root, width, height, memory: themes.Memory.of(themes.ram()), seed })
+///     let loader = themes.Loader.start()?
+///     loop {
+///         bank.apply(update)                     // whenever show.Folder.poll gave one
+///         bank.update(elapsed_ns)                // real time since the last frame, paused or not
+///         loader.turn(mut bank)
+///         bank.advance_frames()                  // before or after each content tick; not while paused
+///         // the pattern's tick and render: get_image, get_animation, get_text and so on
+///         bank.drops(held, mut ids)              // textures to delete; see below
+///         while spare_time && bank.piece(most) is .Some(p) { .. ; bank.placed(p) }
+///         // draw
+///     }
+///     loader.close()
+///
+/// The threads that decode films run at normal priority and the one for pictures below it, so give the frame loop's thread a
+/// higher one: a small computer may have fewer cores than there are threads.
+///
+/// A program that makes a film instead of playing one waits while `bank.hungry()`: `loader.wait(ms)`, then the same turn again
+/// with no time passed.
+///
+/// # Handing pictures to the graphics card
+///
+/// `piece(most)` lends the next rows to send, at most `most` bytes and at least one row. `first_row` 0 is a new picture, whose
+/// texture is made then, RGBA8 and `picture.width` by `picture.height`. The rows are `bytes` bytes at address `at`, tightly
+/// packed, top row first. Another thread may read them. `placed(piece)` says that they have been copied out and that the
+/// graphics card has been told to put them in the texture; every piece must come to that, even if its texture has been
+/// dropped meanwhile, for the memory stays with the renderer until then. Pieces of different pictures may alternate.
+///
+/// Ask for pieces in the time a frame has left, and stop when it is up. A picture is offered to the pattern only from the
+/// `update` after its last piece was placed, so nothing drawn is ever still on its way, and a frame with no time to spare
+/// costs nothing but a later picture. Send at least one piece in every frame, or a computer that is always busy would never
+/// get to a new picture at all.
+///
+/// `drops(held, mut out)` adds the ids of textures nobody can ask for any more, a few in each call. `held` are the pictures the
+/// pattern's registers still show; those stay until they are let go.
+///
+/// # What is loaded
+///
+/// Two themes are on screen, the primary and the alternate, and a third is made ready. Each holds a bounded number of pictures,
+/// at most `MOST_PICTURES`, one of which is replaced every 1.3 seconds once it has been seen, in an order that goes through the whole folder before
+/// any returns. Each also has a clip, and another ready to follow it. What a theme inherits is drawn, and loaded, by the weight
+/// of the folder it comes from and not by how many files that has.
+///
+/// `Options.memory` bounds the pixels on the graphics card and, apart from it, those in main memory. A picture is decoded no
+/// larger than the screen can show at this zoom, and smaller only if too few would fit. A clip that fits in its share is
+/// decoded once and loops from the graphics card; a longer one is decoded as it plays, a few frames ahead.
+///
+/// # Spacing
+///
+/// A picture, a clip or a phrase waits until 16 others from its theme have been shown, or three quarters of them if there are
+/// fewer: of the pictures, those in memory. A line `drift down | sinking | going under` is one phrase in three wordings.
+///
+/// # Changing themes
+///
+/// `ask_for_themes` is what a pattern's `themes` step does today: nothing before the pair has been on for `theme_seconds`, and
+/// then a refusal one time in four. For a pattern that is to decide by itself: `theme_age`, `can_change_themes` and
+/// `change_themes`, which goes whenever the next theme is ready.
+///
+/// # Changes while it plays
+///
+/// `apply` reloads only what differs. A changed picture or clip plays as it was until the new one is ready; a removed one stays
+/// until the pattern moves on, and so does a theme that is switched off. A long list is taken in over several frames. A file
+/// that cannot be shown is left out until it changes, and `notes` says why.
 namespace themes
 
-/// How long a frame shows when its file does not say.
-pub const DEFAULT_DELAY: f32 = 0.05
-
-/// One decoded picture: RGBA8, top row first, `width * height * 4` bytes. `delay` is in seconds and only read for
-/// animation frames.
-pub struct Frame { pub width: u32, pub height: u32, pub rgba: Vec<u8>, pub delay: f32 = DEFAULT_DELAY }
-
-fn Frame.valid(f: Frame) -> bool { f.width > 0 && f.height > 0 && f.rgba.len() == f.width.to_u64() * f.height.to_u64() * 4 }
-
-/// Streams a `Decoder` may be asked to hold open at once: two per lane.
-pub const STREAMS: u32 = 4
-
-/// Reads media. Paths are as the session wrote them, relative to its root, which the implementation adds.
-pub trait Decoder {
-    /// `.None` when the file cannot be read; it is not asked for again.
-    fn load_still(mut d: Self, path: str) -> Option<Frame>
-    /// Opens `path` as stream `slot`, below `STREAMS`. False when it is not a readable animation.
-    fn open_animation(mut d: Self, slot: u32, path: str) -> bool
-    /// The next frame, or `.None` at the end of the file, on an error, or when `slot` is not open.
-    fn next_frame(mut d: Self, slot: u32) -> Option<Frame>
-    /// Must accept a slot that is not open.
-    fn close_animation(mut d: Self, slot: u32)
+pub struct Options {
+    /// The show's folder.
+    pub root: str
+    /// The screen or window, in pixels.
+    pub width: u32
+    pub height: u32
+    pub memory: Memory
+    /// For themes with no font of their own; see `system_font`.
+    pub system_font: str = ""
+    pub seed: u64
+    /// Picture ids start after this. A bank that takes another's place in the same renderer passes the old one's `last_id`.
+    pub after: u64 = 0
 }
 
-/// One step of decoding. `epoch` tells a late answer for a reused slot from a current one.
-pub enum Job {
-    Still { theme: u32, image: u32, path: str }
-    Open { slot: u32, epoch: u32, path: str }
-    Next { slot: u32, epoch: u32 }
-    Close { slot: u32 }
-    /// Pixels nobody saw. Giving back a whole animation of them takes milliseconds, so a frame should not.
-    Free { pixels: Vec<Vec<u8>> }
+/// Most bytes of pixels to hold: on the graphics card, and in main memory on their way there. A decoder's own workings come
+/// on top, for as long as it works.
+@derive(Copy, Eq)
+pub struct Memory { pub graphics: u64, pub main: u64 }
+
+priv const MB: u64 = 1_048_576
+
+/// What suits a computer with `ram` bytes of memory: a twelfth of it, for graphics in the processor draw on the same. If
+/// the card has memory of its own, `video` bytes of it, never over half of that.
+pub fn Memory.of(ram: u64, video: u64 = 0) -> Memory {
+    let graphics = std.num.clamp(ram / 12, 96 * MB, 768 * MB)
+    if video > 0 { graphics = std.num.max(std.num.min(graphics, video / 2), 96 * MB) }
+    Memory { graphics, main: std.num.clamp(ram / 48, 32 * MB, 128 * MB) }
 }
 
-pub enum Done {
-    Still { theme: u32, image: u32, frame: Option<Frame> }
-    Opened { slot: u32, epoch: u32, ok: bool }
-    Next { slot: u32, epoch: u32, frame: Option<Frame> }
-    Closed
+/// Pictures a theme holds at once, if there is room.
+pub const MOST_PICTURES: u64 = 24
+
+/// Rows to send to the graphics card. See the top of the package.
+@derive(Copy)
+pub struct Piece { pub picture: core.Picture, pub first_row: u32, pub rows: u32, pub at: u64, pub bytes: u64 }
+
+/// A decoded picture, lent by the thread that decoded it: RGBA8, top row first, `width * height * 4` bytes at address `at`.
+@derive(Copy, bind.Pack)
+struct Pixels { at: u64, width: u32, height: u32 }
+
+fn Pixels.bytes(p: Pixels) -> u64 { p.width.to_u64() * p.height.to_u64() * 4 }
+
+/// How large a picture is worth decoding.
+@derive(Copy, bind.Pack)
+struct Fit {
+    /// The screen.
+    width: u32
+    height: u32
+    /// How much larger than fitted to the screen it gets on it.
+    grow: f32
+    /// Bytes it may take to be sharp even then, and to be sharp at the size of the screen.
+    want: u64
+    cap: u64
 }
 
-pub fn run_job<D: Decoder>(mut d: D, move job: Job) -> Done {
-    match move job {
-        .Still { theme, image, path } => .Still { theme, image, frame: d.load_still(path) },
-        .Open { slot, epoch, path } => .Opened { slot, epoch, ok: d.open_animation(slot, path) },
-        .Next { slot, epoch } => .Next { slot, epoch, frame: d.next_frame(slot) },
-        .Close { slot } => {
-            d.close_animation(slot)
-            .Closed
-        },
-        .Free { .. } => .Closed,
-    }
+/// The longest side to decode a picture of `w` by `h` at. Never more than it has.
+fn Fit.side(f: Fit, w: u32, h: u32) -> u32 {
+    if w == 0 || h == 0 { return std.num.max(f.width, f.height) }
+    let long = std.num.max(w, h).to_f32()
+    let whole = w.to_f32() * h.to_f32() * 4.0
+    let across = f.width.to_f32() / w.to_f32()
+    let down = f.height.to_f32() / h.to_f32()
+    let fit = std.f32.min(std.f32.min(across, down), 1.0)
+    let full = std.f32.min(std.f32.min(across, down) * f.grow, 1.0)
+    let bytes = std.f32.max(f.want.to_f32(), std.f32.min(whole * fit * fit, f.cap.to_f32()))
+    let scale = std.f32.min(full, std.f32.sqrt(bytes / whole))
+    std.f32.max(std.f32.ceil(long * scale - 0.01), 1.0).to_u32()
 }
 
-/// The decode task's body: answers jobs in order until `jobs` is closed. Fork it beside the frame loop.
-pub fn work<D: Decoder>(mut d: D, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>) {
-    while (try jobs.recv()).ok() is .Some(job) {
-        if done.send(run_job(mut d, move job)).is_err() { return }
-    }
+/// How much larger than fitted to the screen a picture gets, at the depth in the middle of what the built-in patterns use.
+/// `zoom` is the show's.
+fn magnification(zoom: f32) -> f32 { std.f32.min(1.0 / (1.0 - 0.6 * std.f32.max(0.0, std.f32.min(1.0, zoom))), 2.0) }
+
+/// One step for a decoding thread. A clip plays on a track; `epoch` tells an answer to an earlier use of the track from one
+/// to this.
+@derive(bind.Pack)
+enum Job {
+    Still { file: u32, rev: u32, path: str, fit: Fit }
+    Open { track: u32, epoch: u32, path: str, fit: Fit }
+    /// `count` more frames. `first` puts it before the other track of the same thread.
+    More { track: u32, epoch: u32, count: u32, first: bool }
+    /// After an `End`: go on from the start.
+    Again { track: u32, epoch: u32 }
+    Stop { track: u32 }
+    /// The pixels at this address are done with.
+    Free { at: u64 }
 }
 
-/// Why a pin was refused. `message` is the text the command channel sends back.
-pub enum PinError { NoneNamed, Unknown { name: str }, Undrawable { name: str } }
-
-pub fn PinError.message(e: PinError) -> str {
-    match e {
-        .NoneNamed => "no theme named",
-        .Unknown { name } => "no theme named '$name' (send `themes` for the list)",
-        .Undrawable { name } => "theme '$name' has nothing to draw (empty folder, or its media is missing)",
-    }
+@derive(bind.Pack)
+enum Done {
+    Still { file: u32, rev: u32, pixels: Pixels }
+    /// It cannot be shown. `later`: it could not be read just now, and may be when tried again.
+    Bad { file: u32, rev: u32, why: str, later: bool }
+    /// The clip has at least `count` frames, as far as is known.
+    Frame { track: u32, epoch: u32, pixels: Pixels, delay: f32, count: u32 }
+    /// All of the clip has been given. `why` is what was wrong with it on the way, or empty.
+    End { track: u32, epoch: u32, why: str }
+    Broken { track: u32, epoch: u32, why: str, later: bool }
 }
 
-/// The font to use for themes that name none, or "" if there is none. `is_file` answers for the file system, which
-/// this package cannot see.
+/// The font for themes that name none, or "". `is_file` answers for the file system.
 pub fn system_font(is_file: str -> bool) -> str {
-    let windows: [str; 3] = ["arial.ttf", "segoeui.ttf", "calibri.ttf"]
-    for name in windows {
+    let names: [str; 3] = ["arial.ttf", "segoeui.ttf", "calibri.ttf"]
+    for name in names {
         let path = "C:/Windows/Fonts/$name"
         if is_file(path) { return path }
-    }
-    let dirs: [str; 6] = [
-        "/usr/share/fonts", "/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/truetype/liberation",
-        "/usr/share/fonts/truetype/ubuntu", "/usr/share/fonts/truetype/freefont", "/usr/local/share/fonts",
-    ]
-    let names: [str; 4] = ["DejaVuSans.ttf", "LiberationSans-Regular.ttf", "Ubuntu-R.ttf", "FreeSans.ttf"]
-    for dir in dirs {
-        for name in names {
-            let path = "$dir/$name"
-            if is_file(path) { return path }
-        }
     }
     ""
 }

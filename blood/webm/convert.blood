@@ -1,91 +1,204 @@
-/// Decoder planes to RGBA, with the exact rounding of the C++ formula.
+/// Decoder planes to RGBA, correctly rounded but for one value in some hundreds that lies on the edge between two.
+///
+/// Loops here use vector operations without helpers: in the size-optimised build a helper is a call for every 8 pixels.
 namespace webm.convert
 
-@inline(always)
-priv fn channel(v: f32) -> u8 { std.num.clamp(v, 0.0, 255.0).to_u8() }
+/// A picture in 4:2:0. Chroma has half as many pixels each way, rounded up.
+@derive(Copy)
+pub struct Planes { pub width: u64, pub height: u64, pub y: [u8], pub u: [u8], pub v: [u8], pub y_stride: u64, pub uv_stride: u64 }
 
-@inline(always)
-priv fn lanes(v: simd<f32, 8>) -> simd<i32, 8> { std.simd.f32x8.to_i32(std.simd.f32x8.clamp(v, 0.0, 255.0)) }
+/// Factors in 8192ths. `black` is the brightness that is black.
+@derive(Copy, Eq)
+pub struct Matrix { y: i16, rv: i16, gu: i16, gv: i16, bu: i16, black: i32 }
 
-/// Eight pixels from `at` of 32 that share the chroma lanes.
-@inline(always)
-priv fn eight(y: simd<f32, 8>, u: simd<f32, 8>, v: simd<f32, 8>, mut out: [u8], at: u64) {
-    let l = std.simd.f32x8.splat(1.164) * (y - std.simd.f32x8.splat(16.0))
-    let cu = u - std.simd.f32x8.splat(128.0)
-    let cv = v - std.simd.f32x8.splat(128.0)
-    let r = lanes(l + std.simd.f32x8.splat(1.596) * cv)
-    let g = lanes(l - std.simd.f32x8.splat(0.391) * cu - std.simd.f32x8.splat(0.813) * cv)
-    let b = lanes(l + std.simd.f32x8.splat(2.017) * cu)
-    let rgba = r | g << std.simd.i32x8.splat(8) | b << std.simd.i32x8.splat(16) | std.simd.i32x8.splat(-16777216)
-    std.simd.i32x8.store(rgba, mut out, at)
+/// From the shares of red and blue in brightness, as the standards give them.
+pub fn matrix(kr: f32, kb: f32, full: bool) -> Matrix {
+    let kg: f32 = 1.0 - kr - kb
+    let y: f32 = if full { 8192.0 } else { 8192.0 * 255.0 / 219.0 }
+    let c: f32 = if full { 8192.0 } else { 8192.0 * 255.0 / 224.0 }
+    Matrix {
+        y: near(y), rv: near(c * 2.0 * (1.0 - kr)), bu: near(c * 2.0 * (1.0 - kb))
+        gu: near(-c * 2.0 * (1.0 - kb) * kb / kg), gv: near(-c * 2.0 * (1.0 - kr) * kr / kg), black: if full { 0 } else { 16 }
+    }
 }
 
-@inline(always)
-priv fn wide(a: [u8; 16], i: u64) -> simd<f32, 8> {
-    std.simd.f32x8.from_array([
-        a[i].to_f32(), a[i + 1].to_f32(), a[i + 2].to_f32(), a[i + 3].to_f32()
-        a[i + 4].to_f32(), a[i + 5].to_f32(), a[i + 6].to_f32(), a[i + 7].to_f32()
-    ])
+priv fn near(x: f32) -> i16 { (if x < 0.0 { x - 0.5 } else { x + 0.5 }).to_i32().to_i16() }
+
+/// Turns pictures into RGBA, shrinking those larger than the screen can use. It keeps its working rows between frames.
+pub struct Painter { priv max_side: u64, priv planes: [Vec<u8>; 3] = [[], [], []], priv spare: Vec<u8> = [] }
+
+pub fn Painter.new(max_side: u32) -> Painter { Painter { max_side: std.num.max(max_side, 1).to_u64() } }
+
+pub fn Painter.limit(mut p: Painter, max_side: u32) { p.max_side = std.num.max(max_side, 1).to_u64() }
+
+/// How often to halve.
+priv fn Painter.halvings(p: Painter, width: u64, height: u64) -> u64 {
+    let side = std.num.max(width, height)
+    let n: u64 = 0
+    while n < 3 && side * 2 >= p.max_side * 3 && std.num.min(width, height) >> (n + 1) > 0 {
+        side /= 2
+        n += 1
+    }
+    n
 }
 
-/// Four chroma samples, each repeated for its two pixels.
-@inline(always)
-priv fn twice(a: [u8; 16], i: u64) -> simd<f32, 8> {
-    let p = a[i].to_f32()
-    let q = a[i + 1].to_f32()
-    let r = a[i + 2].to_f32()
-    let s = a[i + 3].to_f32()
-    std.simd.f32x8.from_array([p, p, q, q, r, r, s, s])
+/// Fills `out` with `p`, opaque, and returns the size it came out at.
+pub fn Painter.paint(mut k: Painter, p: Planes, m: Matrix, mut out: Vec<u8>) -> (u64, u64) {
+    let n = k.halvings(p.width, p.height)
+    let (w, h) = (p.width >> n, p.height >> n)
+    if out.len() != w * h * 4 { out = Vec.filled(w * h * 4, 0) }
+    if n == 0 {
+        let half = (w + 1) / 2
+        for r in 0..h {
+            let a = r * p.y_stride
+            let b = r / 2 * p.uv_stride
+            row(p.y[a..a + w], p.u[b..b + half], p.v[b..b + half], true, m, mut out.items.slice_mut(r * w * 4, (r + 1) * w * 4))
+        }
+        return (w, h)
+    }
+    // Brightness halved once has the size chroma came in.
+    let half = (p.width + 1) / 2
+    let half_rows = (p.height + 1) / 2
+    k.shrink(0, p.y, p.y_stride, p.width, p.height, n)
+    k.shrink(1, p.u, p.uv_stride, half, half_rows, n - 1)
+    k.shrink(2, p.v, p.uv_stride, half, half_rows, n - 1)
+    let across = half >> (n - 1)
+    for r in 0..h {
+        let c = r * across
+        row(k.planes[0][r * w..(r + 1) * w], k.planes[1][c..c + w], k.planes[2][c..c + w], false, m, mut out.items.slice_mut(r * w * 4, (r + 1) * w * 4))
+    }
+    (w, h)
 }
 
-priv fn row(y: [u8], u: [u8], v: [u8], mut out: [u8]) {
+/// Makes the picture last painted as solid as `p` is bright. One of another size is not its own and is left out.
+pub fn Painter.fade(mut k: Painter, p: Planes, mut out: Vec<u8>) {
+    let n = k.halvings(p.width, p.height)
+    let (w, h) = (p.width >> n, p.height >> n)
+    if out.len() != w * h * 4 { return }
+    if n > 0 { k.shrink(0, p.y, p.y_stride, p.width, p.height, n) }
+    for r in 0..h {
+        let a = r * p.y_stride
+        let from: [u8] = if n > 0 { k.planes[0][r * w..(r + 1) * w] } else { p.y[a..a + w] }
+        solid(from, mut out.items.slice_mut(r * w * 4, (r + 1) * w * 4))
+    }
+}
+
+/// Plane `i` becomes `from` halved `n` times, without gaps between rows.
+priv fn Painter.shrink(mut k: Painter, i: u64, from: [u8], stride: u64, width: u64, height: u64, n: u64) {
+    if n == 0 {
+        k.planes[i].clear()
+        for r in 0..height { k.planes[i].push_bytes(from[r * stride..r * stride + width]) }
+        return
+    }
+    halve(from, stride, width, height, mut k.planes[i])
+    for j in 1..n {
+        std.mem.swap(mut k.planes[i], mut k.spare)
+        halve(k.spare, width >> j, width >> j, height >> j, mut k.planes[i])
+    }
+}
+
+/// Every pixel the mean of four.
+priv fn halve(from: [u8], stride: u64, width: u64, height: u64, mut to: Vec<u8>) {
+    let w = width / 2
+    let h = height / 2
+    if to.len() != w * h { to = Vec.filled(w * h, 0) }
+    let evens = std.simd.u8x16.from_array([0, 2, 4, 6, 8, 10, 12, 14, 128, 128, 128, 128, 128, 128, 128, 128])
+    let odds = std.simd.u8x16.from_array([1, 3, 5, 7, 9, 11, 13, 15, 128, 128, 128, 128, 128, 128, 128, 128])
+    let two = std.simd.i16x16.splat(2)
+    let t = [0u8; 32]
+    for r in 0..h {
+        let a = from[r * 2 * stride..r * 2 * stride + width]
+        let b = from[(r * 2 + 1) * stride..(r * 2 + 1) * stride + width]
+        let out = to.items.slice_mut(r * w, (r + 1) * w)
+        let x: u64 = 0
+        // Each step writes 16 bytes, of which the next step replaces 8.
+        while x + 16 <= w {
+            let p = std.simd.u8x16.load(a, x * 2)
+            let q = std.simd.u8x16.load(b, x * 2)
+            let sum = std.simd.i16x16.widen_u8(p.swizzle(evens)) + std.simd.i16x16.widen_u8(p.swizzle(odds)) + std.simd.i16x16.widen_u8(q.swizzle(evens)) + std.simd.i16x16.widen_u8(q.swizzle(odds)) + two
+            std.simd.i16x16.store(sum >> std.simd.i16x16.splat(2), mut t, 0)
+            std.simd.u8x16.load(t, 0).swizzle(evens).store(mut out, x)
+            x += 8
+        }
+        while x < w {
+            out[x] = ((a[x * 2].to_u32() + a[x * 2 + 1].to_u32() + b[x * 2].to_u32() + b[x * 2 + 1].to_u32() + 2) / 4).to_u8()
+            x += 1
+        }
+    }
+}
+
+/// One row. `paired` says that each chroma sample serves two pixels.
+@inline(never)
+@overflow(wrap)
+priv fn row(y: [u8], u: [u8], v: [u8], paired: bool, m: Matrix, mut out: [u8]) {
     let w = y.len()
+    let none = std.simd.i32x8.splat(0)
+    let most = std.simd.i32x8.splat(255)
+    let down = std.simd.i32x8.splat(13)
+    let red = std.simd.i16x16.from_array([m.y, m.rv, m.y, m.rv, m.y, m.rv, m.y, m.rv, m.y, m.rv, m.y, m.rv, m.y, m.rv, m.y, m.rv])
+    let green = std.simd.i16x16.from_array([m.y, m.gu, m.y, m.gu, m.y, m.gu, m.y, m.gu, m.y, m.gu, m.y, m.gu, m.y, m.gu, m.y, m.gu])
+    let rest = std.simd.i16x16.from_array([0, m.gv, 0, m.gv, 0, m.gv, 0, m.gv, 0, m.gv, 0, m.gv, 0, m.gv, 0, m.gv])
+    let blue = std.simd.i16x16.from_array([m.y, m.bu, m.y, m.bu, m.y, m.bu, m.y, m.bu, m.y, m.bu, m.y, m.bu, m.y, m.bu, m.y, m.bu])
+    let base = 4096 - m.black * m.y.to_i32()
+    let red_base = base - 128 * m.rv.to_i32()
+    let green_base = base - 128 * (m.gu.to_i32() + m.gv.to_i32())
+    let blue_base = base - 128 * m.bu.to_i32()
+    let to_y = std.simd.u8x16.from_array([0, 128, 1, 128, 2, 128, 3, 128, 4, 128, 5, 128, 6, 128, 7, 128])
+    let to_c = if paired {
+        std.simd.u8x16.from_array([128, 0, 128, 0, 128, 1, 128, 1, 128, 2, 128, 2, 128, 3, 128, 3])
+    } else {
+        std.simd.u8x16.from_array([128, 0, 128, 1, 128, 2, 128, 3, 128, 4, 128, 5, 128, 6, 128, 7])
+    }
     let x: u64 = 0
     while x + 32 <= w {
-        let ya = std.simd.u8x16.to_array(std.simd.u8x16.load(y, x))
-        let yb = std.simd.u8x16.to_array(std.simd.u8x16.load(y, x + 16))
-        let us = std.simd.u8x16.to_array(std.simd.u8x16.load(u, x / 2))
-        let vs = std.simd.u8x16.to_array(std.simd.u8x16.load(v, x / 2))
-        eight(wide(ya, 0), twice(us, 0), twice(vs, 0), mut out, x * 4)
-        eight(wide(ya, 8), twice(us, 4), twice(vs, 4), mut out, x * 4 + 32)
-        eight(wide(yb, 0), twice(us, 8), twice(vs, 8), mut out, x * 4 + 64)
-        eight(wide(yb, 8), twice(us, 12), twice(vs, 12), mut out, x * 4 + 96)
-        x += 32
+        let c = if paired { x / 2 } else { x }
+        let light = std.simd.u8x16.load(y, x).swizzle(to_y)
+        let yu = std.simd.i16x16.widen_u8(light | std.simd.u8x16.load(u, c).swizzle(to_c))
+        let yv = std.simd.i16x16.widen_u8(light | std.simd.u8x16.load(v, c).swizzle(to_c))
+        let r = (yv.madd(red) + std.simd.i32x8.splat(red_base)) >> down
+        let g = (yu.madd(green) + yv.madd(rest) + std.simd.i32x8.splat(green_base)) >> down
+        let b = (yu.madd(blue) + std.simd.i32x8.splat(blue_base)) >> down
+        let r1 = std.simd.i32x8.select(r < none, none, r)
+        let g1 = std.simd.i32x8.select(g < none, none, g)
+        let b1 = std.simd.i32x8.select(b < none, none, b)
+        let r2 = std.simd.i32x8.select(r1 > most, most, r1)
+        let g2 = std.simd.i32x8.select(g1 > most, most, g1)
+        let b2 = std.simd.i32x8.select(b1 > most, most, b1)
+        std.simd.i32x8.store(r2 | g2 << std.simd.i32x8.splat(8) | b2 << std.simd.i32x8.splat(16) | std.simd.i32x8.splat(-16777216), mut out, x * 4)
+        x += 8
     }
     while x < w {
-        let l: f32 = 1.164 * (y[x].to_f32() - 16.0)
-        let cu = u[x / 2].to_f32() - 128.0
-        let cv = v[x / 2].to_f32() - 128.0
-        out[x * 4] = channel(l + 1.596 * cv)
-        out[x * 4 + 1] = channel(l - 0.391 * cu - 0.813 * cv)
-        out[x * 4 + 2] = channel(l + 2.017 * cu)
+        let c = if paired { x / 2 } else { x }
+        let l = m.y.to_i32() * y[x].to_i32()
+        let cu = u[c].to_i32()
+        let cv = v[c].to_i32()
+        out[x * 4] = std.num.clamp((l + m.rv.to_i32() * cv + red_base) >> 13, 0, 255).to_u8()
+        out[x * 4 + 1] = std.num.clamp((l + m.gu.to_i32() * cu + m.gv.to_i32() * cv + green_base) >> 13, 0, 255).to_u8()
+        out[x * 4 + 2] = std.num.clamp((l + m.bu.to_i32() * cu + blue_base) >> 13, 0, 255).to_u8()
         out[x * 4 + 3] = 255
         x += 1
     }
 }
 
-/// `out` is `w * h * 4` bytes, top row first. Chroma is read at half size both ways whatever the stream declares.
 @inline(never)
-pub fn frame(y: [u8], u: [u8], v: [u8], mut out: [u8], w: u64, h: u64, y_stride: u64, u_stride: u64, v_stride: u64) {
-    let half = (w + 1) / 2
-    for i in 0..h {
-        let a = i * y_stride
-        let b = i / 2 * u_stride
-        let c = i / 2 * v_stride
-        row(y[a..a + w], u[b..b + half], v[c..c + half], mut out[i * w * 4..(i + 1) * w * 4])
+priv fn solid(from: [u8], mut out: [u8]) {
+    let at: u64 = 3
+    for a in from {
+        out[at] = a
+        at += 4
     }
 }
 
 /// One 1920x1080 frame per step.
 pub fn bench_convert_1080p(mut b: std.perf.Bencher) -> u64 {
-    let y: Vec<u8> = []
-    for i in 0..1920 * 1080u64 { y.push((i * 7 % 251).to_u8()) }
-    let u: Vec<u8> = []
-    for i in 0..960 * 540u64 { u.push((i * 13 % 241).to_u8()) }
-    let out: Vec<u8> = Vec.filled(1920 * 1080 * 4, 0)
+    let y: Vec<u8> = [(i * 7 % 251).to_u8() for i in 0..1920 * 1080u64]
+    let u: Vec<u8> = [(i * 13 % 241).to_u8() for i in 0..960 * 540u64]
+    let p = Planes { width: 1920, height: 1080, y, u, v: u, y_stride: 1920, uv_stride: 960 }
+    let k = Painter.new(1920)
+    let out: Vec<u8> = []
     let sum: u64 = 0
     while b.step() {
-        frame(y, u, u, mut out, 1920, 1080, 1920, 960, 960)
+        let _ = k.paint(p, matrix(0.2126, 0.0722, false), mut out)
         sum += out[4321].to_u64()
     }
     sum
