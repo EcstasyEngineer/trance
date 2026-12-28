@@ -230,7 +230,9 @@ priv fn set_size(mut s: State, h: Header) {
     s.height = h.height
     s.rows = ((h.height + 7) >> 3).to_i32()
     s.cols = ((h.width + 7) >> 3).to_i32()
-    let n = (s.rows * s.cols).to_u64()
+    s.pitch = (s.cols + 7) & ~7i32
+    fill_around(mut s)
+    let n = (((s.rows + 7) & ~7i32) * s.pitch).to_u64()
     for m in 0..2u64 {
         let map = Map { grid: Vec.filled(n, 0), blocks: Vec.filled(n, Block {}), count: 0 }
         if m == 0 { s.now = move map } else { s.before = move map }
@@ -238,9 +240,9 @@ priv fn set_size(mut s: State, h: Header) {
     s.segments = Vec.filled(n, 0)
     s.segments_before = Vec.filled(n, 0)
     s.edges = Vec.filled((((s.rows + 7) >> 3) * ((s.cols + 7) >> 3)).to_u64(), Edges {})
-    let across = ((s.cols + 7) & ~7i32).to_u64()
-    s.above_split = Vec.filled(across, 0)
-    s.above_full = [Vec.filled(across * 2, 0), Vec.filled(across, 0), Vec.filled(across, 0)]
+    let across = s.pitch.to_u64()
+    s.above_split = Vec.filled(across + 8, 0)
+    s.above_full = [Vec.filled(across * 2 + 8, 0), Vec.filled(across + 8, 0), Vec.filled(across + 8, 0)]
 }
 
 /// Works out how each reference maps onto this frame.

@@ -3,18 +3,21 @@ namespace vp9
 
 /// Sines or not by mode, as `add_residual` takes them.
 priv const SINES: [u8; 10] = [0, 1, 2, 0, 3, 1, 2, 2, 1, 3]
+
+/// The first `count` of eight bytes, 1 to 8.
+@inline(always) @overflow(wrap)
+fn first(count: u64) -> u64 { ~0u64 >> ((8 - count) * 8).to_u32() }
+
 /// Whether coefficients ended beside or above, over `count` columns.
-@overflow(wrap)
-priv fn any(v: [u8], at: u64, count: u64) -> u32 {
-    let b: u8 = 0
-    for i in at..at + count { b |= v[i] }
-    if b != 0 { 1 } else { 0 }
-}
+@inline(always) @overflow(wrap)
+priv fn any(v: [u8], at: u64, count: u64) -> u32 { if std.bytes.load_u64_le(v, at) & first(count) != 0 { 1 } else { 0 } }
 
 /// Notes whether a transform had coefficients. Past the picture there are none.
-@overflow(wrap)
+@inline(always) @overflow(wrap)
 priv fn note(mut v: [u8], at: u64, count: u64, inside: u64, full: bool) {
-    for i in 0..count { v[at + i] = if full && i < inside { 1 } else { 0 } }
+    let on = if !full { 0 } else { first(if count < inside { count } else { inside }) }
+    let old = std.bytes.load_u64_le(v, at)
+    std.bytes.store_u64_le_slice(mut v, at, (old & ~first(count)) | on)
 }
 
 @overflow(wrap)
@@ -30,8 +33,12 @@ priv fn decode_block(
             let sub: i32 = if plane == 0 { 0 } else { 1 }
             let col = ((p.col * 2) >> sub).to_u64()
             let row = (((p.row & 7) * 2) >> sub).to_u64()
-            for i in 0..((p.wide * 2) >> sub).to_u64() { s.above_full[plane][col + i] = 0 }
-            for i in 0..((p.high * 2) >> sub).to_u64() { s.left_full[plane][row + i] = 0 }
+            let wide = ((p.wide * 2) >> sub).to_u64()
+            let high = ((p.high * 2) >> sub).to_u64()
+            note(mut s.above_full[plane], col, if wide > 8 { 8 } else { wide }, 0, false)
+            if wide > 8 { note(mut s.above_full[plane], col + 8, 8, 0, false) }
+            note(mut s.left_full[plane], row, if high > 8 { 8 } else { high }, 0, false)
+            if high > 8 { note(mut s.left_full[plane], row + 8, 8, 0, false) }
         }
     }
     let any_coefs = false
@@ -154,14 +161,16 @@ priv fn decode_square(
             decode_block(mut s, mut out, frames, data, mut r, p)?
         }
     }
-    let wide = 15u8 >> WIDE[size]
-    let high = 15u8 >> HIGH[size]
-    for i in 0..n {
-        let a = (col + i).to_u64()
-        let l = ((row + i) & 7).to_u64()
-        s.above_split[a] = (s.above_split[a] & 16) | wide
-        s.left_split[l] = (s.left_split[l] & 16) | high
-    }
+    mark_split(mut s.above_split, col.to_u64(), n.to_u64(), 15u64 >> WIDE[size])
+    mark_split(mut s.left_split, (row & 7).to_u64(), n.to_u64(), 15u64 >> HIGH[size])
+}
+
+/// Puts `v` into `n` of the split contexts, whose upper bits stay.
+@inline(always) @overflow(wrap)
+priv fn mark_split(mut to: [u8], at: u64, n: u64, v: u64) {
+    let old = std.bytes.load_u64_le(to, at)
+    let on = first(n)
+    std.bytes.store_u64_le_slice(mut to, at, (old & ~(on & 0x0f0f_0f0f_0f0f_0f0f)) | (v * 0x0101_0101_0101_0101 & on))
 }
 
 @overflow(wrap)
@@ -201,8 +210,8 @@ fn decode_tiles(mut s: State, mut out: Frame, frames: [Frame], data: [u8], start
             for tc in 0..columns {
                 let left = tile_edge(tc, column_bits, s.cols)
                 let right = tile_edge(tc + 1, column_bits, s.cols)
-                s.left_split = [0; 8]
-                s.left_full = [[0; 16]; 3]
+                s.left_split = [0; 16]
+                s.left_full = [[0; 24]; 3]
                 let r = s.readers[tc.to_u64()]
                 let col = left
                 while col < right {

@@ -90,6 +90,10 @@ struct State {
     height: u32 = 0
     rows: i32 = 0
     cols: i32 = 0
+    /// `cols` rounded up to whole superblocks: how far apart the rows of a grid are.
+    pitch: i32 = 0
+    /// `AROUND` as steps in the grid.
+    steps_around: [[i32; 8]; 10] = [[0; 8]; 10]
     now: Map = Map {}
     before: Map = Map {}
     /// Vectors of the frame before may be used.
@@ -107,11 +111,12 @@ struct State {
     levels: [u8; 64] = [0; 64]
     /// Quantiser steps by segment: luma first and other, chroma first and other.
     steps: [[i32; 4]; 8] = [[0; 4]; 8]
+    /// These four are read and written eight at a time, and have room for that at the end.
     above_split: Vec<u8> = []
-    left_split: [u8; 8] = [0; 8]
+    left_split: [u8; 16] = [0; 16]
     /// Whether 4-pixel columns ended with coefficients, for each plane.
     above_full: [Vec<u8>; 3] = [[], [], []]
-    left_full: [[u8; 16]; 3] = [[0; 16]; 3]
+    left_full: [[u8; 24]; 3] = [[0; 24]; 3]
     coef: [i16; 1024] = [0; 1024]
     cache: [u8; 1024] = [0; 1024]
     half: [i16; 1024] = [0; 1024]

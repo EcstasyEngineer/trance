@@ -10,7 +10,7 @@ priv fn Near.pair(n: Near) -> bool { n.b > 0 }
 priv fn Near.has(n: Near, r: i8) -> bool { n.a == r || n.b == r }
 
 @overflow(wrap)
-fn State.index(s: State, row: i32, col: i32) -> u64 { (row * s.cols + col).to_u64() }
+fn State.index(s: State, row: i32, col: i32) -> u64 { (row * s.pitch + col).to_u64() }
 
 priv fn near(s: State, there: bool, at: u64) -> Near {
     if !there { return Near {} }
@@ -28,7 +28,7 @@ priv fn n1(b: bool) -> u32 { if b { 1 } else { 0 } }
 @overflow(wrap)
 fn read_block(mut s: State, data: [u8], mut r: Arith, p: Place) -> u32 fails { Error } {
     let at = s.index(p.row, p.col)
-    let above = near(s, p.row > 0, if p.row > 0 { at - s.cols.to_u64() } else { 0 })
+    let above = near(s, p.row > 0, if p.row > 0 { at - s.pitch.to_u64() } else { 0 })
     let left = near(s, p.col > p.left, if p.col > p.left { at - 1 } else { 0 })
     let b = Block { size: p.size }
     let intra = s.h.intra
@@ -61,11 +61,16 @@ fn read_block(mut s: State, data: [u8], mut r: Arith, p: Place) -> u32 fails { E
     if number >= s.now.blocks.len() { fail .Damaged }
     s.now.blocks[number] = b
     s.now.count = number + 1
-    let wide = if p.col + p.wide > s.cols { s.cols - p.col } else { p.wide }
-    let high = if p.row + p.high > s.rows { s.rows - p.row } else { p.high }
-    for y in 0..high {
-        let from = at + (y * s.cols).to_u64()
-        for x in from..from + wide.to_u64() { s.now.grid[x] = number }
+    // The grid covers whole superblocks, so no block sticks out of it.
+    let to = at
+    for _y in 0..p.high {
+        if p.wide >= 8 { std.simd.u32x8.store_slice(std.simd.u32x8.splat(number), mut s.now.grid, to) }
+        else if p.wide >= 4 { std.simd.u32x4.store_slice(std.simd.u32x4.splat(number), mut s.now.grid, to) }
+        else {
+            s.now.grid[to] = number
+            if p.wide > 1 { s.now.grid[to + 1] = number }
+        }
+        to += s.pitch.to_u64()
     }
     number
 }
@@ -87,7 +92,7 @@ priv fn read_segment(mut s: State, data: [u8], mut r: Arith, p: Place, intra: bo
         let guess: u32 = 7
         for y in 0..high {
             for x in 0..wide {
-                let i = at + (y * s.cols + x).to_u64()
+                let i = at + (y * s.pitch + x).to_u64()
                 let v = s.segments_before[i]
                 if v.to_u32() < guess { guess = v.to_u32() }
                 s.segments[i] = v
@@ -126,7 +131,7 @@ priv fn note_guess(mut s: State, p: Place, wide: i32, hit: bool) {
 @overflow(wrap)
 priv fn fill_segment(mut s: State, at: u64, wide: i32, high: i32, v: u8) {
     for y in 0..high {
-        for x in 0..wide { s.segments[at + (y * s.cols + x).to_u64()] = v }
+        for x in 0..wide { s.segments[at + (y * s.pitch + x).to_u64()] = v }
     }
 }
 
@@ -181,7 +186,7 @@ priv fn read_key_modes(s: State, data: [u8], mut r: Arith, p: Place, mut b: Bloc
     let above = [0u8; 2]
     let left = [0u8; 2]
     if p.row > 0 {
-        let n: view Block = s.now.blocks[s.now.grid[at - s.cols.to_u64()]]
+        let n: view Block = s.now.blocks[s.now.grid[at - s.pitch.to_u64()]]
         above = [n.modes[2], n.modes[3]]
     }
     if p.col > p.left {

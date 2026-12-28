@@ -34,6 +34,14 @@ priv fn Found.add(mut f: Found, v: Mv) {
     }
 }
 
+/// Fills `State.steps_around`.
+@overflow(wrap)
+fn fill_around(mut s: State) {
+    for i in 0..10u64 {
+        for j in 0..8u64 { s.steps_around[i][j] = AROUND[i][j].0.to_i32() * s.pitch + AROUND[i][j].1.to_i32() }
+    }
+}
+
 /// A vector turned round if it points the other way in time.
 @overflow(wrap)
 priv fn turned(sign: [bool; 4], from: i8, to: i8, v: Mv) -> Mv {
@@ -47,20 +55,31 @@ priv fn add_others(mut f: Found, sign: [bool; 4], refs: [i8; 2], mv: [Mv; 2], wa
     if refs[1] > 0 && refs[1] != want && mv[1] != mv[0] { f.add(turned(sign, refs[1], want, mv[1])) }
 }
 
+/// Whether a place lies outside the picture or the tile.
+@overflow(wrap)
+priv fn outside(s: State, p: Place, place: (i8, i8)) -> bool {
+    let row = p.row + place.0.to_i32()
+    let col = p.col + place.1.to_i32()
+    row < 0 || row >= s.rows || col < p.left || col >= p.right
+}
+
 /// The two best guesses for reference `want`, and the context for reading the mode. `quarter` asks on behalf of one
 /// quarter of an 8x8 block.
 @overflow(wrap)
 fn find_mvs(s: State, p: Place, want: i8, quarter: Option<u64>) -> ([Mv; 2], u32) {
     let f = Found {}
-    let places: view [(i8, i8); 8] = AROUND[if p.size < 3 { 0 } else { p.size - 3 }]
+    let kind = (if p.size < 3 { 0u32 } else { p.size - 3 }).to_u64()
+    let places: view [(i8, i8); 8] = AROUND[kind]
+    let steps = s.steps_around[kind]
+    let at = s.index(p.row, p.col)
+    // Away from every edge none of the places needs a look.
+    let inside = p.row >= 3 && p.col - 3 >= p.left && p.row + 4 < s.rows && p.col + 6 < p.right
     let weight: u32 = 0
     let any = false
     for i in 0..8u64 {
-        let row = p.row + places[i].0.to_i32()
-        let col = p.col + places[i].1.to_i32()
-        if row < 0 || row >= s.rows || col < p.left || col >= p.right { continue }
+        if !inside && outside(s, p, places[i]) { continue }
         any = true
-        let b: view Block = s.now.blocks[s.now.grid[s.index(row, col)]]
+        let b: view Block = s.now.blocks[s.now.grid[at + steps[i].to_i64().to_u64()]]
         // The quarter that touches, for the two closest blocks.
         let q: u64 = 3
         if i < 2 {
@@ -70,7 +89,6 @@ fn find_mvs(s: State, p: Place, want: i8, quarter: Option<u64>) -> ([Mv; 2], u32
         if b.refs[0] == want { f.add(b.mvs[q][0]) } else if b.refs[1] == want { f.add(b.mvs[q][1]) }
         if f.count == 2 && i > 0 { break }
     }
-    let at = s.index(p.row, p.col)
     let old_refs: [i8; 2] = [0, -1]
     let old_mv = [Mv {}; 2]
     if f.count < 2 && s.look_back {
@@ -81,10 +99,8 @@ fn find_mvs(s: State, p: Place, want: i8, quarter: Option<u64>) -> ([Mv; 2], u32
     }
     if f.count < 2 && any {
         for i in 0..8u64 {
-            let row = p.row + places[i].0.to_i32()
-            let col = p.col + places[i].1.to_i32()
-            if row < 0 || row >= s.rows || col < p.left || col >= p.right { continue }
-            let b: view Block = s.now.blocks[s.now.grid[s.index(row, col)]]
+            if !inside && outside(s, p, places[i]) { continue }
+            let b: view Block = s.now.blocks[s.now.grid[at + steps[i].to_i64().to_u64()]]
             add_others(mut f, s.h.sign, b.refs, b.mvs[3], want)
         }
     }

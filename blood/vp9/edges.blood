@@ -56,28 +56,41 @@ fn note_edges(mut s: State, b: Block, p: Place) {
     let moving: u64 = if b.mode == 12 { 0 } else { 1 }
     let level = s.levels[b.segment.to_u64() * 8 + (if b.inter() { b.refs[0].to_u64() * 2 + moving } else { 0 })]
     if level == 0 { return }
-    let across = ((s.cols + 7) >> 3).to_u64()
-    let m = s.edges[(p.row >> 3).to_u64() * across + (p.col >> 3).to_u64()]
+    mark_edges(mut s.edges[((p.row >> 3) * (s.pitch >> 3) + (p.col >> 3)).to_u64()], level, b, p)
+}
+
+/// Bits for `high` rows of `pitch` bits, by the log2 of it.
+priv const ROWS8: [u64; 4] = [0x01, 0x0101, 0x0101_0101, 0x0101_0101_0101_0101]
+priv const ROWS4: [u32; 4] = [0x1, 0x1, 0x11, 0x1111]
+
+@overflow(wrap)
+priv fn mark_edges(mut m: Edges, level: u8, b: Block, p: Place) {
     let row = p.row & 7
     let col = p.col & 7
     let at = (row * 8 + col).to_u32()
-    for y in 0..p.high { for x in 0..p.wide { m.level[((row + y) * 8 + col + x).to_u64()] = level } }
+    let levels = (level.to_u64() * 0x0101_0101_0101_0101 & first(p.wide.to_u64())) << (col * 8).to_u32()
+    for y in row..row + p.high {
+        let i = (y * 8).to_u64()
+        let v = std.bytes.load_u64_le(m.level, i) | levels
+        std.bytes.store_u64_le_slice(mut m.level, i, v)
+    }
     let tx = b.tx.to_u64()
-    let first_col = area(1, p.high, 8)
-    let first_row = area(p.wide, 1, 8)
-    let all = area(p.wide, p.high, 8)
+    let tall = p.high.to_u32().trailing_zeros() & 3
+    let first_col = ROWS8[tall]
+    let first_row = (1u64 << p.wide.to_u32()) - 1
+    let all = first_col * first_row
     m.left[tx] |= first_col << at
     m.above[tx] |= first_row << at
     // Chroma goes by the block at the top left of each 16x16.
     let uv = (row | col) & 1 == 0
     let uv_at = ((row >> 1) * 4 + (col >> 1)).to_u32()
-    let uv_wide = (p.wide + 1) >> 1
-    let uv_high = (p.high + 1) >> 1
-    let uv_all = area(uv_wide, uv_high, 4).to_u32()
+    let uv_first_col = ROWS4[tall]
+    let uv_first_row = (1u32 << ((p.wide + 1) >> 1).to_u32()) - 1
+    let uv_all = uv_first_col * uv_first_row
     let t = uv_tx(b)
     if uv {
-        m.uv_left[t] |= area(1, uv_high, 4).to_u32() << uv_at
-        m.uv_above[t] |= area(uv_wide, 1, 4).to_u32() << uv_at
+        m.uv_left[t] |= uv_first_col << uv_at
+        m.uv_above[t] |= uv_first_row << uv_at
     }
     if !b.skip || !b.inter() {
         m.left[tx] |= (all & EVERY[tx]) << at
@@ -89,7 +102,6 @@ fn note_edges(mut s: State, b: Block, p: Place) {
             if t == 0 { m.uv_inner |= uv_all << uv_at }
         }
     }
-    s.edges[(p.row >> 3).to_u64() * across + (p.col >> 3).to_u64()] = m
 }
 
 /// Settles the widths: 32-pixel transforms use the widest filter, 4-pixel ones a wider one where blocks of 32 meet, and
@@ -310,8 +322,9 @@ priv fn zip_half(a0: simd<u8, 16>, b0: simd<u8, 16>, then: (simd<u8, 16>, simd<u
     ]))
 }
 
-/// `quarter` for the four lines from `at`, and the four that lie `far` from them in the other halves. The first step
-/// comes before halves are joined, or LLVM would take it apart.
+/// The first step of `quarter` for the four lines from `at`, and the four that lie `far` from them in the other halves: both
+/// halves of the first two lines zipped, then of the others. It comes before halves are joined, and the next step works on
+/// what a loop has stored, or LLVM would take them apart.
 @inline @overflow(wrap)
 priv fn four_in(
     from: [u8], at: u64, stride: u64, far: u64
@@ -337,11 +350,10 @@ priv fn four_in(
         std.simd.u8x16.store(x, mut g, 16)
         std.simd.u8x16.store(y, mut h, 16)
     }
-    zip2(std.simd.u8x32.load(e, 0), std.simd.u8x32.load(g, 0)) { p, q =>
-        zip2(std.simd.u8x32.load(f, 0), std.simd.u8x32.load(h, 0)) { r, s => then(p, q, r, s) }
-    }
+    then(std.simd.u8x32.load(e, 0), std.simd.u8x32.load(f, 0), std.simd.u8x32.load(g, 0), std.simd.u8x32.load(h, 0))
 }
 
+/// Halves of `v` into two rows that lie `far` apart.
 @inline @overflow(wrap)
 priv fn two_out(mut out: [u8], at: u64, far: u64, v: simd<u8, 32>, done: () -> ()) {
     let q = [0u8; 32]
@@ -375,9 +387,17 @@ priv fn turn_in8(out: [u8], at: u64, stride: u64, mut lines: [u8; 512]) {
     let t = [std.simd.u8x32.splat(0); 8]
     for j in 0..4u64 {
         let q = at + 4 * j * stride
-        four_in(out, q, stride, 16 * stride) { e, f, _g, _h =>
+        four_in(out, q, stride, 16 * stride) { e, _f, g, _h =>
             t[2 * j] = e
-            t[2 * j + 1] = f
+            t[2 * j + 1] = g
+        }
+    }
+    for j in 0..4u64 {
+        let a = t[2 * j]
+        let b = t[2 * j + 1]
+        zip2(a, b) { p, q =>
+            t[2 * j] = p
+            t[2 * j + 1] = q
         }
     }
     for m in 0..2u64 { joined(t[m], t[m + 2], t[m + 4], t[m + 6]) { e, f, g, h =>
@@ -433,6 +453,18 @@ priv fn turn_in16(out: [u8], at: u64, stride: u64, mut lines: [u8; 512]) {
             t[4 * j + 2] = g
             t[4 * j + 3] = h
         }
+    }
+    for j in 0..4u64 {
+        let a = t[4 * j]
+        let b = t[4 * j + 1]
+        let c = t[4 * j + 2]
+        let d = t[4 * j + 3]
+        zip2(a, c) { p, q => zip2(b, d) { r, s =>
+            t[4 * j] = p
+            t[4 * j + 1] = q
+            t[4 * j + 2] = r
+            t[4 * j + 3] = s
+        } }
     }
     for j in 0..4u64 { joined(t[j], t[j + 4], t[j + 8], t[j + 12]) { e, f, g, h =>
         std.simd.u8x32.store(e, mut lines, j * 128)
