@@ -1,0 +1,206 @@
+/// What is on screen: the host of a pattern, between it and the bank of pictures and words.
+namespace engine
+
+@derive(Copy, Eq)
+pub enum Use { Title, Caption, Rows }
+
+/// What came of asking for the next themes. `Alone`: there is no other to change to.
+@derive(Copy, Eq)
+pub enum Turned { Changed, Loading, Alone }
+
+/// Where pictures, films, words and fonts come from. `second` is theme 2. No call may wait.
+pub trait Bank {
+    /// The next picture; the empty one if there is nothing yet.
+    fn image(mut b: Self, second: bool) -> core.Picture
+    /// The next film, from the next cut on. Until then the one that is on goes on, even if its theme has gone.
+    fn change_film(mut b: Self, second: bool)
+    /// What to draw now for a `picture` that `image` gave: with `moves`, the frame of that side's film, if there is one. If the
+    /// picture was itself a frame of a film, because its theme has nothing else, the frame that film is at. Or else itself.
+    fn frame(mut b: Self, picture: core.Picture, second: bool, moves: bool) -> core.Picture
+    /// Adds a phrase to `out`, or nothing if there is none. Words that the show pins come whole and in turn: a title takes the
+    /// next, and the others repeat it.
+    fn phrase(mut b: Self, second: bool, use_: Use, mut out: str)
+    /// Adds the path of a font of theme 1, or nothing before there is a theme.
+    fn font(mut b: Self, mut out: str)
+    /// Brings in the next theme, if it is loaded.
+    fn change_themes(mut b: Self) -> Turned
+    /// A tick of content has passed.
+    fn tick(mut b: Self)
+}
+
+/// How many phrases the rows behind the pictures are made of.
+priv const ROWS: u64 = 16
+priv const SHAPES: u64 = 7
+
+/// A frame, ready to draw in as many outputs as there are: `commands` for `render.Renderer.play`, and the text that they mean.
+/// A stamp goes up when its text or font changes, which is when that has to be laid out again.
+pub struct Scene<B> {
+    pub bank: B
+    pub commands: Vec<render.Command>
+    /// The path of the font for titles, and of the one for everything else. Empty draws nothing.
+    pub font: str = ""
+    pub small_font: str = ""
+    pub title: str = ""
+    pub title_stamp: u64 = 0
+    pub caption: str = ""
+    pub caption_stamp: u64 = 0
+    pub rows_stamp: u64 = 0
+    priv rows: Vec<str>
+    priv row_count: u64 = 0
+    /// The phrase that the title goes through word by word, and how far it is.
+    priv phrase: str = ""
+    priv said: u64 = 0
+    /// The show pins its words, which are shown whole.
+    whole: bool = false
+    /// What the bank last gave, before it is put on one line.
+    priv pulled: str = ""
+    priv spot: glyphs.Spot = glyphs.Spot {}
+    reverse: bool = false
+    priv phase: f32 = 0.0
+    priv width: u32 = 60
+    priv shape: u32 = 0
+    /// Seconds of play since the frame before.
+    elapsed: f64 = 0.0
+    rng: std.rand.Rng
+}
+
+fn Scene.new<B: Bank>(move bank: B, seed: u64) -> Scene<B> {
+    let s = Scene { bank: move bank, commands: Vec.with_capacity(64), rows: Vec.filled(ROWS, ""), rng: std.rand.seeded(seed) }
+    // Longer phrases make more room once.
+    for r in mut s.rows { std.text.reserve(mut r, 256) }
+    std.text.reserve(mut s.phrase, 256)
+    std.text.reserve(mut s.pulled, 256)
+    std.text.reserve(mut s.title, 256)
+    std.text.reserve(mut s.caption, 256)
+    std.text.reserve(mut s.font, 512)
+    std.text.reserve(mut s.small_font, 512)
+    s.change_spiral()
+    s
+}
+
+/// The phrases for the rows of small text.
+pub fn Scene.rows<B>(s: Scene<B>) -> [str] { s.rows[0..s.row_count] }
+
+fn Scene.chance<B>(mut s: Scene<B>, share: f32) -> bool { s.rng.unit_f32() < share }
+
+priv fn Scene.change_spiral<B>(mut s: Scene<B>) {
+    if s.rng.below(4) == 0 { return }
+    s.shape = s.rng.below(SHAPES).to_u32()
+    s.width = 360 / (1 + s.rng.below(6).to_u32())
+}
+
+/// Another theme has come in: a new font one time in four for the title, and for the rest, and a new spiral three times in four.
+fn Scene.restyle<B: Bank>(mut s: Scene<B>) {
+    s.change_fonts()
+    s.change_spiral()
+}
+
+/// One that is missing is always drawn.
+fn Scene.change_fonts<B: Bank>(mut s: Scene<B>) {
+    if s.font.is_empty() || s.rng.below(4) == 0 {
+        std.text.clear(mut s.font)
+        s.bank.font(mut s.font)
+        s.title_stamp += 1
+    }
+    if s.small_font.is_empty() || s.rng.below(4) == 0 {
+        std.text.clear(mut s.small_font)
+        s.bank.font(mut s.small_font)
+        s.rows_stamp += 1
+        s.caption_stamp += 1
+    }
+}
+
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+
+/// The next word of the phrase, if it has one.
+priv fn Scene.next_word<B>(mut s: Scene<B>) -> bool {
+    let end = s.phrase.len()
+    while s.said < end && is_space(s.phrase.byte(s.said)) { s.said += 1 }
+    let from = s.said
+    while s.said < end && !is_space(s.phrase.byte(s.said)) { s.said += 1 }
+    s.title.push(s.phrase[from..s.said])
+    s.said > from
+}
+
+/// `text` on one line.
+priv fn push_flat(mut out: str, text: str) {
+    let from: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) != '\n' { continue }
+        out.push(text[from..i])
+        out.push(" ")
+        from = i + 1
+    }
+    out.push(text[from..text.len()])
+}
+
+impl<B: Bank> core.Control for Scene<B> {
+    fn get_image(mut h: Self, alternate: bool) -> core.Picture { h.bank.image(alternate) }
+    fn change_animation(mut h: Self, alternate: bool) { h.bank.change_film(alternate) }
+
+    fn change_text(mut h: Self, alternate: bool) {
+        h.title_stamp += 1
+        std.text.clear(mut h.title)
+        if !h.whole && h.next_word() { return }
+        std.text.clear(mut h.phrase)
+        h.said = 0
+        h.bank.phrase(alternate, .Title, mut h.phrase)
+        if h.whole {
+            h.title.push(h.phrase)
+            h.said = h.phrase.len()
+        } else {
+            let _ = h.next_word()
+        }
+    }
+
+    fn change_subtext(mut h: Self, alternate: bool) {
+        h.rows_stamp += 1
+        h.row_count = 0
+        for _ in 0..if h.whole { 1 } else { ROWS } {
+            std.text.clear(mut h.pulled)
+            h.bank.phrase(alternate, .Rows, mut h.pulled)
+            if h.pulled.is_empty() { continue }
+            std.text.clear(mut h.rows[h.row_count])
+            push_flat(mut h.rows[h.row_count], h.pulled)
+            h.row_count += 1
+        }
+    }
+
+    fn change_small_subtext(mut h: Self, alternate: bool) {
+        h.caption_stamp += 1
+        std.text.clear(mut h.pulled)
+        h.bank.phrase(alternate, .Caption, mut h.pulled)
+        std.text.clear(mut h.caption)
+        push_flat(mut h.caption, h.pulled)
+        let last = h.spot
+        h.spot = glyphs.Spot.next(last) { n => h.random(n) }
+    }
+
+    fn rotate_spiral(mut h: Self, amount: f32) {
+        h.phase += (if h.reverse { amount } else { -amount }) / (32.0 * std.f32.sqrt(h.width.to_f32()))
+        h.phase -= std.f32.floor(h.phase)
+        if !h.phase.is_finite() { h.phase = 0.0 }
+    }
+
+    fn random(mut h: Self, n: u32) -> u32 { h.rng.below(n.to_u64()).to_u32() }
+}
+
+/// The frame is written down once, and every output draws the same.
+impl<B: Bank> core.Draw for Scene<B> {
+    fn draw_animation_or_image(mut h: Self, anim: core.Anim, picture: core.Picture, alpha: f32, origin: f32, zoom: f32, slot: core.Slot) {
+        let shown = h.bank.frame(picture, slot == .Secondary, anim != .None)
+        if shown.id != 0 { h.commands.push(.Picture { picture: shown, alpha, origin, zoom, slot }) }
+    }
+    fn draw_text(mut h: Self, origin: f32, zoom: f32, shadow_origin: f32, shadow_zoom: f32) {
+        if !h.font.is_empty() && !h.title.is_empty() { h.commands.push(.Title { origin, zoom, shadow_origin, shadow_zoom }) }
+    }
+    fn draw_subtext(mut h: Self, alpha: f32, origin: f32) {
+        if !h.small_font.is_empty() && h.row_count > 0 { h.commands.push(.Subtext { alpha, origin }) }
+    }
+    fn draw_small_subtext(mut h: Self, alpha: f32, origin: f32) {
+        if !h.small_font.is_empty() && !h.caption.is_empty() { h.commands.push(.SmallSubtext { alpha, origin, x: h.spot.x, y: h.spot.y }) }
+    }
+    fn draw_spiral(mut h: Self) { h.commands.push(.Spiral { phase: h.phase, width: h.width, kind: h.shape }) }
+    fn mutations_enabled(h: Self) -> bool { true }
+    fn mutation_frames(h: Self) -> f64 { h.elapsed * 60.0 }
+}

@@ -1,0 +1,79 @@
+/// A bank that keeps to a script, and a show to go with it.
+namespace engine
+
+/// Themes are numbered from 1. A picture's id is its theme times 1000 and a count, or 900 and up for a film's frames.
+struct Script {
+    side: [u64; 2] = [1, 2]
+    /// The theme whose film each side shows, until the next cut.
+    film: [u64; 2] = [1, 2]
+    films: bool = false
+    /// The next theme is loaded.
+    ready: bool = true
+    /// Themes there are.
+    themes: u64 = 3
+    cuts: u64 = 0
+    ticks: u64 = 0
+    changes: u64 = 0
+    phrases: u64 = 0
+    say: Vec<str> = []
+    said: u64 = 0
+}
+
+fn at(second: bool) -> u64 { if second { 1 } else { 0 } }
+
+impl Bank for Script {
+    fn image(mut b: Self, second: bool) -> core.Picture {
+        b.cuts += 1
+        core.Picture { id: b.side[at(second)] * 1000 + b.cuts % 900, width: 4, height: 3 }
+    }
+    fn change_film(mut b: Self, second: bool) { b.film[at(second)] = b.side[at(second)] }
+    fn frame(mut b: Self, picture: core.Picture, second: bool, moves: bool) -> core.Picture {
+        if moves && b.films { core.Picture { id: b.film[at(second)] * 1000 + 900 + b.ticks / 4 % 100, width: 4, height: 3 } } else { picture }
+    }
+    fn phrase(mut b: Self, second: bool, use_: Use, mut out: str) {
+        if !b.say.is_empty() {
+            if use_ == .Title { b.said += 1 }
+            out.push(b.say[(std.num.max(b.said, 1) - 1) % b.say.len()])
+            return
+        }
+        b.phrases += 1
+        out.push(if b.phrases % 2 == 0 { "sinking\nslowly down" } else { "a long and winding phrase that never quite comes to its end" })
+    }
+    fn font(mut b: Self, mut out: str) { out.push(if b.side[0] % 2 == 1 { "C:/some/folder/of/fonts/one.ttf" } else { "C:/some/folder/of/fonts/two.ttf" }) }
+    fn change_themes(mut b: Self) -> Turned {
+        if b.themes < 3 { return .Alone }
+        if !b.ready { return .Loading }
+        b.side = [b.side[1], b.side[1] % b.themes + 1]
+        b.changes += 1
+        .Changed
+    }
+    fn tick(mut b: Self) { b.ticks += 1 }
+}
+
+fn entry(id: u32, weight: u32) -> Entry { Entry { id, rev: 1, weight, name: "p$id" } }
+
+/// Opens what is wanted at once, by the text that `source` has for each id.
+fn serve(mut e: Engine<Script>, source: u32 -> str) {
+    while e.order() is .Some(o) { if o.what is .Pattern(id) { e.take(open(o, source(id))) } }
+}
+
+/// The eight built-ins.
+fn all() -> Vec<Entry> { [entry(i.to_u32(), 1) for i in 0..8] }
+fn text_of(id: u32) -> str { lang.builtin(lang.BUILTINS[id.to_u64()].kind) }
+
+/// Playing, with time running.
+fn started(show: live.Show, move entries: Vec<Entry>, source: u32 -> str, seed: u64) -> Engine<Script> {
+    let e = Engine.new(Script {}, seed)
+    e.apply(show)
+    e.patterns(move entries)
+    serve(mut e, source)
+    let _ = e.frame(0)
+    e
+}
+
+/// One frame of exactly one tick.
+fn one(mut e: Engine<Script>, source: u32 -> str) {
+    let fps: u32 = e.fps
+    assert e.film(fps, 1) == 1
+    serve(mut e, source)
+}

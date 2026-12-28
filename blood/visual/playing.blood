@@ -56,12 +56,12 @@ priv fn step<H: core.Control>(pattern: core.Pattern, mut tree: sched.Tree, mut v
 
 /// Draws one pass of the frame. On the first pass the inputs glide by the playback time the frame covers, so how fast one
 /// moves depends neither on the frame rate nor on the content rate, and a paused show holds it still.
-pub fn Playing.render<H: core.Control + core.Draw>(mut p: Playing, mut host: H) {
+pub fn Playing.render<H: core.Control + core.Draw>(mut p: Playing, mut host: H, ahead: f64 = 0.0) {
     if host.mutations_enabled() { p.glide(host.mutation_frames() / 60.0) }
-    draw(p.tree, mut p.visual, mut host)
+    draw(p.tree, mut p.visual, mut host, ahead)
 }
 
-priv fn draw<H: core.Control + core.Draw>(tree: sched.Tree, mut v: Visual, mut host: H) { v.render(tree, mut host) }
+priv fn draw<H: core.Control + core.Draw>(tree: sched.Tree, mut v: Visual, mut host: H, ahead: f64) { v.render(tree, mut host, ahead) }
 
 /// In a straight line, and arriving exactly: cutting `seconds` into pieces changes nothing.
 priv fn Playing.glide(mut p: Playing, seconds: f64) {

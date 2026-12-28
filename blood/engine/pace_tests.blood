@@ -1,0 +1,99 @@
+namespace engine
+
+/// Runs `frames` at `hz` with jitter of up to `jitter` seconds to either side of each. Gives how many got each number of ticks,
+/// and of the frames with the rarer number, how many did not come at the usual distance from the last.
+priv struct Dealt { counts: [u64; 8] = [0; 8], total: u64 = 0, odd: u64 = 0, uneven: u64 = 0 }
+
+priv fn deal(hz: f64, fps: live.Fps, jitter: f64, frames: u64, seed: u64) -> Dealt {
+    let p = Pace {}
+    let rng = std.rand.seeded(seed)
+    let out = Dealt {}
+    let low = (fps.to_f64() / hz).floor().to_u64()
+    let share = fps.to_f64() / hz - low.to_f64()
+    // The rarer of the two numbers a frame can get, and how many frames lie between two of those.
+    let rare = if share > 0.5 { low } else { low + 1 }
+    let apart = 1.0 / std.num.min(share, 1.0 - share)
+    let last: u64 = 0
+    let was: f64 = 0.0
+    // It begins anywhere in the refresh.
+    let start = rng.unit() / hz
+    for i in 0..frames {
+        let at = start + (i + 1).to_f64() / hz + (rng.unit() * 2.0 - 1.0) * jitter
+        let n = p.ticks(at - was, fps).to_u64()
+        was = at
+        out.total += n
+        if i < 200 { continue }
+        out.counts[std.num.min(n, 7)] += 1
+        if n == rare && last > 0 {
+            out.odd += 1
+            let gap = (i - last).to_f64()
+            if (gap - apart).abs() >= 1.0 { out.uneven += 1 }
+        }
+        if n == rare { last = i }
+    }
+    out
+}
+
+test "where ticks fit the display, every frame gets the same in spite of jitter" (seed: u64) {
+    for x in [(60.0f64, 120u32, 2u64), (120.0, 120, 1), (240.0, 240, 1), (60.0, 60, 1), (30.0, 120, 4), (60.0, 240, 4)] {
+        let d = deal(x.0, live.Fps(x.1), 0.0003, 20_000, seed)
+        assert d.counts[x.2] == 19_800
+    }
+    // Two refreshes to a tick: every second frame has one.
+    assert deal(240.0, 120, 0.0003, 20_000, seed).counts[0] == 9_900
+}
+
+test "a display that is a little off makes up for it with one frame now and then" {
+    // 59.94 Hz: 0.12 ticks a second have to go somewhere.
+    let d = deal(59.94, 120, 0.0003, 60_000, 1)
+    let odd = 59_800 - d.counts[2]
+    assert odd <= 125 && odd >= 110 && d.counts[0] == 0 && d.counts[4] == 0
+}
+
+test "where they do not fit, the odd frames are as far apart as they go" (seed: u64) {
+    // At 144 Hz every sixth frame has no tick; without the even clock one in ten to one in four of those came early or late.
+    for x in [(144.0f64, 0u64), (90.0, 2), (75.0, 1), (100.0, 2)] {
+        let d = deal(x.0, 120, 0.0003, 60_000, seed)
+        assert d.odd + 1 == d.counts[x.1] && d.uneven * 100 <= d.odd
+    }
+}
+
+test "however time is cut up, no tick is lost or added" (seed: u64) {
+    let p = Pace {}
+    let rng = std.rand.seeded(seed)
+    let time: f64 = 0.0
+    let total: u64 = 0
+    for _ in 0..50_000u64 {
+        // Refreshes of any length, late frames among them.
+        let s = if rng.below(20) == 0 { rng.unit() * MOST } else { 0.004 + rng.unit() * 0.004 }
+        time += s
+        total += p.ticks(s, 120).to_u64()
+        assert (time * 120.0 - total.to_f64()).abs() < 1.8
+    }
+}
+
+test "a late frame gets what it is due at once" {
+    let p = Pace {}
+    for _ in 0..600u64 { let _ = p.ticks(1.0 / 60.0, 120) }
+    assert p.ticks(3.0 / 60.0, 120) == 6
+    assert p.ticks(1.0 / 60.0, 120) == 2
+}
+
+test "movement is even on every display, though ticks are not" (seed: u64) {
+    for x in [(144.0f64, false), (90.0, false), (75.0, false), (60.0, true), (120.0, true), (30.0, true)] {
+        let p = Pace {}
+        let rng = std.rand.seeded(seed)
+        let was: f64 = 0.0
+        let place: f64 = 0.0
+        let ticks: f64 = 0.0
+        for i in 0..20_000u64 {
+            let at = (i + 1).to_f64() / x.0 + (rng.unit() * 2.0 - 1.0) * 0.0003
+            ticks += p.ticks(at - was, 120).to_f64()
+            was = at
+            let step = (ticks + p.ahead - place) * x.0 / 120.0
+            place = ticks + p.ahead
+            // Where they fit, ticks alone are even and nothing is added to them.
+            if i > 200 { assert step > 0.98 && step < 1.02 && (!x.1 || p.ahead == 0.0) }
+        }
+    }
+}
