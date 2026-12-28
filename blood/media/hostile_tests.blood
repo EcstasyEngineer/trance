@@ -1,0 +1,53 @@
+/// Pictures come from anywhere, and a few bytes can claim anything.
+namespace media
+
+test "a picture that claims to be huge is refused or comes out small" {
+    // 60000 by 60000.
+    let jpeg = smooth_jpeg()
+    let at: u64 = 0
+    for i in 0..jpeg.len() - 1 { if jpeg[i] == 0xff && jpeg[i + 1] == 0xc0 { at = i } }
+    jpeg.put_u16_be(at + 5, 60000)
+    jpeg.put_u16_be(at + 7, 60000)
+    assert load_still(jpeg, 100)?.rgba.len() == 40000
+
+    for name in ["PNG, 8-bit RGBA, all filters", "interlaced PNG, 4-bit palette"] {
+        let png = sample(name)
+        png.put_u32_be(16, 60000)
+        png.put_u32_be(20, 60000)
+        assert load_still(png, 100)?.rgba.len() == 40000
+        // More than anybody could show, and a size that is not one.
+        png.put_u32_be(16, 0x7fff_ffff)
+        assert (try load_still(png, 100)) is .Err(.TooBig { .. })
+        png.put_u32_be(16, 0xffff_ffff)
+        assert (try load_still(png, 100)) is .Err(.Damaged)
+    }
+
+    let gif = sample("interlaced GIF")
+    for i in 0..2u64 {
+        gif[6 + i * 2] = 0x60
+        gif[7 + i * 2] = 0xea
+    }
+    assert (try load_still(gif, 100)) is .Err(.TooBig { .. })
+
+    let bmp = sample("BMP, 4 bits")
+    for i in 0..2u64 {
+        bmp[18 + i * 4] = 0x60
+        bmp[19 + i * 4] = 0xea
+    }
+    assert (try load_still(bmp, 100)) is .Err(.Damaged)
+}
+
+test "a progressive JPEG is gone over only so many times" {
+    let j = Jpeg { tables: [] }
+    for _ in 0..8 { j.tables.push(JpegCode { fast: [0; 1024], whole: [0; 1024], past: [0; 17], offset: [0; 17], symbols: [0; 256] }) }
+    // Grey, 64 by 64, and one code that ends a block.
+    jpeg_frame([8, 0, 64, 0, 64, 1, 1, 0x11, 0], mut j, true, false, { _, _ => 64 })?
+    jpeg_codes([0x10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], mut j)
+    let bits: Vec<u8> = Vec.filled(100, 0)
+    let head: [u8] = [1, 1, 0, 1, 63, 0]
+    let _ = jpeg_scan(bits, head, 0, mut j)
+    assert j.drawn == 64 && j.walked == 64
+    j.drawn = 0
+    j.walked = MOST_WALKED
+    assert jpeg_scan(bits, head, 0, mut j) == 0 && j.drawn == 0
+}
