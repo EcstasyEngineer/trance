@@ -91,6 +91,8 @@ pub linear struct Decoder {
     priv next_edge: Vec<u8>
     /// For each macroblock of the row its filter level, plus 128 if its inner edges count.
     priv levels: Vec<u8>
+    /// See `levels_of`.
+    priv level_table: [u8; 64]
     /// See residue.blood.
     priv coef: [i16; 512]
     /// See `lay_out`.
@@ -104,7 +106,7 @@ pub linear struct Decoder {
 pub fn Decoder.new() -> Decoder {
     Decoder {
         ready: false, started: false, width: 0, height: 0, cols: 0, rows: 0, stride: 0, pictures: [[], [], [], []], shown: 0, references: [0; 4]
-        probs: Probs {}, segments: Segments {}, nudges: Nudges {}, segment_of: [], above: [], over: [], filled: [], edge: [], next_edge: [], levels: []
+        probs: Probs {}, segments: Segments {}, nudges: Nudges {}, segment_of: [], above: [], over: [], filled: [], edge: [], next_edge: [], levels: [], level_table: [0; 64]
         coef: [0; 512], odds: [0; 4096], words: motion_kit(), strip: [0; 2048]
     }
 }
@@ -289,6 +291,7 @@ priv fn frame(mut d: Decoder, data: [u8], tag: u32) fails { Error } {
     for t in mut d.above { t = Block {} }
     for t in mut d.filled { t = [0; 16] }
     lay_out(d.probs, mut d.odds)
+    d.level_table = levels_of(d, level)
     for p in mut d.edge { p = 127 }
     let filtering = Filtering { on: level != 0, simple, sharpness, key }
     for row in 0..d.rows {

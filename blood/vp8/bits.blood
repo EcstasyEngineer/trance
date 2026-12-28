@@ -17,22 +17,23 @@ priv struct Place {
 /// Brings `s.have` to at least 56, from less.
 @inline @overflow(wrap)
 priv fn refill(data: [u8], mut s: Place, done: () -> ()) {
-    if data.len() >= 8 && s.at <= data.len() - 8 {
-        // Bits that `value` holds already are only set again.
-        s.value |= std.bytes.load_u64_be(data, s.at) >> (s.have & 63)
-        s.at += ((63 - s.have) >> 3).to_u64()
-        s.have |= 56
+    let word = if data.len() >= 8 && s.at <= data.len() - 8 {
+        std.bytes.load_u64_le(data, s.at).swap_bytes()
     } else {
-        s = refill_at_end(data, s)
+        word_at_end(data, s.at)
     }
+    // Bits that `value` holds already are only set again.
+    s.value |= word >> (s.have & 63).to_u64()
+    s.at += ((63 - s.have) >> 3).to_u64()
+    s.have |= 56
     done()
 }
 
 @inline(never) @overflow(wrap)
-priv fn refill_at_end(data: [u8], s: Place) -> Place {
+priv fn word_at_end(data: [u8], at: u64) -> u64 {
     let word: u64 = 0
-    for i in s.at..s.at + 8 { word = (word << 8) | (if i < data.len() { data[i].to_u64() } else { 0 }) }
-    Place { at: s.at + ((63 - s.have) >> 3).to_u64(), value: s.value | (word >> (s.have & 63)), have: s.have | 56, range: s.range }
+    for i in at..at + 8 { word = (word << 8) | (if i < data.len() { data[i].to_u64() } else { 0 }) }
+    word
 }
 
 /// Reads one bit that is zero with probability `p / 256`. `s.have` must be 8 or more. The two outcomes stay apart, so that a
@@ -94,13 +95,17 @@ priv fn signed(mut b: Bits, bits: u32) -> i32 {
 }
 
 /// Follows a tree of probabilities to its leaf.
-@overflow(wrap)
+@inline(never) @overflow(wrap)
 priv fn walk(mut b: Bits, tree: [i8], p: [u8]) -> u8 {
+    let s = b.state
+    let filled = false
     let i: i8 = 0
     while true {
-        i = tree[i.to_u64() + (if read(mut b, p[(i >> 1).to_u64()]) { 1 } else { 0 })]
+        if s.have < 8 { refill(b.data, mut s) { filled = true } }
+        decide(mut s, p[(i >> 1).to_u64()]) { set => i = tree[i.to_u64() + (if set { 1 } else { 0 })] }
         if i <= 0 { break }
     }
+    b.state = s
     (-i).to_u8()
 }
 

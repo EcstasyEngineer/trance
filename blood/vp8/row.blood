@@ -124,17 +124,14 @@ priv fn decode_row(
                 inside = inside || any
             }
         } else {
-            for i in 0..8 {
-                d.filled[col][i] = 0
-                left_filled[i] = 0
-            }
-            if averaged {
-                d.filled[col][8] = 0
-                left_filled[8] = 0
-            }
+            // The marks of the averages stay if this macroblock would have had none.
+            let marks: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]
+            let kept = std.simd.u8x16.from_array(marks)
+            if averaged { kept = std.simd.u8x16.splat(0) }
+            (std.simd.u8x16.load(left_filled, 0) & kept).store(mut left_filled, 0)
+            (std.simd.u8x16.load(d.filled[col], 0) & kept).store(mut d.filled[col], 0)
         }
-        d.levels[col] = level_of(d, h.level, m) + (if inside { 128 } else { 0 })
-        if !any { counts = [0; 32] }
+        d.levels[col] = d.level_table[((m.segment & 3).to_u64() * 4 + (m.source & 3).to_u64()) * 4 + touch(m.mode)] + (if inside { 128 } else { 0 })
 
         let y = luma + col * 16
         let u = chroma + col * 8
@@ -144,6 +141,7 @@ priv fn decode_row(
         } else {
             let t = 1 + col * 16
             if m.mode == .Sub {
+                if !any { counts = [0; 32] }
                 submodes_luma(submodes, counts, mut d.coef, mut out, y, stride, d.edge, t, col == 0)
             } else {
                 whole(m.mode, mut out, y, stride, 16, d.edge, t, col == 0, row == 0)
@@ -198,24 +196,34 @@ priv fn decode_row(
     std.mem.swap(mut d.edge, mut d.next_edge)
 }
 
-/// The filter level of one macroblock.
+/// Which of the adjustments to the filter level by kind of prediction a mode takes, or for prediction from this frame if
+/// there is any.
+priv fn touch(m: Mode) -> u64 {
+    match m {
+        .Sub | .Nearest | .Near | .New => 2
+        .Zero => 1
+        .Split => 3
+        .Dc | .Vertical | .Horizontal | .Gradient => 0
+    }
+}
+
+/// The filter levels of a frame by segment, reference and `touch`.
 @overflow(wrap)
-priv fn level_of(d: Decoder, base: i32, m: Block) -> u8 {
-    let n = base
-    if d.segments.on {
-        n = limit(d.segments.level[m.segment.to_u64()] + (if d.segments.absolute { 0 } else { base }), 0, 63)
-    }
-    if d.nudges.on {
-        n += d.nudges.source[m.source.to_u64()]
-        n += match m.mode {
-            .Sub => d.nudges.mode[0]
-            .Zero => d.nudges.mode[1]
-            .Split => d.nudges.mode[3]
-            .Nearest | .Near | .New => d.nudges.mode[2]
-            .Dc | .Vertical | .Horizontal | .Gradient => 0
+priv fn levels_of(d: Decoder, base: i32) -> [u8; 64] {
+    let out = [0u8; 64]
+    for i in 0..64 {
+        let segment = i / 16
+        let source = i / 4 & 3
+        let kind = i & 3
+        let n = base
+        if d.segments.on { n = limit(d.segments.level[segment] + (if d.segments.absolute { 0 } else { base }), 0, 63) }
+        if d.nudges.on {
+            n += d.nudges.source[source]
+            if source == 0 { if kind == 2 { n += d.nudges.mode[0] } } else { n += d.nudges.mode[kind] }
         }
+        out[i] = limit(n, 0, 63).to_u8()
     }
-    limit(n, 0, 63).to_u8()
+    out
 }
 
 /// How a frame is filtered.

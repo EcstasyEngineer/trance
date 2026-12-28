@@ -158,8 +158,6 @@ priv const KEY_MODE_TREE: [i8; 8] = [-4, 2, 4, 6, 0, -1, -2, -3]
 priv const MODE_TREE: [i8; 8] = [0, 2, 4, 6, -1, -2, -3, -4]
 priv const CHROMA_TREE: [i8; 6] = [0, 2, -1, 4, -2, -3]
 priv const SUBMODE_TREE: [i8; 18] = [0, 2, -1, 4, -2, 6, 8, 12, -3, 10, -4, -5, -6, 14, -7, 16, -8, -9]
-priv const SMALL_MV_TREE: [i8; 14] = [2, 8, 4, 6, 0, -1, -2, -3, 10, 12, -4, -5, -6, -7]
-priv const MOTION_TREE: [i8; 8] = [0, 2, -1, 4, -2, 6, -3, -4]
 priv const SPLIT_TREE: [i8; 6] = [-3, 2, -2, 4, 0, -1]
 priv const SUB_MV_TREE: [i8; 6] = [0, 2, -1, 4, -2, -3]
 
