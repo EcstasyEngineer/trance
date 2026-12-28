@@ -191,7 +191,7 @@ void Scene::build(float w, float h, const std::function<void(View&)>& page) {
     nodes_[0].clip = nodes_[0].at;
     for (size_t i = 0; i < nodes_.size(); ++i) grow_width(i);
     for (size_t i = nodes_.size(); i-- > 0;) fit_height(i);
-    for (size_t i = 0; i < nodes_.size(); ++i) grow_height(i);
+    settle();
     if (focus_ && !find(focus_)) focus_ = 0;
     const Node* f = focused();
     if (f && f->kind == Kind::Field) {
@@ -209,6 +209,10 @@ void Scene::build(float w, float h, const std::function<void(View&)>& page) {
     } else {
         line_of_ = 0;
     }
+}
+
+void Scene::settle() {
+    for (size_t i = 0; i < nodes_.size(); ++i) grow_height(i);
 }
 
 void Scene::fit_width(Node& n) {
@@ -347,7 +351,8 @@ void Scene::grow_height(size_t i) {
     if (n.kind == Kind::Scroll) {
         room_ = std::max(used + pad.t + pad.b - n.at.h, 0.0f);
         float& down = offsets_[n.id];
-        down = std::clamp(down, 0.0f, room_);
+        // Whole pixels, so that what is drawn can be moved.
+        down = std::floor(std::clamp(down, 0.0f, room_) * scale_ + 0.5f) / scale_;
         y -= down;
     }
     const float share = fills ? std::max(inner - used, 0.0f) / static_cast<float>(fills) : 0;
@@ -446,7 +451,8 @@ void Scene::paint(Painter& p) {
             default: focus_ring(n.at, round); break;
         }
         if ((n.box.clip || n.kind == Kind::Scroll) && n.end > i + 1) {
-            p.push(n.at.cut(n.clip));
+            if (n.kind == Kind::Scroll) p.push(n.at, n.id, offset());
+            else p.push(n.at);
             clips.emplace_back(n.end, n.at);
         }
     }
@@ -458,7 +464,7 @@ void Scene::paint(Painter& p) {
 
 void Scene::paint_field(Painter& p, const Node& n) {
     const Rect r = text_rect(n);
-    p.push(r.cut(n.clip));
+    p.push(r);
     const std::string_view value = words(n);
     const bool here = focus_ == n.id && line_of_ == n.id;
     if (!here) {
@@ -497,7 +503,7 @@ void Scene::paint_sheet(Painter& p, const Node& n) {
     const Font mono{.size = 13, .face = Face::Mono};
     const float cw = texts_.cell();
     const Rect r{n.at.x, n.at.y + 6, n.at.w, n.at.h - 12};
-    p.push(n.at.inset(1).cut(n.clip));
+    p.push(n.at.inset(1));
     const size_t count = line_count(all), lo = s.caret.low(), hi = s.caret.high();
     size_t from = start_of(all, s.top);
     for (size_t at = s.top; at < count; ++at) {

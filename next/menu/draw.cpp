@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <unordered_map>
 
 #include "menu/text.h"
 #include "menu/ui.h"
@@ -98,7 +99,10 @@ Texts::Laid& Texts::laid(std::string_view text, const Font& font, float width, b
     }
     DWRITE_TEXT_METRICS m{};
     l.layout->GetMetrics(&m);
-    l.size = {m.widthIncludingTrailingWhitespace, m.height};
+    std::vector<DWRITE_LINE_METRICS> lines(std::max(m.lineCount, 1u));
+    UINT32 count = 0;
+    l.layout->GetLineMetrics(lines.data(), m.lineCount, &count);
+    l.size = {m.widthIncludingTrailingWhitespace, m.height, lines[0].baseline};
     return l;
 }
 
@@ -129,28 +133,201 @@ float Texts::cell() {
 }
 
 void Texts::sweep() {
-    // Two drawings in a row without it, and a text is forgotten.
-    std::erase_if(laid_, [&](const auto& l) { return turn_ - l.second.used > 1; });
-    ++turn_;
+    // Kept for a while, since most drawings are only of a part.
+    if (++turn_ % 64 == 0) std::erase_if(laid_, [&](const auto& l) { return turn_ - l.second.used > 128; });
+}
+
+Pixels Pixels::cut(const Pixels& o) const { return {std::max(l, o.l), std::max(t, o.t), std::min(r, o.r), std::min(b, o.b)}; }
+Pixels Pixels::with(const Pixels& o) const {
+    if (empty()) return o;
+    if (o.empty()) return *this;
+    return {std::min(l, o.l), std::min(t, o.t), std::max(r, o.r), std::max(b, o.b)};
+}
+
+namespace {
+
+std::int64_t area(const Pixels& p) { return p.empty() ? 0 : std::int64_t{p.r - p.l} * (p.b - p.t); }
+
+struct Sum {
+    std::uint64_t h = 0xcbf2'9ce4'8422'2325;
+    void add(std::uint64_t x) { h = (h ^ x) * 0x9E37'79B1'85EB'CA87, h ^= h >> 29; }
+    // Rounded, since the same place comes out a little different when a page is scrolled.
+    void add(float x) { add(static_cast<std::uint64_t>(static_cast<std::int64_t>(std::floor(x * 32 + 0.3f)))); }
+    void add(const Color& c) { add(static_cast<std::uint64_t>(c.r * 255 + 0.5f) << 32 | static_cast<std::uint64_t>(c.g * 255 + 0.5f) << 16 | static_cast<std::uint64_t>(c.b * 255 + 0.5f)); }
+    void add(const Rect& r, float down) { add(r.x), add(r.y + down), add(r.w), add(r.h); }
+};
+
+}  // namespace
+
+Change change(const Drawing& from, const Drawing& to, const Pixels& all) {
+    Change c;
+    // Another page, or one that is so far away that nothing of it can stay.
+    const bool same = from.page == to.page && from.view == to.view && std::abs(to.down - from.down) < std::max(to.view.b - to.view.t, 1);
+    if (same) c.up = to.down - from.down;
+    std::vector<Pixels>& parts = c.parts;
+    const auto touch = [&](const Pixels& p) {
+        const Pixels q = p.cut(all);
+        if (!q.empty()) parts.push_back(q);
+    };
+    const Pixels& v = to.view;
+    if (!same) touch(from.view), touch(v);
+    if (c.up > 0) touch({v.l, v.b - c.up, v.r, v.b});
+    if (c.up < 0) touch({v.l, v.t, v.r, v.t - c.up});
+    // Everything that was not there before, or is not there any more. What moved with the page counts as where it is now.
+    std::vector<std::pair<std::uint64_t, bool>> before, now;
+    std::unordered_map<std::uint64_t, int> left;
+    for (const Drawing::Step& s : from.steps) ++left[s.what];
+    for (const Drawing::Step& s : to.steps)
+        if (--left[s.what] < 0) touch(s.marks);
+    for (const Drawing::Step& s : from.steps) {
+        int& n = left[s.what];
+        if (n <= 0) continue;
+        --n;
+        Pixels m = s.marks;
+        if (c.up != 0 && s.moves) m = Pixels{m.l, m.t - c.up, m.r, m.b - c.up}.cut(v);
+        touch(m);
+    }
+    // Few parts: two that are near each other are drawn as one.
+    for (bool again = true; again;) {
+        again = false;
+        for (size_t i = 0; i < parts.size() && !again; ++i) {
+            for (size_t j = i + 1; j < parts.size(); ++j) {
+                const Pixels both = parts[i].with(parts[j]);
+                if (area(both) > area(parts[i]) + area(parts[j]) + 6000 && parts.size() <= 12) continue;
+                parts[i] = both;
+                parts.erase(parts.begin() + static_cast<std::ptrdiff_t>(j));
+                again = true;
+                break;
+            }
+        }
+    }
+    std::int64_t sum = 0;
+    for (const Pixels& p : parts) sum += area(p);
+    if (sum * 10 > area(all) * 7) return {0, {all}};
+    return c;
+}
+
+Pixels with_words(const Drawing& d, Pixels part, const Pixels& all) {
+    for (Pixels before{}; !(before == part);) {
+        before = part;
+        for (const Drawing::Step& s : d.steps)
+            if (s.kind == Drawing::Step::Kind::Text && !s.marks.cut(part).empty()) part = part.with(s.marks).cut(all);
+    }
+    return part;
 }
 
 Painter::Painter(Texts& t) : texts(t) {}
 Painter::~Painter() = default;
 
-void Painter::target(ID2D1RenderTarget* to) {
-    if (to != to_) {
-        brush_.reset();
-        pictures_.clear();
+void Painter::begin(float scale) {
+    d_ = {};
+    clips_.clear();
+    scale_ = scale;
+    down_ = 0;
+    moves_ = false;
+}
+
+void Painter::push(const Rect& clip, Id page, float down) {
+    clips_.push_back({clip, clips_.empty() ? clip : clip.cut(clips_.back().all), page != 0});
+    if (page == 0) return;
+    moves_ = true;
+    down_ = down;
+    const Rect& r = clips_.back().all;
+    const auto px = [&](float x) { return static_cast<int>(std::lround(x * scale_)); };
+    d_.page = page;
+    d_.view = {px(r.x), px(r.y), px(r.right()), px(r.bottom())};
+    d_.down = px(down);
+}
+
+void Painter::pop() {
+    if (clips_.back().page) {
+        moves_ = false;
+        down_ = 0;
     }
-    to_ = to;
-    if (!to) return;
-    float x = 96, y = 96;
-    to->GetDpi(&x, &y);
-    scale_ = x / 96;
-    for (auto at = pictures_.begin(); at != pictures_.end();) {
-        if (std::exchange(at->second.second, false)) ++at;
-        else at = pictures_.erase(at);
+    clips_.pop_back();
+}
+
+void Painter::add(Drawing::Step s, const Rect& marks) {
+    const Rect m = clips_.empty() ? marks : marks.cut(clips_.back().all);
+    if (m.w <= 0 || m.h <= 0) return;
+    s.clip = {0, 0, -1, -1};
+    if (!clips_.empty()) {
+        const Rect& r = clips_.back().all;
+        const auto whole = [&](float x) { return std::floor(x * scale_ + 0.501f) / scale_; };
+        const float x = whole(r.x), y = whole(r.y + down_) - down_;
+        s.clip = {x, y, whole(r.right()) - x, whole(r.bottom() + down_) - down_ - y};
     }
+    // The pixels it touches, and one more for what is smoothed at its edge.
+    s.marks = {static_cast<int>(std::floor(m.x * scale_)) - 1, static_cast<int>(std::floor(m.y * scale_)) - 1, static_cast<int>(std::ceil(m.right() * scale_)) + 1, static_cast<int>(std::ceil(m.bottom() * scale_)) + 1};
+    s.moves = moves_;
+    if (moves_) s.marks = s.marks.cut(d_.view);
+    Sum sum;
+    sum.add(static_cast<std::uint64_t>(s.kind) | static_cast<std::uint64_t>(s.wrap) << 8 | static_cast<std::uint64_t>(s.cut) << 9 | static_cast<std::uint64_t>(s.font.face) << 16 | static_cast<std::uint64_t>(s.font.align) << 24 |
+            static_cast<std::uint64_t>(moves_) << 32);
+    sum.add(s.at, down_);
+    // The edge of the page itself stays where it is, and what comes into view there is drawn anyway.
+    if (!clips_.empty() && !clips_.back().page) sum.add(clips_.back().own, down_);
+    sum.add(s.color);
+    sum.add(s.radius), sum.add(s.w), sum.add(s.font.size);
+    sum.add(s.picture.rev);
+    for (const char c : std::string_view(d_.bytes).substr(s.text, s.text_n)) sum.add(static_cast<std::uint64_t>(static_cast<unsigned char>(c)));
+    s.what = sum.h;
+    d_.steps.push_back(s);
+}
+
+// A place in sixteenths of a pixel and a quarter of one more. Direct2D cuts to sixteenths, and on the edge between two the smallest error
+// would tell a part from the whole.
+Rect Painter::settled(const Rect& r) const {
+    const auto at = [&](float x) { return (std::floor(x * scale_ * 16 + 0.51f) + 0.25f) / 16 / scale_; };
+    const float x = at(r.x), y = at(r.y + down_) - down_;
+    return {x, y, at(r.right()) - x, at(r.bottom() + down_) - down_ - y};
+}
+
+void Painter::fill(const Rect& r, float radius, Color c) {
+    if (c.a <= 0 || r.w <= 0 || r.h <= 0) return;
+    add({.kind = Drawing::Step::Kind::Fill, .color = c, .at = radius > 0 || r.h >= 2 ? settled(r) : r, .radius = std::min(radius, std::min(r.w, r.h) / 2)}, r);
+}
+
+void Painter::stroke(const Rect& r, float radius, float w, Color c) {
+    if (c.a <= 0 || w <= 0) return;
+    add({.kind = Drawing::Step::Kind::Stroke, .color = c, .at = settled(r.inset(w / 2)), .radius = std::max(std::min(radius, std::min(r.w, r.h) / 2) - w / 2, 0.0f), .w = w}, r);
+}
+
+void Painter::text(std::string_view s, const Font& font, const Rect& r, Color c, bool wrap, bool cut) {
+    if (s.empty()) return;
+    Drawing::Step step{.kind = Drawing::Step::Kind::Text, .wrap = wrap, .font = font, .color = c, .at = r, .text = static_cast<std::uint32_t>(d_.bytes.size()), .text_n = static_cast<std::uint32_t>(s.size())};
+    float w = r.w, h = r.h;
+    const Metrics m = texts.measure(s, font, wrap ? r.w : -1);
+    if (!wrap) {
+        step.cut = cut && m.w > r.w + 1 && r.w > 20;
+        step.at.y = r.y + (r.h - m.h) / 2;
+        if (!step.cut) {
+            const float slack = std::max(r.w - m.w, 0.0f);
+            step.at.x += font.align == Align::Center ? slack / 2 : font.align == Align::End ? slack : 0;
+            step.at.w = w = m.w;
+            step.font.align = Align::Start;
+        }
+        step.at.h = h = m.h;
+    }
+    // Letters stand on whole pixels. Which one is settled here, since halfway between two it would depend on the part that is drawn; the
+    // little more keeps that so for the lines below.
+    const float stand = std::floor((step.at.y + down_ + m.base) * scale_ + 0.501f) - std::round(down_ * scale_);
+    step.at.y = (stand + 0.02f) / scale_ - m.base;
+    step.at.x = (std::floor(step.at.x * scale_ * 16 + 0.51f) + 0.25f) / 16 / scale_;
+    d_.bytes += s;
+    // Letters may reach a little out of their box.
+    add(step, Rect{step.at.x, step.at.y, w, h}.inset(-3));
+}
+
+void Painter::picture(const Picture& p, const Rect& r) {
+    if (!p.rgba || p.w == 0 || p.h == 0 || p.rgba->size() < size_t{4} * p.w * p.h) return;
+    add({.kind = Drawing::Step::Kind::Picture, .at = settled(r), .picture = p}, r);
+}
+
+void Painter::drop() {
+    brush_.reset();
+    pictures_.clear();
+    to_ = nullptr;
 }
 
 void Painter::ink(Color c) {
@@ -159,68 +336,63 @@ void Painter::ink(Color c) {
     else brush_->SetColor(color);
 }
 
-float Painter::snap(float x) const { return std::round(x * scale_) / scale_; }
-
-void Painter::fill(const Rect& r, float radius, Color c) {
-    if (c.a <= 0 || r.w <= 0 || r.h <= 0) return;
-    ink(c);
-    if (!brush_) return;
-    radius = std::min(radius, std::min(r.w, r.h) / 2);
-    if (radius > 0) {
-        to_->FillRoundedRectangle({rect_of(r), radius, radius}, brush_.get());
-        return;
-    }
-    // Thin lines are as thick everywhere.
-    Rect s = r;
-    if (r.h < 2) s = {r.x, snap(r.y), r.w, std::max(snap(r.h), 1 / scale_)};
-    to_->FillRectangle(rect_of(s), brush_.get());
-}
-
-void Painter::stroke(const Rect& r, float radius, float w, Color c) {
-    if (c.a <= 0 || w <= 0) return;
-    ink(c);
-    if (!brush_) return;
-    const Rect in = r.inset(w / 2);
-    radius = std::max(std::min(radius, std::min(r.w, r.h) / 2) - w / 2, 0.0f);
-    to_->DrawRoundedRectangle({rect_of(in), radius, radius}, brush_.get(), w);
-}
-
-void Painter::text(std::string_view s, const Font& font, const Rect& r, Color c, bool wrap, bool cut) {
-    if (s.empty()) return;
-    ink(c);
-    if (!brush_) return;
-    if (wrap) {
-        if (IDWriteTextLayout* l = texts.layout(s, font, r.w, false)) to_->DrawTextLayout({r.x, r.y}, l, brush_.get());
-        return;
-    }
-    const Metrics m = texts.measure(s, font, -1);
-    const float y = r.y + (r.h - m.h) / 2;
-    if (cut && m.w > r.w + 1 && r.w > 20) {
-        if (IDWriteTextLayout* l = texts.layout(s, font, r.w, true)) to_->DrawTextLayout({r.x, y}, l, brush_.get());
-        return;
-    }
-    const float slack = std::max(r.w - m.w, 0.0f);
-    const float x = r.x + (font.align == Align::Center ? slack / 2 : font.align == Align::End ? slack : 0);
-    if (IDWriteTextLayout* l = texts.layout(s, {font.size, font.face}, -1, false)) to_->DrawTextLayout({x, y}, l, brush_.get());
-}
-
-void Painter::picture(const Picture& p, const Rect& r) {
-    if (!p.rgba || p.w == 0 || p.h == 0 || p.rgba->size() < size_t{4} * p.w * p.h) return;
-    auto& [bitmap, used] = pictures_[p.rev];
-    used = true;
-    if (!bitmap) {
-        std::vector<std::uint8_t> bgra = *p.rgba;
-        for (size_t i = 0; i + 3 < bgra.size(); i += 4) {
-            const unsigned a = bgra[i + 3];
-            std::swap(bgra[i], bgra[i + 2]);
-            for (size_t j = 0; a < 255 && j < 3; ++j) bgra[i + j] = static_cast<std::uint8_t>((bgra[i + j] * a + 127) / 255);
+void Painter::play(const Drawing& d, ID2D1RenderTarget* to, const Pixels& part, int y) {
+    if (to_ != to) drop();
+    to_ = to;
+    ++turn_;
+    // Added to every place rather than set as a transform, with which Direct2D puts letters on other pixels.
+    const float dx = -static_cast<float>(part.l) / scale_, dy = static_cast<float>(y - part.t) / scale_;
+    const auto there = [&](Rect r) { return Rect{r.x + dx, r.y + dy, r.w, r.h}; };
+    const Rect own{0, static_cast<float>(y) / scale_, static_cast<float>(part.r - part.l) / scale_, static_cast<float>(part.b - part.t) / scale_};
+    to->PushAxisAlignedClip(rect_of(own), D2D1_ANTIALIAS_MODE_ALIASED);
+    Rect clip{};
+    bool clipped = false;
+    for (const Drawing::Step& s : d.steps) {
+        if (s.marks.cut(part).empty()) continue;
+        const bool wants = s.clip.w >= 0;
+        if (wants != clipped || (wants && (s.clip.x != clip.x || s.clip.y != clip.y || s.clip.w != clip.w || s.clip.h != clip.h))) {
+            if (clipped) to->PopAxisAlignedClip();
+            clip = s.clip;
+            clipped = wants;
+            if (wants) to->PushAxisAlignedClip(rect_of(there(clip)), D2D1_ANTIALIAS_MODE_ALIASED);
         }
-        to_->CreateBitmap({p.w, p.h}, bgra.data(), p.w * 4, D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)), bitmap.out());
+        draw(d, s, there(s.at));
     }
-    if (bitmap) to_->DrawBitmap(bitmap.get(), rect_of(r));
+    if (clipped) to->PopAxisAlignedClip();
+    to->PopAxisAlignedClip();
+    std::erase_if(pictures_, [&](const auto& p) { return turn_ - p.second.second > 200; });
 }
 
-void Painter::push(const Rect& clip) { to_->PushAxisAlignedClip(rect_of({clip.x, clip.y, std::max(clip.w, 0.0f), std::max(clip.h, 0.0f)}), D2D1_ANTIALIAS_MODE_ALIASED); }
-void Painter::pop() { to_->PopAxisAlignedClip(); }
+void Painter::draw(const Drawing& d, const Drawing::Step& s, const Rect& r) {
+    if (s.kind == Drawing::Step::Kind::Picture) {
+        const Picture& p = s.picture;
+        auto& [bitmap, used] = pictures_[p.rev];
+        used = turn_;
+        if (!bitmap) {
+            std::vector<std::uint8_t> bgra = *p.rgba;
+            for (size_t i = 0; i + 3 < bgra.size(); i += 4) {
+                const unsigned a = bgra[i + 3];
+                std::swap(bgra[i], bgra[i + 2]);
+                for (size_t j = 0; a < 255 && j < 3; ++j) bgra[i + j] = static_cast<std::uint8_t>((bgra[i + j] * a + 127) / 255);
+            }
+            to_->CreateBitmap({p.w, p.h}, bgra.data(), p.w * 4, D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)), bitmap.out());
+        }
+        if (bitmap) to_->DrawBitmap(bitmap.get(), rect_of(r));
+        return;
+    }
+    ink(s.color);
+    if (!brush_) return;
+    if (s.kind == Drawing::Step::Kind::Stroke) {
+        to_->DrawRoundedRectangle({rect_of(r), s.radius, s.radius}, brush_.get(), s.w);
+    } else if (s.kind == Drawing::Step::Kind::Text) {
+        if (IDWriteTextLayout* l = texts.layout(std::string_view(d.bytes).substr(s.text, s.text_n), s.font, s.wrap || s.cut ? r.w : -1, s.cut)) to_->DrawTextLayout({r.x, r.y}, l, brush_.get());
+    } else if (s.radius > 0) {
+        to_->FillRoundedRectangle({rect_of(r), s.radius, s.radius}, brush_.get());
+    } else {
+        // Thin lines are as thick everywhere.
+        const auto snap = [&](float x) { return std::round(x * scale_) / scale_; };
+        to_->FillRectangle(rect_of(r.h < 2 ? Rect{r.x, snap(r.y), r.w, std::max(snap(r.h), 1 / scale_)} : r), brush_.get());
+    }
+}
 
 }  // namespace menu::ui

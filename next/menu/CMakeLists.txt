@@ -1,4 +1,4 @@
-next_part(menu menu.cpp window.cpp reader.cpp ui.cpp draw.cpp view.cpp model.cpp edit.cpp sheet.cpp disk.cpp text.cpp
+next_part(menu menu.cpp window.cpp reader.cpp ui.cpp draw.cpp surface.cpp view.cpp model.cpp edit.cpp sheet.cpp disk.cpp text.cpp
   USES next_lang next_show d2d1 dwrite windowscodecs dwmapi imm32 uiautomationcore ole32 oleaut32 user32 gdi32 delayimp)
 # Loaded only when the menus first open. 4199: programs without menus have nothing to delay.
 target_link_options(next_menu INTERFACE /IGNORE:4199 /DELAYLOAD:d2d1.dll /DELAYLOAD:dwrite.dll /DELAYLOAD:dwmapi.dll /DELAYLOAD:imm32.dll /DELAYLOAD:uiautomationcore.dll)

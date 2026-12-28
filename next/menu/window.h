@@ -2,12 +2,12 @@
 #pragma once
 
 #include <Windows.h>
-#include <d2d1.h>
 
 #include <functional>
 #include <optional>
 
 #include "menu/model.h"
+#include "menu/surface.h"
 
 namespace menu {
 
@@ -45,7 +45,9 @@ private:
     static LRESULT CALLBACK proc(HWND hwnd, UINT what, WPARAM w, LPARAM l);
     LRESULT handle(UINT what, WPARAM w, LPARAM l);
     void build();
-    void paint(HDC to);
+    void refresh();
+    void paint();
+    void print(HDC to);
     void pointer(ui::Event::Kind kind, LPARAM l);
     std::string get() override;
     void put(const std::string& text) override;
@@ -57,11 +59,7 @@ private:
     HWND hwnd_ = nullptr;
     ui::Texts texts_;
     ui::Scene scene_{texts_};
-    ui::Painter painter_{texts_};
-    ui::Com<ID2D1Factory> factory_;
-    // Drawn by the processor and copied into the window: a few milliseconds, only when something changed. The graphics card and its
-    // memory stay with the show, and nothing is lost with the device or while the window is covered.
-    ui::Com<ID2D1DCRenderTarget> target_;
+    ui::Surface surface_{texts_};
     float scale_ = 1;
     bool closed_ = false, above_ = false, unseen_ = false, inside_ = false;
     std::wstring title_;
@@ -74,6 +72,9 @@ private:
     size_t settle_ = 0;
     int fronts_ = 0;
     unsigned drawn_ = 0;
+    // There is something new to draw; and when it is long enough ago to give back what drawing needs.
+    bool stale_ = false;
+    std::uint64_t rest_at_ = UINT64_MAX;
     Reader* reader_ = nullptr;
 };
 
