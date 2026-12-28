@@ -98,10 +98,9 @@ std::optional<std::string> Tray::trouble() {
     if (told_ || !s) return std::nullopt;
     told_ = true;
     if (!hwnd_) return "There is no icon in the tray and no Shift+F11: Windows gave no window for them.";
-    std::string words;
-    if (wants_icon_ && !(s & 2)) words = "Windows did not take the icon for the tray.";
-    if (wants_key_ && !(s & 4)) words += (words.empty() ? "" : " ") + std::string("Shift+F11 belongs to another program, perhaps another trance. The tray icon hides this one.");
-    return words;
+    // Without the icon there is nothing to say: Explorer takes it later, and until then the key works.
+    if (!wants_key_ || (s & 4)) return std::string();
+    return "Shift+F11 belongs to another program, perhaps another trance. The tray icon hides this one.";
 }
 
 void Tray::push(Request r) {

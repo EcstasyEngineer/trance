@@ -343,7 +343,7 @@ TEST("the key comes off again") {
         CHECK(said && !t.trouble());
     }
     // Another trance may hold it for real; then it never was ours.
-    if (said && said->find("Shift+F11 is taken") == std::string::npos) {
+    if (said && said->find("Shift+F11 belongs") == std::string::npos) {
         CHECK(RegisterHotKey(nullptr, 1, MOD_SHIFT | MOD_NOREPEAT, VK_F11));
         UnregisterHotKey(nullptr, 1);
     }

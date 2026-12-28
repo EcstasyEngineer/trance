@@ -53,7 +53,7 @@ public:
     // `event` is set whenever something is asked, for a thread that waits. It must outlive the tray.
     void notify(HANDLE event) { event_ = event; }
     void show(const Status& s) { status_ = s.hidden * 1u + s.paused * 2u + s.overlay * 4u + s.remote * 8u + s.unsaved * 16u; }
-    // What went wrong with the icon and the key, in words, once that is known; empty if nothing did.
+    // What went wrong with the key, in words, once that is known; empty if nothing did.
     std::optional<std::string> trouble();
     HWND window() const { return hwnd_; }
 
