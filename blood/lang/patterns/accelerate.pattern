@@ -1,14 +1,14 @@
-# One long run of shortening cuts into a sustained strobe. The ramp scales its samples to fill the span, so 56 -> 12
-# sets the shape, and the span over the steps sets the tempo. Each cut's zoom rides on the approach of the whole run:
-# keep zoom above origin, or the picture shrinks until black shows around it. The word's window is a fraction because
-# the fastest cuts are 7f.
-pattern accelerate for 2048f {
-  input depth 0..0.9 = 0.4   # how far pictures come closer
-  input words 0..1 = 0.5     # how often a word shows
-  input swirl 0..8 = 4       # how fast the spiral ends up
-  every ramp 56f -> 12f steps 140 ease early -> cut {
-    image alternate chance 0.5 zoom [depth * accelerate.progress + 0.1 * this.progress] origin (curve 0 -> depth over accelerate) anim every 4th
-    word primary show 0..0.25 chance words
+# Pictures change faster and faster until they flicker, and the spiral speeds up with them.
+pattern accelerate for 17.07s {
+  input depth 0..0.9 = 0.4     # how much closer pictures are by the end
+  input words 0..1 = 0.5       # how often a word shows: 0 is never, 1 is always
+  input swirl 0..8 = 4         # how fast the spiral turns by the end
+
+  every 0.296s -> 0.0633s ease early {               # from 3 pictures a second to 16
+    image from either theme anim every 4th           # every 4th picture moves
+      zoom 0 -> 0.1                                  # each comes a little closer; 0 is normal size
+      approach 0 -> depth over accelerate            # and each starts closer than the last
+    word from theme 1 show 0..0.25 chance words      # for the first quarter of its picture
   }
-  spiral speed (curve 1 -> swirl over accelerate)
+  spiral speed 1 -> swirl over accelerate
 }

@@ -1,15 +1,14 @@
 namespace visual
 
-/// Reading a built-in and making it ready, which is all that starting or swapping one costs.
-pub fn bench_open_simple(mut b: std.perf.Bencher) -> u64 { bench_open(mut b, .Parallel) }
+/// Reading a built-in and making it ready, which is all that starting or saving one costs.
+pub fn bench_open_flash_text(mut b: std.perf.Bencher) -> u64 { bench_open(mut b, .FlashText) }
 
 pub fn bench_open_accelerate(mut b: std.perf.Bencher) -> u64 { bench_open(mut b, .Accelerate) }
 
 priv fn bench_open(mut b: std.perf.Bencher, kind: core.VisualType) -> u64 {
     let total: u64 = 0
     while b.step() {
-        let warnings: Vec<str> = []
-        let p = Playing.open(lang.builtin(kind), 0, mut warnings) catch { lang.Error { .. } => return 0 }
+        let p = Playing.open(lang.builtin(kind)) catch { lang.Error { .. } => return 0 }
         total += p.length().to_u64()
     }
     total
@@ -21,8 +20,7 @@ pub fn bench_play_super_fast(mut b: std.perf.Bencher) -> u64 { bench_play(mut b,
 pub fn bench_play_accelerate(mut b: std.perf.Bencher) -> u64 { bench_play(mut b, .Accelerate) }
 
 priv fn bench_play(mut b: std.perf.Bencher, kind: core.VisualType) -> u64 {
-    let warnings: Vec<str> = []
-    let p = Playing.open(lang.builtin(kind), 0, mut warnings) catch { lang.Error { .. } => return 0 }
+    let p = Playing.open(lang.builtin(kind)) catch { lang.Error { .. } => return 0 }
     let h = Mute {}
     let i: u32 = 0
     while b.step() {
@@ -32,16 +30,4 @@ priv fn bench_play(mut b: std.perf.Bencher, kind: core.VisualType) -> u64 {
         p.render(mut h)
     }
     h.sum.to_u64()
-}
-
-pub fn bench_swap_accelerate(mut b: std.perf.Bencher) -> u64 {
-    let warnings: Vec<str> = []
-    let p = Playing.open(lang.builtin(.Accelerate), 0, mut warnings) catch { lang.Error { .. } => return 0 }
-    let h = Mute {}
-    for _ in 0..1000 { p.tick(mut h) }
-    while b.step() {
-        let next = Playing.open(lang.builtin(.Accelerate), 0, mut warnings) catch { lang.Error { .. } => return 0 }
-        p.swap(move next)
-    }
-    p.position().to_u64()
 }

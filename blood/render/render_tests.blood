@@ -268,8 +268,12 @@ test "an atlas can grow under laid-out text, and takes letters one at a time" {
 fn show(id: u64, wide: u32, high: u32, zoom: f32) -> render.Command { .Picture { picture: core.Picture { id, width: wide, height: high }, alpha: 1.0, origin: 0.0, zoom, slot: .Primary } }
 
 /// One frame of `commands`, with a porter if there is one.
-fn turn(mut s: Stage, porter: Option<view render.Porter>, commands: [render.Command]) -> Vec<u8> needs { stage.Gl11, stage.GlCall } {
-    if porter is .Some(p) { s.r.trade(p) }
+fn turn(mut s: Stage, porter: Option<view render.Porter>, commands: [render.Command]) -> Vec<u8> needs { stage.Gl11, stage.GlCall, std.sys.Clock } {
+    if porter is .Some(p) {
+        // A frame takes time. Without any, a busy computer may never have run the porter by the last turn.
+        std.sys.Clock.sleep(std.time.Duration { ns: 1000000 })
+        s.r.trade(p)
+    }
     s.r.begin_frame(0.016)
     s.r.begin_pass(target(s, .Desktop))
     s.r.play(commands)
@@ -279,11 +283,11 @@ fn turn(mut s: Stage, porter: Option<view render.Porter>, commands: [render.Comm
 }
 
 /// The same story with and without a porter: a big picture is asked for the moment it is sent, while another waits.
-fn late(mut s: Stage, porter: Option<view render.Porter>) needs { stage.Gl11, stage.GlCall } fails { render.BadUpload } {
+fn late(mut s: Stage, porter: Option<view render.Porter>) needs { stage.Gl11, stage.GlCall, std.sys.Clock } fails { render.BadUpload } {
     let small = core.Picture { id: 1, width: 160, height: 100 }
     send(mut s, small, 0)?
     let first = turn(mut s, porter, [])
-    for _ in 0..200u64 { if !s.r.arrived(1) { first = turn(mut s, porter, []) } }
+    for _ in 0..2000u64 { if !s.r.arrived(1) { first = turn(mut s, porter, []) } }
     first = turn(mut s, porter, [show(1, 160, 100, 0.0)])
     assert lit(first)
     send(mut s, core.Picture { id: 2, width: 4000, height: 3000 }, 1)?
@@ -316,7 +320,7 @@ fn late(mut s: Stage, porter: Option<view render.Porter>) needs { stage.Gl11, st
 }
 
 test "a picture that is late is stood in for by the last one, still moving, and is sent next" {
-    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall, std.tasks.PoolTasks } {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall, std.tasks.PoolTasks, std.sys.Host } {
         let s = open()?
         late(mut s, .None)?
         assert s.r.pictures.dock.is_none()

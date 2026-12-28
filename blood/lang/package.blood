@@ -1,4 +1,4 @@
-/// `lang`: the v3 pattern parser and the built-in patterns. Pure text in, data out.
+/// `lang`: the reader of the pattern language, and the built-in patterns. Pure text in, data out.
 Package {
     name: "lang"
     caps: []

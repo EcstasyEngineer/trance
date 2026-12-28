@@ -1,500 +1,173 @@
-/// Compiled visuals: a parsed pattern's effects and render block, bound to runtime registers.
-///
-/// Mirrors `src/trance/visual/compiled_visual.cpp` and `render_eval.cpp`. Everything a frame would have to look up by
-/// name is resolved once in [[Visual.new]]: registers and clocks become indices and every `[expr]` becomes postfix
-/// code, so [[Visual.render]] neither parses, hashes nor allocates.
+/// What a pattern puts on screen: what each block chooses as it starts, and what each frame draws.
 namespace visual
 
-/// The live schedule clocks a render expression reads. The app implements this over its schedule; `node` is whatever
-/// index `lookup` handed out, and must stay valid for the life of the visual.
-pub trait Clocks {
-    /// The clock named `id`, asked once per mention while compiling. `root` never goes through here.
-    fn lookup(h: Self, id: str) -> Option<u32>
-    fn root(h: Self) -> u32
-    fn progress(h: Self, node: u32) -> f32
-    fn frame(h: Self, node: u32) -> u32
-    fn length(h: Self, node: u32) -> u32
-    fn position(h: Self, node: u32) -> u32
-    fn index(h: Self, node: u32) -> u32
-    fn active(h: Self, node: u32) -> bool
+/// What a line has chosen.
+@derive(Copy)
+priv struct Pick {
+    /// It has something to show. Not before its block first starts, nor in a turn that its odds pass over.
+    shows: bool = false
+    /// The picture is theme 2's.
+    second: bool = false
+    /// The picture moves this time.
+    moves: bool = false
+    /// Turns since the last that counted.
+    count: u32 = 0
+    picture: core.Picture = core.Picture {}
 }
 
-/// An image register. `live` marks a pull that follows its lane across theme swaps; a `copy` clears it, because a
-/// crossfade needs the outgoing frame to stay exactly what it was.
-@derive(Copy)
-priv struct Shot { picture: core.Picture, slot: core.Slot, live: bool, generation: u32 }
-
-@derive(Copy)
-priv struct Span { start: u32, len: u32 }
-
-/// Where an effect takes its theme side from, decided each time it fires.
-@derive(Copy)
-priv enum Side { Primary, Secondary, Random, Register(u32) }
-
-@derive(Copy)
-priv enum Test { Always, Truthy(u32), Eq { reg: u32, value: i32 }, Ge { reg: u32, value: i32 } }
-
-@derive(Copy)
-priv enum Modulus { Literal(i32), Register(u32) }
-
-@derive(Copy)
-priv enum Act {
-    Image { reg: u32, side: Side }
-    Text { split: core.Split, side: Side }
-    Anim(Side)
-    Themes
-    Font { force: bool }
-    SpiralNew
-    Subtext(Side)
-    SmallSub { force: bool, side: Side }
-    Set { reg: u32, value: i32 }
-    Toggle(u32)
-    Roll { reg: u32, choices: Span }
-    /// 1 as often as `odds` says, from 0 to 1, else 0.
-    Chance { reg: u32, odds: Code }
-    Pulse { counter: u32, modulus: Modulus, flag: u32 }
-    Copy { from_reg: u32, to_reg: u32 }
-    SpiralSet { kind: u32, width: u32 }
-    /// A negative `volume` means none was written: the channel keeps its current one. 0 is an honoured mute.
-    Audio { side: Side, loops: bool, volume: f32 }
-    AudioStop
-}
-
-@derive(Copy)
-priv struct Step { when: Test, act: Act }
-
-@derive(Copy)
-priv enum Paint {
-    Image { reg: u32, alpha: Code, origin: Code, zoom: Code }
-    Anim { reg: u32, gate: Code, alpha: Code, origin: Code, zoom: Code }
-    Text { origin: Code, zoom: Code, shadow_origin: Code, shadow_zoom: Code }
-    Subtext { alpha: Code, origin: Code }
-    SmallText { alpha: Code, origin: Code }
-    /// A spiral with no authored speed; it still turns if something else rotates it.
-    Spiral
-    Turning { speed: Code }
-    Warp { amp: Code, wavelength: Code, speed: Code }
-    Volume(Code)
-}
-
-@derive(Copy)
-priv struct Line { cond: Code, paint: Paint }
-
-/// A pattern ready to play: its programs, and the registers they read and write.
+/// A pattern's lines, and what they show now.
 pub struct Visual {
-    priv steps: Vec<Step>
-    /// Which `steps` each schedule node owns, by pre-order index.
-    priv nodes: Vec<Span>
-    priv choices: Vec<i32>
-    priv lines: Vec<Line>
-    priv ops: Vec<Op>
-    priv shots: Vec<Shot>
-    /// Inputs live here too: an input is a register that the outside writes.
-    priv scalars: Vec<f64>
-    /// What the registers are called, for [[Playing.swap]].
-    priv shot_names: Map<str, u32>
-    priv scalar_names: Map<str, u32>
-    /// Follows the last `anim` load, so the draw pulls from the stream that load filled.
-    priv anim_slot: core.Slot
-    /// Scratch for expression evaluation, sized once to the deepest one.
-    priv stack: Vec<f64>
+    priv lines: Vec<core.Line>
+    priv ops: Vec<core.Op>
+    /// One for each line.
+    priv picks: Vec<Pick>
+    /// The lines that choose something, by block, and each block's stretch of them.
+    priv choosers: Vec<u32>
+    priv by_block: Vec<core.Span>
+    /// What each input is at.
+    priv inputs: Vec<f64>
 }
 
-/// Compiles a pattern. `clocks` is only asked for ids here, never stored. An empty `block` draws
-/// [[default_render_block]], so playback never shows a blank frame.
-pub fn Visual.new<K: Clocks>(root: core.Node, block: Vec<core.RenderStmt>, clocks: K) -> Visual fails { BadNumber } {
-    let b = Builder.new()
-    b.add_node(root, clocks)?
-    if block.is_empty() {
-        let fallback = default_render_block()
-        for stmt in fallback { b.add_line(stmt, clocks)? }
-    } else {
-        for stmt in block { b.add_line(stmt, clocks)? }
+pub fn Visual.new(p: core.Pattern) -> Visual {
+    let choosers: Vec<u32> = Vec.with_capacity(p.lines.len())
+    let by_block = Vec.filled<core.Span>(p.blocks.len(), core.Span {})
+    // Counted, then filled, so that long patterns take no longer for each line.
+    for l in p.lines {
+        if l.kind == .Spiral { continue }
+        by_block[l.block].len += 1
+        choosers.push(0)
     }
-    let empty = Shot { picture: core.Picture {}, slot: .None, live: false, generation: 0 }
-    let Builder { steps, nodes, choices, lines, ops, images, scalars, depth } = move b
+    let start: u32 = 0
+    for s in mut by_block {
+        s.start = start
+        start += s.len
+        s.len = 0
+    }
+    for i in 0..p.lines.len() {
+        let l = p.lines[i]
+        if l.kind == .Spiral { continue }
+        let s = by_block[l.block]
+        choosers[s.start + s.len] = i.to_u32()
+        by_block[l.block].len = s.len + 1
+    }
     Visual {
-        steps,
-        nodes,
-        choices,
-        lines,
-        ops,
-        shots: Vec.filled<Shot>(images.len(), empty),
-        scalars: Vec.filled<f64>(scalars.len(), 0.0),
-        shot_names: images,
-        scalar_names: scalars,
-        anim_slot: .Primary,
-        stack: Vec.filled<f64>(depth.to_u64(), 0.0),
+        lines: p.lines.clone(), ops: p.ops.clone(), picks: Vec.filled<Pick>(p.lines.len(), Pick {}), choosers, by_block
+        inputs: [i.start for i in p.inputs]
     }
 }
 
-/// Runs the effects of schedule node `node`, in order. `node` counts [[core.Node]]s in pre-order from the root at 0.
-/// Call it when that node fires, with the clocks as they are on that frame: its `divide` belongs to the schedule and has
-/// been applied by then.
-pub fn Visual.enter<K: Clocks, H: core.Control>(mut v: Visual, node: u32, clocks: K, mut host: H) {
-    let span = v.nodes[node.to_u64()]
+/// Chooses what the lines of `block` show in the turn that starts now.
+pub fn Visual.enter<H: core.Control>(mut v: Visual, block: u32, mut host: H) {
+    let span = v.by_block[block]
     for i in span.start..span.start + span.len {
-        let step = v.steps[i.to_u64()]
-        if holds(step.when, v.scalars) { run_effect(mut v, step.act, clocks, mut host) }
-    }
-}
-
-/// As `enter`, for a caller without clocks: a chance that reads one sees 0.
-pub fn Visual.fire<H: core.Control>(mut v: Visual, node: u32, mut host: H) { v.enter(node, Stopped {}, mut host) }
-
-@derive(Copy)
-priv struct Stopped {}
-
-impl Clocks for Stopped {
-    fn lookup(h: Self, id: str) -> Option<u32> { .None }
-    fn root(h: Self) -> u32 { 0 }
-    fn progress(h: Self, node: u32) -> f32 { 0.0 }
-    fn frame(h: Self, node: u32) -> u32 { 0 }
-    fn length(h: Self, node: u32) -> u32 { 0 }
-    fn position(h: Self, node: u32) -> u32 { 0 }
-    fn index(h: Self, node: u32) -> u32 { 0 }
-    fn active(h: Self, node: u32) -> bool { false }
-}
-
-/// Draws one pass of the current frame. Only the frame's first pass refreshes registers and advances the spiral and
-/// warp; a second eye or the desktop mirror repeats the same picture.
-pub fn Visual.render<K: Clocks, H: core.Control + core.Draw>(mut v: Visual, clocks: K, mut host: H) {
-    let first = host.mutations_enabled()
-    if first { refresh(mut v.shots, mut host) }
-    for line in v.lines {
-        if run(v.ops, line.cond, clocks, v.scalars, mut v.stack) == 0.0 { continue }
-        match line.paint {
-            .Image { reg, alpha, origin, zoom } => {
-                let shot = v.shots[reg.to_u64()]
-                let a = run(v.ops, alpha, clocks, v.scalars, mut v.stack).to_f32()
-                let o = run(v.ops, origin, clocks, v.scalars, mut v.stack).to_f32()
-                let z = run(v.ops, zoom, clocks, v.scalars, mut v.stack).to_f32()
-                host.draw_image(shot.picture, a, o, z, shot.slot)
-            }
-            .Anim { reg, gate, alpha, origin, zoom } => {
-                let shot = v.shots[reg.to_u64()]
-                let a = run(v.ops, alpha, clocks, v.scalars, mut v.stack).to_f32()
-                let o = run(v.ops, origin, clocks, v.scalars, mut v.stack).to_f32()
-                let z = run(v.ops, zoom, clocks, v.scalars, mut v.stack).to_f32()
-                let anim: core.Anim = if run(v.ops, gate, clocks, v.scalars, mut v.stack) == 0.0 {
-                    .None
-                } else if v.anim_slot == .Secondary {
-                    .Alternate
-                } else {
-                    .Primary
+        let at = v.choosers[i]
+        let l = v.lines.get_view(at.to_u64()) ?? return
+        let p = v.picks[at]
+        p.count += 1
+        let counts = p.count >= l.nth
+        if counts { p.count = 0 }
+        if l.kind == .Image {
+            p.second = toss(l.side, mut host)
+            p.moves = l.moves && counts
+            p.shows = true
+            let picture = host.get_image(p.second)
+            // A theme that is not ready yet must not take away the picture that is there.
+            if picture.id != 0 { p.picture = picture }
+            if l.moves { host.change_animation(p.second) }
+        } else {
+            p.shows = counts && happens(odds(v, l.chance), mut host)
+            if p.shows {
+                let second = toss(l.side, mut host)
+                match l.kind {
+                    .Word => host.change_text(second)
+                    .Caption => host.change_small_subtext(second)
+                    _ => host.change_subtext(second)
                 }
-                host.draw_animation_or_image(anim, shot.picture, a, o, z, shot.slot)
-            }
-            .Text { origin, zoom, shadow_origin, shadow_zoom } => {
-                let o = run(v.ops, origin, clocks, v.scalars, mut v.stack).to_f32()
-                let z = run(v.ops, zoom, clocks, v.scalars, mut v.stack).to_f32()
-                let so = run(v.ops, shadow_origin, clocks, v.scalars, mut v.stack).to_f32()
-                let sz = run(v.ops, shadow_zoom, clocks, v.scalars, mut v.stack).to_f32()
-                host.draw_text(o, z, so, sz)
-            }
-            .Subtext { alpha, origin } => {
-                let a = run(v.ops, alpha, clocks, v.scalars, mut v.stack).to_f32()
-                let o = run(v.ops, origin, clocks, v.scalars, mut v.stack).to_f32()
-                host.draw_subtext(a, o)
-            }
-            .SmallText { alpha, origin } => {
-                let a = run(v.ops, alpha, clocks, v.scalars, mut v.stack).to_f32()
-                let o = run(v.ops, origin, clocks, v.scalars, mut v.stack).to_f32()
-                host.draw_small_subtext(a, o)
-            }
-            .Spiral => host.draw_spiral()
-            .Turning { speed } => {
-                if first {
-                    let s = run(v.ops, speed, clocks, v.scalars, mut v.stack).to_f32()
-                    host.rotate_spiral(host.mutation_frames().to_f32() * s)
-                }
-                host.draw_spiral()
-            }
-            .Warp { amp, wavelength, speed } => {
-                if first {
-                    let a = run(v.ops, amp, clocks, v.scalars, mut v.stack).to_f32()
-                    let w = run(v.ops, wavelength, clocks, v.scalars, mut v.stack).to_f32()
-                    let s = run(v.ops, speed, clocks, v.scalars, mut v.stack).to_f32()
-                    host.set_warp(a, w, s)
-                }
-            }
-            .Volume(level) => {
-                let x = run(v.ops, level, clocks, v.scalars, mut v.stack).to_f32()
-                let capped: f32 = if x < 1.0 { x } else { 1.0 }
-                host.set_theme_audio_volume(if capped > 0.0 { capped } else { 0.0 })
             }
         }
+        v.picks[at] = p
     }
 }
 
-/// Appends the pictures the registers still show, for the theme bank to keep. Never the empty picture; may repeat one.
-pub fn Visual.held(v: Visual, mut out: Vec<u64>) {
-    for shot in v.shots {
-        if shot.picture.id != 0 { out.push(shot.picture.id) }
-    }
-}
-
-/// How many render parameters are not finite, or beyond 16 either way, at the clocks' present position. `--lint` uses
-/// this to catch a bad expression that lowering itself produced.
-pub fn Visual.unsound_params<K: Clocks>(mut v: Visual, clocks: K) -> u32 {
-    let bad: u32 = 0
-    for line in v.lines {
-        for code in params(line.paint) {
-            let x = run(v.ops, code, clocks, v.scalars, mut v.stack)
-            if !x.is_finite() || x.abs() > 16.0 { bad += 1 }
-        }
-    }
-    bad
-}
-
-/// The block for a pattern that declares none: the current image with a slow zoom, the spiral, and the text.
-priv fn default_render_block() -> Vec<core.RenderStmt> {
-    [
-        core.RenderStmt { zoom: "0.5 * root.progress" },
-        core.RenderStmt { op: .Spiral },
-        core.RenderStmt {
-            op: .Text,
-            origin: "0.75",
-            zoom: "0.75",
-            shadow_origin: "0.5 * root.progress",
-            shadow_zoom: "0.5 * root.progress",
-        },
-    ]
-}
-
-priv fn params(paint: Paint) -> Vec<Code> {
-    match paint {
-        .Image { alpha, origin, zoom, .. } => [alpha, origin, zoom]
-        .Anim { alpha, origin, zoom, .. } => [alpha, origin, zoom]
-        .Text { origin, zoom, shadow_origin, shadow_zoom } => [origin, zoom, shadow_origin, shadow_zoom]
-        .Subtext { alpha, origin } => [alpha, origin]
-        .SmallText { alpha, origin } => [alpha, origin]
-        .Spiral => []
-        .Turning { speed } => [speed]
-        .Warp { amp, wavelength, speed } => [amp, wavelength, speed]
-        .Volume(level) => [level]
-    }
-}
-
-priv fn holds(when: Test, scalars: [f64]) -> bool {
-    match when {
-        .Always => true
-        .Truthy(reg) => scalars[reg.to_u64()] != 0.0
-        .Eq { reg, value } => scalars[reg.to_u64()] == value.to_f64()
-        .Ge { reg, value } => scalars[reg.to_u64()] >= value.to_f64()
-    }
-}
-
-/// True when the effect draws from the secondary theme this time.
-priv fn alternate<H: core.Control>(side: Side, scalars: [f64], mut host: H) -> bool {
+priv fn toss<H: core.Control>(side: core.Side, mut host: H) -> bool {
     match side {
-        .Primary => false
-        .Secondary => true
-        .Random => host.random(2) == 0
-        .Register(reg) => scalars[reg.to_u64()] != 0.0
+        .One => false
+        .Two => true
+        .Either => host.random(2) == 1
     }
 }
 
-priv fn slot_of(alternate: bool) -> core.Slot { if alternate { .Secondary } else { .Primary } }
+/// Never and always are exact, and ask for no randomness.
+priv fn happens<H: core.Control>(odds: f64, mut host: H) -> bool {
+    odds >= 1.0 || (odds > 0.0 && host.random(ODDS).to_f64() < odds * ODDS.to_f64())
+}
 
-priv fn run_effect<K: Clocks, H: core.Control>(mut v: Visual, act: Act, clocks: K, mut host: H) {
-    match act {
-        .Image { reg, side } => {
-            let other = alternate(side, v.scalars, mut host)
-            let pick = host.get_image(other)
-            let generation = host.lane_generation(other)
-            let old = v.shots[reg.to_u64()].picture
-            v.shots[reg.to_u64()] = Shot {
-                // A lane that is not ready yet must not erase something drawable.
-                picture: if pick.picture.id != 0 { pick.picture } else { old },
-                slot: slot_of(other),
-                live: true,
-                // A last-good fallback is drawable but stale: stamp it one behind so the refresh keeps trying.
-                generation: if pick.current { generation } else { generation.wrapping_sub(1) },
+priv const ODDS: u32 = 1_073_741_824
+
+priv fn odds(v: Visual, c: core.Chance) -> f64 {
+    match c {
+        .Of(p) => amount(v, p)
+        .OneIn(n) => {
+            let n = amount(v, n)
+            if n > 0.0 { 1.0 / n } else { 0.0 }
+        }
+    }
+}
+
+priv fn amount(v: Visual, x: core.Value) -> f64 { lang.value(x, v.ops, v.inputs) }
+
+priv fn Visual.motion(v: Visual, m: core.Motion, clocks: sched.Tree) -> f64 {
+    match m {
+        .Still(x) => amount(v, x)
+        .Move { block, .. } | .Swell { block, .. } => lang.motion(m, v.ops, v.inputs, clocks.progress(block).to_f64())
+    }
+}
+
+priv fn faded(f: core.Fade, clocks: sched.Tree, block: u32) -> f64 {
+    let at = clocks.frame(block)
+    let end = if f.hold is .Some(hold) { f.rise + hold + f.fall } else { clocks.length(block) }
+    if at >= end { return 0.0 }
+    std.num.min(std.num.min(at.to_f64() / f.rise.to_f64(), (end - at).to_f64() / f.fall.to_f64()), 1.0)
+}
+
+/// Draws one pass of the current frame. Only the frame's first pass asks for missing pictures and turns the spiral; a second
+/// eye or the desktop mirror repeats the same picture.
+pub fn Visual.render<H: core.Control + core.Draw>(mut v: Visual, clocks: sched.Tree, mut host: H) {
+    let first = host.mutations_enabled()
+    for i in 0..v.lines.len() {
+        let l = v.lines.get_view(i) ?? return
+        if !clocks.active(l.block) { continue }
+        if l.kind == .Spiral {
+            if first { host.rotate_spiral(host.mutation_frames().to_f32() * v.motion(l.speed, clocks).to_f32()) }
+            host.draw_spiral()
+            continue
+        }
+        if !v.picks[i].shows { continue }
+        if l.show is .Some(window) {
+            let p = clocks.progress(l.block).to_f64()
+            if p < window.0 || p >= window.1 { continue }
+        }
+        match l.kind {
+            .Image => {
+                // Its theme had nothing ready when the block started.
+                if first && v.picks[i].picture.id == 0 { v.picks[i].picture = host.get_image(v.picks[i].second) }
+                let p = v.picks[i]
+                let alpha = v.motion(l.opacity, clocks)
+                if l.fade is .Some(f) { alpha *= faded(f, clocks, l.block) }
+                let origin = v.motion(l.approach, clocks)
+                let zoom = origin + v.motion(l.zoom, clocks)
+                let anim: core.Anim = if !p.moves { .None } else if p.second { .Alternate } else { .Primary }
+                host.draw_animation_or_image(anim, p.picture, alpha.to_f32(), origin.to_f32(), zoom.to_f32(), if p.second { .Secondary } else { .Primary })
             }
-        }
-        .Text { split, side } => host.change_text(split, alternate(side, v.scalars, mut host))
-        .Anim(side) => {
-            let other = alternate(side, v.scalars, mut host)
-            v.anim_slot = slot_of(other)
-            host.change_animation(other)
-        }
-        .Themes => { let _ = host.change_themes() }
-        .Font { force } => host.change_font(force)
-        .SpiralNew => host.change_spiral()
-        .Subtext(side) => host.change_subtext(alternate(side, v.scalars, mut host))
-        .SmallSub { force, side } => host.change_small_subtext(force, alternate(side, v.scalars, mut host))
-        .Set { reg, value } => { v.scalars[reg.to_u64()] = value.to_f64() }
-        .Toggle(reg) => { v.scalars[reg.to_u64()] = truth(v.scalars[reg.to_u64()] == 0.0) }
-        .Roll { reg, choices } => {
-            if choices.len > 0 { v.scalars[reg.to_u64()] = v.choices[(choices.start + host.random(choices.len)).to_u64()].to_f64() }
-        }
-        .Chance { reg, odds } => {
-            let p = run(v.ops, odds, clocks, v.scalars, mut v.stack)
-            // Never and always are exact, and ask for no randomness.
-            v.scalars[reg.to_u64()] = truth(p >= 1.0 || (p > 0.0 && host.random(1_000_000).to_f64() < p * 1.0e6))
-        }
-        .Pulse { counter, modulus, flag } => {
-            let every = match modulus {
-                .Literal(n) => n.to_f64()
-                .Register(reg) => v.scalars[reg.to_u64()]
-            }
-            let fired = false
-            if every > 0.0 {
-                let count = v.scalars[counter.to_u64()] + 1.0
-                fired = count >= every
-                v.scalars[counter.to_u64()] = if fired { 0.0 } else { count }
-            }
-            v.scalars[flag.to_u64()] = truth(fired)
-        }
-        .Copy { from_reg, to_reg } => {
-            let shot = v.shots[from_reg.to_u64()]
-            v.shots[to_reg.to_u64()] = Shot { live: false, ..shot }
-        }
-        .SpiralSet { kind, width } => host.set_spiral(kind, width)
-        .Audio { side, loops, volume } => {
-            let path = host.get_theme_audio(alternate(side, v.scalars, mut host))
-            host.play_theme_audio(path, loops)
-            if volume >= 0.0 { host.set_theme_audio_volume(volume) }
-        }
-        .AudioStop => host.stop_theme_audio()
-    }
-}
-
-/// Re-pulls live registers whose lane has moved on to another theme since, or that are still empty. A swap can come from
-/// the playlist, so this follows the lane's generation rather than the `themes` effect. It runs once per frame: a pull
-/// reshuffles, so pulling per draw would flicker and give each eye a different picture.
-priv fn refresh<H: core.Control>(mut shots: Vec<Shot>, mut host: H) {
-    for shot in mut shots {
-        if !shot.live { continue }
-        let other = shot.slot == .Secondary
-        let generation = host.lane_generation(other)
-        if shot.generation == generation && shot.picture.id != 0 { continue }
-        // Not `get_image`: its fallback is the dead theme's frame, which would then never be retried.
-        let fresh = host.get_current_theme_image(other)
-        if fresh.id == 0 { continue }
-        shot.picture = fresh
-        shot.generation = generation
-    }
-}
-
-/// Everything [[Visual.new]] accumulates before the names are dropped.
-priv struct Builder {
-    steps: Vec<Step>
-    nodes: Vec<Span>
-    choices: Vec<i32>
-    lines: Vec<Line>
-    ops: Vec<Op>
-    images: Map<str, u32>
-    scalars: Map<str, u32>
-    depth: u32 = 1
-}
-
-priv fn Builder.new() -> Builder {
-    Builder { steps: [], nodes: [], choices: [], lines: [], ops: [], images: Map.new(), scalars: Map.new() }
-}
-
-priv fn intern(mut names: Map<str, u32>, name: str) -> u32 {
-    if names.get_cloned(name) is .Some(at) { return at }
-    let at = names.len().to_u32()
-    names.insert(name.clone(), at)
-    at
-}
-
-priv fn Builder.add_node<K: Clocks>(mut b: Builder, node: core.Node, clocks: K) fails { BadNumber } {
-    let start = b.steps.len().to_u32()
-    b.nodes.push(Span { start, len: node.effects.len().to_u32() })
-    for e in node.effects {
-        let step = b.step(e, clocks)?
-        b.steps.push(step)
-    }
-    for child in node.children { b.add_node(child, clocks)? }
-}
-
-priv fn Builder.step<K: Clocks>(mut b: Builder, e: core.Effect, clocks: K) -> Step fails { BadNumber } {
-    let when: Test = match e.guard {
-        .None => .Always
-        .Truthy => .Truthy(intern(mut b.scalars, e.guard_reg))
-        .Eq => .Eq { reg: intern(mut b.scalars, e.guard_reg), value: e.guard_value }
-        .Ge => .Ge { reg: intern(mut b.scalars, e.guard_reg), value: e.guard_value }
-    }
-    let side: Side = if !e.slot_reg.is_empty() {
-        .Register(intern(mut b.scalars, e.slot_reg))
-    } else {
-        match e.slot {
-            .Secondary => .Secondary
-            .Runtime => .Random
-            .None | .Primary => .Primary
+            .Word => host.draw_text(0.75, 0.75, 0.0, 0.0)
+            .Caption => host.draw_small_subtext(0.2, 0.5)
+            .Subtext => host.draw_subtext(0.25, 0.375)
+            .Spiral => {}
         }
     }
-    let act: Act = match e.kind {
-        .Image => .Image { reg: intern(mut b.images, e.target), side }
-        .Text => .Text { split: e.split, side }
-        .Anim => .Anim(side)
-        .Themes => .Themes
-        .Font => .Font { force: e.force }
-        .SpiralNew => .SpiralNew
-        .Subtext => .Subtext(side)
-        .SmallSub => .SmallSub { force: e.force, side }
-        .Set => .Set { reg: intern(mut b.scalars, e.target), value: e.ivalue }
-        .Toggle => .Toggle(intern(mut b.scalars, e.target))
-        .Roll if !e.src.is_empty() => .Chance { reg: intern(mut b.scalars, e.target), odds: b.compile(e.src, 0.0, clocks)? }
-        .Roll => {
-            let start = b.choices.len().to_u32()
-            for c in e.choices { b.choices.push(c) }
-            .Roll { reg: intern(mut b.scalars, e.target), choices: Span { start, len: e.choices.len().to_u32() } }
-        }
-        .Pulse => {
-            let modulus: Modulus = if e.mod_reg.is_empty() {
-                .Literal(e.mod_literal)
-            } else {
-                .Register(intern(mut b.scalars, e.mod_reg))
-            }
-            .Pulse { counter: intern(mut b.scalars, e.target), modulus, flag: intern(mut b.scalars, e.flag) }
-        }
-        .Copy => .Copy { from_reg: intern(mut b.images, e.src), to_reg: intern(mut b.images, e.target) }
-        .SpiralSet => .SpiralSet { kind: e.ivalue.to_u32(), width: e.mod_literal.to_u32() }
-        .Audio => .Audio { side, loops: e.force, volume: e.rate }
-        .AudioStop => .AudioStop
-    }
-    Step { when, act }
 }
 
-priv fn Builder.add_line<K: Clocks>(mut b: Builder, st: core.RenderStmt, clocks: K) fails { BadNumber } {
-    let cond = b.compile(st.cond, 1.0, clocks)?
-    let paint: Paint = match st.op {
-        .Image => {
-            let reg = intern(mut b.images, st.image_reg)
-            let alpha = b.compile(st.alpha, 1.0, clocks)?
-            let origin = b.compile(st.origin, 0.0, clocks)?
-            let zoom = b.compile(st.zoom, 0.0, clocks)?
-            if st.has_anim {
-                .Anim { reg, gate: b.compile(st.anim_gate, 1.0, clocks)?, alpha, origin, zoom }
-            } else {
-                .Image { reg, alpha, origin, zoom }
-            }
-        }
-        .Text => .Text {
-            origin: b.compile(st.origin, 0.0, clocks)?,
-            zoom: b.compile(st.zoom, 0.0, clocks)?,
-            shadow_origin: b.compile(st.shadow_origin, 0.0, clocks)?,
-            shadow_zoom: b.compile(st.shadow_zoom, 0.0, clocks)?,
-        }
-        .Subtext => .Subtext { alpha: b.compile(st.alpha, 1.0, clocks)?, origin: b.compile(st.origin, 0.0, clocks)? }
-        .SmallText => .SmallText { alpha: b.compile(st.alpha, 1.0, clocks)?, origin: b.compile(st.origin, 0.0, clocks)? }
-        .Spiral => if st.speed.is_empty() { .Spiral } else { .Turning { speed: b.compile(st.speed, 0.0, clocks)? } }
-        .Warp => .Warp {
-            amp: b.compile(st.zoom, 0.0, clocks)?,
-            wavelength: b.compile(st.origin, 0.2, clocks)?,
-            speed: b.compile(st.speed, 0.0, clocks)?,
-        }
-        .AudioVolume => .Volume(b.compile(st.speed, 0.0, clocks)?)
-    }
-    b.lines.push(Line { cond, paint })
-}
-
-priv fn Builder.compile<K: Clocks>(mut b: Builder, text: str, absent: f64, clocks: K) -> Code fails { BadNumber } {
-    let built = compile_expr(mut b.ops, text, absent, mut b.scalars, clocks)?
-    b.depth = std.num.max(b.depth, built.depth)
-    built.code
+/// Appends the pictures it still shows, for the theme bank to keep. Never the empty picture; may repeat one.
+pub fn Visual.held(v: Visual, mut out: Vec<u64>) {
+    for p in v.picks { if p.picture.id != 0 { out.push(p.picture.id) } }
 }

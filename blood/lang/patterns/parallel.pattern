@@ -1,0 +1,11 @@
+# Two pictures, one see-through on top of the other, each coming closer. They take turns to change.
+pattern parallel for 17.07s {
+  input depth 0..0.9 = 0.5     # how close pictures come; 0 is normal size
+  input words 0..1 = 1         # how often a caption shows
+  input swirl 0..8 = 3         # how fast the spiral turns
+
+  every 0.53s             { image from theme 1 zoom 0 -> depth anim every 3rd }
+  every 0.53s after 0.27s { image from theme 2 zoom 0 -> depth anim every 3rd opacity 0.5 }
+  every 0.27s             { caption from theme 1 chance words }     # small and faint, anywhere on screen
+  spiral speed swirl
+}

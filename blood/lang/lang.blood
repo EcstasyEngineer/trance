@@ -1,55 +1,30 @@
-/// The v3 pattern language front end: source text in, a [[Pattern]] out. The language is
-/// described in `docs/spec-grammar-v3.md`.
+/// The pattern language: source text in, a [[core.Pattern]] out. `docs/blood-pattern-language.md` describes it.
 namespace lang
 
-/// Why a source was refused. `line` and `col` count from 1, `col` in bytes; both are 0 when the C++ reports the
-/// failure without a position (a number its library refuses).
+/// Why a source was refused. `line` and `col` count from 1, `col` in bytes.
 @derive(Eq)
 pub struct Error { pub message: str, pub line: u64, pub col: u64 }
 
-/// Exactly the text the C++ player prints: `line:col: message`, or `internal: message` without a position.
-pub fn Error.text(e: Error) -> str {
-    if e.line == 0 { "internal: ${e.message}" } else { "${e.line}:${e.col}: ${e.message}" }
-}
+/// `line:col: message`.
+pub fn Error.text(e: Error) -> str { "${e.line}:${e.col}: ${e.message}" }
 
 impl std.Show for Error {
     fn show(e: Self, mut out: str) { out.push(e.text()) }
 }
 
-/// A number that the outside may change while the pattern plays, within `low..high`. It takes `glide` seconds to arrive.
-@derive(Eq)
-pub struct Input { pub name: str, pub low: f64, pub high: f64, pub start: f64, pub glide: f64 }
+/// Patterns are written in seconds and played in frames, this many a second when the show runs at its normal speed.
+pub const RATE: f64 = 120.0
 
-/// A count the schedule reads from inputs whenever it comes due: the frames of a cadence, or the N of a burst's `chance
-/// 1/N`. `id` is the node it belongs to.
-pub struct Pace { pub id: str, pub value: str }
+/// At least one.
+pub fn frames(seconds: f64) -> u32 { std.num.max((seconds * RATE).round().to_u32(), 1) }
 
-/// A pattern as written. Its expressions read an input as a register of that name.
-pub struct Pattern { pub parsed: core.Parsed, pub inputs: Vec<Input>, pub paces: Vec<Pace> }
-
-/// Reads one pattern, appending non-fatal `line:col: message` diagnostics to `warnings`. `beat` is the entrainment beat
-/// period in frames, 0 when there is no pulsed bed; `beats N` and `locked` lengths need it.
-pub fn read(source: str, beat: u32, mut warnings: Vec<str>) -> Pattern fails { Error } { front(source, beat, false, mut warnings)? }
-
-/// As `read`, for a player that cannot steer: every input is its default. A pattern whose schedule is an expression over
-/// inputs is refused, unless it is just one input.
-pub fn parse(source: str, beat: u32) -> core.Parsed fails { Error } {
-    let warnings: Vec<str> = []
-    parse_with_warnings(source, beat, mut warnings)?
-}
-
-pub fn parse_with_warnings(source: str, beat: u32, mut warnings: Vec<str>) -> core.Parsed fails { Error } {
-    let Pattern { parsed, .. } = front(source, beat, true, mut warnings)?
-    parsed
-}
-
-priv fn front(source: str, beat: u32, fixed: bool, mut warnings: Vec<str>) -> Pattern fails { Error } {
-    parse_root(source, beat, fixed, mut warnings) catch {
-        Fault { message, at: .Some(pos) } => {
-            let (line, col) = line_col(source, pos)
+/// Any text at all is either a pattern or refused.
+pub fn read(source: str) -> core.Pattern fails { Error } {
+    parse(source) catch {
+        Fault { message, at } => {
+            let (line, col) = line_col(source, at)
             fail Error { message: message.clone(), line, col }
         }
-        Fault { message, at: .None } => fail Error { message: message.clone(), line: 0, col: 0 }
     }
 }
 
@@ -65,4 +40,64 @@ priv fn line_col(source: str, pos: u64) -> (u64, u64) {
         }
     }
     (line, col)
+}
+
+/// The deepest a `[sum]` may stack its operands.
+priv const STACK: u64 = 16
+
+/// What `x` is while the inputs are at `inputs`. Dividing by 0 gives 0.
+pub fn value(x: core.Value, ops: [core.Op], inputs: [f64]) -> f64 {
+    match x {
+        .Number(n) => n
+        .Input(i) => inputs[i]
+        .Sum(span) => sum(ops[span.start.to_u64()..(span.start + span.len).to_u64()], inputs, 0.0)
+    }
+}
+
+/// `split` is what dividing by 0 gives.
+priv fn sum(ops: [core.Op], inputs: [f64], split: f64) -> f64 {
+    let stack: [f64; 16] = [0.0; 16]
+    let n: u64 = 0
+    for op in ops {
+        let x: f64 = match op {
+            .Number(k) => k
+            .Input(i) => inputs[i]
+            _ => {
+                n -= 2
+                let a = stack[n]
+                let b = stack[n + 1]
+                match op {
+                    .Add => a + b
+                    .Subtract => a - b
+                    .Multiply => a * b
+                    .Divide => if b == 0.0 { split } else { a / b }
+                    .Min => if b < a { b } else { a }
+                    _ => if b > a { b } else { a }
+                }
+            }
+        }
+        stack[n] = x
+        n += 1
+    }
+    stack[0]
+}
+
+/// Where a motion is when its block is `p` of the way, from 0 to 1.
+pub fn motion(m: core.Motion, ops: [core.Op], inputs: [f64], p: f64) -> f64 {
+    match m {
+        .Still(x) => value(x, ops, inputs)
+        .Move { from, to, .. } => {
+            let a = value(from, ops, inputs)
+            a + (value(to, ops, inputs) - a) * p
+        }
+        .Swell { from, middle, to, .. } => {
+            let b = value(middle, ops, inputs)
+            if p < 0.5 {
+                let a = value(from, ops, inputs)
+                a + (b - a) * (2.0 * p)
+            } else {
+                b + (value(to, ops, inputs) - b) * (2.0 * p - 1.0)
+            }
+        }
+    }
 }

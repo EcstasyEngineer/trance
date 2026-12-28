@@ -1,22 +1,21 @@
 namespace lang
 
-/// The catalogue entry of a built-in visual. `name` is the user-facing one everywhere; the schema's differ
-/// (`Parallel` is `simple`).
+/// The catalogue entry of a built-in visual.
 pub struct Builtin { pub kind: core.VisualType, pub name: str, pub blurb: str }
 
 /// Every built-in, in schema order.
 pub const BUILTINS: [Builtin; 8] = [
-    Builtin { kind: .Accelerate, name: "accelerate", blurb: "accelerating image + spiral" },
-    Builtin { kind: .SlowFlash, name: "slow_flash", blurb: "slow then fast flash phases" },
-    Builtin { kind: .SubText, name: "sub_text", blurb: "image + scrolling subtext" },
-    Builtin { kind: .FlashText, name: "flash_text", blurb: "2-image crossfade + text" },
-    Builtin { kind: .Parallel, name: "simple", blurb: "single image" },
-    Builtin { kind: .SuperParallel, name: "super_parallel", blurb: "3-image overlay / triple fade" },
-    Builtin { kind: .Animation, name: "animation", blurb: "animation + crossfade image" },
-    Builtin { kind: .SuperFast, name: "super_fast", blurb: "rapid current/next cuts" },
+    Builtin { kind: .Accelerate, name: "accelerate", blurb: "faster and faster" },
+    Builtin { kind: .SlowFlash, name: "slow_flash", blurb: "slow, then fast" },
+    Builtin { kind: .SubText, name: "sub_text", blurb: "pictures behind rows of text" },
+    Builtin { kind: .FlashText, name: "flash_text", blurb: "pictures that melt together" },
+    Builtin { kind: .Parallel, name: "parallel", blurb: "two pictures at once" },
+    Builtin { kind: .SuperParallel, name: "super_parallel", blurb: "three pictures at once" },
+    Builtin { kind: .Animation, name: "animation", blurb: "moving pictures" },
+    Builtin { kind: .SuperFast, name: "super_fast", blurb: "racing pictures, now and then one stays" },
 ]
 
-/// The v3 source of a built-in visual; empty for `None`.
+/// The source of a built-in visual; empty for `None`.
 pub fn builtin(kind: core.VisualType) -> str {
     match kind {
         .None => ""
@@ -24,7 +23,7 @@ pub fn builtin(kind: core.VisualType) -> str {
         .SlowFlash => SLOW_FLASH
         .SubText => SUB_TEXT
         .FlashText => FLASH_TEXT
-        .Parallel => SIMPLE
+        .Parallel => PARALLEL
         .SuperParallel => SUPER_PARALLEL
         .Animation => ANIMATION
         .SuperFast => SUPER_FAST
@@ -34,126 +33,125 @@ pub fn builtin(kind: core.VisualType) -> str {
 // Blood cannot embed a file, so these repeat `patterns/*.pattern` to the letter. Edit the file, paste it here; a test
 // fails while they differ.
 
-priv const ACCELERATE: str = r"# One long run of shortening cuts into a sustained strobe. The ramp scales its samples to fill the span, so 56 -> 12
-# sets the shape, and the span over the steps sets the tempo. Each cut's zoom rides on the approach of the whole run:
-# keep zoom above origin, or the picture shrinks until black shows around it. The word's window is a fraction because
-# the fastest cuts are 7f.
-pattern accelerate for 2048f {
-  input depth 0..0.9 = 0.4   # how far pictures come closer
-  input words 0..1 = 0.5     # how often a word shows
-  input swirl 0..8 = 4       # how fast the spiral ends up
-  every ramp 56f -> 12f steps 140 ease early -> cut {
-    image alternate chance 0.5 zoom [depth * accelerate.progress + 0.1 * this.progress] origin (curve 0 -> depth over accelerate) anim every 4th
-    word primary show 0..0.25 chance words
+priv const ACCELERATE: str = r"# Pictures change faster and faster until they flicker, and the spiral speeds up with them.
+pattern accelerate for 17.07s {
+  input depth 0..0.9 = 0.4     # how much closer pictures are by the end
+  input words 0..1 = 0.5       # how often a word shows: 0 is never, 1 is always
+  input swirl 0..8 = 4         # how fast the spiral turns by the end
+
+  every 0.296s -> 0.0633s ease early {               # from 3 pictures a second to 16
+    image from either theme anim every 4th           # every 4th picture moves
+      zoom 0 -> 0.1                                  # each comes a little closer; 0 is normal size
+      approach 0 -> depth over accelerate            # and each starts closer than the last
+    word from theme 1 show 0..0.25 chance words      # for the first quarter of its picture
   }
-  spiral speed (curve 1 -> swirl over accelerate)
+  spiral speed 1 -> swirl over accelerate
 }
 "
 
-priv const SLOW_FLASH: str = r"# A slow phase, then a fast one whose zoom climbs across the whole phase: at 8f a cut, a zoom of its own would strobe.
-pattern slow_flash for 1536f loop 2 seq {
-  input depth 0..0.9 = 0.5
-  input words 0..1 = 1
-  input swirl 0..4 = 2
-  input cut 16..256 = 64     # frames each slow picture stays
-  pattern slow for 1024f {
-    every [cut]f { image primary zoom (curve 0 -> depth) anim every 2nd }
-    every 64f { caption primary chance words }
+priv const SLOW_FLASH: str = r"# Slow pictures with small captions, then a burst of fast ones that comes closer, with words; and all of it again.
+pattern slow_flash for 25.6s {
+  input depth 0..0.9 = 0.5                    # how close the slow pictures come; the fast ones come closer
+  input words 0..1 = 1                        # how often a word or caption shows
+  input swirl 0..4 = 2                        # how fast the spiral turns; twice that in the fast part
+  input picture_time 0.13s..2.13s = 0.53s     # how long each slow picture stays
+
+  pattern slow for 8.53s {
+    every picture_time { image from theme 1 zoom 0 -> depth anim every 2nd }
+    every 0.53s { caption from theme 1 chance words }     # small and faint, anywhere on screen
     spiral speed swirl
-  }
-  pattern fast for 512f {
-    every 8f  { image secondary zoom [min(0.9, depth * 1.6) * fast.progress] }
-    every 16f { word secondary chance words }
+  } then pattern fast for 4.27s {
+    every 0.07s { image from theme 2 zoom 0 -> [min(0.9, depth * 1.6)] over fast }     # one long approach, through all of them
+    every 0.13s { word from theme 2 chance words }
     spiral speed [swirl * 2]
   }
 }
 "
 
-priv const SUB_TEXT: str = r"# A steady picture under a stream of subtext from the other theme.
-pattern sub_text for 1024f {
-  input depth 0..0.9 = 0.375
-  input words 0..1 = 1
-  input swirl 0..8 = 4
-  input cut 16..256 = 64
-  every [cut]f { image runtime zoom (curve 0 -> depth) anim every 3rd }
-  every 32f { subtext secondary chance words }
+priv const SUB_TEXT: str = r"# One picture after another, each coming closer, behind faint rows of text that fill the screen.
+pattern sub_text for 8.53s {
+  input depth 0..0.9 = 0.375                  # how close pictures come; 0 is normal size
+  input words 0..1 = 1                        # how often the rows of text show
+  input swirl 0..8 = 4                        # how fast the spiral turns
+  input picture_time 0.13s..2.13s = 0.53s     # how long each picture stays
+
+  every picture_time { image from either theme zoom 0 -> depth anim every 3rd }
+  every 0.27s { subtext from theme 2 chance words }
   spiral speed swirl
 }
 "
 
-priv const FLASH_TEXT: str = r"# Pictures dissolve into one another through the cur -> prev handoff, each zooming on through both of its halves. Keep the
-# zoom well under 1: from about 0.9 the mirrored tiles turn into a mosaic.
-pattern flash_text for 1024f {
-  input depth 0..0.9 = 0.8
-  input words 0..1 = 1
-  input swirl 0..8 = 2
-  pattern life for 128f loop 8 {
-    every 64f -> beat {
-      copy cur -> prev
-      draw prev          zoom [depth / 2 + depth / 2 * this.progress]
-      image secondary -> cur fade in zoom [depth / 2 * this.progress]
-    }
-    every 64f { word secondary chance words }
+priv const FLASH_TEXT: str = r"# Pictures melt into one another, each still coming closer as it goes, with a word on top.
+pattern flash_text for 8.53s {
+  input depth 0..0.9 = 0.8     # how close pictures come; 0 is normal size
+  input words 0..1 = 1         # how often words and captions show
+  input swirl 0..8 = 2         # how fast the spiral turns
+
+  every 1.07s             { image from theme 2 zoom 0 -> depth }
+  every 1.07s after 0.53s { image from theme 2 zoom 0 -> depth fade in 0.53s out 0.53s }     # covers each change below
+  every 0.53s { word from theme 2 chance words }
+  every 0.27s { caption from theme 1 chance words }     # small and faint, anywhere on screen
+  spiral speed swirl
+}
+"
+
+priv const PARALLEL: str = r"# Two pictures, one see-through on top of the other, each coming closer. They take turns to change.
+pattern parallel for 17.07s {
+  input depth 0..0.9 = 0.5     # how close pictures come; 0 is normal size
+  input words 0..1 = 1         # how often a caption shows
+  input swirl 0..8 = 3         # how fast the spiral turns
+
+  every 0.53s             { image from theme 1 zoom 0 -> depth anim every 3rd }
+  every 0.53s after 0.27s { image from theme 2 zoom 0 -> depth anim every 3rd opacity 0.5 }
+  every 0.27s             { caption from theme 1 chance words }     # small and faint, anywhere on screen
+  spiral speed swirl
+}
+"
+
+priv const SUPER_PARALLEL: str = r"# Three pictures on top of each other, each fainter than the one below, taking turns to change, with a quick stream of words.
+pattern super_parallel for 9.6s {
+  input depth 0..0.9 = 0.875     # how close pictures come; 0 is normal size
+  input words 0..1 = 1           # how often a word shows
+  input swirl 0..8 = 3           # how fast the spiral turns
+
+  every 0.8s             { image from theme 1 zoom 0 -> depth anim every 2nd }
+  every 0.8s after 0.27s { image from theme 1 zoom 0 -> depth opacity 0.5 }
+  every 0.8s after 0.53s { image from theme 2 zoom 0 -> depth opacity 0.33 }
+  every 0.27s { word from either theme chance words }
+  spiral speed swirl
+}
+"
+
+priv const ANIMATION: str = r"# One moving picture after another, each coming closer. A still one shows through for a moment as they change.
+pattern animation for 8.53s {
+  input depth 0..0.9 = 0.625     # how close pictures come; 0 is normal size
+  input words 0..1 = 1           # how often a caption shows
+  input swirl 0..8 = 3           # how fast the spiral turns
+
+  every 0.53s { image from either theme zoom 0 -> depth anim }
+  every 0.53s after 0.4s {
+    image from theme 2 zoom [depth * 0.8] -> depth fade in 0.07s hold 0.13s out 0.07s
   }
-  every 32f { caption primary chance words }
+  every 0.27s { caption from either theme chance words }     # small and faint, anywhere on screen
   spiral speed swirl
 }
 "
 
-priv const SIMPLE: str = r"# One steady picture; every third showing moves.
-pattern simple for 2048f {
-  input depth 0..0.9 = 0.5
-  input words 0..1 = 1
-  input swirl 0..8 = 3
-  input cut 16..256 = 64
-  every [cut]f { image runtime zoom (curve 0 -> depth) anim every 3rd }
-  every 32f { caption primary chance words }
-  spiral speed swirl
-}
-"
+priv const SUPER_FAST: str = r"# Pictures race past. Now and then one stays, moves and comes closer; then the race goes on.
+pattern super_fast for 17.07s {
+  input depth 0.1..0.9 = 0.7                  # how close the picture that stays comes
+  input words 0..1 = 0.25                     # how often a word shows
+  input swirl 0..8 = 3                        # how fast the spiral turns
+  input picture_time 0.07s..0.53s = 0.07s     # how long each racing picture stays
+  input rarity 0..64 = 12                     # one chance in this many that a picture stays; 0 is never
 
-priv const SUPER_PARALLEL: str = r"# Three layers a third of a cycle apart. At opacities of 1, 0.5 and 0.33 all three read as a stack; at 1 only the last
-# would show.
-pattern super_parallel for 1152f {
-  input depth 0..0.9 = 0.875
-  input words 0..1 = 1
-  input swirl 0..8 = 3
-  every 96f            { image primary   -> a zoom (curve 0 -> depth) anim every 2nd }
-  every 96f offset 32f { image primary   -> b alpha 0.5 zoom (curve 0 -> depth) }
-  every 96f offset 64f { image secondary -> c alpha 0.33 zoom (curve 0 -> depth) }
-  every 32f { word runtime chance words }
-  spiral speed swirl
-}
-"
-
-priv const ANIMATION: str = r"# The animation is the subject, and a still visits on the offbeat, leaving half of each turn to the animation alone. A
-# still that faded in and out all the time would make it a double exposure.
-pattern animation for 1024f {
-  input depth 0..0.9 = 0.625
-  input words 0..1 = 1
-  input swirl 0..8 = 3
-  every 64f { image runtime zoom (curve 0 -> depth) anim }
-  every 64f offset 48f { image secondary -> still env in 8f hold 16f out 8f zoom [depth * 0.8 + depth * 0.2 * this.progress] }
-  every 32f { caption runtime chance words }
-  spiral speed swirl
-}
-"
-
-priv const SUPER_FAST: str = r"# Rapid cuts, interrupted by holds. A hold chooses one picture and moves it for as long as it lasts, so a still that
-# stands in for a missing animation moves too.
-pattern super_fast for 2048f {
-  input depth 0.1..0.9 = 0.7
-  input words 0..1 = 0.25
-  input swirl 0..8 = 3
-  input cut 8..64 = 8
-  input calm 0..64 = 12      # a hold comes about once in this many chances; 0 is never
-  burst -> rapid period 8f chance 1/[calm] cooldown 64f duration 64f..128f {
-    base {
-      every [cut]f { image runtime zoom (curve 0.0625 -> 0.1875) }
-    }
-    burst { image runtime zoom (curve 0.1 -> depth) anim }
+  usually {
+    every picture_time { image from either theme zoom 0.0625 -> 0.1875 }
   }
-  every 8f { word primary chance words }
+  sometimes chance 1/rarity every 0.07s for 0.8s apart 0.53s {
+    image from either theme anim zoom 0.1 -> depth
+  }
+  every 0.07s { word from theme 1 chance words }
   spiral speed swirl
 }
 "

@@ -1,4 +1,4 @@
-/// `visual`: a pattern that plays: its schedule, its registers, and the inputs that steer it from outside.
+/// `visual`: a pattern that plays: its schedule, its pictures, and the inputs that steer it from outside.
 Package {
     name: "visual"
     caps: []
