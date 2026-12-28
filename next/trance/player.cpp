@@ -74,6 +74,7 @@ private:
         if (wanted_) {
             lines_.keeper.post(keeper::Pattern{book_, content_->play(), std::move(*wanted_)});
             wanted_.reset();
+            ++plays_;
         }
         return lines_.stage.idle();
     }
@@ -118,6 +119,7 @@ private:
         quit_ = true;
     }
     void take(stage::Opened& m) {
+        plays_ -= !m.pattern->pattern();
         if (m.book == book_) content_->take(*m.pattern);
         lines_.keeper.post(keeper::Done{std::move(m.pattern)});
     }
@@ -341,7 +343,8 @@ private:
                 content_->turn(0);
             }
             if (painter_->turn(*content_, notice())) draw_soon(1);
-            if (look_) {
+            // Whoever asks right after `play` is told of that pattern and not of the one before.
+            if (look_ && !plays_) {
                 Seen seen;
                 content_->see(seen);
                 seen.headset = headset.status();
@@ -424,6 +427,8 @@ private:
     std::optional<std::string> next_;
     // A pattern that somebody wants to see.
     std::optional<std::string> wanted_;
+    // How many such are being opened.
+    std::uint32_t plays_ = 0;
     // Frames to draw though nothing moves.
     std::uint32_t draws_ = 3;
     // The last `Look` that has no answer yet, or 0.
