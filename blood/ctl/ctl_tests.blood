@@ -70,6 +70,7 @@ test "values are read by what the setting takes" {
     assert patched("words.colour FF96C8") == "{\"words\":{\"colour\":\"#FF96C8\"}}"
     assert patched("words.say FF96C8") == "{\"words\":{\"say\":[\"FF96C8\"]}}"
     assert patched("sound.bed hz 200 binaural 4 / hz 136 pulse 5") == "{\"sound\":{\"bed\":[{\"hz\":200.0,\"binaural\":4.0},{\"hz\":136.0,\"pulse\":5.0}]}}"
+    assert patched("words.say [let go,drift]").starts_with("words.say: that is not JSON, perhaps because the shell took its quotes")
     assert patched("sound.bed hx 200") == "sound.bed takes names and values, with \" / \" between one and the next; the names are hz, binaural, pulse, db"
     assert patched("sound.bed hz 200 puls 4") == "nothing in sound.bed is called puls; did you mean pulse?"
     assert patched("sound.bed hz high") == "sound.bed.hz takes a number, not high"
@@ -111,7 +112,7 @@ test "a change is held to the player's rules before it is sent" {
     assert checked("{\"spiral\":{\"a\":\"red\"}}") == "refused: a colour must be #RRGGBB or #RRGGBBAA"
     assert checked("{\"fsp\":1}") == "refused: no setting or command is called fsp; did you mean fps?"
     assert checked("{\"themes\":{\"cost\":{\"on\":false}}}") == "refused: nothing in themes is called cost; did you mean coast?"
-    assert checked("{\"fps\":\"fast\"}").starts_with("refused: fps: expected ")
+    assert checked("{\"fps\":\"fast\"}") == "refused: fps: expected a whole number"
     assert checked("{\"themes\":{\"coast\":{\"weigth\":2}}}").contains("weigth")
 }
 
@@ -130,7 +131,7 @@ test "a note shows the line it is about" {
 
 test "what the prompt can complete" {
     let s = a_show()
-    assert complete(s, "fp") == ["fps"]
+    assert complete(s, "fp") == ["fps"] && complete(s, "inp") == ["inputs."] && complete(s, "inputs.") == ["inputs.depth", "inputs.speed"]
     assert complete(s, "themes.co") == ["themes.coast", "themes.coast/night 2.5"]
     assert complete(s, "themes.coast/night 2.") == ["themes.coast/night 2.5"]
     assert complete(s, "themes.coast/night 2.5.w") == ["themes.coast/night 2.5.weight"]

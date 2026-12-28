@@ -284,7 +284,10 @@ pub fn complete(s: Sight, line: str) -> Vec<str> {
             if !ways.is_empty() { return ways }
         }
     }
-    for key in keys_of(s.show) { if key.starts_with(line) { ways.push(key.clone()) } }
+    for key in keys_of(s.show) {
+        // Nobody stops at the name of a group.
+        if key.starts_with(line) { ways.push(if kind(inside(s.schema, key)) == "object" { "$key." } else { key.clone() }) }
+    }
     for c in commands() {
         let word = c.0[..stop(c.0)].clone()
         if word.starts_with(line) { ways.push(word) }

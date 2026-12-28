@@ -106,10 +106,20 @@ pub fn Sight.check(s: Sight, patch: std.json.Value) -> Vec<str> fails { Trouble 
     }
     for key in keys_of(patch) { if part(part(s.schema, "properties") ?? .Null, key) is .None { fail unknown([], key, keys_of(s.show)) } }
     let next = std.json.decode<live.Show>(live.lay(s.show.clone(), patch).encode()) catch {
-        bad => fail trouble("${if bad.field is .Some(name) { "$name: " } else { "" }}expected ${bad.expected}")
+        bad => fail trouble("${if bad.field is .Some(name) { "$name: " } else { "" }}expected ${in_words(bad.expected)}")
     }
     if live.wrong_with(next) is .Some(why) { fail trouble(why) }
     notes
+}
+
+/// What the reader of numbers calls its kinds, for somebody who does not write Blood.
+priv fn in_words(expected: str) -> str {
+    match expected {
+        "u32" | "u64" => "a whole number"
+        "f32" | "f64" => "a number"
+        "bool" => "true or false"
+        _ => expected.clone()
+    }
 }
 
 /// A number without decimals it does not need, and no more than four.
@@ -270,6 +280,7 @@ pub fn Place.value(p: Place, text: str) -> std.json.Value fails { Trouble } {
             .Some(.List { items }) => .List { items }
             _ => {
                 let items = part(p.schema, "items") ?? .Null
+                if text.starts_with("[") && text.ends_with("]") { fail trouble("$name: that is not JSON, perhaps because the shell took its quotes; write the list with \" / \" between one and the next") }
                 let all = std.buf.new<std.json.Value>()
                 for one in text.split(" / ") { all.push(if kind(items) == "string" { .Str { value: one.trim().clone() } } else { spelt(name, items, one.trim())? }) }
                 .List { items: move all }

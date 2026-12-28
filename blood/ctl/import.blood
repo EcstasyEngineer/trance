@@ -33,7 +33,7 @@ priv fn import(args: Vec<str>) -> str needs { Os, std.sys.Fs } fails { Trouble }
     if std.text.ascii_lower_str(folder) != std.text.ascii_lower_str(home) {
         out.push("\nThe pictures and the rest are still in $home. A show plays what is in its own folder, so put them together.\n")
     }
-    out.push("\ncheck $folder says whether anything is wrong with it; open $folder plays it.\n")
+    out.push("\ncheck \"$folder\" says whether anything is wrong with it; open \"$folder\" plays it.\n")
     out
 }
 
