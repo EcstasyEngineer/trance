@@ -241,7 +241,7 @@ priv const UPPER: u64 = 2304
 priv const TAPS: u64 = 4608
 
 /// Zips two lines of 32 into place `i`.
-@inline
+@inline @overflow(wrap)
 priv fn zip32(a: simd<u8, 32>, b: simd<u8, 32>, mut zips: [u8; 4672], i: u64, done: () -> ()) {
     let u = a.to_array()
     let v = b.to_array()
@@ -429,7 +429,6 @@ fn filter(
     }
 }
 
-@overflow(wrap)
 priv fn across(
     mut out: [u8], to: u64, out_stride: u64, from: [u8], at: u64, stride: u64, t: [u8], orders: [u8; 192], w: u64, h: u64, blend: bool
 ) {
@@ -438,7 +437,6 @@ priv fn across(
     else { across8(mut out, to, out_stride, from, at, stride, t, orders, w, h, blend) }
 }
 
-@overflow(wrap)
 priv fn down(
     mut out: [u8], to: u64, out_stride: u64, from: [u8], at: u64, stride: u64, orders: [u8; 192], w: u64, h: u64, blend: bool
     mut zips: [u8; 4672]

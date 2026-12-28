@@ -78,9 +78,9 @@ fn read_block(mut s: State, data: [u8], mut r: Arith, p: Place) -> u32 fails { E
 
 @overflow(wrap)
 priv fn segment_tree(tree: [u8; 7], data: [u8], mut r: Arith) -> u32 {
-    let hi = r.bit(data, tree[0].to_u32())
-    let mid = r.bit(data, tree[1 + hi].to_u32())
-    let low = r.bit(data, tree[3 + 2 * hi + mid].to_u32())
+    let hi = r.bit(data, tree[0])
+    let mid = r.bit(data, tree[1 + hi])
+    let low = r.bit(data, tree[3 + 2 * hi + mid])
     hi * 4 + mid * 2 + low
 }
 
@@ -471,13 +471,13 @@ priv fn read_part(mut s: State, data: [u8], mut r: Arith, part: u64, last: bool)
     let fractions = at + 28
     let fraction_counts = c + 43
     if class == 0 {
-        whole = r.bit(data, s.probs.mv[at + 11].to_u32())
+        whole = r.bit(data, s.probs.mv[at + 11])
         bump(mut s.counts.mv, c + 13 + whole.to_u64())
         fractions = at + 22 + whole.to_u64() * 3
         fraction_counts = c + 35 + whole.to_u64() * 4
     } else {
         for i in 0..class {
-            let bit = r.bit(data, s.probs.mv[at + 12 + i].to_u32())
+            let bit = r.bit(data, s.probs.mv[at + 12 + i])
             bump(mut s.counts.mv, c + 15 + 2 * i + bit.to_u64())
             whole |= bit << i.to_u32()
         }
@@ -487,7 +487,7 @@ priv fn read_part(mut s: State, data: [u8], mut r: Arith, part: u64, last: bool)
         else if !r.flag(data, s.probs.mv[fractions + 2]) { 2 } else { 3 }
     bump(mut s.counts.mv, fraction_counts + f.to_u64())
     let zero: u64 = if class == 0 { 0 } else { 1 }
-    let eighth: u32 = if last { r.bit(data, s.probs.mv[at + 31 + zero].to_u32()) } else { 1 }
+    let eighth: u32 = if last { r.bit(data, s.probs.mv[at + 31 + zero]) } else { 1 }
     // Counted even when it was not read.
     bump(mut s.counts.mv, c + 47 + zero * 2 + eighth.to_u64())
     let v = (whole << 3 | f << 1 | eighth).to_i32() + 1

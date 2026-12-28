@@ -159,25 +159,19 @@ fn filter_row(mut s: State, mut out: Frame, row: i32) {
         if rows > 8 { rows = 8 }
         settle_edges(mut m, rows, if cols > 8 { 8 } else { cols }, sb == 0, row == 0)
         let at = (row * 64).to_u64() * out.strides[0] + (sb * 64).to_u64()
-        let turned = [0u8; 64]
-        for y in 0..8u64 { for x in 0..8u64 { turned[x * 8 + y] = m.level[y * 8 + x] } }
         let left = [flip(m.left[0]), flip(m.left[1]), flip(m.left[2]), flip(m.inner)]
         let above = [m.above[0], m.above[1], m.above[2], m.inner]
-        upright(mut out.planes[0], at, out.strides[0], left, turned, 8, sharp, mut s.lines, mut s.work)
+        upright(mut out.planes[0], at, out.strides[0], left, m.level, 8, sharp, mut s.lines, mut s.work)
         level(mut out.planes[0], at, out.strides[0], above, m.level, 8, sharp, mut s.work)
         let uv_at = (row * 32).to_u64() * out.strides[1] + (sb * 32).to_u64()
         let uv_level = [0u8; 64]
-        let uv_turned = [0u8; 64]
-        for y in 0..4u64 { for x in 0..4u64 {
-            uv_level[y * 8 + x] = m.level[y * 16 + x * 2]
-            uv_turned[x * 8 + y] = m.level[y * 16 + x * 2]
-        } }
+        for y in 0..4u64 { for x in 0..4u64 { uv_level[y * 8 + x] = m.level[y * 16 + x * 2] } }
         // Half a chroma block below the picture's last row has no level edge inside it.
         let level_inner = if rows & 1 != 0 { m.uv_inner & ~(0xfu32 << (rows >> 1 << 2).to_u32()) } else { m.uv_inner }
         left = [flip(spread(m.uv_left[0])), flip(spread(m.uv_left[1])), flip(spread(m.uv_left[2])), flip(spread(m.uv_inner))]
         above = [spread(m.uv_above[0]), spread(m.uv_above[1]), spread(m.uv_above[2]), spread(level_inner)]
         for plane in 1..3u64 {
-            upright(mut out.planes[plane], uv_at, out.strides[plane], left, uv_turned, 4, sharp, mut s.lines, mut s.work)
+            upright(mut out.planes[plane], uv_at, out.strides[plane], left, uv_level, 4, sharp, mut s.lines, mut s.work)
             level(mut out.planes[plane], uv_at, out.strides[plane], above, uv_level, 4, sharp, mut s.work)
         }
     }
@@ -202,8 +196,8 @@ priv fn flip(v: u64) -> u64 {
     x ^ t ^ (t << 28)
 }
 
-/// The edges between columns: for each, 32 rows are turned into lines, smoothed and turned back. `sets` and `levels` go
-/// down columns first.
+/// The edges between columns: for each, 32 rows are turned into lines, smoothed and turned back. `sets` go down columns
+/// first.
 @inline(never) @overflow(wrap)
 priv fn upright(mut out: [u8], at: u64, stride: u64, sets: [u64; 4], levels: [u8; 64], n: u64, sharp: Sharp, mut lines: [u8; 512], mut work: Work) {
     for x in 0..n {
@@ -214,7 +208,12 @@ priv fn upright(mut out: [u8], at: u64, stride: u64, sets: [u64; 4], levels: [u8
             let eight = (sets[1] >> i).to_u32() & 15
             let sixteen = (sets[2] >> i).to_u32() & 15
             let inner = (sets[3] >> i).to_u32() & 15
-            let l = std.bytes.load_u32_le(levels, i.to_u64())
+            if four | eight | sixteen | inner == 0 {
+                y += 4
+                continue
+            }
+            let at4 = y * 8 + x
+            let l = levels[at4].to_u32() | levels[at4 + 8].to_u32() << 8 | levels[at4 + 16].to_u32() << 16 | levels[at4 + 24].to_u32() << 24
             let q = at + y * 8 * stride + x * 8
             if sixteen != 0 {
                 turn_in16(out, q - 8, stride, mut lines)
@@ -588,11 +587,11 @@ priv fn smooth(
     let edge = on & !flat
     if edge.any() {
         // Nudges two pixels on either side towards each other, or only one where the edge is sharp.
-        let sharp = near > steep
+        let abrupt = near > steep
         let zero = std.simd.i8x32.splat(0)
         let half = std.simd.u8x32.splat(128)
         signed(p1 ^ half) { a1 => signed(p0 ^ half) { a0 => signed(q0 ^ half) { b0 => signed(q1 ^ half) { b1 =>
-            let f = std.simd.i8x32.select(sharp, std.simd.i8x32.sat_sub(a1, b1), zero)
+            let f = std.simd.i8x32.select(abrupt, std.simd.i8x32.sat_sub(a1, b1), zero)
             let d = std.simd.i8x32.sat_sub(b0, a0)
             f = std.simd.i8x32.sat_add(std.simd.i8x32.sat_add(std.simd.i8x32.sat_add(f, d), d), d)
             f = std.simd.i8x32.select(edge, f, zero)
@@ -603,10 +602,10 @@ priv fn smooth(
             unsigned(std.simd.i8x32.sat_add(f, std.simd.i8x32.splat(3))) { x => shifted(x ^ half, 3, 31) { y => v = y } }
             // Half of the first, up, where the edge is not sharp.
             let w = none
-            shifted(u + one, 1, 127) { x => w = std.simd.u8x32.select(sharp, std.simd.u8x32.splat(8), x) }
-            let sixteen = std.simd.u8x32.splat(16)
-            signed(u - sixteen) { x => unsigned(std.simd.i8x32.sat_sub(b0, x)) { y => std.simd.u8x32.store(y ^ half, mut out, at) } }
-            signed(v - sixteen) { x => unsigned(std.simd.i8x32.sat_add(a0, x)) { y => std.simd.u8x32.store(y ^ half, mut out, at - step) } }
+            shifted(u + one, 1, 127) { x => w = std.simd.u8x32.select(abrupt, std.simd.u8x32.splat(8), x) }
+            let excess = std.simd.u8x32.splat(16)
+            signed(u - excess) { x => unsigned(std.simd.i8x32.sat_sub(b0, x)) { y => std.simd.u8x32.store(y ^ half, mut out, at) } }
+            signed(v - excess) { x => unsigned(std.simd.i8x32.sat_add(a0, x)) { y => std.simd.u8x32.store(y ^ half, mut out, at - step) } }
             signed(w - std.simd.u8x32.splat(8)) { x =>
                 unsigned(std.simd.i8x32.sat_sub(b1, x)) { y => std.simd.u8x32.store(y ^ half, mut out, at + step) }
                 unsigned(std.simd.i8x32.sat_add(a1, x)) { y => std.simd.u8x32.store(y ^ half, mut out, at - 2 * step) }

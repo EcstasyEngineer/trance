@@ -123,18 +123,20 @@ priv fn decode_square(
     let a: u32 = if s.above_split[col.to_u64()] & bit != 0 { 1 } else { 0 }
     let l: u32 = if s.left_split[(row & 7).to_u64()] & bit != 0 { 1 } else { 0 }
     let c = (log - 1) * 4 + l * 2 + a
-    let probs = if s.h.intra { KEY_PARTITION_PROBS } else { s.probs.partition }
+    let at = c * 3
+    let probs = if s.h.intra { [KEY_PARTITION_PROBS[at], KEY_PARTITION_PROBS[at + 1], KEY_PARTITION_PROBS[at + 2]] }
+        else { [s.probs.partition[at], s.probs.partition[at + 1], s.probs.partition[at + 2]] }
     let below = row + half < s.rows
     let beside = col + half < s.cols
     let how: u64 = 3
     if below && beside {
-        how = if !r.flag(data, probs[c * 3]) { 0 }
-            else if !r.flag(data, probs[c * 3 + 1]) { 1 }
-            else if !r.flag(data, probs[c * 3 + 2]) { 2 } else { 3 }
+        how = if !r.flag(data, probs[0]) { 0 }
+            else if !r.flag(data, probs[1]) { 1 }
+            else if !r.flag(data, probs[2]) { 2 } else { 3 }
     } else if beside {
-        if !r.flag(data, probs[c * 3 + 1]) { how = 1 }
+        if !r.flag(data, probs[1]) { how = 1 }
     } else if below {
-        if !r.flag(data, probs[c * 3 + 2]) { how = 2 }
+        if !r.flag(data, probs[2]) { how = 2 }
     }
     bump(mut s.counts.partition, (c * 4).to_u64() + how)
     let size = SPLITS[log][how].to_u32()

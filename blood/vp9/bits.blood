@@ -57,28 +57,26 @@ fn Arith.start(data: [u8], at: u64, end: u64) -> Option<Arith> {
     .Some(r)
 }
 
-/// `r` with at least 56 bits, or all there are and zeros after them.
+/// Fills `r` up to at least 56 bits, or with all there are and zeros after them.
 @inline(never) @overflow(wrap)
-fn refilled(r0: Arith, data: [u8]) -> Arith {
-    let r = r0
+fn refill(mut r: Arith, data: [u8]) {
     if r.end <= data.len() && r.at + 8 <= r.end {
         r.value |= std.bytes.load_u64_be(data, r.at) >> r.have.to_u32()
         let bytes = (64 - r.have) >> 3
         r.at += bytes.to_u64()
         r.have += bytes << 3
-        return r
+        return
     }
     while r.have <= 56 {
         if r.at >= r.end || r.at >= data.len() {
             r.have += PADDING
             r.padded = true
-            return r
+            return
         }
         r.value |= data[r.at].to_u64() << (56 - r.have).to_u32()
         r.at += 1
         r.have += 8
     }
-    r
 }
 
 /// Whether more was read than there was.
@@ -123,7 +121,8 @@ fn at_least(mut r: Run, mut a: Arith, data: [u8], least: i32, done: () -> ()) {
             a.at += bytes.to_u64()
             r.have += bytes << 3
         } else {
-            let t = refilled(Arith { value: r.value, range: r.range, have: r.have, at: a.at, end: a.end, padded: a.padded }, data)
+            let t = Arith { value: r.value, range: r.range, have: r.have, at: a.at, end: a.end, padded: a.padded }
+            refill(mut t, data)
             a.at = t.at
             a.padded = t.padded
             r = Run { value: t.value, range: t.range, have: t.have }
@@ -132,11 +131,11 @@ fn at_least(mut r: Run, mut a: Arith, data: [u8], least: i32, done: () -> ()) {
     done()
 }
 
-/// One bit, 0 with a chance of `p` in 256, without a branch on it.
+/// One bit, clear with a chance of `p` in 256, without a branch on it.
 @inline(never) @overflow(wrap)
-fn Arith.bit(mut r: Arith, data: [u8], p: u32) -> u32 {
-    if r.have < 8 { r = refilled(r, data) }
-    let split = (r.range.to_u64() * p.to_u64() + ((256 - p).to_u64() << 24)) >> 32
+fn Arith.flag(mut r: Arith, data: [u8], p: u8) -> bool {
+    if r.have < 8 { refill(mut r, data) }
+    let split = (r.range.to_u64() * p.to_u64() + ((256 - p.to_u64()) << 24)) >> 32
     let top = split << 56
     let one = r.value >= top
     let range = if one { (r.range >> 24) - split.to_u32() } else { split.to_u32() }
@@ -145,11 +144,10 @@ fn Arith.bit(mut r: Arith, data: [u8], p: u32) -> u32 {
     r.range = range << shift
     r.value = value << (shift - 24)
     r.have -= (shift - 24).to_i32()
-    if one { 1 } else { 0 }
+    one
 }
 
-@inline
-fn Arith.flag(mut r: Arith, data: [u8], p: u8) -> bool { r.bit(data, p.to_u32()) != 0 }
+fn Arith.bit(mut r: Arith, data: [u8], p: u8) -> u32 { if r.flag(data, p) { 1 } else { 0 } }
 
 @overflow(wrap)
 fn Arith.uint(mut r: Arith, data: [u8], count: u32) -> u32 {
