@@ -1,0 +1,8 @@
+/// `flash`: measures rendered frames against the published limits on flashing. A tool for looking at patterns from
+/// outside; nothing in the player depends on it.
+Package {
+    name: "flash"
+    entry: "flash.main"
+    deps: [Dep { name: "media" }]
+    caps: [.Fs, .Stdio, .Env]
+}

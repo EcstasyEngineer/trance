@@ -1,0 +1,77 @@
+namespace flash
+
+/// 96 by 72 pixels, `share` of the width in `lit` and the rest black.
+priv fn picture(lit: (u8, u8, u8), share: f64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(27648)
+    for _ in 0..72u64 { for x in 0..96u64 {
+        let on = x.to_f64() < share * 96.0
+        for v in [lit.0, lit.1, lit.2] { out.push_byte(if on { v } else { 0 }) }
+        out.push_byte(255)
+    } }
+    out
+}
+
+/// Two pictures by turns, `hz` pairs a second, for `seconds` at 60 frames a second.
+priv fn turns(a: Vec<u8>, b: Vec<u8>, hz: f64, seconds: f64) -> Report {
+    let m = Meter.new(96, 72)
+    for i in 0..(seconds * 60.0).to_u64() {
+        let t = i.to_f64() / 60.0
+        let second = (t * hz * 2.0 + 0.0001).to_u64() % 2 == 1
+        assert m.see(if second { b } else { a }, t)
+    }
+    let Meter { report, .. } = move m
+    report
+}
+
+const WHITE: (u8, u8, u8) = (255, 255, 255)
+
+test "three flashes a second pass and five do not, with the time they did" {
+    let slow = turns(picture(WHITE, 0.0), picture(WHITE, 1.0), 2.5, 3.0)
+    assert slow.passes() && slow.screen.worst.flashes == 2.5
+    assert turns(picture(WHITE, 0.0), picture(WHITE, 1.0), 3.0, 3.0).passes()
+    let fast = turns(picture(WHITE, 0.0), picture(WHITE, 1.0), 5.0, 3.0)
+    assert !fast.screen.passes() && !fast.box.passes() && fast.screen_red.passes()
+    assert fast.screen.spells.len() == 1 && fast.screen.worst.flashes >= 5.0 && fast.screen.worst.share == 1.0
+    assert fast.screen.spells[0].from == 0.0 && fast.screen.spells[0].to > 2.9
+    assert fast.text().contains("FAIL") && slow.text().contains("pass") && !slow.text().contains("FAIL")
+}
+
+test "area counts: a fifth of the screen passes one limit and fails the other, a small corner passes both" {
+    let fifth = turns(picture(WHITE, 0.0), picture(WHITE, 0.2), 6.0, 2.0)
+    assert fifth.screen.passes() && !fifth.box.passes()
+    assert (fifth.screen.worst.share - 0.2).abs() < 0.03
+    let sliver = turns(picture(WHITE, 0.0), picture(WHITE, 0.05), 6.0, 2.0)
+    assert sliver.passes() && sliver.box.worst.share > 0.0
+}
+
+test "small changes, and changes between bright and brighter, are not flashes" {
+    // 0.20 and 0.26 of full light.
+    assert turns(picture((124, 124, 124), 1.0), picture((140, 140, 140), 1.0), 10.0, 2.0).screen.worst.flashes == 0.0
+    // 0.82 and 1.
+    assert turns(picture((233, 233, 233), 1.0), picture(WHITE, 1.0), 10.0, 2.0).screen.worst.flashes == 0.0
+}
+
+test "red has its own limit" {
+    // A red and a grey of the same brightness.
+    let r = turns(picture((200, 0, 0), 1.0), picture((93, 93, 93), 1.0), 6.0, 2.0)
+    assert r.screen.passes() && !r.screen_red.passes() && !r.passes()
+}
+
+test "separate spells are listed apart" {
+    let m = Meter.new(96, 72)
+    let black = picture(WHITE, 0.0)
+    let white = picture(WHITE, 1.0)
+    for i in 0..480u64 {
+        let t = i.to_f64() / 60.0
+        let busy = t < 1.5 || t > 6.0
+        assert m.see(if busy && i / 6 % 2 == 1 { white } else { black }, t)
+    }
+    let spells = m.report().screen.spells.clone()
+    assert spells.len() == 2 && spells[0].to < 3.0 && spells[1].from > 5.0
+}
+
+test "a frame of the wrong size is refused" {
+    let m = Meter.new(96, 72)
+    let small = Meter.new(10, 10)
+    assert !m.see([1, 2, 3], 0.0) && !small.see(Vec.zeroed_u8(400), 0.0)
+}

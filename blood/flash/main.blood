@@ -1,0 +1,63 @@
+/// The command line of `flash`.
+namespace flash
+
+priv const USAGE: str = """
+flash FRAMES FPS                a folder of pictures, one a frame, in the order of their names
+flash FILE.rgba FPS WIDTH HEIGHT   raw RGBA frames after one another, top row first
+
+Reports how the frames measure against ITU-R BT.1702 and WCAG 2.3.1, and changes nothing.
+Exits 0 if they pass, 1 if they do not, 2 if they cannot be read.
+"""
+
+priv struct Bad { why: str }
+
+priv fn raw(path: str, fps: f64, width: u32, height: u32) -> str needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let size = width.to_u64() * height.to_u64() * 4
+    let data = std.sys.Fs.read(path)?
+    if size == 0 || data.is_empty() || data.len() % size != 0 { fail Bad { why: "$path does not hold a whole number of $width by $height frames" } }
+    let m = Meter.new(width, height)
+    for i in 0..data.len() / size {
+        if !m.see(data[i * size..(i + 1) * size], i.to_f64() / fps) { fail Bad { why: "frames must be at least $COLS by $ROWS" } }
+    }
+    verdict(m.report())
+}
+
+priv fn folder(path: str, fps: f64) -> str needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list(path)? { names.push(e.name.clone()) }
+    names.sort()
+    let m = Meter.new(0, 0)
+    let size = (0u32, 0u32)
+    for i in 0..names.len() {
+        let name = names[i]
+        let bytes = std.sys.Fs.read("$path/$name")?
+        let still = media.load_still(bytes) catch { e => fail Bad { why: e.message(name) } }
+        if i == 0 {
+            size = (still.width, still.height)
+            m = Meter.new(still.width, still.height)
+        }
+        if (still.width, still.height) != size || !m.see(still.rgba, i.to_f64() / fps) { fail Bad { why: "$name is not the size of the first frame, or is under $COLS by $ROWS" } }
+    }
+    if names.is_empty() { fail Bad { why: "$path is empty" } }
+    verdict(m.report())
+}
+
+/// The text, led by one character for the exit status.
+priv fn verdict(r: Report) -> str { "${if r.passes() { "0" } else { "1" }}${r.text()}" }
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    let fps = if args.len() > 1 { std.num.parse_f64(args[1]) ?? 0.0 } else { 0.0 }
+    if !(fps > 0.0) || (args.len() != 2 && args.len() != 4) {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    try {
+        let text = if args.len() == 4 { raw(args[0], fps, (std.num.parse_u64(args[2]) ?? 0).to_u32(), (std.num.parse_u64(args[3]) ?? 0).to_u32())? } else { folder(args[0], fps)? }
+        std.sys.Stdio.write_out(text[1..])?
+        if text.starts_with("0") { 0 } else { 1 }
+    } catch {
+        Bad { why } => { std.sys.Stdio.eprintln(why); 2 }
+        std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("couldn't read $path"); 2 }
+    }
+}
