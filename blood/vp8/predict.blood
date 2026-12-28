@@ -1,9 +1,6 @@
 /// Prediction from this frame's own neighbouring pixels.
 namespace vp8
 
-@inline(always) @overflow(wrap)
-priv fn clip(v: i32) -> u8 { if v < 0 { 0 } else if v > 255 { 255 } else { v.to_u8() } }
-
 @overflow(wrap)
 priv fn narrowed(v: simd<i16, 16>) -> simd<u8, 16> {
     let out = std.simd.u8x16.splat(0)
@@ -11,55 +8,48 @@ priv fn narrowed(v: simd<i16, 16>) -> simd<u8, 16> {
     out
 }
 
-/// Writes the first `w` of 16 pixels: 4, 8 or 16.
-@inline(always)
-priv fn put(v: simd<u8, 16>, mut out: [u8], at: u64, w: u64) {
-    if w == 16 {
-        v.store(mut out, at)
-        return
-    }
-    let t = v.to_array()
-    if w == 8 {
-        std.bytes.store_u64_le_slice(mut out, at, std.bytes.load_u64_le(t, 0))
-    } else {
-        std.bytes.store_u32_le_slice(mut out, at, std.bytes.load_u32_le(t, 0))
-    }
-}
-
-/// Fills a `size` square from the row above it, `top[t..]`, whose corner is `top[t - 1]`, and the column to its left.
+/// Fills a square of 16 pixels, or of 8, from the row above it, `top[t..]`, whose corner is `top[t - 1]`, and the column to its
+/// left. Every mode comes to one row for all rows, plus, for some, the pixel to the left of each.
 @inline(never) @overflow(wrap)
-priv fn whole(mode: Mode, mut out: [u8], at: u64, stride: u64, size: u64, top: [u8], t: u64, first_col: bool, first_row: bool) {
-    let left = [129u8; 16]
-    if !first_col {
-        for i in 0..size { left[i] = out[at + i * stride - 1] }
-    }
-    let above = std.simd.u8x16.load(top, t)
-    let flat: u8 = 128
-    if mode == .Dc {
+priv fn whole(mode: Mode, mut out: [u8], at: u64, stride: u64, large: bool, top: [u8], t: u64, first_col: bool, first_row: bool) {
+    let above = std.simd.i16x16.widen_u8(std.simd.u8x16.load(top, t))
+    let size: u64 = if large { 16 } else { 8 }
+    if out.len() < 16 { return }
+    let last = out.len() - 16
+    let slant = mode == .Gradient || mode == .Horizontal
+    let row = std.simd.i16x16.splat(0)
+    if mode == .Gradient {
+        row = above - std.simd.i16x16.splat(top[t - 1].to_i16())
+    } else if mode == .Vertical {
+        row = above
+    } else if mode != .Horizontal {
         let sum: u32 = 0
-        let sides: u32 = 0
+        let shift: u32 = if large { 3 } else { 2 }
         if !first_row {
-            for i in 0..size { sum += top[t + i].to_u32() }
-            sides += 1
+            let used = above
+            if !large { used = used * std.simd.i16x16.from_array([1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0]) }
+            sum = std.simd.i16x16.reduce_add(used).to_u32()
+            shift += 1
         }
         if !first_col {
-            for i in 0..size { sum += left[i].to_u32() }
-            sides += 1
+            let a = at - 1
+            for _ in 0..size {
+                if a > last { return }
+                sum += out[a].to_u32()
+                a += stride
+            }
+            shift += 1
         }
-        if sides > 0 {
-            let n = size.to_u32() * sides
-            flat = ((sum + n / 2) >> (31 - n.leading_zeros())).to_u8()
-        }
+        let flat = if first_row && first_col { 128 } else { (sum + (1u32 << (shift - 1))) >> shift }
+        row = std.simd.i16x16.splat(flat.to_i16())
     }
-    let slope = std.simd.i16x16.widen_u8(above) - std.simd.i16x16.splat(top[t - 1].to_i16())
-    for i in 0..size {
-        let row = match mode {
-            .Vertical => above
-            .Horizontal => std.simd.u8x16.splat(left[i])
-            .Gradient => narrowed(slope + std.simd.i16x16.splat(left[i].to_i16()))
-            _ => std.simd.u8x16.splat(flat)
-        }
-        put(row, mut out, at + i * stride, size)
+    let a = at
+    for _ in 0..size {
+        if a > last || a == 0 { return }
+        let v = row
+        if slant { v = v + std.simd.i16x16.splat(if first_col { 129 } else { out[a - 1].to_i16() }) }
+        pack(v) { p => if large { p.store(mut out, a) } else { std.bytes.store_u64_le_slice(mut out, a, std.bytes.load_u64_le(p.to_array(), 0)) } }
+        a += stride
     }
 }
 
