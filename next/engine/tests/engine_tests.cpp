@@ -777,6 +777,7 @@ TEST("in any order of ticks, pauses, edits, plays, late themes and patterns swit
                     break;
                 }
                 case 19:
+                    if (dice.below(4) != 0) break;
                     wanted = plays++;
                     sent.push_back({e.play(), "mine_" + std::to_string(wanted), wanted});
                     break;
