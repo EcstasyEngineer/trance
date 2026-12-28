@@ -669,9 +669,6 @@ TEST("a photograph is of the frame that was asked for, and opaque, while the sho
         Data want = s.drawn(f);
         for (std::size_t k = 3; k < want.size(); k += 4) want[k] = 255;
         CHECK(lit(want) && d == want);
-        for (int k = 0; !s.r->photograph(f, 1, 1, [](string) {}) && k < 1000; ++k) Sleep(1);
-        for (int k = 0; !s.r->photograph(f, 1, 1, [](string) {}) && k < 1000; ++k) Sleep(1);
-        Sleep(5);
     }
 }
 
