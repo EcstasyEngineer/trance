@@ -64,13 +64,25 @@ priv fn whole(mode: Mode, mut out: [u8], a: Square, b: Square, stride: u64, size
     }
     let x = a.at
     let y = b.at
+    if !slant {
+        let same = [0u8; 16]
+        squeeze(row) { p => p.store(mut same, 0) }
+        let one = std.bytes.load_u64_le(same, 0)
+        let two = std.bytes.load_u64_le(same, 8)
+        for _ in 0..size {
+            if x > last || y > last { return }
+            std.bytes.store_u64_le_slice(mut out, x, one)
+            std.bytes.store_u64_le_slice(mut out, y, two)
+            x += stride
+            y += stride
+        }
+        return
+    }
     let z = beside
     for _ in 0..size {
         if x > last || y > last || z > last || x == 0 { return }
         let v = row
-        if slant {
-            if first_col { v = v + std.simd.i16x16.splat(129) } else { halves(out[x - 1], out[z]) { l => v = v + l } }
-        }
+        if first_col { v = v + std.simd.i16x16.splat(129) } else { halves(out[x - 1], out[z]) { l => v = v + l } }
         pack(v) { p =>
             let t = p.to_array()
             std.bytes.store_u64_le_slice(mut out, x, std.bytes.load_u64_le(t, 0))

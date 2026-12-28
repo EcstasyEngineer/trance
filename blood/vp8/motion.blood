@@ -4,21 +4,23 @@
 /// of each chroma plane, or two rows of a small block.
 namespace vp8
 
-/// The first pass's results, up to 21 rows of 16 words, and from `KIT` on three byte orders, which put the pixels a filter's
-/// taps meet side by side, then for each of 16 filters its taps in the same three pairs, all 32 bytes long. The size lets a
-/// masked place stand for a checked one, and the two parts share an array so that the first pass, which writes there, has to
-/// read the taps again each time: taken out of its loop, they would no longer be seen by `pairs`.
+/// The first pass's results take up to 21 rows of 16 words. From `KIT` on lie orders for bytes, which put the pixels that two
+/// taps meet side by side: three for filters of 6 taps and one for those of 2. Then come the taps in the same pairs, three for
+/// each of 8 filters, then one for each of 8. All are 32 bytes long.
+///
+/// The size lets a masked place stand for a checked one. Results and taps share an array so that the first pass, which writes
+/// there, has to read the taps again each time: taken out of its loop, they would no longer be seen by `pairs`.
 priv const KIT: u64 = 1024
 
 @overflow(wrap)
 priv fn motion_kit() -> [u8; 4096] {
     let s = [0u8; 4096]
     // The outer taps, then each inner one with the outer one beside it, so that no pair passes an i16.
-    let order = [0u64, 5, 1, 2, 3, 4]
-    for i in 0..96 { s[KIT + i] = (order[i / 32 * 2 + (i & 1)] + (i >> 1 & 7)).to_u8() }
-    for f in 0..16 {
-        let taps: [i16] = if f < 8 { SIX_TAP } else { TWO_TAP }
-        for i in 0..96 { s[KIT + 96 + f * 96 + i] = taps[(f & 7) * 6 + order[i / 32 * 2 + (i & 1)]].to_u8() }
+    let order = [0u64, 5, 1, 2, 3, 4, 2, 3]
+    for i in 0..128 { s[KIT + i] = (order[i / 32 * 2 + (i & 1)] + (i >> 1 & 7)).to_u8() }
+    for f in 0..8 {
+        for i in 0..96 { s[KIT + 128 + f * 96 + i] = SIX_TAP[f * 6 + order[i / 32 * 2 + (i & 1)]].to_u8() }
+        for i in 0..32 { s[KIT + 128 + 768 + f * 32 + i] = TWO_TAP[f * 6 + 2 + (i & 1)].to_u8() }
     }
     s
 }
@@ -91,7 +93,7 @@ priv fn across(from: [u8], at: u64, gap: u64, step: u64, count: u64, f: u64, out
     let order0 = std.simd.u8x32.load(words, KIT)
     let order1 = std.simd.u8x32.load(words, KIT + 32)
     let order2 = std.simd.u8x32.load(words, KIT + 64)
-    let taps = KIT + 96 + (f & 15) * 96
+    let taps = KIT + 128 + (f & 7) * 96
     let none = std.simd.i16x16.splat(0)
     walk_rows(from, at - 2, gap, step, count) { to, p =>
         pairs(std.simd.u8x32.swizzle(p, order1), std.simd.i8x32.load(words, taps + 32)) { b =>
@@ -105,6 +107,18 @@ priv fn across(from: [u8], at: u64, gap: u64, step: u64, count: u64, f: u64, out
         }
     }
     done()
+}
+
+/// The same for the filters of 2 taps.
+@inline(never) @overflow(wrap)
+priv fn across_two(from: [u8], at: u64, gap: u64, step: u64, count: u64, f: u64, mut words: [u8; 4096]) {
+    let order = std.simd.u8x32.load(words, KIT + 96)
+    let taps = KIT + 128 + 768 + (f & 7) * 32
+    walk_rows(from, at - 2, gap, step, count) { to, p =>
+        pairs(std.simd.u8x32.swizzle(p, order), std.simd.i8x32.load(words, taps)) { b =>
+            ((b + std.simd.i16x16.splat(64)) >> std.simd.i16x16.splat(7)).store(mut words, to)
+        }
+    }
 }
 
 @inline(never) @overflow(wrap)
@@ -168,8 +182,8 @@ priv fn lay(s: Shape, mut out: [u8], to: u64, row: u64 -> simd<i16, 16>) {
 
 /// Filters down the columns of `words`.
 @inline @overflow(wrap)
-priv fn down(words: [u8; 4096], s: Shape, taps: [i16], f: u64, outer: bool, mut out: [u8], to: u64, done: () -> ()) {
-    let t = taps[f * 6..f * 6 + 6]
+priv fn down(words: [u8; 4096], s: Shape, f: u64, outer: bool, mut out: [u8], to: u64, done: () -> ()) {
+    let t = SIX_TAP[f * 6..f * 6 + 6]
     let t0 = std.simd.i16x16.splat(t[0])
     let t1 = std.simd.i16x16.splat(t[1])
     let t2 = std.simd.i16x16.splat(t[2])
@@ -188,16 +202,28 @@ priv fn down(words: [u8; 4096], s: Shape, taps: [i16], f: u64, outer: bool, mut 
     done()
 }
 
+/// The same for the filters of 2 taps.
 @inline(never) @overflow(wrap)
-priv fn down_six(words: [u8; 4096], s: Shape, taps: [i16], f: u64, mut out: [u8], to: u64) {
-    let _done = false
-    down(words, s, taps, f, true, mut out, to) { _done = true }
+priv fn down_two(words: [u8; 4096], s: Shape, f: u64, mut out: [u8], to: u64) {
+    let t = TWO_TAP[f * 6 + 2..f * 6 + 4]
+    let a = std.simd.i16x16.splat(t[0])
+    let b = std.simd.i16x16.splat(t[1])
+    let pitch: u64 = if s.two_rows { 16 } else { 32 }
+    lay(s, mut out, to) { r =>
+        (std.simd.i16x16.load(words, r + pitch * 2) * a + std.simd.i16x16.load(words, r + pitch * 3) * b + std.simd.i16x16.splat(64)) >> std.simd.i16x16.splat(7)
+    }
 }
 
 @inline(never) @overflow(wrap)
-priv fn down_four(words: [u8; 4096], s: Shape, taps: [i16], f: u64, mut out: [u8], to: u64) {
+priv fn down_six(words: [u8; 4096], s: Shape, f: u64, mut out: [u8], to: u64) {
     let _done = false
-    down(words, s, taps, f, false, mut out, to) { _done = true }
+    down(words, s, f, true, mut out, to) { _done = true }
+}
+
+@inline(never) @overflow(wrap)
+priv fn down_four(words: [u8; 4096], s: Shape, f: u64, mut out: [u8], to: u64) {
+    let _done = false
+    down(words, s, f, false, mut out, to) { _done = true }
 }
 
 @inline(never) @overflow(wrap)
@@ -261,21 +287,23 @@ priv fn blend(from: [u8], at: u64, s: Shape, fx: u64, fy: u64, two: bool, mut wo
         start = at - (if s.two_rows { s.step } else { s.step * 2 })
         count += if s.two_rows { 3 } else { 5 }
     }
-    let f = if two { 8 + fx } else { fx }
     if fx == 0 {
         across_none(from, start, s.gap, s.step, count, mut words)
+    } else if two {
+        across_two(from, start, s.gap, s.step, count, fx, mut words)
     } else if fx & 1 == 0 {
-        across_six(from, start, s.gap, s.step, count, f, mut words)
+        across_six(from, start, s.gap, s.step, count, fx, mut words)
     } else {
-        across_four(from, start, s.gap, s.step, count, f, mut words)
+        across_four(from, start, s.gap, s.step, count, fx, mut words)
     }
-    let taps: [i16] = if two { TWO_TAP } else { SIX_TAP }
     if fy == 0 {
         down_none(words, s, mut out, to)
+    } else if two {
+        down_two(words, s, fy, mut out, to)
     } else if fy & 1 == 0 {
-        down_six(words, s, taps, fy, mut out, to)
+        down_six(words, s, fy, mut out, to)
     } else {
-        down_four(words, s, taps, fy, mut out, to)
+        down_four(words, s, fy, mut out, to)
     }
 }
 
