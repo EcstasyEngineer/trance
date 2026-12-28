@@ -8,7 +8,7 @@ priv fn grown(show: live.Show, e: Edit) -> live.Show {
 }
 
 test "what is sent and what is shown at once are the same change" {
-    let start = sample(0).show()
+    let start = settings_of(sample(0))
     let edits: Vec<Edit> = [
         .Screen { to: .Overlay }, .Paused { on: true }, .Opacity { x: 0.35 }, .Fps { n: 90 }, .Zoom { x: 0.125 },
         .Colour { of: .Words, hex: "#112233" }, .Colour { of: .Shadow, hex: "#11223344" }, .Colour { of: .SpiralA, hex: "#000000" }, .Colour { of: .SpiralB, hex: "#FFFFFF" },
@@ -58,24 +58,10 @@ test "a skip entry without wildcards matches just its own name" (seed: u64, mut 
     assert glob(word, word) && !glob(word, other) && glob("*", word) && glob("$word*", other)
 }
 
-test "where a fault is" {
-    assert fault_of("2:9: expected a duration") == Fault { line: 2, text: "expected a duration" }
-    assert fault_of("custom_1.pattern:14:3: no 7:1 here") == Fault { line: 14, text: "no 7:1 here" }
-    assert fault_of("mine 4:2 broke") == Fault { line: 0, text: "mine 4:2 broke" }
-    assert fault_of("") == Fault {} && fault_of("9:") == Fault { line: 0, text: "9:" }
-    assert fault_of("99999999999999999999999:1: x").line == 0
-}
-
-test "input lines" {
-    let found = limits_in("pattern x for 8f {\r\n  input depth 0..1 = 0.3 glide 2s\n input cut  16..256 = 64\n input bad 5..1 = 2\n input nope\n input a 0..b = 1\n input w -2..2.5 = 3\n")
-    assert found == [Limit { name: "depth", lo: 0.0, hi: 1.0, start: 0.3 }, Limit { name: "cut", lo: 16.0, hi: 256.0, start: 64.0 }]
-    assert limits_in("").is_empty() && limits_in("input").is_empty()
-}
-
 test "names for new patterns" {
     let taken: Vec<str> = ["drift"]
     for bad in ["", "Drift", "a:b", "a\\b", "../x", "x/", "/x", "a.", "a\nb", "con?"] { assert !name_problem(bad, taken).is_empty() }
-    for good in ["drift 2", "slow/tide", "été"] { assert name_problem(good, taken).is_empty() }
+    for good in ["drift 2", "coast/tide", "été"] { assert name_problem(good, taken).is_empty() }
 }
 
 test "colours and numbers" {
@@ -143,16 +129,49 @@ test "Enter keeps the indentation and goes one step in after a brace" {
     assert s.text == "  every 8f {\n    "
 }
 
-test "damaged pictures say so" {
-    provide { std.sys.MemFs } {
+test "pictures that cannot be read say so, and text in any encoding is shown" {
+    provide { std.sys.MemFs, show.Disk.Plain } {
         std.sys.Fs.make_dir_all("d")?
-        let whole = image.png_encode(image.Image { w: 40, h: 30, pixels: painted(40, 30) })?
-        for cut in [0u64, 1, 8, 30, 60, whole.len() / 2, whole.len() - 1] {
+        let whole = media.png_encode(40, 30, painted(40, 30))
+        for cut in [0u64, 1, 8, 30] {
             std.sys.Fs.write_atomic("d/a.png", whole.view_of()[..cut])?
             let p = preview_of("d", "a.png")
             assert p.rgba.is_empty() && !p.note.is_empty()
         }
-        std.sys.Fs.write_atomic("d/bad.txt", b"\xff\xfe\x00"[..])?
-        assert preview_of("d", "bad.txt").note.contains("UTF-8")
+        std.sys.Fs.write_atomic("d/a.txt", b"\xff\xfeh\x00i\x00"[..])?
+        assert preview_of("d", "a.txt").lines == "hi\n"
+    }
+}
+
+test "the tray has a tick for every state and only for states" {
+    let on = TrayState { hidden: true, paused: true, overlay: true, remote: true }
+    let all = tray()
+    assert all.len() == 6
+    for e in all { assert ticked(on, e.does) == e.state && !ticked(TrayState {}, e.does) }
+}
+
+test "every question and answer comes through the bytes between two threads as it was" {
+    let f = sample(3)
+    let asks: Vec<Ask> = [
+        .Look, .Save, .Reset, .Quit, .Picture, .Sharing, .Find, .Leave, .Play { source: "é\n" }, .Read { pattern: "drift" }, .Folder { path: "D:\\x" }
+        .Share { rules: wire.Rules { allow: true, code: "K7QD-M2XP-9RTW-4HJC" } }, .Call { place: "a", code: "b" }
+        .Change { edit: .Bed { tones: [live.Tone { hz: 99.5, binaural: 1.25 }] } }, .Change { edit: .Alone { kind: .Theme, name: .Some("x/y"), was: ["a"] } }
+        .Change { edit: .Row { kind: .Pattern, name: "drift", to: .Weight { weight: 7 } } }
+    ]
+    for ask in asks {
+        let out: Vec<u8> = []
+        ask.pack(mut out.items)
+        let r = bind.reader(out)?
+        assert Ask.unpack(out, mut r)? == ask
+    }
+    let answers: Vec<Answer> = [
+        .Reply(.Look { show: settings_of(f), now: f.now.clone() }), .Reply(.Ok), .Reply(.Error { why: live.Note { file: "a", line: 2, col: 3, text: "b" } }), .Reply(.Source { text: "x" })
+        .Picture([1, 2, 3]), .Sharing(f.sharing.clone()), .Found(f.seats.clone()), .Joined { name: "x", far: true }, .Gone { why: "y" }, .Changed
+    ]
+    for answer in answers {
+        let out: Vec<u8> = []
+        answer.pack(mut out.items)
+        let r = bind.reader(out)?
+        assert Answer.unpack(out, mut r)? == answer
     }
 }

@@ -310,25 +310,7 @@ priv fn touch(mut s: Sheet, t: Touch, g: Grid) -> After {
 @derive(Eq)
 priv struct Fault { line: u64 = 0, text: str = "" }
 
-/// Reads `[name.pattern:]LINE:COL: words`, the way the player reports a pattern it cannot read.
-priv fn fault_of(why: str) -> Fault {
-    let i: u64 = 0
-    while i < why.len() {
-        let b = why.byte(i)
-        if b >= '0' && b <= '9' && (i == 0 || why.byte(i - 1) == ':' || why.byte(i - 1) == ' ') {
-            let line: u64 = 0
-            let j = i
-            while j < why.len() && j < i + 9 && why.byte(j) >= '0' && why.byte(j) <= '9' { line = line * 10 + (why.byte(j) - '0').to_u64(); j += 1 }
-            if j < why.len() && why.byte(j) == ':' {
-                let k = j + 1
-                while k < why.len() && why.byte(k) >= '0' && why.byte(k) <= '9' { k += 1 }
-                if k > j + 1 && k < why.len() && why.byte(k) == ':' { return Fault { line, text: why[k + 1..].trim().clone() } }
-            }
-        }
-        i += 1
-    }
-    Fault { line: 0, text: why.clone() }
-}
+priv fn fault_from(n: live.Note) -> Fault { Fault { line: n.line, text: n.text.clone() } }
 
 /// The offset in lines or cells for a point, never below zero.
 @budget(max_heap_allocs: 0)

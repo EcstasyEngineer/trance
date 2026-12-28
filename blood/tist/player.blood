@@ -1,0 +1,174 @@
+/// Talking to the player: finding it, asking it, starting it, and moving its settings over time.
+namespace tist
+
+/// How long an answer may take. The player answers between two frames; a picture or another folder takes longer.
+priv const SOON: u64 = 5000
+priv const LATER: u64 = 30000
+priv const GLIDE_STEP_MS: u64 = 33
+/// How long a player gets to start.
+priv const START_MS: u64 = 10000
+/// Said to a person and to an agent, who both have something called `open`.
+priv const NOBODY: str = "no player is running; open starts one on a folder"
+
+/// Which player is meant. On this computer `pick` is its number or part of its folder, and empty is the only one there
+/// is. With a `place` it runs on another computer, and `code` lets us in.
+@derive(Eq)
+pub struct Target { pub pick: str = "", pub place: str = "", pub code: str = "" }
+
+/// The player this console controls. It is a service so that everything above it can be tried without one.
+pub service Player {
+    fn ask(request: live.Request) -> live.Reply from {} fails { Trouble }
+    /// What is on screen, as a PNG at most `side` pixels wide and high.
+    fn picture(side: u32) -> Vec<u8> from {} fails { Trouble }
+    /// Whether it runs on another computer, where only a part of all this is allowed.
+    fn far() -> bool
+}
+
+/// The real one. On this computer it connects anew for each request, so a player may come and go between two lines at the
+/// prompt. A connection to another computer takes several trips over the network, so it is kept for as long as this
+/// lasts: gliding sends thirty changes a second.
+pub layer Player.To(move who: Target): Player needs { wire.Win } {
+    let line: std.sync.Shared<std.sync.Mutex<Vec<wire.Client>>> = std.sync.Shared.new_mutex(Vec.new_linear<wire.Client>())
+    defer hang_up(move line)
+    fn ask(request: live.Request) -> live.Reply fails { Trouble } {
+        if !who.place.is_empty() {
+            if request is .Open { .. } | .Quit | .See { .. } { fail trouble("only someone at ${who.place} can do that") }
+            return if over(line, who, .Say(request.clone()))? is .Reply(reply) { reply } else { fail trouble("${who.place} answered something else") }
+        }
+        let id = find(who.pick)?
+        let c = wire.connect(id) catch { e => fail Trouble { why: "$e", nobody: e is .NoPlayer } }
+        defer c.close()
+        let ms = if request is .See { .. } | .Open { .. } { LATER } else { SOON }
+        c.ask(request, ms) catch { e => fail trouble("$e") }
+    }
+    fn picture(side: u32) -> Vec<u8> fails { Trouble } {
+        if !who.place.is_empty() { return if over(line, who, .Show(side))? is .Picture(png) { png } else { fail trouble("${who.place} answered something else") } }
+        let id = find(who.pick)?
+        let c = wire.connect(id) catch { e => fail Trouble { why: "$e", nobody: e is .NoPlayer } }
+        defer c.close()
+        c.ask_picture(side, LATER) catch { e => fail trouble("$e") }
+    }
+    fn far() -> bool { !who.place.is_empty() }
+}
+
+priv enum Wish { Say(live.Request), Show(u32) }
+
+/// Does one thing over the kept connection, making it first if need be. One that broke is not used again.
+priv fn over(line: std.sync.Shared<std.sync.Mutex<Vec<wire.Client>>>, who: Target, wish: Wish) -> wire.Heard needs { wire.Win } fails { Trouble } {
+    std.sync.Shared.with_mutex(line) { mut held =>
+        if held.is_empty() {
+            let c = wire.call(who.place, who.code, SOON) catch { e => fail Trouble { why: "$e", nobody: e is .Unreachable { .. } } }
+            held.push_linear(move c)
+        }
+        match try grant(mut held[0], wish) {
+            .Ok(heard) => heard
+            .Err(e) => {
+                let old = std.mem.replace(mut held, Vec.new_linear<wire.Client>())
+                old.drain_with() { move c => c.close() }
+                fail trouble("$e")
+            }
+        }
+    }
+}
+
+priv fn grant(mut c: wire.Client, wish: Wish) -> wire.Heard needs { wire.Win } fails { wire.Error } {
+    match wish { .Say(request) => .Reply(c.ask(request, SOON)?), .Show(side) => .Picture(c.ask_picture(side, LATER)?) }
+}
+
+priv fn hang_up(move line: std.sync.Shared<std.sync.Mutex<Vec<wire.Client>>>) needs { wire.Win } {
+    std.sync.Shared.release_mutex_with(move line) { move held => held.drain_with() { move c => c.close() } }
+}
+
+priv fn find(pick: str) -> u32 needs { wire.Win } fails { Trouble } {
+    let ids = wire.players()
+    if pick.is_empty() && ids.len() == 1 { return ids[0] }
+    for id in ids { if "$id" == pick { return id } }
+    let found: Vec<(u32, str)> = []
+    for id in ids {
+        // Another user's player, or one that has just gone.
+        let .Some(folder) = folder_of(id) else { continue }
+        if pick.is_empty() || std.text.ascii_lower_str(folder).contains(std.text.ascii_lower_str(pick)) {
+            found.push((id, folder))
+        }
+    }
+    if found.len() == 1 { return found[0].0 }
+    if found.is_empty() {
+        if pick.is_empty() || ids.is_empty() {
+            fail Trouble { why: NOBODY.clone(), nobody: true }
+        }
+        fail trouble("none of the ${ids.len()} running players is number $pick or has $pick in its folder")
+    }
+    let why = "${found.len()} players are running; say which with player, and its number or part of its folder:"
+    for f in found { why.push("\n  ${f.0}  ${f.1}") }
+    fail trouble(why)
+}
+
+/// `.None` for another user's player, or one that has just gone.
+priv fn folder_of(id: u32) -> Option<str> needs { wire.Win } {
+    let c = match try wire.connect(id) { .Ok(c) => c, .Err(_) => return .None }
+    defer c.close()
+    match try c.ask(.Look, SOON) {
+        .Ok(.Look { now, .. }) => .Some(now.folder)
+        _ => .Some("(does not answer)")
+    }
+}
+
+/// Asks, and turns a refusal into trouble.
+pub fn tell(request: live.Request) needs { Player } fails { Trouble } {
+    if Player.ask(request)? is .Error { why } { fail trouble(note_text(why)) }
+}
+
+pub fn sight() -> Sight needs { Player } fails { Trouble } {
+    match Player.ask(.Look)? {
+        .Look { show, now } => Sight.of(show, now)
+        .Error { why } => fail trouble(note_text(why))
+        .Ok | .Source { .. } => fail trouble("the player did not say what it is showing")
+    }
+}
+
+/// Lays `patch` over the show, taking `ms` to get there. Numbers move; everything else changes at the start.
+pub fn change(s: Sight, patch: std.json.Value, ms: u64) needs { Player, std.sys.Clock } fails { Trouble } {
+    let start = std.sys.Clock.now()
+    let from = s.whole()
+    loop {
+        let gone = (std.sys.Clock.now() - start).to_f64() / 1000000.0
+        let part_of = if ms == 0 { 1.0 } else { std.num.min(gone / ms.to_f64(), 1.0) }
+        tell(.Change { show: blend(from, patch, s.schema, part_of) })?
+        if part_of >= 1.0 { return }
+        std.sys.Clock.sleep(std.time.Duration { ns: (GLIDE_STEP_MS * 1000000).to_i64() })
+    }
+}
+
+/// Starts the player beside this program on `folder` and waits until it answers.
+pub fn start_player(folder: str) needs { wire.Win, std.sys.Clock } fails { Trouble } {
+    let p = wire.start(folder) catch { e => fail trouble("$e") }
+    defer p.close()
+    let start = std.sys.Clock.now()
+    while std.sys.Clock.now() - start < START_MS * 1000000 {
+        if (try wire.connect(p.id)) is .Ok(c) {
+            defer c.close()
+            if (try c.ask(.Look, SOON)) is .Ok(_) { return }
+        }
+        if !p.runs(30) { fail trouble("the player stopped as soon as it started; run trance.exe with that folder yourself to see why") }
+    }
+    fail trouble("the player started but does not answer")
+}
+
+/// `drift.pattern:3:9: expected f`, as far as it is known.
+pub fn note_text(n: live.Note) -> str {
+    if n.line == 0 { return if n.file.is_empty() { n.text.clone() } else { "${n.file}: ${n.text}" } }
+    if n.file.is_empty() { "${n.line}:${n.col}: ${n.text}" } else { "${n.file}:${n.line}:${n.col}: ${n.text}" }
+}
+
+/// The same with the line itself under it, and a mark at the place.
+pub fn note_in(n: live.Note, source: str) -> str {
+    let out = note_text(n)
+    let lines = source.lines()
+    if n.line == 0 || n.line > lines.len() { return out }
+    let line = lines[n.line - 1]
+    let at = line.floor_char_boundary(std.num.min(if n.col > 0 { n.col - 1 } else { 0 }, line.len()))
+    out.push("\n  ${line.replace("\t", " ")}\n  ")
+    for _ in line[..at].chars() { out.push(" ") }
+    out.push("^")
+    out
+}

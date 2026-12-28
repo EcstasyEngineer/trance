@@ -1,0 +1,307 @@
+/// The same console for an agent: MCP over standard input and output, one JSON-RPC message per line, with three tools.
+/// The descriptions are the comments in `live.blood`; only what an agent has to know beyond them is written here.
+///
+/// Blood's own `mcp` package would add the protocol revision without a handshake, and is not used because it is not among
+/// the packages this workspace has fetched.
+namespace tist
+
+/// Protocol revisions whose handshake, tool list and tool results this serves. The first is offered to anyone else.
+priv const REVISIONS: [str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+priv const LONGEST_MESSAGE: u64 = 4194304
+/// More pixels cost an agent more and show it nothing. `SEE` says this number too.
+priv const LONGEST_SIDE: u64 = 1200
+/// Hosts give up on a tool after a minute or so.
+priv const LONGEST_TOOL_GLIDE: f64 = 45.0
+
+priv const INSTRUCTIONS: str = "trance is a player that shows patterned images, words, spirals and sound from a folder, to hold attention and absorption without the content wearing out. Call look first. If nothing is running, change with open starts it on a folder; ask the person which. Steer the playing pattern through its inputs, a little at a time and with over, and use see to check the result. Before writing a pattern, call look with guide. Changes show at once and are not written to disk unless you pass save."
+
+priv const LOOK: str = "Everything about the running show, as JSON. `show` holds every setting as it is now, in the shape `change` takes. `now` holds the folder, the pattern and themes on screen, every theme (`found_themes`) and pattern (`found_patterns`) there is, `inputs` with what the playing pattern lets you steer (its range `low` to `high`, `now`, the `goal` it is on its way to and the `start` it has when left alone), whether `play` holds a pattern (`held`), whether there are unsaved changes (`changed`), and `notes` with problems to fix. Look before changing anything that has a name. With `pattern` it answers the text of that pattern instead, and with `guide` how to write one."
+
+priv const CHANGE: str = "Change the running show. Put the settings to change in `show` and leave out the rest; everything else stays as it is. The change shows at once and lasts until the player quits, unless you also pass `save`. Examples: {\"show\":{\"fps\":90}}; {\"show\":{\"themes\":{\"coast/night\":{\"on\":false}}}}; {\"show\":{\"inputs\":{\"depth\":0.8}},\"over\":20}; {\"show\":{\"fps\":null}} to go back to what the file says. With several arguments the order is open, reset, play, show, save, quit."
+
+priv const PLAY: str = "Either the name of a pattern from `found_patterns`, or the text of one, for example:\npattern drift for 512f {\n  input depth 0..0.9 = 0.5 glide 4s\n  every 64f { image primary zoom (curve 0 -> depth) }\n  every 128f { word secondary }\n  spiral speed 3\n}\nTimes are in ticks (`f`); `fps` ticks pass each second. `primary` and `secondary` are the two themes on screen. The whole language is in look with guide. A mistake is answered with its line and what was playing goes on. Nothing is written to disk: to keep a pattern, save it as NAME.pattern in the show's folder."
+
+priv const WHICH: str = "Only when several players run: which one, by its number or part of its folder."
+
+priv const SEE: str = "A picture of what is on screen right now, at most 1200 pixels on a side. What is shown changes many times a second, so look at several to judge a pattern."
+
+/// Serves until the host closes standard input.
+pub fn serve(who: Target) -> u8 needs { Os, wire.Win, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let received = std.bytes.Bytes.new()
+    let scanned: u64 = 0
+    loop {
+        let got = std.sys.Stdio.read_in(mut received) ?? 0
+        // The last line may lack its newline.
+        if got == 0 && received.len() > 0 { received.push_byte('\n') }
+        loop {
+            let end = std.bytes.find_byte(received.view_of(), scanned, received.len(), '\n')
+            if end == received.len() { break }
+            let answer = message(received.view_of()[..end], who)
+            received.consume(end + 1)
+            scanned = 0
+            if answer.is_empty() { continue }
+            answer.push("\n")
+            // The host went away.
+            if (try std.sys.Stdio.write_out_no_sigpipe(answer)) is .Err(_) { return 0 }
+        }
+        scanned = received.len()
+        if got == 0 { return 0 }
+        if received.len() > LONGEST_MESSAGE {
+            std.sys.Stdio.eprintln("a message is longer than $LONGEST_MESSAGE bytes")
+            return 1
+        }
+    }
+}
+
+/// The answer to one message, or nothing for a notification. `who` is the player meant when a call names none.
+pub fn message(line: [u8], who: Target) -> str needs { Os, wire.Win, std.sys.Fs, std.sys.Clock } {
+    if std.json.skip_ws(line, 0) == line.len() { return "" }
+    let root = std.json.decode_bytes<std.json.Value>(line) catch { bad => return problem(.Null, -32700, "not JSON: ${bad.format()}") }
+    let method = if part(root, "method") is .Some(.Str { value }) { value } else {
+        // An answer to something this server never asked.
+        if part(root, "result") is .Some(_) || part(root, "error") is .Some(_) { return "" }
+        return problem(part(root, "id") ?? .Null, -32600, "a request needs a method")
+    }
+    let .Some(id) = part(root, "id") else { return "" }
+    let params = part(root, "params") ?? .Null
+    match method {
+        "initialize" => {
+            let theirs = if part(params, "protocolVersion") is .Some(.Str { value }) { value } else { "" }
+            let revision = REVISIONS[0].clone()
+            for r in REVISIONS { if r == theirs { revision = r.clone() } }
+            result(id, object([
+                ("protocolVersion", text(revision)),
+                ("capabilities", object([("tools", object([]))])),
+                ("serverInfo", object([("name", text("trance")), ("version", text("1"))])),
+                ("instructions", text(INSTRUCTIONS)),
+            ]))
+        }
+        "ping" => result(id, object([]))
+        "tools/list" => result(id, object([("tools", tools())]))
+        "tools/call" => {
+            let name = if part(params, "name") is .Some(.Str { value }) { value } else { "" }
+            let args = part(params, "arguments") ?? object([])
+            if name != "look" && name != "change" && name != "see" { return problem(id, -32602, "there is no tool called $name; there are look, change and see") }
+            let which = if part(args, "player") is .Some(p) { if p is .Str { value } { value.clone() } else { p.encode() } } else { "" }
+            // An agent that names a player means one on this computer, whatever the program was started with.
+            let target = if which.is_empty() { who.clone() } else { Target { pick: which } }
+            let done = provide { Player.To(move target) } {
+                match name {
+                    "look" => try look_tool(args)
+                    "change" => try change_tool(args)
+                    _ => try see_tool(args)
+                }
+            }
+            match move done {
+                .Ok(content) => result(id, object([("content", content)]))
+                .Err(t) => result(id, object([("content", said(t.why)), ("isError", .Bool { value: true })]))
+            }
+        }
+        _ => problem(id, -32601, "no method $method")
+    }
+}
+
+priv fn object(members: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let o = std.json.object()
+    for m in members { o.push(m.0, m.1) }
+    o.finish()
+}
+
+priv fn text(s: str) -> std.json.Value { .Str { value: s.clone() } }
+
+priv fn list(items: Vec<std.json.Value>) -> std.json.Value {
+    let all = std.buf.new<std.json.Value>()
+    for i in items { all.push(i.clone()) }
+    .List { items: move all }
+}
+
+priv fn said(s: str) -> std.json.Value { list([object([("type", text("text")), ("text", text(s))])]) }
+
+priv fn result(id: std.json.Value, what: std.json.Value) -> str {
+    object([("jsonrpc", text("2.0")), ("id", id.clone()), ("result", what.clone())]).encode()
+}
+
+priv fn problem(id: std.json.Value, code: i64, why: str) -> str {
+    let error = object([("code", std.json.Value.from_i64(code)), ("message", text(why))])
+    object([("jsonrpc", text("2.0")), ("id", id.clone()), ("error", error)]).encode()
+}
+
+/// The three tools, with what they take.
+pub fn tools() -> std.json.Value {
+    list([
+        tool("look", LOOK, look_arguments(), true),
+        tool("change", CHANGE, change_arguments(), false),
+        tool("see", SEE, object([("player", taking("string", WHICH))]), true),
+    ])
+}
+
+priv fn tool(name: str, about: str, arguments: std.json.Value, reads: bool) -> std.json.Value {
+    let schema = object([("type", text("object")), ("properties", arguments.clone()), ("additionalProperties", .Bool { value: false })])
+    object([
+        ("name", text(name)), ("description", text(about)), ("inputSchema", schema),
+        ("annotations", object([("readOnlyHint", .Bool { value: reads }), ("openWorldHint", .Bool { value: false })])),
+    ])
+}
+
+priv fn taking(kind: str, about: str) -> std.json.Value { object([("type", text(kind)), ("description", text(about))]) }
+
+priv fn look_arguments() -> std.json.Value {
+    object([
+        ("pattern", taking("string", about_request("read"))),
+        ("guide", taking("boolean", "Answer how to write a pattern, with examples. Needs no player.")),
+        ("player", taking("string", WHICH)),
+    ])
+}
+
+/// An argument that does not exist is refused by name, so that a misspelt one is not passed over.
+priv fn only(args: std.json.Value, known: Vec<str>) fails { Trouble } { for key in keys_of(args) { if !known.contains(key) { fail unknown([], key, known) } } }
+
+/// `show` is the schema of `live.Show`. Every other request the player takes is an argument too.
+priv fn change_arguments() -> std.json.Value {
+    let all: Vec<(str, std.json.Value)> = [
+        ("show", or_null(std.JsonSchema.json_schema<live.Show>())),
+        ("over", object([
+            ("type", text("number")), ("minimum", std.json.Value.from_u64(0)), ("maximum", std.json.Value.from_f64(LONGEST_TOOL_GLIDE)),
+            ("description", text("Seconds to take. Numbers in `show` move there gradually; everything else changes at the start.")),
+        ])),
+        ("play", taking("string", "${about_request("play")} $PLAY")),
+        ("open", taking("string", "${about_request("open")} Starts the player if it is not running. A whole path.")),
+        ("player", taking("string", WHICH)),
+    ]
+    for word in ["reset", "save", "quit"] {
+        all.push((word.clone(), taking("boolean", about_request(word))))
+    }
+    object(all)
+}
+
+priv fn about_request(name: str) -> str {
+    for c in commands() { if c.0[..stop(c.0)] == name { return c.1.clone() } }
+    ""
+}
+
+/// The same schema, where every setting may also be `null`, which is how a change is taken back.
+priv fn or_null(schema: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = schema else { return schema.clone() }
+    let o = std.json.object()
+    for i in 0..keys.len() {
+        o.push(keys[i], match keys[i] {
+            "properties" => {
+                let inner = std.json.object()
+                for key in keys_of(values[i]) { inner.push(key, nullable(part(values[i], key) ?? .Null)) }
+                inner.finish()
+            }
+            "additionalProperties" => if values[i] is .Object { .. } { nullable(values[i]) } else { values[i].clone() }
+            _ => values[i].clone()
+        })
+    }
+    o.finish()
+}
+
+priv fn nullable(schema: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = or_null(schema) else { return schema.clone() }
+    let o = std.json.object()
+    for i in 0..keys.len() {
+        o.push(keys[i], match keys[i] {
+            "type" => list([values[i].clone(), text("null")])
+            "enum" => {
+                let all: Vec<std.json.Value> = []
+                if values[i] is .List { items } { for k in 0..items.len() { all.push(items[k].clone()) } }
+                all.push(.Null)
+                list(all)
+            }
+            _ => values[i].clone()
+        })
+    }
+    o.finish()
+}
+
+priv fn look_tool(args: std.json.Value) -> std.json.Value needs { Player } fails { Trouble } {
+    only(args, keys_of(look_arguments()))?
+    if wants(args, "guide")? { return said(GUIDE) }
+    if part(args, "pattern") is .Some(v) {
+        let .Str { value } = v else { fail trouble("pattern is a name, as text") }
+        return said(source_of(sight()?, value)?)
+    }
+    let reply = Player.ask(.Look)?
+    if reply is .Error { why } { fail trouble(note_text(why)) }
+    let all = std.json.decode<std.json.Value>(std.json.encode(reply)) ?? .Null
+    said((part(all, "look") ?? .Null).encode())
+}
+
+priv fn change_tool(args: std.json.Value) -> std.json.Value needs { Player, Os, wire.Win, std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    only(args, keys_of(change_arguments()))?
+    let ms: u64 = 0
+    if part(args, "over") is .Some(v) {
+        let .Some(s) = v.as_f64() else { fail trouble("over is a number of seconds") }
+        if !(s >= 0.0 && s <= LONGEST_TOOL_GLIDE) { fail trouble("over is at most $LONGEST_TOOL_GLIDE seconds") }
+        ms = (s * 1000.0).to_u64()
+    }
+    let did: Vec<str> = []
+    let notes: Vec<str> = []
+    if part(args, "open") is .Some(v) {
+        let .Str { value } = v else { fail trouble("open is a folder, as text") }
+        let folder = whole_path(value)
+        let _ = ask_for(.Open { folder: folder.clone() }, true)?
+        did.push("playing $folder")
+    }
+    if wants(args, "reset")? {
+        tell(.Reset)?
+        did.push("reset")
+    }
+    if part(args, "play") is .Some(v) {
+        let .Str { value } = v else { fail trouble("play is a pattern, as text") }
+        // A pattern always has a brace, and a name on disk could have one but never does.
+        hold(if value.is_empty() || value.contains("{") { value.clone() } else { source_of(sight()?, value)? }, "")?
+        did.push(if value.is_empty() { "back to the show's own patterns" } else { "holding the pattern" })
+    }
+    if part(args, "show") is .Some(v) {
+        let .Object { .. } = v else { fail trouble("show is an object with the settings to change") }
+        let s = sight()?
+        notes = s.check(v)?
+        change(s, v, ms)?
+        did.push("changed")
+    }
+    if wants(args, "save")? {
+        tell(.Save)?
+        did.push("saved")
+    }
+    if wants(args, "quit")? {
+        tell(.Quit)?
+        return said("the player quit")
+    }
+    if did.is_empty() { fail trouble("nothing to change: pass show, play, open, reset, save or quit") }
+    let out = std.text.join(did, ", ")
+    for note in notes { out.push("\nnote: $note") }
+    // A change can be taken and still not do what was meant, and what can be steered next depends on it.
+    let s = sight()?
+    for i in 0..std.num.min(s.now.notes.len(), MANY) { out.push("\nproblem: ${note_text(s.now.notes[i])}") }
+    if s.now.notes.len() > MANY { out.push("\nand ${s.now.notes.len() - MANY} more problems") }
+    for row in input_rows(s) { out.push("\n${row.0} ${row.1}") }
+    said(out)
+}
+
+priv fn wants(args: std.json.Value, name: str) -> bool fails { Trouble } {
+    match part(args, name) {
+        .None => false
+        .Some(.Bool { value }) => value
+        .Some(_) => fail trouble("$name is true or false")
+    }
+}
+
+priv fn see_tool(args: std.json.Value) -> std.json.Value needs { Player } fails { Trouble } {
+    only(args, ["player"])?
+    let bytes = Player.picture(wire.LARGEST_PICTURE)?
+    let picture = small(bytes) catch { e => fail trouble("the player took a picture that is damaged: $e") }
+    let data = std.enc.base64_str(picture, .Standard)
+    list([object([("type", text("image")), ("data", text(data)), ("mimeType", text("image/jpeg"))])])
+}
+
+/// The player's PNG as a JPEG no larger than an agent looks at.
+priv fn small(png: [u8]) -> Vec<u8> fails { image.Error } {
+    let whole = image.png_decode(png, image.Caps {}, .Libpng)?
+    let most = std.num.max(whole.w, whole.h).to_u64()
+    if most <= LONGEST_SIDE { return image.jpeg_encode(whole, 85)? }
+    let w = std.num.max(whole.w.to_u64() * LONGEST_SIDE / most, 1).to_u32()
+    let h = std.num.max(whole.h.to_u64() * LONGEST_SIDE / most, 1).to_u32()
+    image.jpeg_encode(image.resize(whole, w, h)?, 85)?
+}

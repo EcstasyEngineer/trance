@@ -1,0 +1,136 @@
+/// The remote against the stand-in player on another thread, over this computer's loopback address. Nothing here asks the
+/// real network, touches the owner's list of computers or shows a window.
+namespace tist
+
+priv fn free_port(k: u16) -> u16 needs { wire.Win } { 47000 + ((wire.test_number() / 4 % 900) * 4).to_u16() + k }
+
+/// Waits for the answer to what was asked, passing over notices.
+priv fn answer(mut l: Line) -> menu.Answer needs { wire.Win, std.sys.Threads } {
+    for _ in 0..8000 {
+        if hear_line(mut l) is .Some(a) { if !(a is .Changed) { return a } }
+        wire.nap()
+    }
+    .Gone { why: "nothing came" }
+}
+
+priv fn put_line(mut l: Line, q: menu.Question) -> menu.Answer needs { wire.Win, std.sys.Threads } {
+    ask_line(mut l, q.clone())
+    answer(mut l)
+}
+
+priv fn steer(mut l: Line, place: str) -> bool needs { wire.Win, std.sys.Threads } {
+    assert put_line(mut l, .Call { place: place.clone(), code: "K7QD-M2XP-9RTW-4HJD" }) is .Gone { why } && why.contains("does not accept that pairing code")
+    assert put_line(mut l, .Call { place: place.clone(), code: "k7qd m2xp 9rtw 4hjc" }) == .Joined { name: place.clone(), far: true }
+    let looked = put_line(mut l, .Do(.Look))
+    // The folder comes without the way to it.
+    assert looked is .Reply(.Look { now, .. }) && !now.folder.contains("\\") && now.found_patterns.contains("drift")
+    assert put_line(mut l, .Do(.Change { show: std.json.decode<std.json.Value>("{\"fps\":77}") ?? .Null })) is .Reply(.Ok)
+    assert put_line(mut l, .Do(.Look)) is .Reply(.Look { show, .. }) && show.fps == 77
+    assert put_line(mut l, .Do(.Change { show: std.json.decode<std.json.Value>("{\"fps\":7777}") ?? .Null })) is .Reply(.Error { why }) && why.text.contains("fps")
+    assert put_line(mut l, .Picture { side: 320 }) is .Picture(png) && png.view_of().starts_with(b"\x89PNG")
+    // Neither is anywhere in the menus of a remote, and the player would not understand them.
+    assert put_line(mut l, .Do(.Quit)) is .Reply(.Error { .. }) && put_line(mut l, .Do(.Open { folder: "C:\\" })) is .Reply(.Error { .. })
+    assert put_line(mut l, .Do(.Save)) is .Reply(.Error { why }) && why.text.contains("not allowed remotes to save")
+    // A connection that breaks is said to be lost, and the next question calls again.
+    drop_client(mut l)
+    assert put_line(mut l, .Do(.Look)) is .Reply(.Look { show, .. }) && show.fps == 77
+    assert put_line(mut l, .Leave) is .Reply(.Ok)
+    // Choosing another while the first is still being called ends at the other.
+    ask_line(mut l, .Call { place: "127.0.0.1:1", code: tist.fake.CODE })
+    assert put_line(mut l, .Leave) is .Reply(.Ok)
+    assert put_line(mut l, .Call { place: place.clone(), code: tist.fake.CODE }) is .Joined { .. }
+    assert put_line(mut l, .Do(.Look)) is .Reply(.Look { show, .. }) && show.fps == 77
+    true
+}
+
+test "the menus' connection reaches a player over the network, steers it, and comes back after a break" {
+    provide { wire.Win, show.Native, std.sys.Host, std.sys.Threads.Live } {
+        let d = std.r#test.TempDir.with_prefix("tist")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        furnish(d.path())?
+        let id = wire.test_number() * 64 + 53
+        let player = tist.fake.start_shared(id, d.path(), free_port(0))?
+        defer std.sys.Thread.join(move player)
+        let l = new_line("${d.path()}\\computers.json")
+        defer close_line(move l)
+        let place = "127.0.0.1:${free_port(0)}"
+        let good = steer(mut l, place)
+        assert good && computers_in(l.book) == [Computer { name: place.clone(), place: place.clone(), code: tist.fake.CODE }]
+        // On the same computer the pipe does it, and may quit.
+        assert put_line(mut l, .Call { place: "#$id", code: "" }) == .Joined { name: "This computer", far: false }
+        assert put_line(mut l, .Do(.Quit)) is .Reply(.Ok)
+        assert put_line(mut l, .Do(.Look)) is .Gone { .. }
+    }
+}
+
+test "a command line reaches another computer too, and knows what it cannot do there" {
+    provide { std.Unsafe } { provide { wire.Win, Os, show.Native, decode.Win, std.sys.Host, std.sys.Threads.Live } {
+        let d = std.r#test.TempDir.with_prefix("tist")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        furnish(d.path())?
+        let id = wire.test_number() * 64 + 57
+        let player = tist.fake.start_shared(id, d.path(), free_port(1))?
+        defer std.sys.Thread.join(move player)
+        let place = "127.0.0.1:${free_port(1)}"
+        let book = "${d.path()}\\computers.json"
+        match try pair_in(book, [place.clone(), "K7QD-M2XP", "9RTW-4HJC"]) { .Ok(said) => assert said.starts_with("paired with"), .Err(t) => { assert t.why == ""; } }
+        assert known(computers_in(book), place) is .Some(c) && c.code == tist.fake.CODE
+        let far = Target { place: place.clone(), code: tist.fake.CODE.clone() }
+        let near = Target { pick: "$id" }
+        provide { Player.To(move far) } {
+            assert typed("fps 66") == "fps  66\n"
+            assert typed("inputs.depth 0.75 over 200ms").starts_with("inputs.depth  ")
+            assert typed("quit").starts_with("refused: only someone at") && typed("open ${d.path()}").starts_with("refused: only someone at")
+            assert typed("play simple").contains("playing   simple") && typed("read drift") == "$SEA\n"
+            assert typed("see ${d.path()}\\seen.png").contains("seen.png")
+            assert std.sys.Fs.read("${d.path()}\\seen.png")?.view_of().starts_with(b"\x89PNG")
+        }
+        provide { Player.To(move near) } { assert typed("fps") == "fps  66\n" && typed("quit") == "the player quit\n" }
+    } }
+}
+
+test "computers known, found and moved are one list" {
+    let known: Vec<Computer> = [Computer { name: "living-room", place: "192.168.1.20", code: "A" }, Computer { name: "attic", place: "attic", code: "B" }]
+    let near: Vec<wire.Nearby> = [wire.Nearby { name: "LIVING-ROOM", address: "192.168.1.77" }, wire.Nearby { name: "", address: "192.168.1.5" }]
+    let seats = all_seats([], known, near)
+    assert [s.place.clone() for s in seats] == ["192.168.1.77", "attic", "192.168.1.5"]
+    assert seats[0].code == "A" && seats[2].code.is_empty() && seats[2].name == "192.168.1.5"
+    assert with_one(known, Computer { name: "Attic", place: "10.0.0.2", code: "C" }).len() == 2
+    assert number_in("#12") == .Some(12) && number_in("12") is .None && number_in("#x") is .None
+    assert sentence("it broke") == "It broke." && sentence("") == ""
+}
+
+test "the whole remote, window and all, reaches its player and shows what plays" {
+    provide { wire.Win, show.Native, ui.WindowHost, std.sys.Host, std.sys.Threads.Live } {
+        let d = std.r#test.TempDir.with_prefix("tist")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        furnish(d.path())?
+        let id = wire.test_number() * 64 + 59
+        let player = tist.fake.start_shared(id, d.path(), free_port(2))?
+        defer std.sys.Thread.join(move player)
+        let l = new_line("${d.path()}\\computers.json")
+        defer close_line(move l)
+        let place = "127.0.0.1:${free_port(2)}"
+        let p = menu.open(true, false)
+        defer p.close()
+        let (looks, pictures, trouble) = (0u64, 0u64, "")
+        let end = clock() + 20_000
+        while clock() < end && (looks == 0 || pictures < 2) {
+            if !p.turn() { break }
+            if p.take() is .Some(q) {
+                // Looking for players would ask the real network, so this answers as if Connect were pressed at once.
+                if q is .Find {
+                    ask_line(mut l, .Call { place: place.clone(), code: tist.fake.CODE })
+                } else { ask_line(mut l, move q) }
+            }
+            while hear_line(mut l) is .Some(a) {
+                match a { .Reply(.Look { .. }) => looks += 1, .Picture(_) => pictures += 1, .Gone { why } => trouble = why.clone(), _ => {} }
+                p.give(move a)
+            }
+        }
+        assert trouble == ""
+        assert looks >= 1 && pictures >= 2
+        let _ = put_line(mut l, .Call { place: "#$id", code: "" })
+        let _ = put_line(mut l, .Do(.Quit))
+    }
+}

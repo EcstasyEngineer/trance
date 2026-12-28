@@ -3,9 +3,13 @@
 namespace menu
 
 @derive(Copy, Eq, Show)
-priv enum Section { Now, Patterns, Themes, Look, Sound, Screen, Show }
+priv enum Section { Now, Patterns, Themes, Look, Sound, Screen, Show, Remote }
 
-priv const SECTIONS: [Section; 7] = [.Now, .Patterns, .Themes, .Look, .Sound, .Screen, .Show]
+/// Whether others may steer is decided at the player, so only the menus there have a page for it.
+priv const SECTIONS: [Section; 8] = [.Now, .Patterns, .Themes, .Look, .Sound, .Screen, .Show, .Remote]
+
+@budget(max_heap_allocs: 0)
+priv fn sections(m: Model) -> u64 { if m.remote { SECTIONS.len() - 1 } else { SECTIONS.len() } }
 
 @budget(max_heap_allocs: 0)
 priv fn title_of(s: Section) -> str {
@@ -17,6 +21,7 @@ priv fn title_of(s: Section) -> str {
         .Sound => "Sound"
         .Screen => "Screen"
         .Show => "Show"
+        .Remote => "Remote control"
     }
 }
 
@@ -24,11 +29,20 @@ priv fn title_of(s: Section) -> str {
 priv const PAGE: u64 = 40
 /// A changed pattern is tried once typing has paused this long.
 priv const SETTLE_MS: i64 = 400
-priv const NEW_TONE: live.Tone = live.Tone { hz: live.Pitch(200.0), binaural: live.Beat(4.0), pulse: live.Beat(0.0), db: live.Balance(-6.0) }
+/// How long after a look the next one waits when something is said to have changed, and when nothing is.
+priv const LOOK_SOON: u64 = 150
+priv const LOOK_LATE: u64 = 1000
+/// The same for a player on another computer, where a look costs traffic.
+priv const LOOK_LATE_FAR: u64 = 3000
+priv const PICTURE_EVERY: u64 = 1000
+priv const SHARING_EVERY: u64 = 1000
+/// Silence longer than this is worth mentioning.
+priv const SLOW: u64 = 1500
+priv const NEW_TONE: live.Tone = live.Tone { hz: 200.0, binaural: 3.0, pulse: 4.0, db: -6.0 }
 
 /// Something half typed. It wins over the stored value until it makes sense or the user moves on.
 @derive(Copy, Eq)
-priv enum Slot { None, Hex { of: Paint }, Weight, Input { index: u64 }, Find, Say, Skip, Folder, Name }
+priv enum Slot { None, Hex { of: Paint }, Weight, Input { index: u64 }, Find, Say, SayNow, Skip, Folder, Name, Place, Code }
 
 priv enum Act {
     /// `done: false` while a slider is still moving.
@@ -60,19 +74,19 @@ priv enum Act {
     DropPattern
     KeepPattern
     Pasted { text: str }
+    CopyCode
     QuitPlayer
+    Share { rules: wire.Rules }
+    /// Looks for players again.
+    FindPlayers
+    Call { place: str, code: str }
+    Leave
     /// The window's close button.
     Shut
 }
 
-/// What the loop has to do, because `on` can reach neither the player nor the disk.
-priv enum Ask {
-    Change { edit: Edit }
-    Save
-    Reset
-    Play { source: str }
-    Folder { path: str }
-    Quit
+/// What the loop has to do itself, because `on` cannot reach the disk.
+priv enum Chore {
     Files
     Peek { file: str }
     ReadPattern
@@ -88,7 +102,7 @@ priv struct Draft {
     /// The text on disk, with plain newlines.
     saved: str = ""
     crlf: bool = false
-    stamp: i64 = 0
+    stamp: u64 = 0
     /// Why it cannot be shown or written.
     trouble: str = ""
     readable: bool = true
@@ -101,18 +115,43 @@ priv struct Draft {
     leaving: bool = false
     /// Someone else changed the file since it was read.
     moved: bool = false
+    /// It has no file: it came with trance. Saving makes one, which then plays instead.
+    builtin: bool = false
 }
 
 priv enum Clip { None, Put { text: str }, Get }
 
 pub struct Model {
     pub show: live.Show = live.Show {}
-    pub now: live.Now = live.Now { folder: "", pattern: "", themes: [], found_themes: [], found_patterns: [], inputs: [], changed: false, notes: [] }
+    pub now: live.Now = live.Now { folder: "", pattern: "", themes: [], found_themes: [], found_patterns: [], held: false, inputs: [], changed: false, notes: [] }
     /// Why there is no player, or empty when there is one.
     pub gone: str = "Looking for it."
-    /// What the playing pattern's own file says about its inputs. The player names them but not their range.
-    priv limits: Vec<Limit> = []
-    priv limits_of: str = ""
+    /// These menus are `tist.exe`, which chooses its player, and not part of the player.
+    priv remote: bool = false
+    /// The player `tist.exe` is connected to, and whether it runs on another computer.
+    priv joined: str = ""
+    priv far: bool = false
+    priv seats: Vec<Seat> = []
+    priv finding: bool = false
+    /// The place being connected to.
+    priv calling: str = ""
+    priv place: str = ""
+    priv code: str = ""
+    priv sharing: Option<wire.Sharing> = .None
+    /// The question that has no answer yet, and since when, in milliseconds.
+    priv sent: Option<Ask> = .None
+    priv sent_at: u64 = 0
+    priv slow: bool = false
+    /// Something changed since the last look.
+    priv fresh: bool = true
+    priv looked: u64 = 0
+    priv shared: u64 = 0
+    priv pictured: u64 = 0
+    /// The latest picture of the screen, until it is on the graphics card.
+    priv shot: Preview = Preview { name: "" }
+    priv shot_image: ui.ImageId = ui.ImageId.none()
+    priv shot_w: u32 = 0
+    priv shot_h: u32 = 0
     /// The last thing the player refused.
     priv refused: str = ""
     priv section: Section = .Now
@@ -132,12 +171,22 @@ pub struct Model {
     /// A slider is moving, so what the player says about it is already old.
     priv dragging: bool = false
     priv asks: Vec<Ask> = []
+    priv chores: Vec<Chore> = []
     priv clip: Clip = .None
     /// Points still to scroll, asked for with a key.
     priv scroll: f32 = 0.0
+    /// What the screen was before it was hidden, and before it was an overlay, so that unticking goes back there.
+    priv seen: live.Screen = .Full
+    priv solid: live.Screen = .Full
     priv image: ui.ImageId = ui.ImageId.none()
     priv image_name: str = ""
     priv look: Look = calm_look()
+}
+
+priv fn note_screen(mut m: Model) {
+    if m.show.screen is .Hidden { return }
+    m.seen = m.show.screen.clone()
+    if !(m.show.screen is .Overlay) { m.solid = m.show.screen.clone() }
 }
 
 priv fn dirty(d: Draft) -> bool { d.readable && d.sheet.text != d.saved }
@@ -145,6 +194,7 @@ priv fn dirty(d: Draft) -> bool { d.readable && d.sheet.text != d.saved }
 priv fn set(mut m: Model, move edit: Edit, done: bool) {
     m.dragging = !done
     apply(mut m.show, edit)
+    note_screen(mut m)
     let n = m.asks.len()
     if n > 0 {
         let covered = if m.asks[n - 1] is .Change { edit: old } { same_place(old, edit) } else { false }
@@ -217,12 +267,17 @@ priv fn typed(mut m: Model, slot: Slot, text: str) {
             let (kind, name) = if m.section == .Themes { (Kind.Theme, m.theme.clone()) } else { (Kind.Pattern, draft_name(m)) }
             if !name.is_empty() { set(mut m, .Row { kind, name: move name, to: .Weight { weight } }, true) }
         }
-        .Input { index } => if parse_number(text.replace(UNSET, "")) is .Some(x) {
-            if index < m.now.inputs.len() { set(mut m, .Input { name: m.now.inputs[index].clone(), x }, true) }
+        .Input { index } => if parse_number(text) is .Some(x) {
+            if index < m.now.inputs.len() {
+                let at = m.now.inputs[index].at
+                set(mut m, .Input { name: m.now.inputs[index].name.clone(), x: std.num.clamp(x, at.low, at.high) }, true)
+            }
         }
         .Find => { m.filter = text.clone(); m.page = 0; return }
         .Name => { with_draft(mut m) { mut _m, mut d => d.name = text.clone(); d.trouble = "" }; return }
-        .Say | .Skip | .Folder | .None => {}
+        .Place => m.place = text.clone()
+        .Code => m.code = text.clone()
+        .Say | .SayNow | .Skip | .Folder | .None => {}
     }
     m.slot = slot
     m.typed = text.clone()
@@ -239,6 +294,7 @@ priv fn entered(mut m: Model, slot: Slot) {
             lines.push(move text)
             set(mut m, .Say { lines: move lines }, true)
         }
+        .SayNow => set(mut m, .Say { lines: [move text] }, true)
         .Skip => {
             let names = theme_skip(m)
             if names.contains(text) { return }
@@ -246,12 +302,34 @@ priv fn entered(mut m: Model, slot: Slot) {
             set(mut m, .Skip { theme: m.theme.clone(), names: move names }, true)
         }
         .Folder => m.asks.push(.Folder { path: move text })
+        .Place | .Code => { call(mut m, m.place.clone(), m.code.clone()); return }
         _ => return
     }
     stop_typing(mut m)
 }
 
 priv fn theme_skip(m: Model) -> Vec<str> { if m.show.themes.get_view_str(m.theme) is .Some(t) { t.skip.clone() } else { [] } }
+
+/// Connects to another player. Both fields keep what was typed, in case it was not quite right.
+priv fn call(mut m: Model, place: str, code: str) {
+    if place.trim().is_empty() || !m.calling.is_empty() { return }
+    m.calling = place.trim()
+    m.gone = ""
+    m.asks.push(.Call { place: place.trim(), code: code.trim() })
+}
+
+/// Back to choosing a player.
+priv fn leave(mut m: Model) {
+    m.asks = [.Leave, .Find]
+    m.finding = true
+    m.joined = ""
+    m.calling = ""
+    m.gone = ""
+    m.shot_w = 0
+    m.draft = .None
+    close_theme(mut m)
+    m.section = .Now
+}
 
 /// The text changed: what was said about the old text is out of date, and the new text is tried after a pause.
 priv fn edited(mut d: Draft, mut cmds: ui.Cmds<Act>) {
@@ -267,14 +345,16 @@ priv fn on(mut m: Model, move act: Act, mut cmds: ui.Cmds<Act>) {
         .Go { to } => go(mut m, to)
         .Back => {
             if m.ask_reset { m.ask_reset = false }
-            else if m.section == .Themes { close_theme(mut m); stop_typing(mut m) }
-            else if m.section == .Patterns && close_draft(mut m, false) { stop_typing(mut m) }
+            else if m.section == .Themes && !m.theme.is_empty() { close_theme(mut m); stop_typing(mut m) }
+            else if m.section == .Patterns && m.draft is .Some(_) { if close_draft(mut m, false) { stop_typing(mut m) } }
+            // Inside the player there is a show to get back to. A remote is closed by its own button only.
+            else if !m.remote { cmds.quit() }
         }
         .Scroll { pt } => m.scroll += pt
         .Save => {
             // In the editor Ctrl+S means the text in front of you.
             let here = m.section == .Patterns && m.draft is .Some(_)
-            m.asks.push(if here { .WritePattern } else { .Save })
+            if !here { m.asks.push(.Save) } else if !m.far { m.chores.push(.WritePattern) }
         }
         .SaveShow => m.asks.push(.Save)
         .AskReset => m.ask_reset = !m.ask_reset
@@ -282,13 +362,13 @@ priv fn on(mut m: Model, move act: Act, mut cmds: ui.Cmds<Act>) {
         .Open { kind, name } => {
             stop_typing(mut m)
             match kind {
-                .Theme => { m.theme = move name; m.asks.push(.Files) }
-                .Pattern => { m.draft = .Some(Draft { name: move name, fresh: false }); m.asks.push(.ReadPattern) }
+                .Theme => { m.theme = move name; m.chores.push(.Files) }
+                .Pattern => { m.draft = .Some(Draft { name: move name, fresh: false }); m.chores.push(.ReadPattern) }
             }
         }
         .Turn { page } => m.page = page
         .TurnFiles { page } => m.files_page = page
-        .Peek { file } => m.asks.push(.Peek { file: move file })
+        .Peek { file } => m.chores.push(.Peek { file: move file })
         .Type { slot, text } => typed(mut m, slot, text)
         .Enter { slot } => entered(mut m, slot)
         .ShowColour { of } => { stop_typing(mut m); m.open_colour = if m.open_colour == .Some(of) { .None } else { .Some(of) } }
@@ -322,10 +402,15 @@ priv fn on(mut m: Model, move act: Act, mut cmds: ui.Cmds<Act>) {
             d.fault = .None
             m.asks.push(.Play { source: if on { d.sheet.text.clone() } else { "" } })
         }
-        .SavePattern => m.asks.push(.WritePattern)
+        .SavePattern => m.chores.push(.WritePattern)
         .DropPattern => { let _ = close_draft(mut m, true) }
         .KeepPattern => with_draft(mut m) { mut _m, mut d => d.leaving = false }
+        .CopyCode => if m.sharing is .Some(s) { m.clip = .Put { text: s.rules.code.clone() } }
         .QuitPlayer => m.asks.push(.Quit)
+        .Share { rules } => m.asks.push(.Share { rules })
+        .FindPlayers => if !m.finding { m.finding = true; m.asks.push(.Find) }
+        .Call { place, code } => { m.place = place.clone(); m.code = code.clone(); call(mut m, place, code) }
+        .Leave => leave(mut m)
         .Shut => {
             let asked = if m.draft is .Some(d) { d.leaving } else { true }
             if close_draft(mut m, asked) { cmds.quit() } else { m.section = .Patterns }
@@ -342,21 +427,148 @@ priv fn free_name(taken: Vec<str>) -> str {
     }
 }
 
-priv fn starter() -> str {
+/// What a new pattern begins as.
+pub fn starter() -> str {
     """
     pattern mine for 1024f {
       every 128f {
         image alternate zoom (curve 0 -> 0.25)
       }
-      every 256f { text alternate }
+      every 256f { caption runtime }
       spiral speed 1.5
     }
 
     """
 }
 
-/// The notes about one file, such as `drift.pattern:2:9: expected a duration`.
-priv fn note_about(m: Model, file: str) -> Option<str> {
-    for n in m.now.notes { if n.starts_with(file) && n.len() > file.len() && n.byte(file.len()) == ':' { return .Some(n.clone()) } }
+/// The note about one file, if there is one.
+priv fn note_about(m: Model, file: str) -> Option<live.Note> {
+    for n in m.now.notes { if n.file == file { return .Some(n.clone()) } }
     .None
+}
+
+/// A note as one line: `drift.pattern, line 2: expected a duration`.
+priv fn note_line(n: live.Note) -> str {
+    if n.file.is_empty() { return if n.line > 0 { "Line ${n.line}: ${n.text}" } else { n.text.clone() } }
+    if n.line > 0 { "${n.file}, line ${n.line}: ${n.text}" } else { "${n.file}: ${n.text}" }
+}
+
+/// The next question for the player, if it is time for one. `now` is in milliseconds. There is never more than one on
+/// its way, so a slow network gets as many changes as it can carry and always the latest.
+priv fn next_ask(mut m: Model, now: u64) -> Option<Ask> {
+    if m.sent is .Some(_) { return .None }
+    let next: Option<Ask> = if !m.asks.is_empty() { .Some(m.asks.remove(0) ?? .Look) }
+        else if m.remote && m.joined.is_empty() { .None }
+        else if !m.dragging && now - m.looked >= (if m.fresh && m.gone.is_empty() { LOOK_SOON } else if m.far { LOOK_LATE_FAR } else { LOOK_LATE }) { .Some(.Look) }
+        else if !m.gone.is_empty() { .None }
+        else if m.section == .Remote && now - m.shared >= SHARING_EVERY { .Some(.Sharing) }
+        else if m.remote && m.section == .Now && now - m.pictured >= PICTURE_EVERY { .Some(.Picture) }
+        else { .None }
+    if next is .Some(ask) {
+        match ask {
+            // Whatever changes from here on, this look may not know of.
+            .Look => { m.looked = now; m.fresh = false }
+            .Sharing => m.shared = now
+            .Picture => m.pictured = now
+            _ => {}
+        }
+        m.sent = .Some(ask.clone())
+        m.sent_at = now
+    }
+    next
+}
+
+/// Takes in one answer. True when something on screen is different.
+priv fn got(mut m: Model, move answer: Answer) -> bool {
+    match answer {
+        .Changed => { m.fresh = true; return false }
+        .Gone { why } => {
+            m.sent = .None
+            m.asks = []
+            m.slow = false
+            m.dragging = false
+            m.finding = false
+            let same = m.gone == why && m.calling.is_empty()
+            m.calling = ""
+            m.gone = why.clone()
+            return !same
+        }
+        _ => {}
+    }
+    let .Some(ask) = std.mem.replace(mut m.sent, .None) else { return false }
+    let was_slow = m.slow
+    m.slow = false
+    let changed = match move answer {
+        .Reply(reply) => replied(mut m, ask, move reply)
+        .Picture(png) => {
+            if (try media.load_still(png, PICTURE_SIDE)) is .Ok(still) {
+                m.shot = Preview { name: "screen", w: still.width, h: still.height, rgba: still.rgba }
+                true
+            } else { false }
+        }
+        .Sharing(sharing) => {
+            let same = if m.sharing is .Some(old) { old == sharing } else { false }
+            m.sharing = .Some(move sharing)
+            !same
+        }
+        .Found(seats) => { m.finding = false; m.seats = move seats; true }
+        .Joined { name, far } => {
+            m.joined = name
+            m.far = far
+            m.calling = ""
+            m.gone = ""
+            m.fresh = true
+            m.looked = 0
+            stop_typing(mut m)
+            true
+        }
+        .Gone { .. } | .Changed => false
+    }
+    changed || was_slow
+}
+
+priv fn replied(mut m: Model, ask: Ask, move reply: live.Reply) -> bool {
+    if reply is .Error { why } {
+        if ask is .Read { .. } { with_draft(mut m) { mut _m, mut d => d.trouble = note_line(why) }; return true }
+        if ask is .Play { .. } && m.draft is .Some(_) { with_draft(mut m) { mut _m, mut d => if d.trying { d.fault = .Some(fault_from(why)) } }; return true }
+        m.refused = note_line(why)
+        m.fresh = true
+        return true
+    }
+    match move reply {
+        .Look { show, now } => {
+            m.gone = ""
+            // While a slider moves, this side knows best.
+            if m.dragging || !m.asks.is_empty() { m.fresh = true; return false }
+            if m.show == show && m.now == now { return false }
+            if m.now.folder != now.folder { close_theme(mut m) }
+            m.show = move show
+            m.now = move now
+            note_screen(mut m)
+            true
+        }
+        .Source { text } => {
+            with_draft(mut m) { mut m, mut d =>
+                d.readable = true
+                d.builtin = !m.far
+                d.sheet = sheet_of(text)
+                d.saved = d.sheet.text.clone()
+            }
+            true
+        }
+        _ => {
+            if ask is .Play { .. } { with_draft(mut m) { mut _m, mut d => d.fault = .None } }
+            if ask is .Change { .. } { m.now.changed = true }
+            m.refused = ""
+            m.fresh = true
+            true
+        }
+    }
+}
+
+/// Notices a player that takes its time. True when that is news.
+priv fn overdue(mut m: Model, now: u64) -> bool {
+    if m.slow || m.sent is .None || now - m.sent_at < SLOW { return false }
+    m.slow = true
+    true
 }

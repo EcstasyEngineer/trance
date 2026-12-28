@@ -1,143 +1,115 @@
-# Runtime controls
+# Controls
 
-## Window keys and F2
+This is about the Blood version: `trance.exe`, which plays a show, and `tist.exe`, which steers it.
 
-| Key | Action |
+## At the player
+
+| Key | What it does |
 |---|---|
-| **Escape** | Quit; in an ImGui text edit, cancel the edit instead. |
-| **F2** | Toggle the control panel. |
-| **F1** | Toggle visual, cycler, and theme diagnostics. |
-| **M** | Toggle global audio mute. |
+| **F2** | Opens and closes the menus. |
+| **P** | Paused, on or off. |
+| **M** | Muted, on or off. |
+| **Shift+F11** | Hidden, on or off, from any program. Hidden is unseen, silent and still. |
 
-These keys require focus. Closing the window, F2 **Quit trance**, and Windows
-tray **Quit** also exit.
+The first two letters and F2 also work in the menus, except while you type. An overlay lets clicks and keys through to
+whatever is under it, so there only Shift+F11, the tray icon and a remote reach it.
 
-If F2 opens but neither hover nor clicks respond, Alt-Tab away and back is the
-known workaround for a startup focus issue.
-The UI reconciles its input focus with the window to repair stale backend state.
+### The tray icon
 
-F2 writes committed session edits to the loaded file. System/display settings go
-to `system.json`; **System → Export** writes a session copy. **Windowed** takes
-effect on the next launch; eye spacing applies live.
+| Entry | |
+|---|---|
+| Hidden, Paused, Overlay | Ticked when it is so. |
+| Allow remote control | Ticked while other computers may steer. Ticking it opens the page with the pairing code. |
+| Menus | Opens them. A double-click on the icon does the same. |
+| Quit | Ends trance. |
 
-Theme media rows preview stills on hover; animation rows are labeled. Runtime
-theme solos appear with a **runtime solo (not saved)** banner. F1 reports
-loaded/total stills, failed image decodes, and animation counts separately:
-`0/0 img 0 failed 17 anim` can be a valid animation-only theme.
+How solid the overlay is has a slider in the menus, under Screen.
 
-F1/F2 render on the desktop with OpenXR attached, never in the headset.
-See [OpenXR output](spec-xr-unified.md).
+### The menus
 
-## Global hide/show: Shift+F11
+Everything you change shows at once and is written nowhere. **Save show** at the top right writes it into the show's
+`show.json`; **Undo changes** goes back to what the file says.
 
-On Windows and X11, Shift+F11 works while another application has focus.
+| Page | What is there |
+|---|---|
+| Now playing | Paused, muted, overlay, hidden; the inputs of the playing pattern; volume; words to say now; one pattern or a few themes alone |
+| Patterns | Which play and how often, and an editor that shows a mistake on its line and can play the text as you type |
+| Themes | Which play and how often, what each takes from the folder above it, single files in or out |
+| Look | Speed, zoom, colours, words of your own |
+| Sound | Volume, and the drone: each tone's pitch, the difference between the ears, its pulse and its level |
+| Screen | Full screen, window, overlay or hidden |
+| Show | Problems found, the folder |
+| Remote control | Below. Only at the player. |
 
-- First press hides, pauses, and mutes.
-- Next press restores visibility and the requested pause/mute state.
-- Explicit pause/resume or mute commands while hidden change what show restores.
-- Hiding clears overlay mode, making the restored window interactive.
+Tab goes from control to control, the arrows move a slider, Ctrl+1 to 8 open a page, Ctrl+S saves, Escape leaves what is
+open.
 
-The process stays alive. Registration failure is reported at startup.
-In the hotkey-only case with no tray or usable panel, a press while already
-hidden quits instead of restoring, preserving an exit route.
+## From another computer
 
-`--hidden` starts hidden. `--mcp` implies that same startup, whether or not `--hidden` was also passed: paused, muted, window never mapped. `show` releases it. There is no `system.json` switch for this. `--muted` separately requests mute that survives show.
+Someone else can run the session, like a DJ: `tist.exe` shows the same menus, a small picture of the screen that is
+renewed about once a second, and large controls first.
 
-## Windows tray
+1. **At the player:** tick **Allow remote control** in the tray menu, or turn it on in the menus under Remote control. The
+   page shows a pairing code such as `K7QD-M2XP-9RTW-4HJC` and this computer's address. The first time, Windows asks
+   whether trance may use the network: allow it for private networks.
+2. **At the other computer:** start `tist.exe`. Players that allow it and are on the same network are listed. Otherwise
+   type the computer's name or address. Enter the code. It is kept, so this happens once.
 
-The menu provides Hide/Show, Overlay off with the on-screen percent or Overlay
-on with `(stored N%)` once for the stored opacity, `+` `++` `-` `--` with the
-percent that click would store, Paused, Mute bed / Unmute bed, Show control
-panel (F2), and Quit. Mute bed silences the entrainment only. It does not
-delete the layers and it does not mute other audio. **Show control panel** shows the window and
-clears click-through mode so the panel can receive input. Linux has the global
-hotkey but no tray.
+If the connection breaks, `tist` says so and tries again every few seconds. The show goes on meanwhile.
 
-## Overlay
+### What a remote can do
 
-`--overlay` or runtime overlay controls make the window click-through,
-translucent, and always on top. Its own keys cannot reach it. Use:
+It can see and change everything about the show that is playing: inputs, patterns, themes, words, colours, sound, screen,
+paused, hidden. It can play a pattern it sends as text.
 
-- **Shift+F11:** hide, pause, and mute. Hiding also clears the overlay. Press again to restore playback. It does not quit.
-- **Windows tray:** turn Overlay off, open the panel, or quit.
-- **Command/MCP:** `overlay off`, `ui on`, or `hide`.
+It cannot open another folder, quit trance, name a file to read or write, list your files, learn where the show is on your
+disk, or change whether remote control is allowed. Its requests are of a different, smaller kind that has no words for
+these. It can save into the show's file only if you also turn on **Remotes may save**.
 
-`--overlay_opacity=0.35` sets initial whole-window opacity (0–1).
+Whether remote control is allowed, and the code, belong to you on this computer. They are in
+`%LOCALAPPDATA%\trance\remote.json`, never in a show, so opening somebody's show cannot turn it on. When it is off, trance
+does not listen on the network at all. Turning it off, or pressing **New code**, ends every remote's connection at once.
 
-## External control
+### How safe it is
 
-`--command_port=9191` opens TCP on `127.0.0.1`. `--mcp` exposes the same
-actions as stdio tools and starts hidden. See the [command reference](spec-mcp-ambient-daemon.md)
-and [MCP setup](mcp-install.md).
+- The connection is encrypted, and nobody without the code can read it, change it or take part. It uses the Noise protocol
+  framework's `NNpsk0` handshake with X25519, ChaCha20-Poly1305 and SHA-256.
+- The code has 80 random bits. After five wrong codes from one computer, trance ignores that computer for a minute.
+- **The cryptography comes from Blood's standard library, which nobody has audited.** Its results were compared with a
+  second implementation, which finds mistakes but not every weakness. So use this on a home network you trust. Do not
+  forward its port on your router. Across the internet use a VPN such as [Tailscale](https://tailscale.com/) or
+  [WireGuard](https://www.wireguard.com/), and connect to the address it gives the other computer.
+- Whoever has the code can show you anything the show's own pictures and any pattern can make, including fast flashing.
+  Give it to people you trust with that. Shift+F11 hides everything, whatever a remote does.
 
-There is no `start`/`stop` or live session-loading command. Use
-`pause`/`resume`, or `hide`/`show` for visibility and silence together.
+It uses TCP port 8726, and UDP port 8726 to answer `tist` when it looks for players. trance never announces itself. Only
+IPv4 is served.
 
-## Console progress
+## From a command line
 
-Playback appends a line when a pattern traversal begins, a named section changes
-or restarts, or the primary/secondary theme lanes change. Section paths retain
-their nesting, with local position and length in content frames:
+`tist` with words after it does what they say, on this computer without any setting up:
 
-```text
-themes: primary="Landscape" secondary="Abstract"
-pattern scene #1: scene 1/120f | scene/slow 1/60f
-  phase scene #1: scene 61/120f | scene/fast 1/60f
+```powershell
+tist look                                  # what plays, and what can be steered
+tist fps 90
+tist inputs.depth 0.8 over 10s
+tist themes.coast.on false
+tist words.say let go / drift down
+tist play drift                            # hold one pattern; play alone gives the choice back
+tist save
 ```
 
-The traversal number counts starts during this run. Up to eight active named
-sections appear per line. Rapid pattern/section events are coalesced to at most
-four progress lines per second, with counts of the intervening traversals and
-transitions; these lines are a playback summary, not a complete event trace.
-Theme changes are reported separately. A scheduled rotation also prints one line:
+| | |
+|---|---|
+| `tist help`, `tist help settings` | Every command; every setting with its range |
+| `tist pair living-room K7QD-M2XP-9RTW-4HJC` | Gets to know another computer, once |
+| `tist at living-room fps 90` | The same commands there |
+| `tist prompt` | Asks line by line, with completion on Tab |
+| `tist -` | Reads commands from standard input, for scripts |
+| `tist check FOLDER` | What is wrong with a show, without playing it |
+| `tist guide` | How to write a pattern |
 
-```text
-rotation: interval=20s result=advanced
-rotation: interval=20s result=waiting-on-cache
-rotation: interval=20s result=empty-pool
-rotation: chance=25% result=advanced
-```
+The exit status is 0 when it worked, 1 when something was refused, 2 when no player runs. `--json` in front answers in
+JSON.
 
-`advanced` is one accepted queue swap and is logged every time. The blocked
-results are logged once per transition into that result, and the advance stays
-due until a swap succeeds. No per-frame progress redraw is performed. A font or
-spiral-shape change on that swap is a roll, not a promise.
-
-These records go to stderr, keeping MCP's JSON on stdout. Lines append rather
-than overwrite the console, preserving media errors, XR diagnostics, and useful
-redirected logs. F1 supplies the continuously updated schedule view.
-
-Implementation: [main.cpp](../src/trance/main.cpp),
-[system_control.cpp](../src/trance/platform/system_control.cpp).
-
-## Where a setting lives
-
-F2 is the editor for the session and for `system.json`. Launch flags are the
-process posture (what is forced, whether a window is up, whether a control
-socket exists). Command verbs are the live remote controls. Those three are
-not copies of each other. A theme weight is a session field, not a flag.
-
-| F2 control | Persisted | Launch flag | Command |
-|---|---|---|---|
-| Status readout | — | — | `status` |
-| Visual weight and solo | `visual_type` / `custom_visual_pattern` in the program | — | `visuals` reads. `visual` forces until `unload pattern`; it does not write the saved solo |
-| Pattern source, new pattern, remove | program + pattern file sidecar | — | `load pattern` forces a file for this run |
-| global fps | `global_fps` | — | — |
-| Text and spiral colours | the four colour fields | — | — |
-| Theme weight and solo | `enabled_theme` | — | `themes` reads. `theme pin` is a runtime overlay and is not saved |
-| Inherit, auto re-scan, image exclude | session sidecar (next load) | — | — |
-| Theme advance: timed / chance / off | `theme_rotation_mode` | — | — (`advance` asks for one step in any mode) |
-| every (seconds, timed) | `theme_rotation_seconds` | — | — |
-| per section (percent, chance) | `theme_rotation_chance` | — | — |
-| Click-through overlay and opacity | runtime only | `--overlay`, `--overlay_opacity` | `overlay on` / `off` / `opacity` |
-| Mute | runtime only | `--muted` (survives `show`) | `mute on` / `off` |
-| Bed enable, master, layers | `entrainment` | — | `bed ...` (live; a later F2 save persists it) |
-| Windowed | `system.json` (next launch) | — | — |
-| Eye spacing | `system.json` (live) | — | — |
-| Export | a session-file copy at a path you type. Patterns are included. The media bundle is not this button | — | — |
-
-Launch-only, with no F2 row: `--hidden`, `--mcp` (implies hidden), `--command_port`, `--lint`, `--variables`, `--visual`, `--pattern`, `--export_archive` (a zip of the session plus its media).
-
-Program fields with no F2 control: `zoom_intensity`, `reverse_spiral_direction`. They stay in the session file and are not given flags.
-
-`status` adds `rotation=20s rotation_remaining_ms=20000 rotation_last=none`. `rotation_last` is `none`, `advanced`, `waiting-on-cache`, `empty-pool`, or `off`. In chance mode the first field is the percent, `rotation=25%`, and `rotation_remaining_ms` is always 0. Disabled is exactly `rotation=off rotation_remaining_ms=0 rotation_last=off`. Remaining time does not move while paused or hidden, and in timed mode it is 0 when the advance is due. stderr carries the same events; do not capture the MCP JSON-RPC stream to watch them. Under `--mcp`, logs are already on stderr and stdout is the protocol. The visual name in `status` can contain spaces, so these three fields are appended rather than parsed as a map of the whole line.
+Programs on the same computer talk to the player through a Windows named pipe that only the same user can open.

@@ -1,0 +1,235 @@
+/// Sockets, which never wait except where a caller says for how long.
+namespace wire
+
+/// T-R-A-N on a telephone's keys.
+pub const PORT: u16 = 8726
+/// A question and its answer when looking for players nearby. Both are the same length, so that nobody can use a player
+/// to send somebody else more than they sent it.
+priv const FIND: [u8; 8] = b"trance?1"
+priv const FOUND: [u8; 8] = b"trance!1"
+priv const FIND_BYTES: u64 = 64
+
+priv const WOULD_BLOCK: i32 = 10035
+priv const LOOPBACK: u32 = 0x0100_007F
+
+priv fn swapped(port: u16) -> u16 { port.swap_bytes() }
+
+priv fn at(address: u32, port: u16) -> NetAddress { NetAddress { family: 2, port: swapped(port), address, rest: 0 } }
+
+priv fn net_refused(what: str) -> Error needs { Win } {
+    let code = Win.net_error()
+    .Refused { what: what.clone(), code: code.to_u32() }
+}
+
+/// Has to come before anything else here, once for each `net_down`.
+fn net_up() needs { Win } fails { Error } {
+    let about = Vec.filled<u8>(512, 0)
+    if Win.start_net(0x0202, mut about) != 0 { fail net_refused("use the network") }
+}
+
+fn net_down() needs { Win } { let _ = Win.stop_net() }
+
+/// Turns `socket` into one that never waits, or closes it.
+priv fn quiet(socket: u64) -> u64 needs { Win } fails { Error } {
+    let on: u32 = 1
+    if socket == NOWHERE { fail net_refused("use the network") }
+    if Win.set_blocking(socket, 0x8004_667E, mut on) != 0 {
+        let why = net_refused("use the network")
+        let _ = Win.close_socket(socket)
+        fail why
+    }
+    socket
+}
+
+/// Listens for callers. `address` 0 is every network this computer is on.
+fn listen_at(address: u32, port: u16) -> u64 needs { Win } fails { Error } {
+    let s = quiet(Win.socket(2, 1, 6))?
+    // Without this another program could take the same port and get our callers.
+    let _ = Win.set_option(s, 0xFFFF, 0 - 5, [1], 4)
+    if Win.bind(s, at(address, port), 16) != 0 || Win.listen(s, 8) != 0 {
+        let why = net_refused("listen on port $port, which another trance or another program may be using")
+        let _ = Win.close_socket(s)
+        fail why
+    }
+    s
+}
+
+/// The next caller and its address, or nothing.
+fn next_caller(listener: u64) -> Option<(u64, u32)> needs { Win } {
+    let from = at(0, 0)
+    let size: i32 = 16
+    let s = Win.accept_net(listener, mut from, mut size)
+    if s == NOWHERE { return .None }
+    let s = quiet(s) ?? return .None
+    prompt(s)
+    .Some((s, from.address))
+}
+
+/// Small messages go at once, and a computer that vanished is noticed.
+priv fn prompt(socket: u64) needs { Win } {
+    let _ = Win.set_option(socket, 6, 1, [1], 4)
+    let _ = Win.set_option(socket, 0xFFFF, 8, [1], 4)
+}
+
+fn hang_up(socket: u64) needs { Win } { let _ = Win.close_socket(socket) }
+
+/// Reads what is there: the number of bytes, 0 for nothing yet, `.None` when the other side is gone.
+fn net_read(socket: u64, mut into: Vec<u8>) -> Option<u64> needs { Win } {
+    let most = into.len().to_i32()
+    let n = Win.receive(socket, mut into, most, 0)
+    if n > 0 { return .Some(n.to_u64()) }
+    if n < 0 && Win.net_error() == WOULD_BLOCK { .Some(0) } else { .None }
+}
+
+/// Sends what fits, in the same way.
+fn net_write(socket: u64, bytes: [u8]) -> Option<u64> needs { Win } {
+    let n = Win.send(socket, bytes, bytes.len().to_i32(), 0)
+    if n >= 0 { return .Some(n.to_u64()) }
+    if Win.net_error() == WOULD_BLOCK { .Some(0) } else { .None }
+}
+
+/// Splits `computer:port`; without a port it is ours.
+priv fn split_place(place: str) -> (str, u16) {
+    let end = place.find(":") ?? return (place.trim().clone(), PORT)
+    let port = std.num.parse_u64(place[end + 1..].trim()) ?? 0
+    (place[..end].trim().clone(), if port == 0 || port > 65535 { PORT } else { port.to_u16() })
+}
+
+/// The address of a computer, by name or in numbers. Looking up a name can take seconds.
+priv fn address_of(name: str) -> Option<u32> needs { Win } {
+    let found: u64 = 0
+    let hint = NetHint { flags: 0, family: 2, kind: 1, protocol: 6, size: 0, name: 0, address: 0, next: 0 }
+    let failed = provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(name) catch { std.Malformed { .. } => c"" }
+        Win.find_address(text, 0, hint, mut found)
+    }
+    if failed != 0 || found == 0 { return .None }
+    let first = first_address(found)
+    Win.free_addresses(found)
+    first
+}
+
+priv fn word_at(address: u64) -> u64 needs { Win } {
+    let b: [u8; 8] = [0; 8]
+    Win.copy_bytes(mut b, address, 8)
+    let v: u64 = 0
+    for i in 0..8u64 { v |= b[i].to_u64() << (i * 8) }
+    v
+}
+
+priv fn first_address(found: u64) -> Option<u32> needs { Win } {
+    let name = word_at(found + 32)
+    if name == 0 { .None } else { .Some((word_at(name) >> 32).to_u32()) }
+}
+
+/// A connection to `place`, made within `ms` milliseconds.
+fn dial(place: str, ms: u64) -> u64 needs { Win } fails { Error } {
+    let (name, port) = split_place(place)
+    let .Some(address) = address_of(name) else { fail .Unreachable { place: place.clone() } }
+    let s = quiet(Win.socket(2, 1, 6))?
+    let _ = Win.connect_net(s, at(address, port), 16)
+    let one = NetPoll { socket: s, wanted: 0x10, got: 0, pad: 0 }
+    let failed: i32 = 0
+    let size: i32 = 4
+    let up = Win.poll_net(mut one, 1, ms.to_i32()) == 1 && one.got & 0x10 != 0
+        && Win.get_option(s, 0xFFFF, 0x1007, mut failed, mut size) == 0 && failed == 0
+    if !up {
+        hang_up(s)
+        fail .Unreachable { place: place.clone() }
+    }
+    prompt(s)
+    s
+}
+
+fn dotted(address: u32) -> str { "${address & 255}.${(address >> 8) & 255}.${(address >> 16) & 255}.${address >> 24}" }
+
+pub fn this_computer() -> str needs { Win } {
+    let name = Vec.filled<u8>(256, 0)
+    if Win.own_name(mut name, 256) != 0 { return "" }
+    std.text.from_utf8_lossy(name[..std.bytes.find_byte(name, 0, 256, 0)])
+}
+
+/// This computer's own addresses, as another one would type them.
+fn own_addresses() -> Vec<str> needs { Win } {
+    let all: Vec<str> = []
+    let found: u64 = 0
+    let hint = NetHint { flags: 0, family: 2, kind: 1, protocol: 6, size: 0, name: 0, address: 0, next: 0 }
+    let name = this_computer()
+    let failed = provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(name) catch { std.Malformed { .. } => c"" }
+        Win.find_address(text, 0, hint, mut found)
+    }
+    if failed != 0 { return all }
+    let next = found
+    while next != 0 && all.len() < 8 {
+        if first_address(next) is .Some(a) { all.push(dotted(a)) }
+        next = word_at(next + 40)
+    }
+    if found != 0 { Win.free_addresses(found) }
+    all
+}
+
+/// Hears questions from remotes that look for players. Nothing is ever sent unasked.
+fn listen_for_finders(address: u32, port: u16) -> u64 needs { Win } fails { Error } {
+    let s = quiet(Win.socket(2, 2, 17))?
+    if Win.bind(s, at(address, port), 16) != 0 {
+        let why = net_refused("listen on port $port")
+        hang_up(s)
+        fail why
+    }
+    s
+}
+
+/// Answers a few of them with this computer's name.
+fn answer_finders(socket: u64, name: str) needs { Win } {
+    for _ in 0..4 {
+        let asked: [u8; 64] = [0; 64]
+        let from = at(0, 0)
+        let size: i32 = 16
+        let n = Win.receive_from(socket, mut asked, 64, 0, mut from, mut size)
+        if n < 0 { return }
+        if n.to_u64() != FIND_BYTES || !asked[..].starts_with(FIND) { continue }
+        let reply: [u8; 64] = [0; 64]
+        for i in 0..8u64 { reply[i] = FOUND[i] }
+        for i in 0..std.num.min(name.floor_char_boundary(std.num.min(name.len(), 55)), 55) { reply[8 + i] = name.byte(i) }
+        let _ = Win.send_to(socket, reply, 64, 0, from, 16)
+    }
+}
+
+/// A player on another computer.
+@derive(Eq)
+pub struct Nearby { pub name: str, pub address: str }
+
+/// Asks the local network once which players allow remote control, and collects answers for `ms` milliseconds.
+pub fn find_players(ms: u64) -> Vec<Nearby> needs { Win } { find_at(0xFFFF_FFFF, PORT, ms) }
+
+fn find_at(address: u32, port: u16, ms: u64) -> Vec<Nearby> needs { Win } {
+    let found: Vec<Nearby> = []
+    if (try net_up()) is .Err(_) { return found }
+    defer net_down()
+    let s = quiet(Win.socket(2, 2, 17)) ?? return found
+    defer hang_up(s)
+    let _ = Win.set_option(s, 0xFFFF, 0x20, [1], 4)
+    let question: [u8; 64] = [0; 64]
+    for i in 0..8u64 { question[i] = FIND[i] }
+    let _ = Win.send_to(s, question, 64, 0, at(address, port), 16)
+    let end = Win.ticks() + ms
+    while Win.ticks() < end && found.len() < 32 {
+        let reply: [u8; 64] = [0; 64]
+        let from = at(0, 0)
+        let size: i32 = 16
+        let n = Win.receive_from(s, mut reply, 64, 0, mut from, mut size)
+        if n < 0 { Win.sleep(10); continue }
+        if n != 64 || !reply[..].starts_with(FOUND) { continue }
+        let one = Nearby { name: printable(reply[8..std.bytes.find_byte(reply, 8, 64, 0)]), address: dotted(from.address) }
+        if !found.contains(one) { found.push(move one) }
+    }
+    found
+}
+
+/// Anybody can answer, so what is shown is only letters.
+priv fn printable(bytes: [u8]) -> str {
+    let s = ""
+    for c in std.text.from_utf8_lossy(bytes).chars() { if c >= ' ' && c != 127 { s.push_char(c) } }
+    s
+}

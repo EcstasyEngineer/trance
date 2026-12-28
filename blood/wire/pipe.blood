@@ -14,6 +14,7 @@ pub shareable extern service Win {
     priv fn process_id() -> u32 = "GetCurrentProcessId"
     priv fn process() -> u64 = "GetCurrentProcess"
     priv fn sleep(ms: u32) = "Sleep"
+    priv fn ticks() -> u64 = "GetTickCount64"
     priv fn local_free(at: u64) -> u64 = "LocalFree"
     priv fn copy_text(@ptr mut to: [u8], from: u64, most: i32) -> u64 = "lstrcpynA"
     priv fn find_first(pattern: std.ffi.CStr, @ptr mut found: [u8]) -> u64 = "FindFirstFileA"
@@ -23,12 +24,58 @@ pub shareable extern service Win {
     priv fn token_information(token: u64, what: u32, @ptr mut into: [u64], bytes: u32, mut used: u32) -> i32 = "GetTokenInformation"
     priv fn owner_of(handle: u64, kind: u32, what: u32, mut owner: u64, group: u64, access: u64, audit: u64, mut descriptor: u64) -> u32 = "GetSecurityInfo"
     priv fn sid_text(sid: u64, mut text: u64) -> i32 = "ConvertSidToStringSidA"
+    priv fn program_path(module: u64, @ptr mut path: [u16], most: u32) -> u32 = "GetModuleFileNameW"
+    priv fn create_process(@ptr app: [u16], @ptr mut line: [u16], process: u64, thread: u64, inherit: i32, flags: u32, environment: u64, folder: u64, @ptr startup: [u64], mut started: Started) -> i32 = "CreateProcessW"
+    priv fn wait(handle: u64, ms: u32) -> u32 = "WaitForSingleObject"
+    priv fn random(which: u64, @ptr mut into: [u8], bytes: u32, how: u32) -> i32 = "BCryptGenRandom"
+    priv fn environment(@ptr name: [u16], @ptr mut into: [u16], most: u32) -> u32 = "GetEnvironmentVariableW"
+    priv fn open_wide(@ptr name: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, like: u64) -> u64 = "CreateFileW"
+    priv fn make_folder(@ptr path: [u16], security: u64) -> i32 = "CreateDirectoryW"
+    priv fn move_file(@ptr from: [u16], @ptr to: [u16], how: u32) -> i32 = "MoveFileExW"
+    priv fn delete_file(@ptr path: [u16]) -> i32 = "DeleteFileW"
+    priv fn copy_bytes(@ptr mut to: [u8], from: u64, bytes: u64) = "RtlMoveMemory"
+    priv fn start_net(version: u32, @ptr mut about: [u8]) -> i32 = "WSAStartup"
+    priv fn stop_net() -> i32 = "WSACleanup"
+    priv fn net_error() -> i32 = "WSAGetLastError"
+    priv fn socket(family: i32, kind: i32, protocol: i32) -> u64 = "socket"
+    priv fn bind(socket: u64, at: NetAddress, bytes: i32) -> i32 = "bind"
+    priv fn listen(socket: u64, waiting: i32) -> i32 = "listen"
+    priv fn accept_net(socket: u64, mut from: NetAddress, mut bytes: i32) -> u64 = "accept"
+    priv fn connect_net(socket: u64, to: NetAddress, bytes: i32) -> i32 = "connect"
+    priv fn set_blocking(socket: u64, what: u32, mut off: u32) -> i32 = "ioctlsocket"
+    priv fn set_option(socket: u64, level: i32, name: i32, @ptr value: [i32], bytes: i32) -> i32 = "setsockopt"
+    priv fn get_option(socket: u64, level: i32, name: i32, mut value: i32, mut bytes: i32) -> i32 = "getsockopt"
+    priv fn receive(socket: u64, @ptr mut into: [u8], bytes: i32, flags: i32) -> i32 = "recv"
+    priv fn send(socket: u64, @ptr from: [u8], bytes: i32, flags: i32) -> i32 = "send"
+    priv fn receive_from(socket: u64, @ptr mut into: [u8], bytes: i32, flags: i32, mut from: NetAddress, mut size: i32) -> i32 = "recvfrom"
+    priv fn send_to(socket: u64, @ptr from: [u8], bytes: i32, flags: i32, to: NetAddress, size: i32) -> i32 = "sendto"
+    priv fn close_socket(socket: u64) -> i32 = "closesocket"
+    priv fn poll_net(mut one: NetPoll, count: u32, ms: i32) -> i32 = "WSAPoll"
+    priv fn find_address(name: std.ffi.CStr, service: u64, wanted: NetHint, mut found: u64) -> i32 = "getaddrinfo"
+    priv fn free_addresses(found: u64) = "freeaddrinfo"
+    priv fn own_name(@ptr mut into: [u8], bytes: i32) -> i32 = "gethostname"
     priv fn descriptor_of(text: std.ffi.CStr, revision: u32, mut descriptor: u64, size: u64) -> i32 = "ConvertStringSecurityDescriptorToSecurityDescriptorA"
 }
 
 /// SECURITY_ATTRIBUTES.
 @repr(C) @derive(Copy)
 priv struct Security { bytes: u32, pad: u32, descriptor: u64, inherit: u32, pad2: u32 }
+
+/// PROCESS_INFORMATION.
+@repr(C) @derive(Copy)
+priv struct Started { process: u64, thread: u64, id: u32, thread_id: u32 }
+
+/// sockaddr_in. The port and the address are in network order.
+@repr(C) @derive(Copy)
+priv struct NetAddress { family: u16, port: u16, address: u32, rest: u64 }
+
+/// WSAPOLLFD.
+@repr(C) @derive(Copy)
+priv struct NetPoll { socket: u64, wanted: i16, got: i16, pad: u32 }
+
+/// ADDRINFOA, as a question.
+@repr(C) @derive(Copy)
+priv struct NetHint { flags: i32, family: i32, kind: i32, protocol: i32, size: u64, name: u64, address: u64, next: u64 }
 
 pub enum Error {
     /// No player with that number is running.
@@ -41,6 +88,16 @@ pub enum Error {
     Gone
     /// No answer in the time allowed.
     Late
+    /// The player's program is missing.
+    NoProgram { path: str }
+    /// There is no such computer, or nothing on it answers.
+    Unreachable { place: str }
+    /// It answered and hung up: the pairing code is wrong, or it has had enough of wrong ones for now.
+    NotPaired { place: str }
+    /// Not the letters and digits of a pairing code.
+    NotACode
+    /// It said no.
+    Declined { why: str }
     /// The other side sent something that is not an answer.
     Damaged { why: str }
     /// Windows refused something else.
@@ -55,6 +112,11 @@ impl std.Show for Error {
             .Busy => s.push("the player is busy with too many other programs")
             .Gone => s.push("the player went away")
             .Late => s.push("the player did not answer in time")
+            .NoProgram { path } => s.push("the player is not where it should be: $path")
+            .Unreachable { place } => s.push("cannot reach trance on $place: check that it is running there, that Allow remote control is on, and that a firewall lets it through")
+            .NotPaired { place } => s.push("$place does not accept that pairing code. Read it again from trance there; after 5 wrong ones it stops listening to this computer for a minute")
+            .NotACode => s.push("a pairing code has 16 letters and digits, such as K7QD-M2XP-9RTW-4HJC")
+            .Declined { why } => s.push(why)
             .Damaged { why } => s.push("the player sent something unreadable: $why")
             .Refused { what, code } => s.push("Windows refused to $what (error $code)")
         }
@@ -142,10 +204,11 @@ priv fn new_place(id: u32, descriptor: u64, first: bool) -> u64 needs { Win } fa
     pipe
 }
 
-/// Opens player `id`'s pipe, waiting up to two seconds for a free place.
-priv fn reach(id: u32) -> u64 needs { Win } fails { Error } {
+/// Opens player `id`'s pipe, waiting up to `ms` milliseconds for a free place.
+priv fn reach(id: u32, ms: u64) -> u64 needs { Win } fails { Error } {
     let mine = me()?
-    for _ in 0..200 {
+    let end = Win.ticks() + ms
+    loop {
         let pipe = provide { std.mem.Arena } {
             let name = std.ffi.CStr.from_str("\\\\.\\pipe\\$PREFIX$id") catch { std.Malformed { .. } => c"" }
             Win.open_file(name, READ_WRITE, 0, 0, OPEN_EXISTING, IDENTIFY_ONLY, 0)
@@ -159,11 +222,13 @@ priv fn reach(id: u32) -> u64 needs { Win } fails { Error } {
         match Win.last_error() {
             FILE_NOT_FOUND => fail .NoPlayer
             ACCESS_DENIED => fail .NotOurs
-            PIPE_BUSY => Win.sleep(10)
+            PIPE_BUSY => {
+                if Win.ticks() >= end { fail .Busy }
+                Win.sleep(5)
+            }
             code => fail .Refused { what: "connect to the player", code }
         }
     }
-    fail .Busy
 }
 
 /// Another user could make a pipe with this name before a player does, so check whose it is before talking.

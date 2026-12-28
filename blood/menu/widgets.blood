@@ -192,6 +192,8 @@ priv fn range_at(r: Range, ratio: f32) -> f32 {
 }
 
 priv const THUMB: f32 = 14.0
+/// On the page for live use, where there is no time to aim.
+priv const BIG_THUMB: f32 = 22.0
 
 /// The width a slider gets beside its name, from the width of the window.
 priv fn dial_width(mut v: ui.View<Act>) -> f32 {
@@ -200,17 +202,17 @@ priv fn dial_width(mut v: ui.View<Act>) -> f32 {
 }
 
 /// Drag, or focus it and use the arrow keys: Left and Right move one step, Page Up and Page Down ten.
-priv fn slider(mut v: ui.View<Act>, k: Look, key: str, label: str, shown: str, value: f32, r: Range, width: f32, lit: bool, send: |f32, bool| -> Act) {
+priv fn slider(mut v: ui.View<Act>, k: Look, key: str, label: str, shown: str, value: f32, r: Range, width: f32, lit: bool, size: f32, send: |f32, bool| -> Act) {
     let ratio = range_ratio(r, value)
-    let x = (width - THUMB) * ratio
-    v.stack(key, ui.Box.fixed(width, 24.0)) { mut v =>
+    let x = (width - size) * ratio
+    v.stack(key, ui.Box.fixed(width, size + 10.0)) { mut v =>
         let owner = v.scope_id().child("hit")
         // `ui` 0.0.25 announces a slider as a button on Windows, so the name has to say what it is.
         target(mut v, k, "$label, slider", .None, 0.0, send(range_snap(r, value + r.step), true))
         v.describe(0, shown)
         v.describe_range(value, r.lo, r.hi, true, true)
         v.on_drag { ev =>
-            let at = range_at(r, (ev.x - ev.rect.x - THUMB * 0.5) / (ev.rect.w - THUMB))
+            let at = range_at(r, (ev.x - ev.rect.x - size * 0.5) / (ev.rect.w - size))
             match ev.kind {
                 .Start | .Move => if at == value { .None } else { .Some(send(at, false)) }
                 .End => .Some(send(at, true))
@@ -226,26 +228,30 @@ priv fn slider(mut v: ui.View<Act>, k: Look, key: str, label: str, shown: str, v
         v.row("bar", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
             v.decorative()
             let rail = v.style(ui.Style { corners: .Capsule, bg: .Some(ui.Color.over_srgb(k.line, k.text, 0.10)), clip_children: true })
-            v.row("rail", ui.Box { w: .Fill, h: .Fixed(4.0), style: rail }) { mut v =>
+            v.row("rail", ui.Box { w: .Fill, h: .Fixed(if size > THUMB { 8.0 } else { 4.0 }), style: rail }) { mut v =>
                 let fill = v.style(ui.Style { corners: .Capsule, bg: .Some(if lit { k.accent } else { k.faint }) })
-                v.rect("fill", ui.Box { w: .Fixed(x + THUMB * 0.5), h: .Fill, style: fill })
+                v.rect("fill", ui.Box { w: .Fixed(x + size * 0.5), h: .Fill, style: fill })
             }
         }
         let place = v.style(ui.Style { pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } })
         v.row("place", ui.Box { w: .Fill, h: .Fill, align: .Center, style: place }) { mut v =>
             v.decorative()
             let thumb = v.style(ui.Style { corners: .Circle, bg: .Some(if lit { k.text } else { k.muted }), focus_for: owner })
-            v.rect("thumb", ui.Box { w: .Fixed(THUMB), h: .Fixed(THUMB), style: thumb })
+            v.rect("thumb", ui.Box { w: .Fixed(size), h: .Fixed(size), style: thumb })
         }
     }
 }
 
 /// A slider with its name and value, for one line of a settings card.
 priv fn dial(mut v: ui.View<Act>, k: Look, key: str, label: str, shown: str, value: f32, r: Range, send: |f32, bool| -> Act) {
+    sized_dial(mut v, k, key, label, shown, value, r, THUMB, send)
+}
+
+priv fn sized_dial(mut v: ui.View<Act>, k: Look, key: str, label: str, shown: str, value: f32, r: Range, size: f32, send: |f32, bool| -> Act) {
     v.row(key, ui.Box { align: .Center, gap: 14.0, pad: ui.Insets.xy(0.0, 7.0) }) { mut v =>
-        let name = ink(mut v, 13.0, ui.FACE_REGULAR, k.text)
+        let name = if size > THUMB { ink(mut v, 14.0, ui.FACE_MEDIUM, k.text) } else { ink(mut v, 13.0, ui.FACE_REGULAR, k.text) }
         v.text_box("name", label, .Fill, .Hug, name)
-        slider(mut v, k, "slider", label, shown, value, r, dial_width(mut v), true, send)
+        slider(mut v, k, "slider", label, shown, value, r, dial_width(mut v), true, size, send)
         let num = v.style(ui.Style { font: ui.Font.aligned(12.5, ui.FACE_REGULAR, .Right), color: .Some(k.muted) })
         v.text_box("value", shown, .Fixed(84.0), .Hug, num)
     }

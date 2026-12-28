@@ -1,0 +1,52 @@
+/// Starting the player, for the programs that control it.
+namespace wire
+
+priv const PLAYER: str = "trance.exe"
+priv const DETACHED: u32 = 0x8
+priv const STILL_RUNNING: u32 = 258
+
+/// A player that was started and may not listen yet. It outlives this program. It must be closed.
+pub linear struct Starting {
+    /// What `connect` takes.
+    pub id: u32
+    priv process: u64
+}
+
+/// Runs the `trance.exe` beside this program on `folder`, which has to be a whole path. Returns at once.
+pub fn start(folder: str) -> Starting needs { Win } fails { Error } {
+    let exe = beside(PLAYER)
+    // A backslash before the closing quote would hide the quote.
+    let line = wide("\"$exe\" \"$folder${if folder.ends_with("\\") { "\\" } else { "" }}\"")
+    // STARTUPINFOW: its size, then nothing asked for.
+    let startup = Vec.filled<u64>(13, 0)
+    startup[0] = 104
+    let p = Started { process: 0, thread: 0, id: 0, thread_id: 0 }
+    if Win.create_process(wide(exe), mut line, 0, 0, 0, DETACHED, 0, 0, startup, mut p) == 0 {
+        let why = refused("start $exe")
+        fail if why is .Refused { code, .. } && (code == 2 || code == 3) { Error.NoProgram { path: exe } } else { why }
+    }
+    let _ = Win.close_handle(p.thread)
+    Starting { id: p.id, process: p.process }
+}
+
+/// Whether it is still there, waiting up to `ms` milliseconds for it to end.
+pub fn Starting.runs(s: Starting, ms: u32) -> bool needs { Win } { Win.wait(s.process, ms) == STILL_RUNNING }
+
+pub fn Starting.close(move s: Starting) needs { Win } {
+    let Starting { process, .. } = move s
+    let _ = Win.close_handle(process)
+}
+
+/// A file in this program's own folder.
+priv fn beside(name: str) -> str needs { Win } {
+    let path = Vec.filled<u16>(32768, 0)
+    let n = Win.program_path(0, mut path, 32768).to_u64()
+    while n > 0 && path[n - 1] != '\\' { n -= 1 }
+    "${std.utf16.utf16_to_utf8_lossy(path[..n])}$name"
+}
+
+priv fn wide(s: str) -> Vec<u16> {
+    let w = std.utf16.utf8_to_utf16(s)
+    w.push(0)
+    w
+}

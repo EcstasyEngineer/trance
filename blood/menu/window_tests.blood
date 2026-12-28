@@ -1,19 +1,19 @@
 /// The real window and its loop, never shown. Without Direct3D 12 this checks only that nothing breaks.
 namespace menu
 
-priv fn post(mut p: Menu, kind: u32, mods: u32, a: i32, b: i32) needs { ui.WindowHost } {
+priv fn poke(mut p: Menu, kind: u32, mods: u32, a: i32, b: i32) needs { ui.WindowHost } {
     let _ = p.runner.with_window(.Menu) { mut sh => let _ = sh.post_event(kind, mods, a, b) }
 }
 
-priv fn turns(mut p: Menu, n: u64) needs { ui.WindowHost, Player, std.sys.Fs } { for _ in 0..n { p.runner.wake_now(); let _ = p.turn() } }
+priv fn turns(mut p: Menu, mut f: Fake, n: u64) needs { ui.WindowHost, show.Disk } { for _ in 0..n { p.runner.wake_now(); let _ = p.turn(); converse(mut p, mut f) } }
 
 /// Presses the left button at a point of the page.
-priv fn click(mut p: Menu, x: f32, y: f32) needs { ui.WindowHost, Player, std.sys.Fs } {
+priv fn click(mut p: Menu, mut f: Fake, x: f32, y: f32) needs { ui.WindowHost, show.Disk } {
     let (a, b) = ((x * 16.0).to_i32(), (y * 16.0).to_i32())
-    post(mut p, ui.engine.EV_MOVE, 0, a, b)
-    post(mut p, ui.engine.EV_DOWN, 0, a, b)
-    post(mut p, ui.engine.EV_UP, 0, a, b)
-    turns(mut p, 3)
+    poke(mut p, ui.engine.EV_MOVE, 0, a, b)
+    poke(mut p, ui.engine.EV_DOWN, 0, a, b)
+    poke(mut p, ui.engine.EV_UP, 0, a, b)
+    turns(mut p, mut f, 3)
 }
 
 @budget(max_heap_allocs: 0)
@@ -25,30 +25,29 @@ priv fn idle(mut p: Menu) needs { ui.WindowHost } {
 }
 
 test "the desktop loop types into the editor, resizes the page, and rests without allocating" {
-    let s = stage(300)
-    defer std.sync.Shared.release_mutex(move s)
-    provide { ui.WindowHost, std.sys.MemFs, Player.Memory(s) } {
-        furnish()
-        let p = open(false)
+    let f = sample(300)
+    provide { ui.WindowHost, std.sys.MemFs, show.Disk.Plain } {
+        furnish()?
+        let p = open(false, false)
         defer p.close()
         if !p.turn() { return }
-        turns(mut p, 3)
+        turns(mut p, mut f, 3)
         idle(mut p)
         p.m.section = .Patterns
         p.m.draft = .Some(Draft { name: "drift", fresh: false })
-        p.m.asks.push(.ReadPattern)
+        p.m.chores.push(.ReadPattern)
         p.runner.invalidate_all()
-        turns(mut p, 3)
+        turns(mut p, mut f, 3)
         // Just past the end of the first line.
-        click(mut p, 700.0, 52.0 + 30.0 + 12.0 + 16.0)
+        click(mut p, mut f, 700.0, 52.0 + 30.0 + 12.0 + 16.0)
         let letters: [i32; 3] = [' ', 'h', 'i']
-        for c in letters { post(mut p, ui.engine.EV_TEXT, 0, c, c) }
-        turns(mut p, 3)
+        for c in letters { poke(mut p, ui.engine.EV_TEXT, 0, c, c) }
+        turns(mut p, mut f, 3)
         if p.m.draft is .Some(d) { assert d.sheet.focused && d.sheet.text.starts_with("pattern drift for 2048f { hi\n") } else { assert false }
         // The page follows the size of the window. The event is what a dragged edge sends; a resize asked for by the
         // program itself sends none.
-        post(mut p, ui.engine.EV_RESIZE, 0, 1200 * 16, 820 * 16)
-        turns(mut p, 4)
+        poke(mut p, ui.engine.EV_RESIZE, 0, 1200 * 16, 820 * 16)
+        turns(mut p, mut f, 4)
         let .Some(at) = p.runner.window(.Menu) else { assert false; return }
         assert at.w == 1200.0 && at.h == 820.0
         // Text no one saved keeps the window open the first time it is asked to close.
@@ -57,5 +56,48 @@ test "the desktop loop types into the editor, resizes the page, and rests withou
         assert cmds.is_empty()
         on(mut p.m, .Shut, mut cmds)
         assert !cmds.is_empty()
+    }
+}
+
+/// Answers until `done`, for at most five seconds.
+priv fn attend(mut b: Booth, mut f: Fake, mut closed: u64, done: |Fake, u64| -> bool) -> bool needs { Wall } {
+    for _ in 0..2500 {
+        while b.next() is .Some(note) {
+            match move note { .Asked(q) => b.answer(answer_of(mut f, q)), .Closed => closed += 1 }
+        }
+        if done(f, closed) { return true }
+        Wall.sleep(2)
+    }
+    false
+}
+
+test "inside the player the menus live on a thread of their own, which costs nothing until they are wanted" {
+    provide { ui.WindowHost, Wall } {
+        let f = sample(300)
+        let closed: u64 = 0
+        let b = Booth.unseen()
+        assert b.next() is .None && !b.is_up()
+        b.changed()
+        assert b.show(false) && b.show(true)
+        for round in 0..3u64 {
+            f.heard = []
+            assert attend(mut b, mut f, mut closed, { f, _ => f.heard.len() > 0 })
+            // A change is looked at soon, without being asked twice.
+            f.heard = []
+            b.changed()
+            assert attend(mut b, mut f, mut closed, { f, _ => f.heard.len() > 0 })
+            let _ = b.show(false)
+            Wall.sleep(60)
+            f.heard = []
+            let _ = attend(mut b, mut f, mut closed, { _, _ => true })
+            Wall.sleep(60)
+            f.heard = []
+            b.changed()
+            Wall.sleep(60)
+            assert b.next() is .None && f.heard.is_empty()
+            if round < 2 { let _ = b.show(true) }
+        }
+        assert closed == 0
+        b.close()
     }
 }

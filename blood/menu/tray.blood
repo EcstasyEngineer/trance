@@ -1,0 +1,50 @@
+/// What the menu of the tray icon holds, as data, so that the code that owns the icon has nothing to decide.
+///
+/// Each entry earns its place by being needed when the window cannot be reached: an overlay lets clicks through and gets no
+/// keys, and a hidden player has no window at all. What is on is ticked, and its name never changes. The six:
+///
+/// - **Hidden**: the way out when somebody walks in, and the only way back. Shift+F11 does the same.
+/// - **Paused**: an overlay cannot hear the P key.
+/// - **Overlay**: the only way out of an overlay with the mouse.
+/// - **Allow remote control**: whoever sits here has to see at a glance that it is on, and be able to stop it at once.
+/// - **Menus**: everything else, and the way to it while an overlay is up. A double-click on the icon does the same.
+/// - **Quit**: a hidden player has no window to close.
+///
+/// Left out: opacity up and down. A tray menu closes at every click, so finding a good opacity took a dozen trips; the
+/// menus have a slider that shows the result while it moves.
+namespace menu
+
+@derive(Copy, Eq)
+pub enum TrayDoes { Hidden, Paused, Overlay, Remote, Menus, Quit }
+
+pub struct TrayEntry {
+    pub does: TrayDoes
+    /// After the tab, the key that does the same.
+    pub text: str
+    /// Some entries are states, ticked or not; the others just do something.
+    pub state: bool
+    /// Has a line above it.
+    pub apart: bool = false
+    /// What a double-click on the icon does, which Windows shows in bold.
+    pub usual: bool = false
+}
+
+/// What the ticks depend on.
+@derive(Copy, Eq)
+pub struct TrayState { pub hidden: bool = false, pub paused: bool = false, pub overlay: bool = false, pub remote: bool = false }
+
+pub fn tray() -> Vec<TrayEntry> {
+    [
+        TrayEntry { does: .Hidden, text: "Hidden\tShift+F11", state: true }
+        TrayEntry { does: .Paused, text: "Paused", state: true }
+        TrayEntry { does: .Overlay, text: "Overlay", state: true }
+        TrayEntry { does: .Remote, text: "Allow remote control", state: true, apart: true }
+        TrayEntry { does: .Menus, text: "Menus\tF2", state: false, usual: true }
+        TrayEntry { does: .Quit, text: "Quit", state: false, apart: true }
+    ]
+}
+
+@budget(max_heap_allocs: 0)
+pub fn ticked(s: TrayState, does: TrayDoes) -> bool {
+    match does { .Hidden => s.hidden, .Paused => s.paused, .Overlay => s.overlay, .Remote => s.remote, .Menus | .Quit => false }
+}

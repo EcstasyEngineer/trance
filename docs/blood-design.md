@@ -78,7 +78,7 @@ running pattern follows, gliding instead of jumping. Editing a pattern file swap
 | Several programs in one session | Several shows: a folder can hold `night.json` beside `show.json` |
 | 30 MCP tools, the old line protocol, most options | Above |
 | Export to zip, `.trance` archives | A show is already a folder |
-| Legacy `.session` and `.cfg` import | The C++ version converts them to JSON; `trancectl import` turns that JSON into a show |
+| Legacy `.session` and `.cfg` import | The C++ version converts them to JSON; `tist import` turns that JSON into a show |
 | libvpx | A WebM decoder in Blood, checked frame by frame against libvpx |
 
 ## Headset

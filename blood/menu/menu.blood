@@ -1,104 +1,84 @@
-/// `trance-menu`: a window of its own that steers a running player. This file has the loop; `Player` in
-/// `player.blood` is all it needs from the outside besides the show's folder.
+/// The window and its loop. Everything the menus need from outside passes through `take` and `give`: questions for the
+/// player go out and answers come in, and neither is waited for.
 namespace menu
 
 @derive(Copy, Eq)
 priv enum Win { Menu }
 
-/// How often the player is asked what it is doing.
-priv const LOOK_MS: u64 = 500
-priv const NS: u64 = 1_000_000
+/// How long a turn may wait for input while an answer is on its way, and otherwise.
+priv const BUSY_MS: u64 = 8
+priv const IDLE_MS: u64 = 60
 
-/// Asks once, and answers whether anything on screen has to change.
-priv fn refresh(mut m: Model) -> bool needs { Player } {
-    let reply = Player.ask(.Look) catch { Gone { why } => {
-        if m.gone == why { return false }
-        m.gone = move why
-        return true
-    } }
-    match move reply {
-        .Look { show, now } => {
-            let same = m.gone.is_empty() && m.show == show && m.now == now
-            if same { return false }
-            if m.now.folder != now.folder && m.gone.is_empty() { close_theme(mut m) }
-            m.gone = ""
-            m.show = move show
-            m.now = move now
-            true
-        }
-        .Error { why } => { let new = m.gone != why; m.gone = move why; new }
-        .Ok => false
-    }
+pub shareable extern service Wall {
+    @c_symbol("trance_menu_thread")
+    priv fn thread_address() -> std.ffi.CFn<fn(u64) -> u32>
+    priv fn create_thread(attributes: u64, stack: u64, start: std.ffi.CFn<fn(u64) -> u32>, param: u64, flags: u32, id: u64) -> u64 = "CreateThread"
+    priv fn set_priority(thread: u64, level: i32) -> i32 = "SetThreadPriority"
+    priv fn create_event(attributes: u64, manual: i32, set: i32, name: u64) -> u64 = "CreateEventA"
+    priv fn set_event(event: u64) -> i32 = "SetEvent"
+    priv fn wait(handle: u64, ms: u32) -> u32 = "WaitForSingleObject"
+    priv fn close_handle(handle: u64) -> i32 = "CloseHandle"
+    priv fn heap() -> u64 = "GetProcessHeap"
+    priv fn allocate(heap: u64, flags: u32, bytes: u64) -> u64 = "HeapAlloc"
+    priv fn free(heap: u64, flags: u32, at: u64) -> i32 = "HeapFree"
+    priv fn lock(at: u64) = "AcquireSRWLockExclusive"
+    priv fn unlock(at: u64) = "ReleaseSRWLockExclusive"
+    priv fn store(to: u64, @ptr from: [u8], bytes: u64) = "RtlMoveMemory"
+    priv fn load(@ptr mut to: [u8], from: u64, bytes: u64) = "RtlMoveMemory"
+    priv fn sleep(ms: u32) = "Sleep"
 }
 
-/// Sends one request. Anything but success is shown as `refused`.
-priv fn tell(mut m: Model, move request: live.Request) -> bool needs { Player } {
-    let reply = Player.ask(request) catch { Gone { why } => { m.gone = move why; return false } }
-    if move reply is .Error { why } { m.refused = move why; return false }
-    m.refused = ""
-    true
-}
+/// Milliseconds, from some point in the past.
+priv fn clock() -> u64 { std.perf.now_ns() / 1_000_000 }
 
-/// Carries out what `on` could only ask for. Answers whether there was anything.
-priv fn serve(mut m: Model) -> bool needs { Player, std.sys.Fs } {
-    if m.asks.is_empty() { return false }
-    let look = false
-    for ask in move std.mem.take(mut m.asks) {
-        match move ask {
-            .Change { edit } => {
-                if tell(mut m, .Change { show: patch(edit) }) { m.now.changed = true }
-                // While a slider moves, this side knows best; once it stops, or is refused, the player does.
-                if !m.dragging || !m.refused.is_empty() { look = true }
-            }
-            .Save => { let _ = tell(mut m, .Save); look = true }
-            .Reset => { let _ = tell(mut m, .Reset); look = true }
-            .Folder { path } => { let _ = tell(mut m, .Open { folder: move path }); look = true }
-            .Quit => { let _ = tell(mut m, .Quit); look = true }
-            .Play { source } => {
-                let reply = Player.ask(.Play { source: move source }) catch { Gone { why } => { m.gone = move why; continue } }
-                let fault: Option<Fault> = if move reply is .Error { why } { .Some(fault_of(why)) } else { .None }
-                with_draft(mut m) { mut _m, mut d => d.fault = if d.trying { fault.clone() } else { .None } }
-            }
+/// Carries out what `on` could only ask of the disk. True when there was anything.
+priv fn do_chores(mut m: Model) -> bool needs { show.Disk } {
+    if m.chores.is_empty() { return false }
+    for chore in move std.mem.take(mut m.chores) {
+        match move chore {
             .Files => read_files(mut m)
-            .Peek { file } => { m.preview = .Some(preview_of(folder_of(m.now.folder, m.theme), file)) }
-            .ReadPattern => with_draft(mut m) { mut m, mut d => read_pattern(m.now.folder, mut d) }
-            .WritePattern => with_draft(mut m) { mut m, mut d => write_pattern(m.now, mut d) }
+            .Peek { file } => { m.preview = .Some(preview_of(folder_of(m.now.folder, m.theme), file)); m.image_name = "" }
+            .ReadPattern => with_draft(mut m) { mut m, mut d => read_pattern(mut m, mut d) }
+            .WritePattern => if !m.far { with_draft(mut m) { mut m, mut d => write_pattern(m.now, mut d) }; m.fresh = true }
         }
     }
-    if look { let _ = refresh(mut m) }
     true
 }
 
-priv fn read_files(mut m: Model) needs { std.sys.Fs } {
-    if m.theme.is_empty() && m.section != .Themes { return }
+priv fn read_files(mut m: Model) needs { show.Disk } {
+    // The folder of a player on another computer is not here.
+    if m.far || (m.theme.is_empty() && m.section != .Themes) { return }
     m.files_trouble = ""
     m.files = files_in(folder_of(m.now.folder, m.theme)) catch { e => { m.files_trouble = "The folder cannot be read: ${io_words(e)}."; [] } }
     if m.files_page * PAGE >= m.files.len() { m.files_page = 0 }
 }
 
-priv fn read_pattern(folder: str, mut d: Draft) needs { std.sys.Fs } {
-    let path = pattern_path(folder, d.name)
+/// From its file, or if it has none that can be reached, from the player, which knows them all.
+priv fn read_pattern(mut m: Model, mut d: Draft) needs { show.Disk } {
     d.readable = false
-    let stat = std.sys.Fs.stat(path) catch { e => {
-        d.trouble = if e.kind is .NotFound { "There is no ${d.name}.pattern in the show's folder, so this one came with trance. Start a new pattern to make your own." } else { "The file cannot be read: ${io_words(e)}." }
-        return
-    } }
-    let bytes = std.sys.Fs.read_regular_bounded(path, MAX_PATTERN) catch { e => { d.trouble = "The file cannot be read: ${io_words(e)}."; return } }
-    let text = bytes.to_str() catch { Malformed {} => { d.trouble = "The file is not UTF-8 text."; return } }
+    d.builtin = false
     d.trouble = ""
-    d.readable = true
-    d.crlf = text.contains("\r\n")
-    d.stamp = stat.modified.ns
-    let caret = d.sheet.caret
-    let (top, focused) = (d.sheet.top, d.sheet.focused)
-    d.sheet = sheet_of(text)
-    d.sheet.focused = focused
-    d.saved = d.sheet.text.clone()
-    // Read again after a change from outside: stay near where the user was.
-    if caret.at <= d.saved.len() && d.saved.is_char_boundary(caret.at) { place(mut d.sheet, caret.at, false); d.sheet.top = top }
+    let path = pattern_path(m.now.folder, d.name)
+    if m.far { m.asks.push(.Read { pattern: d.name.clone() }); return }
+    match try show.Disk.read(path, MAX_PATTERN) {
+        .Ok(bytes) => {
+            let text = show.text_of(bytes)
+            d.readable = true
+            d.crlf = text.contains("\r\n")
+            d.stamp = stamp_of(path)
+            let caret = d.sheet.caret
+            let (top, focused) = (d.sheet.top, d.sheet.focused)
+            d.sheet = sheet_of(text)
+            d.sheet.focused = focused
+            d.saved = d.sheet.text.clone()
+            // Read again after a change from outside: stay near where the user was.
+            if caret.at <= d.saved.len() && d.saved.is_char_boundary(caret.at) { place(mut d.sheet, caret.at, false); d.sheet.top = top }
+        }
+        .Err(e) => if e.kind is .NotFound { m.asks.push(.Read { pattern: d.name.clone() }) } else { d.trouble = "The file cannot be read: ${io_words(e)}." }
+    }
 }
 
-priv fn write_pattern(now: live.Now, mut d: Draft) needs { std.sys.Fs } {
+priv fn write_pattern(now: live.Now, mut d: Draft) needs { show.Disk } {
     if !d.readable { return }
     if d.fresh {
         let why = name_problem(d.name.trim(), now.found_patterns)
@@ -106,53 +86,38 @@ priv fn write_pattern(now: live.Now, mut d: Draft) needs { std.sys.Fs } {
         d.name = d.name.trim()
     }
     let path = pattern_path(now.folder, d.name)
-    let there = try { std.sys.Fs.stat(path)? }
-    if there is .Ok(stat) {
-        // A file that appeared, or changed behind our back, is replaced only on a second press.
-        if (d.fresh || stat.modified.ns != d.stamp) && !d.moved { d.moved = true; return }
-    }
+    // A file that appeared, or changed behind our back, is replaced only on a second press.
+    if show.Disk.there(path) && (d.fresh || d.builtin || stamp_of(path) != d.stamp) && !d.moved { d.moved = true; return }
     let text = if d.crlf { d.sheet.text.replace("\n", "\r\n") } else { d.sheet.text.clone() }
-    try {
-        if d.fresh && d.name.contains("/") { std.sys.Fs.make_dir_all(std.path.parent_in(.Windows, path) ?? now.folder)? }
-        std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
-    } catch { std.sys.IoError { path: at, kind } => { d.trouble = "Not saved: ${io_words(std.sys.IoError { kind, path: at.clone() })}."; return } }
+    if (try show.Disk.replace(path, std.bytes.of_str(text))) is .Err(e) { d.trouble = "Not saved: ${io_words(e)}."; return }
     d.saved = d.sheet.text.clone()
-    d.stamp = if (try { std.sys.Fs.stat(path)? }) is .Ok(stat) { stat.modified.ns } else { 0 }
+    d.stamp = stamp_of(path)
     d.fresh = false
+    d.builtin = false
     d.moved = false
     d.leaving = false
     d.trouble = ""
 }
 
-/// Reads the ranges of the playing pattern's inputs. One that came with trance has no file, and gets plain ranges.
-priv fn read_limits(mut m: Model) -> bool needs { std.sys.Fs } {
-    m.limits_of = m.now.pattern.clone()
-    let bytes = std.sys.Fs.read_regular_bounded(pattern_path(m.now.folder, m.now.pattern), MAX_PATTERN) ?? std.bytes.Bytes.new()
-    let fresh = limits_in(bytes.to_str() ?? "")
-    if fresh == m.limits { return false }
-    m.limits = move fresh
-    true
-}
-
 /// Follows the folder while something from it is open, so files that come and go are seen here too.
-priv fn follow_disk(mut m: Model) -> bool needs { std.sys.Fs } {
-    if !m.gone.is_empty() { return false }
+priv fn follow_disk(mut m: Model) -> bool needs { show.Disk } {
+    if !m.gone.is_empty() || m.far { return false }
     let changed = false
     if m.section == .Themes && !m.theme.is_empty() {
         let fresh = files_in(folder_of(m.now.folder, m.theme)) ?? []
         if fresh != m.files { m.files = move fresh; changed = true }
     }
     with_draft(mut m) { mut m, mut d =>
-        if d.fresh || !d.readable || d.moved || dirty(d) { return }
-        if (try { std.sys.Fs.stat(pattern_path(m.now.folder, d.name))? }) is .Ok(stat) {
-            if stat.modified.ns != d.stamp { read_pattern(m.now.folder, mut d); changed = true }
-        }
+        if d.fresh || d.builtin || !d.readable || d.moved || dirty(d) { return }
+        let stamp = stamp_of(pattern_path(m.now.folder, d.name))
+        if stamp != 0 && stamp != d.stamp { read_pattern(mut m, mut d); changed = true }
     }
     changed
 }
 
-priv fn declare(_m: Model, mut sh: ui.app.Shell<Win, Act>, visible: bool) {
-    sh.window_with(.Menu, "trance menus", ui.app.WindowSpec {
+priv fn declare(m: Model, mut sh: ui.app.Shell<Win, Act>, visible: bool) {
+    let title = if !m.remote { "trance menus" } else if m.joined.is_empty() { "tist" } else { "tist: ${m.joined}" }
+    sh.window_with(.Menu, title, ui.app.WindowSpec {
         kind: .Standard { initial_size: ui.app.Size.new(WIDTH, HEIGHT), min: .Some(ui.app.Size.new(MIN_W, MIN_H)), close: .Ask, visible }
         motion: .Reduced
         capacity: 1024
@@ -164,38 +129,52 @@ pub struct Menu {
     pub m: Model
     priv runner: ui.app.Runner<Win, Act>
     priv visible: bool
-    priv looked_ns: u64 = 0
-    priv looks: u64 = 0
+    priv disk_at: u64 = 0
 }
 
-/// Opens the window. `visible: false` is for tests, which must not put anything on the desktop.
-pub fn open(visible: bool) -> Menu needs { ui.WindowHost, Player } {
-    let m = Model {}
-    // Asked first, so that the first picture is already the right one.
-    let _ = refresh(mut m)
-    let runner = ui.app.Runner.open<Win, Act>()
-    runner.set_idle_wait_ms(LOOK_MS)
-    Menu { m: move m, runner: move runner, visible }
+/// Opens the window. `remote` is for `tist.exe`, whose menus first ask which player they are for. `visible: false` is for
+/// tests, which must not put anything on the desktop.
+pub fn open(remote: bool, visible: bool) -> Menu needs { ui.WindowHost } {
+    // Start with the question already on its way, so the first picture is soon the right one.
+    let m = Model { remote, finding: remote, gone: if remote { "" } else { "Looking for it." } }
+    if remote { m.asks.push(.Find) }
+    open_with(move m, visible)
 }
 
-/// One turn: waits for input or the next look, acts on it, and draws. Answers false once the window is closed.
-pub fn Menu.turn(mut p: Menu) -> bool needs { ui.WindowHost, Player, std.sys.Fs } {
+/// Opens a window on menus that were closed, on the page they were on.
+priv fn open_with(move m: Model, visible: bool) -> Menu needs { ui.WindowHost } {
+    m.image = ui.ImageId.none()
+    m.image_name = ""
+    m.shot_image = ui.ImageId.none()
+    m.fresh = true
+    m.looked = 0
+    Menu { m: move m, runner: ui.app.Runner.open<Win, Act>(), visible }
+}
+
+/// The next question for the player, or nothing now. The answer goes to `give`, whenever it comes; until then there is no
+/// other question.
+pub fn Menu.take(mut p: Menu) -> Option<Question> { take_ask(mut p).map { move a => question_of(move a) } }
+
+priv fn take_ask(mut p: Menu) -> Option<Ask> { next_ask(mut p.m, clock()) }
+
+pub fn Menu.give(mut p: Menu, move answer: Answer) { if got(mut p.m, move answer) { p.runner.invalidate_all() } }
+
+/// One turn: waits a moment for input, acts on it, and draws. Answers false once the window is closed.
+pub fn Menu.turn(mut p: Menu) -> bool needs { ui.WindowHost, show.Disk } {
     let visible = p.visible
+    p.runner.set_idle_wait_ms(if p.m.sent is .Some(_) { BUSY_MS } else { IDLE_MS })
     if !p.runner.next(mut p.m, { m, mut sh => declare(m, mut sh, visible) }, { _, m, mut v => draw(m, mut v) }, on) { return false }
     if !p.runner.is_open(.Menu) { return false }
-    let dirty = serve(mut p.m)
-    let now = std.perf.now_ns()
-    if now - p.looked_ns >= LOOK_MS * NS && !p.m.dragging {
-        p.looked_ns = now
-        p.looks += 1
-        dirty = refresh(mut p.m) || dirty
-        let often = p.looks % 4 == 0
-        if often { dirty = follow_disk(mut p.m) || dirty }
-        if (often || p.m.limits_of != p.m.now.pattern) && !p.m.now.inputs.is_empty() { dirty = read_limits(mut p.m) || dirty }
+    let dirty = do_chores(mut p.m)
+    let now = clock()
+    if overdue(mut p.m, now) { dirty = true }
+    if now - p.disk_at >= 2000 {
+        p.disk_at = now
+        dirty = follow_disk(mut p.m) || dirty
     }
     p.clipboard()
     p.scroll()
-    if picture_waiting(p.m) {
+    if picture_waiting(p.m) || !p.m.shot.rgba.is_empty() {
         let _ = p.runner.with_window(.Menu) { mut sh => upload(mut p.m, mut sh) }
         dirty = true
     }
@@ -238,22 +217,19 @@ priv fn picture_waiting(m: Model) -> bool {
     p.name != m.image_name && !p.rgba.is_empty()
 }
 
-/// Sends a picture to the graphics card once, reusing the last one's place.
+/// Sends new pictures to the graphics card once, each reusing the last one's place.
 priv fn upload(mut m: Model, mut sh: ui.Window) needs { ui.WindowHost } {
+    if !m.shot.rgba.is_empty() {
+        let (w, h) = (m.shot.w.to_u64(), m.shot.h.to_u64())
+        m.shot_image = if m.shot_image.is_none() { sh.upload_image(m.shot.rgba, w, h) } else { sh.replace_image(m.shot_image, m.shot.rgba, w, h) }
+        m.shot_w = m.shot.w
+        m.shot_h = m.shot.h
+        m.shot.rgba = []
+    }
+    if !picture_waiting(m) { return }
     let .Some(p) = m.preview else { return }
     let w = p.w.to_u64()
     let h = p.h.to_u64()
     m.image = if m.image.is_none() { sh.upload_image(p.rgba, w, h) } else { sh.replace_image(m.image, p.rgba, w, h) }
     m.image_name = p.name.clone()
 }
-
-priv fn run() -> u8 needs { ui.WindowHost, Player, std.sys.Fs } {
-    let p = open(true)
-    while p.turn() {}
-    let ok = p.looks > 0
-    p.close()
-    if ok { 0 } else { 2 }
-}
-
-/// To connect it, replace `Player.Absent` with the layer that speaks to the pipe.
-pub fn main() -> u8 { provide { ui.WindowHost, std.sys.SystemFs, Player.Absent } { run() } }

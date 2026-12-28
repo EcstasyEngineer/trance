@@ -1,0 +1,79 @@
+/// The few things only Windows can do for this program.
+namespace tist
+
+pub extern service Os {
+    priv fn full_path(@ptr path: [u16], most: u32, @ptr mut full: [u16], name: u64) -> u32 = "GetFullPathNameW"
+    priv fn console_programs(@ptr mut ids: [u32], most: u32) -> u32 = "GetConsoleProcessList"
+    priv fn leave_console() -> i32 = "FreeConsole"
+    priv fn std_handle(which: u32) -> u64 = "GetStdHandle"
+    priv fn read_console(console: u64, @ptr mut text: [u16], most: u32, mut read: u32, control: Control) -> i32 = "ReadConsoleW"
+    priv fn code_page() -> u32 = "GetConsoleOutputCP"
+    priv fn set_code_page(page: u32) -> i32 = "SetConsoleOutputCP"
+}
+
+/// CONSOLE_READCONSOLE_CONTROL.
+@repr(C) @derive(Copy)
+priv struct Control { bytes: u32, kept: u32, wake: u32, keys: u32 }
+
+priv const LONGEST_LINE: u64 = 8191
+
+priv fn wide(s: str) -> Vec<u16> {
+    let w = std.utf16.utf8_to_utf16(s)
+    w.push(0)
+    w
+}
+
+/// `path` from the root of its drive, because the player runs in another folder.
+pub fn whole_path(path: str) -> str needs { Os } {
+    let full = Vec.filled<u16>(32768, 0)
+    // PowerShell completes a folder as 'C:\my shows\', and then hands over a quote in place of its last backslash.
+    let path = path.replace("\"", "")
+    let n = Os.full_path(wide(path), 32768, mut full, 0).to_u64()
+    if n == 0 || n >= 32768 { path.clone() } else { std.utf16.utf16_to_utf8_lossy(full[..n]) }
+}
+
+/// Closes the console window that Windows made only for us, as it does for a double-click. One that somebody typed in
+/// stays.
+pub fn close_own_console() needs { Os } {
+    let ids = Vec.filled<u32>(4, 0)
+    if Os.console_programs(mut ids, 4) == 1 { let _ = Os.leave_console() }
+}
+
+/// Reads a line at the console, whose own editing and history keep working. Tab calls `help_with` with the text so far;
+/// it answers all the ways to go on. `.None` at the end of input.
+pub fn read_line(prompt: str, help_with: (str) -> Vec<str>) -> Option<str> needs { Os, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(prompt)?
+    let text = Vec.filled<u16>(LONGEST_LINE + 1, 0)
+    let kept: u64 = 0
+    loop {
+        let read: u32 = 0
+        let control = Control { bytes: 16, kept: kept.to_u32(), wake: 1 << 9, keys: 0 }
+        if Os.read_console(Os.std_handle(0xFFFF_FFF6), mut text, LONGEST_LINE.to_u32(), mut read, control) == 0 || read == 0 { return .None }
+        let n = read.to_u64()
+        let tab: u64 = 0
+        while tab < n && text[tab] != 9 { tab += 1 }
+        let so_far = std.utf16.utf16_to_utf8_lossy(text[..tab])
+        if tab == n {
+            // Control+Z is how a console says it has ended.
+            return if so_far.starts_with("\x1a") { .None } else { .Some(so_far.trim().clone()) }
+        }
+        let ways = help_with(so_far)
+        let more = common(ways)
+        if ways.len() > 1 && more.len() <= so_far.len() {
+            let list = "\n"
+            for way in ways { list.push("  $way\n") }
+            std.sys.Stdio.write_out("$list$prompt$so_far")?
+        }
+        if more.len() > so_far.len() {
+            let rest = more[so_far.len()..].clone()
+            std.sys.Stdio.write_out(rest)?
+            so_far.push(rest)
+        }
+        kept = 0
+        for unit in std.utf16.utf8_to_utf16(so_far) {
+            if kept < LONGEST_LINE { text[kept] = unit }
+            kept += 1
+        }
+        kept = std.num.min(kept, LONGEST_LINE)
+    }
+}

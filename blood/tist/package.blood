@@ -1,0 +1,31 @@
+/// `tist`: the remote control. With nothing after it, the menus for whoever runs a session, here or from another computer;
+/// with words after it, the same from a command line; `tist mcp` serves an agent.
+Package {
+    name: "tist"
+    entry: "tist.main"
+    caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler]
+    test_caps: [.Process]
+    ffi: Ffi {
+        symbols: [
+            "GetFullPathNameW", "GetStdHandle", "GetConsoleProcessList", "FreeConsole",
+            "ReadConsoleW", "GetConsoleOutputCP", "SetConsoleOutputCP",
+        ]
+        // libvcruntime: see menu/package.blood.
+        // What only the window needs is loaded with the window, so a command is not slowed by it.
+        windows: Link {
+            libs: ["kernel32", "libvcruntime"]
+            ld_flags: ["-Wl,/DELAYLOAD:d3d12.dll", "-Wl,/DELAYLOAD:dxgi.dll", "-Wl,/DELAYLOAD:dwrite.dll", "-Wl,/DELAYLOAD:dcomp.dll", "-Wl,/DELAYLOAD:dwmapi.dll", "-Wl,/DELAYLOAD:imm32.dll", "-Wl,/DELAYLOAD:oleaut32.dll", "-Wl,/DELAYLOAD:ole32.dll"]
+        }
+    }
+    deps: [
+        Dep { name: "live" },
+        Dep { name: "wire", allow_ffi: true },
+        Dep { name: "menu", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Stdio] },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "lang" },
+        Dep { name: "show", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Stdio] },
+        Dep { name: "media" },
+        Dep { name: "webm" },
+        Dep { name: "image", source: .Blood },
+    ]
+}

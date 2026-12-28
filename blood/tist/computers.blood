@@ -1,0 +1,57 @@
+/// The other computers this one has been paired with. Their codes are kept like the player keeps its own: in a file in
+/// this user's part of this computer, `%LOCALAPPDATA%\trance\computers.json`.
+namespace tist
+
+@derive(std.Json, Eq)
+priv struct Computer {
+    pub name: str
+    /// Its address, or its name again.
+    pub place: str
+    pub code: str
+}
+
+@derive(std.Json, Eq)
+priv struct Computers { computers: Vec<Computer> = [] }
+
+/// The file they are in. Tests use another.
+priv fn book() -> str needs { wire.Win } { wire.own_file("computers.json") }
+
+priv fn computers_in(book: str) -> Vec<Computer> needs { wire.Win } { (std.json.decode<Computers>(wire.read_own(book)) ?? Computers {}).computers }
+
+/// Keeps one, in place of an older entry for the same computer. The latest is first.
+priv fn keep_in(book: str, c: Computer) needs { wire.Win } fails { wire.Error } {
+    let all = with_one(computers_in(book), c)
+    wire.write_own(book, std.json.encode(Computers { computers: all }))?
+}
+
+priv fn with_one(old: Vec<Computer>, c: Computer) -> Vec<Computer> {
+    let all: Vec<Computer> = []
+    all.push(c.clone())
+    for o in old { if !same(o.name, c.name) && o.place != c.place && all.len() < 100 { all.push(o.clone()) } }
+    all
+}
+
+priv fn same(a: str, b: str) -> bool { std.text.eq_ignore_ascii_case(a, b) }
+
+/// The one called `name`, or at that address.
+priv fn known(all: Vec<Computer>, name: str) -> Option<Computer> {
+    for c in all { if same(c.name, name) || same(c.place, name) { return .Some(c.clone()) } }
+    .None
+}
+
+/// Connects to a computer once to see that the code is right, and keeps it.
+priv fn pair_in(book: str, words: Vec<str>) -> str needs { wire.Win } fails { Trouble } {
+    if words.len() < 2 { fail trouble("pair needs a computer and the code that trance shows there, under Remote control: pair living-room K7QD-M2XP-9RTW-4HJC") }
+    let place = words[0]
+    let code = wire.code_in(std.text.join(words[1..].to_vec(), "")) ?? fail trouble("${wire.Error.NotACode}")
+    let c = wire.call(place, code, SOON) catch { e => fail trouble("$e") }
+    c.close()
+    if (try keep_in(book, Computer { name: place.clone(), place: place.clone(), code })) is .Err(e) { fail trouble("the code is right, but could not be kept: $e") }
+    "paired with $place; now for example: tist at $place look\n"
+}
+
+/// The target for `at NAME`.
+priv fn target_at(name: str) -> Target needs { wire.Win } fails { Trouble } {
+    let c = known(computers_in(book()), name) ?? fail trouble("there is no pairing code for $name yet: tist pair $name CODE")
+    Target { place: c.place, code: c.code }
+}

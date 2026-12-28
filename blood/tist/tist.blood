@@ -1,0 +1,317 @@
+/// `tist`: the menus when nothing is asked, and otherwise one rule, `PATH VALUE`, and the handful of things that are not
+/// settings.
+///
+///     blood build tist.main -o tist.exe
+namespace tist
+
+/// Exit status: 0 when everything worked, 1 when something was refused or is wrong, 2 when no player is running.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Threads } {
+    let words = std.os.args()
+    let json = !words.is_empty() && words[0] == "--json"
+    if json { words = words[1..].to_vec() }
+    // `check` hears sounds the way the player does, and Windows decodes MP3 through addresses it hands out.
+    provide { std.Unsafe } { provide { wire.Win, Os, show.Native, decode.Win, ui.WindowHost } { begin(move words, json) } }
+}
+
+priv fn begin(move words: Vec<str>, json: bool) -> u8 needs { ui.WindowHost, Os, wire.Win, show.Native, decode.Win, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Threads } {
+    if words.is_empty() && !json {
+        close_own_console()
+        return show_menus(true)
+    }
+    let who = Target {}
+    match try take_target(mut words, mut who) {
+        .Ok(_) => {}
+        .Err(t) => {
+            std.sys.Stdio.eprintln(t.why)
+            return 1
+        }
+    }
+    if words.len() == 1 && words[0] == "mcp" { return serve(who) }
+    // Names and paths can hold any letter, and a console otherwise shows bytes in an old code page.
+    let page = if std.sys.Stdio.is_tty(1) { Os.code_page() } else { 0 }
+    if page != 0 { let _ = Os.set_code_page(65001) }
+    if words.is_empty() { words = ["look"] }
+    let status = if words == ["prompt"] { converse(who, json) } else if words == ["-"] { follow(who, json) } else {
+        provide { Player.To(who.clone()) } { run(words, std.text.join(words, " "), json) }
+    }
+    if page != 0 { let _ = Os.set_code_page(page) }
+    status
+}
+
+/// Takes `player NAME` or `at COMPUTER` off the front.
+priv fn take_target(mut words: Vec<str>, mut who: Target) needs { wire.Win } fails { Trouble } {
+    if words.is_empty() || (words[0] != "player" && words[0] != "at") { return }
+    let far = words[0] == "at"
+    if words.len() < 2 { fail trouble(if far { "at needs the name of a computer you have paired with" } else { "player needs a number or part of a folder, as look lists them when several run" }) }
+    who = if far { target_at(words[1])? } else { Target { pick: words[1].clone() } }
+    words = words[2..].to_vec()
+}
+
+/// Asks what to do until told to leave.
+priv fn converse(who: Target, json: bool) -> u8 needs { Os, wire.Win, show.Native, decode.Win, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Threads } {
+    let talk = Talk { who: who.clone(), json }
+    provide { Player.To(who.clone()) } {
+        say(match try sight() { .Ok(s) => status_text(s), .Err(t) => "${t.why}\n" })
+    }
+    say("\nTab completes, help explains, exit leaves this and lets the show go on.\n")
+    let warned = false
+    loop {
+        let line = provide { Player.To(talk.who.clone()) } {
+            read_line("> ", { so_far => ways_on(so_far) }) ?? .None
+        }
+        let .Some(line) = line else { return 0 }
+        if line == "exit" { return 0 }
+        // People type quit to leave a prompt. It ends the show, so ask when that would lose something.
+        if line == "quit" && !warned && talk.unsaved() {
+            warned = true
+            say("There are unsaved changes. save keeps them; quit again ends the player without them; exit only leaves this.\n")
+            continue
+        }
+        warned = false
+        let _ = talk.take(line)
+    }
+}
+
+/// Does each line as it comes in, until the input ends, so that a script can steer for as long as it likes. Answers the
+/// worst that happened.
+priv fn follow(who: Target, json: bool) -> u8 needs { Os, wire.Win, show.Native, decode.Win, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Threads } {
+    let talk = Talk { who: who.clone(), json }
+    let worst: u8 = 0
+    let received = std.bytes.Bytes.new()
+    loop {
+        let got = std.sys.Stdio.read_in(mut received) ?? 0
+        // The last line may lack its newline.
+        if got == 0 && received.len() > 0 { received.push_byte('\n') }
+        loop {
+            let end = std.bytes.find_byte(received.view_of(), 0, received.len(), '\n')
+            if end == received.len() { break }
+            let line = std.text.from_utf8_lossy(received.view_of()[..end]).trim().clone()
+            received.consume(end + 1)
+            // Windows programs like to begin with a mark.
+            if line.starts_with("\u{feff}") { line = line[3..].clone() }
+            if !line.is_empty() && !line.starts_with("#") { worst = std.num.max(worst, talk.take(line)) }
+        }
+        if got == 0 || received.len() > LONGEST_MESSAGE { return worst }
+    }
+}
+
+/// A run of lines, which may turn to another player on the way.
+priv struct Talk { who: Target, json: bool }
+
+priv fn Talk.take(mut t: Talk, line: str) -> u8 needs { Os, wire.Win, show.Native, decode.Win, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Threads } {
+    let words = split_words(line)
+    let named = !words.is_empty() && (words[0] == "player" || words[0] == "at")
+    if (try take_target(mut words, mut t.who)) is .Err(wrong) {
+        std.sys.Stdio.eprintln(wrong.why)
+        return 1
+    }
+    if words.is_empty() { return 0 }
+    provide { Player.To(t.who.clone()) } { run(words, if named { std.text.join(words, " ") } else { line.clone() }, t.json) }
+}
+
+priv fn Talk.unsaved(t: Talk) -> bool needs { wire.Win } {
+    provide { Player.To(t.who.clone()) } { (try sight()) is .Ok(s) && s.now.changed }
+}
+
+/// The words of a line, where quotes at the start of a word hold it together. Settings read their line for themselves, so
+/// a quote anywhere else is left as it is.
+pub fn split_words(line: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let at: u64 = 0
+    while at < line.len() {
+        if line.byte(at) == ' ' { at += 1; continue }
+        if line.byte(at) == '"' && (try line.find_from("\"", at + 1)) is .Ok(end) && (end + 1 == line.len() || line.byte(end + 1) == ' ') {
+            words.push(line[at + 1..end].clone())
+            at = end + 1
+            continue
+        }
+        let end = line.find_from(" ", at) ?? line.len()
+        words.push(line[at..end].clone())
+        at = end
+    }
+    words
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(text) }
+
+/// Does one thing and says how it went. `line` is `words` as they were typed: a value may have quotes and spaces of its own.
+pub fn run(words: Vec<str>, line: str, json: bool) -> u8 needs { Player, Os, wire.Win, show.Native, decode.Win, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Threads } {
+    match try obey(words, line, json) {
+        .Ok(done) => {
+            say(done.text)
+            if done.well { 0 } else { 1 }
+        }
+        .Err(t) => {
+            if json { say("${std.json.encode(live.Reply.Error { why: live.Note { text: t.why } })}\n") } else { std.sys.Stdio.eprintln(t.why) }
+            if t.nobody { 2 } else { 1 }
+        }
+    }
+}
+
+/// What to print, and whether it is good news.
+pub struct Done { pub text: str, pub well: bool = true }
+
+priv fn done(text: str) -> Done { Done { text: text.clone() } }
+
+priv fn obey(words: Vec<str>, line: str, json: bool) -> Done needs { Player, Os, wire.Win, show.Native, decode.Win, std.sys.Fs, std.sys.Clock, std.sys.Threads } fails { Trouble } {
+    let word = if words[0] == "--help" || words[0] == "-h" || words[0] == "/?" { "help" } else { words[0].clone() }
+    let rest = std.text.join(words[1..].to_vec(), " ")
+    match word {
+        "help" => return done(if rest == "settings" { settings_text() } else { help_text(if rest.is_empty() { .None } else { .Some(blank().place(rest)?) }) })
+        "guide" => return done(GUIDE)
+        "mcp" => fail trouble("mcp is for agents, and has to be the only thing on the command line")
+        "pair" => return done(pair_in(book(), words[1..].to_vec())?)
+        "import" => return done(import(words[1..].to_vec())?)
+        "check" => {
+            if rest.is_empty() { fail trouble("check needs a folder or a pattern file: check C:\\shows\\sea") }
+            let notes = check(rest)?
+            if json { return Done { text: "${std.json.encode(notes)}\n", well: notes.is_empty() } }
+            if notes.is_empty() { return done("nothing is wrong with $rest\n") }
+            let out = ""
+            for n in notes { out.push("${note_text(n)}\n") }
+            out.push("${notes.len()} ${if notes.len() == 1 { "problem" } else { "problems" }}\n")
+            return Done { text: out, well: false }
+        }
+        "read" => {
+            let source = source_of(sight()?, rest)?
+            return done(if json { "${std.json.encode(live.Reply.Source { text: source })}\n" } else if source.ends_with("\n") { source } else { "$source\n" })
+        }
+        "play" => if !rest.is_empty() { return done(play(rest, json)?) }
+        _ => {}
+    }
+    if request_of(word, rest)? is .Some(request) { return done(ask_for(request, json)?) }
+    let s = sight()?
+    let p = s.place(line)?
+    let notes: Vec<str> = []
+    if !p.rest.is_empty() {
+        let numeric = kind(p.schema) == "number" || kind(p.schema) == "integer"
+        let (text, ms) = if numeric { glide(p.rest)? } else { (p.rest.clone(), 0u64) }
+        let wanted = patch(p.path, p.value(text)?)
+        notes = s.check(wanted)?
+        change(s, wanted, ms)?
+        s = sight()?
+    } else if !p.note.is_empty() {
+        notes.push(p.note.clone())
+    }
+    if json { return done("${s.at(p).encode()}\n") }
+    let out = setting_text(s, p)
+    for note in notes { out.push("note: $note\n") }
+    done(out)
+}
+
+/// Enough to talk about settings with no player.
+pub fn blank() -> Sight {
+    let any = live.Input { name: "NAME", at: live.Bounds { low: 0.0, high: 1.0, start: 0.0, now: 0.0, goal: 0.0 } }
+    Sight.of(live.Show {}, live.Now {
+        folder: "", pattern: "", held: false, themes: [], found_themes: ["NAME"], found_patterns: ["NAME"], inputs: [any], changed: false, notes: [],
+    })
+}
+
+/// The text of a pattern the show has.
+priv fn source_of(s: Sight, name: str) -> str needs { Player } fails { Trouble } {
+    if name.is_empty() { fail trouble("read needs a pattern; there is ${std.text.join(s.now.found_patterns, ", ")}") }
+    if !s.now.found_patterns.contains(name) { fail unknown(["patterns"], name, s.now.found_patterns) }
+    match Player.ask(.Read { pattern: name.clone() })? {
+        .Source { text } => text
+        .Error { why } => fail trouble(note_text(why))
+        .Ok | .Look { .. } => fail trouble("the player did not say what is in $name")
+    }
+}
+
+/// Holds one pattern on screen: one the show has, by name, or one in a file.
+priv fn play(what: str, json: bool) -> str needs { Player, std.sys.Fs } fails { Trouble } {
+    let s = sight()?
+    let from = ""
+    let source = if s.now.found_patterns.contains(what) { source_of(s, what)? } else if (std.sys.Fs.exists(what) ?? false) || what.ends_with(".pattern") {
+        from = what.clone()
+        read_text(what)?
+    } else {
+        fail unknown(["patterns"], what, s.now.found_patterns)
+    }
+    hold(source, from)?
+    if json { return "${std.json.encode(live.Reply.Ok)}\n" }
+    status_text(sight()?)
+}
+
+/// Has the player play `source`. A mistake in it comes back with its line.
+priv fn hold(source: str, file: str) needs { Player } fails { Trouble } {
+    if Player.ask(.Play { source: source.clone() })? is .Error { why } {
+        if why.file.is_empty() { why.file = file.clone() }
+        fail trouble(note_in(why, source))
+    }
+}
+
+/// Text from a file in any of the encodings that Windows programs write.
+priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { Trouble } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, 16777216) catch { std.sys.IoError { kind, .. } => fail trouble("cannot read $path: ${kind.message()}") }
+    show.text_of(bytes.view_of())
+}
+
+/// The request a first word stands for. Requests that carry nothing need no line here: their names come from the schema.
+priv fn request_of(word: str, rest: str) -> Option<live.Request> needs { Os } fails { Trouble } {
+    match word {
+        "play" => .Some(.Play { source: "" })
+        "see" => .Some(.See { path: whole_path(if rest.is_empty() { "trance.png" } else { rest.clone() }) })
+        "open" => {
+            if rest.is_empty() { fail trouble("open needs a folder: open C:\\shows\\sea") }
+            .Some(.Open { folder: whole_path(rest) })
+        }
+        _ => {
+            let request = std.json.decode<live.Request>("\"$word\"") catch { std.json.Bad { .. } => return .None }
+            if !rest.is_empty() { fail trouble("$word takes nothing after it") }
+            .Some(request)
+        }
+    }
+}
+
+priv fn ask_for(request: live.Request, json: bool) -> str needs { Player, wire.Win, std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    if request is .Open { folder } && !(std.sys.Fs.exists(folder) ?? false) { fail trouble("there is no $folder") }
+    // From another computer the picture itself comes, and is written here.
+    if request is .See { path } && Player.far() {
+        let png = Player.picture(wire.LARGEST_PICTURE)?
+        if (try std.sys.Fs.write(path, png)) is .Err(e) { fail trouble("$e") }
+        return if json { "${std.json.encode(live.Reply.Ok)}\n" } else { "$path\n" }
+    }
+    let reply = Player.ask(request) catch { t => {
+        if !(t.nobody && request is .Open { .. }) { fail t }
+        let .Open { folder } = request else { fail t }
+        start_player(folder)?
+        .Ok
+    } }
+    if reply is .Error { why } { fail trouble(note_text(why)) }
+    if json { return "${std.json.encode(reply)}\n" }
+    if reply is .Look { show, now } { return look_text(Sight.of(show, now)) }
+    match request {
+        .Open { .. } => status_text(sight()?)
+        .Play { .. } => "back to the show's own patterns\n"
+        .See { path } => "$path\n"
+        .Save => "saved\n"
+        .Reset => "back to the file\n"
+        .Quit => "the player quit\n"
+        .Look | .Change { .. } | .Read { .. } => ""
+    }
+}
+
+/// Completion at the prompt: files after a word that takes one, otherwise what the show has. It works with no player too.
+priv fn ways_on(so_far: str) -> Vec<str> needs { Player, std.sys.Fs } {
+    for word in ["open ", "check ", "see ", "import ", "play "] {
+        if !so_far.starts_with(word) { continue }
+        let ways = paths_from(word, so_far[word.len()..].clone(), word == "open ")
+        if word != "play " { return ways }
+        if (try sight()) is .Ok(s) { for w in complete(s, so_far) { ways.push(w.clone()) } }
+        return ways
+    }
+    complete((try sight()).ok() ?? blank(), so_far)
+}
+
+priv fn paths_from(word: str, path: str, folders: bool) -> Vec<str> needs { std.sys.Fs } {
+    let cut = path.len()
+    while cut > 0 && path.byte(cut - 1) != '\\' && path.byte(cut - 1) != '/' { cut -= 1 }
+    let start = std.text.ascii_lower_str(path[cut..].clone())
+    let ways: Vec<str> = []
+    for e in std.sys.Fs.list(if cut == 0 { "." } else { path[..cut].clone() }) ?? [] {
+        if e.hidden || !std.text.ascii_lower_str(e.name).starts_with(start) { continue }
+        if e.kind is .Dir { ways.push("$word${path[..cut]}${e.name}\\") } else if !folders { ways.push("$word${path[..cut]}${e.name}") }
+    }
+    ways
+}

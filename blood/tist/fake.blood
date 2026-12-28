@@ -1,0 +1,215 @@
+/// A stand-in for the player: the real pipe, the real folder and the real pattern reader, but no window and no sound. For
+/// testing the console, and for working on the menus without the player.
+///
+///     blood build tist.fake.main -o trance.exe
+///     trance.exe FOLDER [SECONDS [PORT]]
+///
+/// With a port it also takes remotes there, as far as this computer's own loopback address, with the code `CODE`.
+namespace tist.fake
+
+/// One that a test left behind ends by itself.
+priv const LONGEST_LIFE_S: u64 = 60
+priv const TURN_MS: u64 = 4
+pub const CODE: str = "K7QD-M2XP-9RTW-4HJC"
+
+/// An input on its way. `glide` is in seconds.
+priv struct Dial { name: str, at: live.Bounds, glide: f64, set: bool }
+
+priv linear struct Stage {
+    folder: show.Folder
+    /// What `play` holds, or nothing.
+    held: Option<str>
+    source: str
+    dials: Vec<Dial>
+    /// Changed since callers were last told.
+    news: bool
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let args = std.os.args()
+    let seconds = if args.len() > 1 { std.num.parse_u64(args[1]) ?? LONGEST_LIFE_S } else { LONGEST_LIFE_S }
+    provide { wire.Win, show.Native } {
+        let stage = match try set(if args.is_empty() { "." } else { args[0].clone() }) {
+            .Ok(s) => s
+            .Err(e) => { std.sys.Stdio.eprintln(e.why); return 1 }
+        }
+        match try wire.open() {
+            .Ok(door) => {
+                if args.len() > 2 { door.share_at(wire.Rules { allow: true, code: CODE }, 0x0100_007F, (std.num.parse_u64(args[2]) ?? 0).to_u16()) }
+                serve(move door, move stage, seconds)
+                0
+            }
+            .Err(e) => { strike(move stage); std.sys.Stdio.eprintln("$e"); 1 }
+        }
+    }
+}
+
+priv fn set(path: str) -> Stage needs { std.sys.Fs, std.sys.Clock, show.Disk } fails { show.Refused } {
+    let folder = show.open(path, show.Options { check: tist.fault_in, builtin: tist.builtins() })?
+    Stage { folder: move folder, held: .None, source: "", dials: [], news: true }
+}
+
+priv fn strike(move s: Stage) needs { std.sys.Fs } {
+    let Stage { folder, .. } = move s
+    folder.close()
+}
+
+/// Plays until it is asked to quit.
+priv fn serve(move door: wire.Server, move stage: Stage, seconds: u64) needs { wire.Win, std.sys.Fs, std.sys.Clock, show.Disk } {
+    let born = std.sys.Clock.now()
+    let playing = true
+    while playing && std.sys.Clock.now() - born < seconds * 1000000000 {
+        while stage.folder.poll() is .Some(u) { stage.news = true; if !u.more { break } }
+        choose(mut stage)
+        glide(mut stage)
+        while door.poll() is .Some(asked) {
+            let wanted = asked.ask.clone()
+            let .Do(request) = wanted else {
+                if wanted is .Picture { side } { door.picture(move asked, painted(side)) } else { door.answer(move asked, .Ok) }
+                continue
+            }
+            if request is .Quit { playing = false }
+            let reply = answer(mut stage, request)
+            if request is .Open { folder } {
+                match try set(folder) {
+                    .Ok(next) => {
+                        strike(move stage)
+                        stage = move next
+                        while stage.folder.poll() is .Some(u) { if !u.more { break } }
+                        choose(mut stage)
+                    }
+                    .Err(e) => reply = refusal(e.why)
+                }
+            }
+            door.answer(move asked, reply)
+        }
+        if stage.news { stage.news = false; door.changed() }
+        std.sys.Clock.sleep(std.time.Duration { ns: (TURN_MS * 1000000).to_i64() })
+    }
+    door.close()
+    strike(move stage)
+}
+
+/// The name of what plays: the first pattern that may, for as long as the show runs.
+priv fn playing(s: Stage) -> (str, str) {
+    if s.held is .Some(held) {
+        let source = held.clone()
+        for p in s.folder.catalog().patterns { if p.source == source { return (p.name.clone(), move source) } }
+        return (name_in(source), move source)
+    }
+    for p in s.folder.catalog().patterns { if p.weight > 0 { return (p.name.clone(), p.source.clone()) } }
+    ("", "")
+}
+
+/// What a pattern calls itself.
+priv fn name_in(source: str) -> str {
+    let words = [w.clone() for w in source.replace("\n", " ").split(" ") if !w.is_empty()]
+    for i in 0..words.len() { if words[i] == "pattern" && i + 1 < words.len() { return words[i + 1].clone() } }
+    ""
+}
+
+/// Follows an edited file, another choice and the values set for inputs.
+priv fn choose(mut s: Stage) {
+    let (_, source) = playing(s)
+    if source != s.source {
+        let warnings: Vec<str> = []
+        s.dials = match try lang.read(source, 24, mut warnings) {
+            .Ok(p) => [dial(i) for i in p.inputs]
+            .Err(_) => []
+        }
+        s.source = source
+    }
+    for d in mut s.dials {
+        let value = s.folder.show().inputs.get_cloned_str(d.name)
+        d.at.goal = std.num.clamp(value ?? d.at.start, d.at.low, d.at.high)
+        // Nothing has been seen yet, so there is nothing to glide from.
+        if !d.set { d.at.now = d.at.goal; d.set = true }
+    }
+}
+
+priv fn dial(i: lang.Input) -> Dial {
+    let (low, high, start) = (i.low.to_f32(), i.high.to_f32(), i.start.to_f32())
+    Dial { name: i.name.clone(), at: live.Bounds { low, high, start, now: start, goal: start }, glide: i.glide, set: false }
+}
+
+/// About as fast as the player: the whole range in the pattern's own time.
+priv fn glide(mut s: Stage) {
+    if s.folder.show().paused { return }
+    for d in mut s.dials {
+        let step = if d.glide <= 0.0 { d.at.high - d.at.low } else { (d.at.high - d.at.low) * (TURN_MS.to_f64() / 1000.0 / d.glide).to_f32() }
+        d.at.now = if d.at.now < d.at.goal { std.num.min(d.at.now + step, d.at.goal) } else { std.num.max(d.at.now - step, d.at.goal) }
+    }
+}
+
+priv fn refusal(why: str) -> live.Reply { .Error { why: live.Note { text: why.clone() } } }
+
+priv fn answer(mut s: Stage, request: live.Request) -> live.Reply needs { std.sys.Fs, show.Disk } {
+    match request {
+        .Look => .Look { show: s.folder.show().to_owned(), now: now(s) }
+        .Change { show: patch } => {
+            // A change that does not make a show changes nothing.
+            let before = s.folder.show().to_owned()
+            match try s.folder.change(patch) {
+                .Err(e) => return refusal(e.why)
+                .Ok(_) => {}
+            }
+            if live.wrong_with(s.folder.show()) is .Some(why) {
+                let back = std.json.decode<std.json.Value>(std.json.encode(before)) ?? .Null
+                let _ = try s.folder.change(back)
+                return refusal(why)
+            }
+            s.news = true
+            choose(mut s)
+            .Ok
+        }
+        .Save => match try s.folder.save() {
+            .Ok(_) => { s.news = true; .Ok }
+            .Err(e) => refusal(e.why)
+        }
+        .Reset => {
+            s.folder.reset()
+            s.news = true
+            choose(mut s)
+            .Ok
+        }
+        .Play { source } => {
+            if !source.is_empty() {
+                let warnings: Vec<str> = []
+                if (try lang.read(source, 24, mut warnings)) is .Err(e) {
+                    return .Error { why: live.Note { line: e.line, col: e.col, text: e.message.clone() } }
+                }
+            }
+            s.held = if source.is_empty() { .None } else { .Some(source.clone()) }
+            s.news = true
+            choose(mut s)
+            .Ok
+        }
+        .Read { pattern } => {
+            for p in s.folder.catalog().patterns { if p.name == pattern { return .Source { text: p.source.clone() } } }
+            refusal("there is no pattern called $pattern")
+        }
+        .See { path } => {
+            match try std.sys.Fs.write(path, painted(1920)) { .Ok(_) => .Ok, .Err(e) => refusal("$e") }
+        }
+        .Open { .. } | .Quit => .Ok
+    }
+}
+
+priv fn now(s: Stage) -> live.Now {
+    let all = s.folder.catalog()
+    let on = [t.name.clone() for t in all.themes if t.weight > 0]
+    live.Now {
+        folder: s.folder.root().to_owned(), pattern: playing(s).0, held: s.held is .Some(_)
+        themes: on[..std.num.min(on.len(), 2)].to_vec(), found_themes: [t.name.clone() for t in all.themes]
+        found_patterns: [p.name.clone() for p in all.patterns], inputs: [live.Input { name: d.name.clone(), at: d.at } for d in s.dials]
+        changed: s.folder.changed(), notes: [tist.note_of(n) for n in s.folder.notes()]
+    }
+}
+
+/// A picture as wide as asked, 16 to 9.
+priv fn painted(side: u32) -> Vec<u8> {
+    let (w, h) = (side.to_u64(), std.num.max(side.to_u64() * 9 / 16, 1))
+    let pixels = Vec.filled<u8>(w * h * 4, 255)
+    for i in 0..w * h { pixels[i * 4] = (i % w * 240 / w).to_u8() }
+    media.png_encode(w.to_u32(), h.to_u32(), pixels)
+}

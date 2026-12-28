@@ -5,6 +5,9 @@ namespace wire
 const LONGEST_ANSWER: u64 = 67108864
 
 const NOTICE: [u8; 9] = b"\"changed\""
+const PICTURE: [u8; 12] = b"{\"picture\":\""
+/// How long a remote connection may be quiet before a blank line says that we are still here.
+priv const NUDGE_MS: u64 = 10000
 
 /// A connection to a player. It must be closed.
 pub linear struct Client {
@@ -12,19 +15,72 @@ pub linear struct Client {
     priv scratch: Vec<u8>
     /// A `changed` notice came while waiting for an answer.
     priv changed: bool
+    /// When something was last sent, for a connection to another computer.
+    priv spoke: u64
 }
 
-pub enum Heard { Reply(live.Reply), Changed }
+/// A picture comes as a PNG.
+pub enum Heard { Reply(live.Reply), Picture(Vec<u8>), Changed }
 
-pub fn connect(player: u32) -> Client needs { Win } fails { Error } {
-    let pipe = reach(player)?
-    Client { end: End { pipe }, scratch: Vec.filled<u8>(CHUNK, 0), changed: false }
+/// Waits up to `ms` milliseconds when the player has as many callers as it takes, and otherwise not at all.
+pub fn connect(player: u32, ms: u64 = 2000) -> Client needs { Win } fails { Error } {
+    let pipe = reach(player, ms)?
+    Client { end: End { pipe }, scratch: Vec.filled<u8>(CHUNK, 0), changed: false, spoke: 0 }
+}
+
+/// Connects to the player on another computer: its name or address, and a port after a colon if it is not the usual one.
+/// It takes up to `ms` milliseconds, and looking up a name may add seconds to that.
+pub fn call(place: str, code: str, ms: u64) -> Client needs { Win } fails { Error } {
+    let secret = secret_of(code_in(code) ?? fail .NotACode)
+    net_up()?
+    let socket = dial(place, ms) catch { e => { net_down(); fail e } }
+    let lock = introduce(socket, secret, Win.ticks() + ms) ?? {
+        hang_up(socket)
+        net_down()
+        fail .NotPaired { place: place.clone() }
+    }
+    Client { end: End { pipe: socket, lock: .Some(lock) }, scratch: Vec.filled<u8>(CHUNK, 0), changed: false, spoke: Win.ticks() }
+}
+
+/// The handshake, until `end`.
+priv fn introduce(socket: u64, secret: [u8; 32], end: u64) -> Option<Sealed> needs { Win } {
+    let (greeting, hello) = greet(secret, random_key())
+    if net_write(socket, hello)? != HELLO { return .None }
+    let answer: Vec<u8> = []
+    while Win.ticks() < end {
+        let part = Vec.filled<u8>(HELLO - answer.len(), 0)
+        let n = net_read(socket, mut part)?
+        for i in 0..n { answer.push(part[i]) }
+        if answer.len() == HELLO { return finish(greeting, answer) }
+        if n == 0 { Win.sleep(2) }
+    }
+    .None
 }
 
 pub fn Client.close(move c: Client) needs { Win } {
     let Client { end, .. } = move c
-    let _ = Win.close_handle(end.pipe)
+    let far = end.lock is .Some(_)
+    close_end(end)
+    if far { net_down() }
 }
+
+/// Whether it is on another computer.
+pub fn Client.far(c: Client) -> bool { c.end.lock is .Some(_) }
+
+/// Asks for a picture of the screen, at most `side` pixels wide and high, and waits for it.
+pub fn Client.ask_picture(mut c: Client, side: u32, ms: u64) -> Vec<u8> needs { Win } fails { Error } {
+    c.send_picture(side)?
+    match c.wait(ms)? {
+        .Picture(png) => png
+        .Reply(.Error { why }) => fail .Declined { why: why.text }
+        _ => fail .Damaged { why: "no picture" }
+    }
+}
+
+pub fn Client.send_picture(mut c: Client, side: u32) needs { Win } fails { Error } { c.send_line("{\"picture\":{\"side\":$side}}")? }
+
+/// Asks one thing without waiting for the answer.
+pub fn Client.send(mut c: Client, request: live.Request) needs { Win } fails { Error } { c.send_line(std.json.encode(request))? }
 
 /// Asks one thing and waits up to `ms` milliseconds for the answer. After a failure, close and connect again.
 pub fn Client.ask(mut c: Client, request: live.Request, ms: u64) -> live.Reply needs { Win } fails { Error } {
@@ -39,19 +95,29 @@ pub fn Client.watch(mut c: Client, ms: u64) -> live.Reply needs { Win } fails { 
 /// Sends a line as it is, for tests.
 pub fn Client.ask_line(mut c: Client, line: str, ms: u64) -> live.Reply needs { Win } fails { Error } {
     c.send_line(line)?
-    for _ in 0..ms {
+    if c.wait(ms)? is .Reply(reply) { reply } else { fail .Damaged { why: "an answer to something else" } }
+}
+
+/// The next answer. A notice on the way is kept for `hear`.
+priv fn Client.wait(mut c: Client, ms: u64) -> Heard needs { Win } fails { Error } {
+    // Counting sleeps would not do: one of 1 ms can take 16.
+    let end = Win.ticks() + ms
+    loop {
         match c.listen()? {
-            .Some(.Reply(reply)) => return reply
             .Some(.Changed) => c.changed = true
-            .None => Win.sleep(1)
+            .Some(heard) => return heard
+            .None => {
+                if Win.ticks() >= end { fail .Late }
+                Win.sleep(1)
+            }
         }
     }
-    fail .Late
 }
 
 /// Sends without waiting for the answer.
 pub fn Client.send_line(mut c: Client, line: str) needs { Win } fails { Error } {
     put(mut c.end, line)
+    c.spoke = Win.ticks()
     c.pump()?
 }
 
@@ -70,6 +136,10 @@ priv fn Client.pump(mut c: Client) needs { Win } fails { Error } {
 }
 
 priv fn Client.listen(mut c: Client) -> Option<Heard> needs { Win } fails { Error } {
+    if c.end.lock is .Some(_) && Win.ticks() - c.spoke > NUDGE_MS {
+        c.spoke = Win.ticks()
+        put(mut c.end, "")
+    }
     flush(mut c.end)
     if !fill(mut c.end, mut c.scratch, LONGEST_ANSWER) { fail .Damaged { why: "an answer too long to be one" } }
     let .Some(end) = line_end(mut c.end) else {
@@ -86,5 +156,9 @@ priv fn Client.listen(mut c: Client) -> Option<Heard> needs { Win } fails { Erro
 
 priv fn read_heard(line: [u8]) -> Heard fails { std.json.Bad } {
     if line.starts_with(NOTICE) { return .Changed }
+    if line.starts_with(PICTURE) && line.ends_with(b"\"}") {
+        // Base64 has no character that JSON would escape.
+        return .Picture(std.enc.base64_decode_vec(line[PICTURE.len()..line.len() - 2], .Standard) ?? [])
+    }
     .Reply(std.json.decode_bytes<live.Reply>(line)?)
 }

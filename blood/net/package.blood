@@ -1,9 +1,0 @@
-/// `net`: remote control. The command grammar and its replies, a loopback TCP listener, and MCP over stdio.
-///
-/// The package provides no host access itself: callers hand it `Net`, `Stdio`, `Fs` and `Threads`.
-Package {
-    name: "net"
-    caps: []
-    test_caps: [.Net, .Stdio, .Fs, .Clock, .Scheduler]
-    deps: [Dep { name: "core" }]
-}

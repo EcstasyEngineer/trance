@@ -1,0 +1,219 @@
+/// `tist.exe` with nothing after it: the menus, for whoever runs a session from beside it or from another computer. This
+/// file is the connection behind them. The window never waits for it: what can take long runs on a thread of its own.
+namespace tist
+
+/// How long another computer gets to answer the door, and any player to answer a question.
+priv const CALL_MS: u64 = 4000
+priv const ANSWER_MS: u64 = 10000
+/// How long to listen for players on this network.
+priv const FIND_MS: u64 = 700
+
+@derive(Eq)
+priv struct Goal { place: str, code: str }
+
+priv linear struct Line {
+    client: Option<wire.Client>
+    calling: Option<std.sys.Thread<std.Result<wire.Client, wire.Error>>>
+    /// Whom `calling` calls. Somebody may choose another meanwhile.
+    called: Option<Goal>
+    finding: Option<std.sys.Thread<Vec<menu.Seat>>>
+    /// The player chosen, which is called again when it is lost.
+    goal: Option<Goal>
+    /// It has been reached once.
+    joined: bool
+    /// Waits for the connection.
+    next: Option<menu.Question>
+    asked_at: u64
+    waiting: bool
+    seats: Vec<menu.Seat>
+    /// Where computers that let us in are kept.
+    book: str
+}
+
+priv fn new_line(book: str) -> Line {
+    Line { book: book.clone(), client: .None, calling: .None, called: .None, finding: .None, goal: .None, joined: false, next: .None, asked_at: 0, waiting: false, seats: [] }
+}
+
+priv fn clock() -> u64 { std.perf.now_ns() / 1_000_000 }
+
+/// Numbers of players on this computer stand for a place too.
+priv fn number_in(place: str) -> Option<u32> {
+    if !place.starts_with("#") { return .None }
+    (try std.num.parse_u64(place[1..])).ok().map { move n => n.to_u32() }
+}
+
+/// Everything there is to connect to: players here, computers known from before, and others that answer.
+priv fn look_around(book: str) -> Vec<menu.Seat> needs { wire.Win } {
+    let seats: Vec<menu.Seat> = []
+    for id in wire.players() { if folder_of(id) is .Some(folder) { seats.push(menu.Seat { name: "On this computer", place: "#$id", about: folder }) } }
+    all_seats(move seats, computers_in(book), wire.find_players(FIND_MS))
+}
+
+priv fn all_seats(move seats: Vec<menu.Seat>, known: Vec<Computer>, near: Vec<wire.Nearby>) -> Vec<menu.Seat> {
+    for k in known {
+        let place = k.place.clone()
+        // Home networks hand out new addresses, so the one it answers from now is better than the one we kept.
+        for n in near { if same(n.name, k.name) { place = n.address.clone() } }
+        seats.push(menu.Seat { name: k.name.clone(), place, code: k.code.clone(), far: true })
+    }
+    for n in near {
+        let old = for k in known { if same(k.name, n.name) || k.place == n.address { break true } } else { false }
+        if !old { seats.push(menu.Seat { name: if n.name.is_empty() { n.address.clone() } else { n.name.clone() }, place: n.address.clone(), far: true }) }
+    }
+    seats
+}
+
+/// Connects, and asks to be told of changes.
+priv fn call(goal: Goal) -> wire.Client needs { wire.Win } fails { wire.Error } {
+    let c = if number_in(goal.place) is .Some(id) { wire.connect(id, CALL_MS)? } else { wire.call(goal.place, goal.code, CALL_MS)? }
+    if (try c.watch(CALL_MS)) is .Err(e) { c.close(); fail e }
+    c
+}
+
+priv fn Line.dial(mut l: Line) needs { wire.Win, std.sys.Threads } {
+    if l.calling is .Some(_) { return }
+    let .Some(goal) = l.goal.clone() else { return }
+    l.called = .Some(goal.clone())
+    match std.sys.Thread.spawn(Goal { place: goal.place.clone(), code: goal.code.clone() }, { move goal => try call(goal) }) {
+        .Ok(t) => if move std.mem.replace(mut l.calling, .Some(move t)) is .Some(old) { give_up(move old) }
+        .Err(_) => {}
+    }
+}
+
+/// Takes a question. Its answer comes out of `hear`.
+priv fn ask_line(mut l: Line, move q: menu.Question) needs { wire.Win, std.sys.Threads } {
+    l.asked_at = clock()
+    l.waiting = true
+    match q {
+        .Find => {
+            if l.finding is .None {
+                if std.sys.Thread.spawn(l.book.clone(), { move book => look_around(book) }) is .Ok(t) { if move std.mem.replace(mut l.finding, .Some(move t)) is .Some(old) { let _ = std.sys.Thread.join(move old) } }
+            }
+            return
+        }
+        .Call { place, code } => {
+            drop_client(mut l)
+            l.goal = .Some(Goal { place: place.clone(), code: code.clone() })
+            l.joined = false
+            l.dial()
+        }
+        .Leave => { drop_client(mut l); l.goal = .None; l.joined = false }
+        // Decided at the player alone, and the menus do not ask here.
+        .Sharing | .Share(_) => {}
+        .Do(_) | .Picture { .. } => if l.client is .None { l.dial() } else { l.send(q); return }
+    }
+    l.next = .Some(move q)
+}
+
+priv fn Line.send(mut l: Line, q: menu.Question) needs { wire.Win } {
+    if move l.client.take() is .Some(c) {
+        // What goes wrong here comes out when listening.
+        match q {
+            .Do(request) => { let _ = try c.send(request) }
+            .Picture { side } => { let _ = try c.send_picture(side) }
+            _ => {}
+        }
+        l.take_client(move c)
+    }
+}
+
+priv fn Line.take_client(mut l: Line, move c: wire.Client) needs { wire.Win } {
+    if move std.mem.replace(mut l.client, .Some(move c)) is .Some(old) { old.close() }
+}
+
+/// Waits for a call nobody wants any more. It ends by itself within seconds.
+priv fn give_up(move t: std.sys.Thread<std.Result<wire.Client, wire.Error>>) needs { wire.Win } {
+    if std.sys.Thread.join(move t) is .Ok(c) { c.close() }
+}
+
+priv fn drop_client(mut l: Line) needs { wire.Win } { if move l.client.take() is .Some(c) { c.close() } }
+
+/// The next thing to tell the menus, if there is one. Never waits.
+priv fn hear_line(mut l: Line) -> Option<menu.Answer> needs { wire.Win, std.sys.Threads } {
+    let found = if l.finding is .Some(t) { t.is_finished() } else { false }
+    if found {
+        if move l.finding.take() is .Some(t) {
+            l.seats = std.sys.Thread.join(move t)
+            l.waiting = false
+            return .Some(.Found(l.seats.clone()))
+        }
+    }
+    let called = if l.calling is .Some(t) { t.is_finished() } else { false }
+    if called {
+        if move l.calling.take() is .Some(t) {
+            match std.sys.Thread.join(move t) {
+                .Ok(c) => {
+                    if l.goal != l.called { c.close(); l.dial(); return .None }
+                    l.take_client(move c)
+                }
+                .Err(e) => {
+                    if l.goal != l.called { l.dial(); return .None }
+                    l.next = .None
+                    l.waiting = false
+                    return .Some(.Gone { why: sentence("$e") })
+                }
+            }
+        }
+    }
+    if l.next is .Some(.Leave | .Sharing | .Share(_)) { l.next = .None; l.waiting = false; return .Some(.Reply(.Ok)) }
+    if l.client is .None { return .None }
+    if l.next.take() is .Some(q) {
+        if q is .Call { .. } { l.waiting = false; return .Some(l.arrive()) }
+        l.send(q)
+    }
+    let .Some(c) = l.client.take() else { return .None }
+    let heard = try c.hear()
+    l.take_client(move c)
+    match move heard {
+        .Ok(.Some(.Reply(reply))) => { l.waiting = false; .Some(.Reply(reply)) }
+        .Ok(.Some(.Picture(png))) => { l.waiting = false; .Some(.Picture(png)) }
+        .Ok(.Some(.Changed)) => .Some(.Changed)
+        .Ok(.None) => {
+            if !l.waiting || clock() - l.asked_at < ANSWER_MS { return .None }
+            drop_client(mut l)
+            l.waiting = false
+            .Some(.Gone { why: "It has not answered for ${ANSWER_MS / 1000} seconds." })
+        }
+        .Err(e) => { drop_client(mut l); l.waiting = false; .Some(.Gone { why: sentence("$e") }) }
+    }
+}
+
+/// The player chosen is reached: a computer that let us in is kept for next time.
+priv fn Line.arrive(mut l: Line) -> menu.Answer needs { wire.Win } {
+    l.joined = true
+    let .Some(goal) = l.goal else { return .Gone { why: "" } }
+    if number_in(goal.place) is .Some(_) { return .Joined { name: "This computer", far: false } }
+    let name = goal.place.clone()
+    for s in l.seats { if s.place == goal.place { name = s.name.clone() } }
+    let _ = try keep_in(l.book, Computer { name: name.clone(), place: goal.place.clone(), code: wire.code_in(goal.code) ?? goal.code.clone() })
+    .Joined { name, far: true }
+}
+
+priv fn close_line(move l: Line) needs { wire.Win } {
+    drop_client(mut l)
+    let Line { client, calling, finding, .. } = move l
+    if move client is .Some(c) { c.close() }
+    if move calling is .Some(t) { give_up(move t) }
+    if move finding is .Some(t) { let _ = std.sys.Thread.join(move t) }
+}
+
+/// Errors are written to follow a program's name. On a page they stand alone.
+priv fn sentence(why: str) -> str {
+    if why.is_empty() { return "" }
+    let first = why.byte(0)
+    let s = if first >= 'a' && first <= 'z' { "${std.text.ascii_upper_str(why[..1].clone())}${why[1..]}" } else { why.clone() }
+    if s.ends_with(".") { s } else { "$s." }
+}
+
+/// Shows the menus until they are closed.
+priv fn show_menus(visible: bool) -> u8 needs { ui.WindowHost, wire.Win, show.Disk, std.sys.Threads } {
+    let l = new_line(book())
+    let p = menu.open(true, visible)
+    while p.turn() {
+        if p.take() is .Some(q) { ask_line(mut l, move q) }
+        while hear_line(mut l) is .Some(a) { p.give(move a) }
+    }
+    p.close()
+    close_line(move l)
+    0
+}

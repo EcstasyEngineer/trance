@@ -2,12 +2,14 @@ namespace wire
 
 /// Bytes moved per call to Windows.
 const CHUNK: u64 = 16384
-/// Calls made for one side per visit, so a fast talker cannot hold up a frame.
+/// Calls made for one side per visit, so a fast talker cannot hold up the rest.
 const VISITS: u64 = 16
 
 /// One side of a connection: whole lines in, whole lines out, never waiting.
 struct End {
+    /// A pipe, or a socket when `lock` is there.
     pipe: u64
+    lock: Option<Sealed> = .None
     inbox: std.bytes.Bytes = std.bytes.Bytes.new()
     /// The start of `inbox` known to hold no newline.
     scanned: u64 = 0
@@ -50,6 +52,7 @@ priv fn take_in(mut e: End, bytes: [u8], most: u64) -> bool {
 
 /// Reads until there is a whole line or nothing more to read. Answers false when a line was too long.
 priv fn fill(mut e: End, mut scratch: Vec<u8>, most: u64) -> bool needs { Win } {
+    if e.lock is .Some(_) { return fill_sealed(mut e, mut scratch, most) }
     for _ in 0..VISITS {
         if e.gone || line_end(mut e) is .Some(_) { return true }
         let got: u32 = 0
@@ -63,26 +66,92 @@ priv fn fill(mut e: End, mut scratch: Vec<u8>, most: u64) -> bool needs { Win } 
     true
 }
 
+/// The same through a lock. One changed byte ends the connection.
+priv fn fill_sealed(mut e: End, mut scratch: Vec<u8>, most: u64) -> bool needs { Win } {
+    let .Some(lock) = std.mem.replace(mut e.lock, .None) else { return true }
+    let fits = true
+    for _ in 0..VISITS {
+        if line_end(mut e) is .Some(_) { break }
+        let plain = std.bytes.Bytes.new()
+        match unseal(mut lock, mut plain) {
+            .Plain => {
+                fits = take_in(mut e, plain.view_of(), most)
+                if !fits { break }
+                continue
+            }
+            .Broken => { e.gone = true; break }
+            .Wait => {}
+        }
+        if e.gone { break }
+        match net_read(e.pipe, mut scratch) {
+            .None => { e.gone = true; break }
+            .Some(n) => {
+                if n == 0 { break }
+                lock.raw_in.push_bytes(scratch[..n])
+            }
+        }
+    }
+    e.lock = .Some(move lock)
+    fits
+}
+
 priv fn put(mut e: End, line: str) {
     e.outbox.push_str(line)
     e.outbox.push_byte('\n')
 }
 
+/// Whether something still has to go out.
+priv fn owes(e: End) -> bool {
+    if !e.outbox.is_empty() { return true }
+    if e.lock is .Some(lock) { !lock.raw_out.is_empty() } else { false }
+}
+
 /// Sends what fits. The rest waits in `outbox`.
 priv fn flush(mut e: End) needs { Win } {
-    for _ in 0..VISITS {
-        let left = e.outbox.len() - e.sent
-        if left == 0 || e.gone { break }
-        let n = std.num.min(left, CHUNK)
-        let sent: u32 = 0
-        if Win.write(e.pipe, e.outbox.view_of()[e.sent..e.sent + n], n.to_u32(), mut sent, 0) == 0 {
-            e.gone = true
+    if !owes(e) { return }
+    if e.lock is .Some(_) { flush_sealed(mut e) } else {
+        for _ in 0..VISITS {
+            let left = e.outbox.len() - e.sent
+            if left == 0 || e.gone { break }
+            let n = std.num.min(left, CHUNK)
+            let sent: u32 = 0
+            if Win.write(e.pipe, e.outbox.view_of()[e.sent..e.sent + n], n.to_u32(), mut sent, 0) == 0 {
+                e.gone = true
+            }
+            e.sent += sent.to_u64()
+            if sent.to_u64() < n { break }
         }
-        e.sent += sent.to_u64()
-        if sent.to_u64() < n { break }
     }
     if e.gone || (e.sent > 0 && e.sent == e.outbox.len()) {
         e.outbox.clear()
         e.sent = 0
     }
+}
+
+priv fn flush_sealed(mut e: End) needs { Win } {
+    let .Some(lock) = std.mem.replace(mut e.lock, .None) else { return }
+    for _ in 0..VISITS {
+        if e.gone { break }
+        if lock.raw_out.is_empty() {
+            let n = std.num.min(e.outbox.len() - e.sent, SEALED_CHUNK)
+            if n == 0 { break }
+            seal(mut lock, e.outbox.view_of()[e.sent..e.sent + n])
+            e.sent += n
+        }
+        match net_write(e.pipe, lock.raw_out.view_of()[lock.raw_sent..]) {
+            .None => e.gone = true
+            .Some(n) => {
+                lock.raw_sent += n
+                if lock.raw_sent < lock.raw_out.len() { break }
+                lock.raw_out.clear()
+                lock.raw_sent = 0
+            }
+        }
+    }
+    if e.gone { lock.raw_out.clear(); lock.raw_sent = 0 }
+    e.lock = .Some(move lock)
+}
+
+priv fn close_end(e: End) needs { Win } {
+    if e.lock is .Some(_) { hang_up(e.pipe) } else { let _ = Win.close_handle(e.pipe) }
 }

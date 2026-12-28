@@ -1,7 +1,0 @@
-/// `session`: session.json and system.json, and the folder scan behind a session's themes.
-Package {
-    name: "session"
-    caps: []
-    test_caps: [.Env, .Fs]
-    deps: [Dep { name: "core" }]
-}

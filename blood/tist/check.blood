@@ -1,0 +1,274 @@
+/// `check`: everything wrong with a show, found the way the player finds it but without playing.
+namespace tist
+
+/// Files read at the same time.
+priv const HANDS: u64 = 8
+/// A poll that did nothing at all is over long before this. One that is still looking through folders is not.
+priv const BUSY_NS: u64 = 1000000
+/// Frames of a film that are looked at. Going through whole ones would take longer than watching them all.
+priv const FRAMES: u64 = 60
+/// Stands in for the beat while a show's sound is not known yet, so that `beats` can be read at all.
+priv const ANY_BEAT: u32 = 24
+
+/// A piece of the work for one thread.
+priv struct Pile { root: str, files: Vec<show.File>, kinds: Vec<show.Kind> }
+
+/// `path` is a show's folder, a settings file in one, or a `.pattern` file.
+pub fn check(path: str) -> Vec<live.Note> needs { Os, show.Native, decode.Win, std.sys.Fs, std.sys.Clock, std.sys.Threads } fails { Trouble } {
+    if show.kind_of(path) is .Pattern {
+        let notes: Vec<live.Note> = []
+        let _ = pattern_faults(path, read_text(path)?, ANY_BEAT, mut notes)
+        return notes
+    }
+    let f = show.open(whole_path(path), show.Options { check: fault_in, builtin: builtins() }) catch { show.Refused { why } => fail trouble(why) }
+    defer f.close()
+    loop {
+        let start = std.sys.Clock.now()
+        let news = f.poll()
+        if news is .Some(u) { if u.more { continue } else { break } }
+        if std.sys.Clock.now() - start < BUSY_NS { break }
+    }
+    let notes = [note_of(n) for n in f.notes()]
+    let settings = if std.text.ascii_lower_str(path).ends_with(".json") { file_name(path) } else { "show.json" }
+
+    let inputs: Vec<(str, lang.Input)> = []
+    let beat = beat_of(f.show())
+    let own = builtins()
+    for p in f.catalog().patterns {
+        // Those that came with trance have been read by its own tests.
+        let mine = !own.any({ b => b.name == p.name && b.source == p.source })
+        let found: Vec<live.Note> = []
+        for i in pattern_faults("${p.name}.pattern", p.source, beat, mut found) { inputs.push((p.name.clone(), i.clone())) }
+        if mine { notes.append_move(move found) }
+    }
+    input_faults(f.show(), inputs, settings, mut notes)
+
+    let files: Vec<(show.File, show.Kind)> = []
+    let seen: Set<u32> = Set.new()
+    for t in f.catalog().themes {
+        for (all, kind) in [(t.pictures.clone(), show.Kind.Picture), (t.clips.clone(), show.Kind.Clip), (t.sounds.clone(), show.Kind.Sound), (t.fonts.clone(), show.Kind.Font)] {
+            // A theme that inherits lists its parent's files too.
+            for x in all { if seen.insert(x.id) { files.push((x.clone(), kind)) } }
+        }
+    }
+    for n in media_faults(f.root(), files) { notes.push(n.clone()) }
+    notes
+}
+
+pub fn builtins() -> Vec<show.Builtin> { [show.Builtin { name: b.name.clone(), source: lang.builtin(b.kind) } for b in lang.BUILTINS] }
+priv fn pattern_names() -> Vec<str> { [b.name.clone() for b in lang.BUILTINS] }
+
+/// Only the folder asks this, and it wants to know whether the pattern can be read at all. Warnings come later.
+pub fn fault_in(source: str) -> Option<show.Fault> {
+    let warnings: Vec<str> = []
+    match try lang.read(source, ANY_BEAT, mut warnings) {
+        .Ok(_) => .None
+        .Err(e) => .Some(show.Fault { line: e.line, col: e.col, why: e.message.clone() })
+    }
+}
+
+/// Adds what is wrong with one pattern, and answers what it lets be steered.
+priv fn pattern_faults(file: str, source: str, beat: u32, mut notes: Vec<live.Note>) -> Vec<lang.Input> {
+    let warnings: Vec<str> = []
+    let inputs = match try lang.read(source, beat, mut warnings) {
+        .Ok(p) => p.inputs
+        .Err(e) => {
+            notes.push(live.Note { file: file.clone(), line: e.line, col: e.col, text: e.message.clone() })
+            []
+        }
+    }
+    for w in warnings {
+        let n = note_of(w)
+        n.file = file.clone()
+        notes.push(n)
+    }
+    inputs
+}
+
+/// The beat a show's patterns are played to, in ticks: that of its loudest pulsing tone, or 0 without one.
+priv fn beat_of(s: live.Show) -> u32 {
+    let loudest: Option<live.Tone> = .None
+    for t in s.sound.bed { if t.pulse > 0.0 && (loudest is .None || (loudest is .Some(old) && t.db >= old.db)) { loudest = .Some(t) } }
+    let .Some(t) = loudest else { return 0 }
+    (s.fps.to_f32() / t.pulse + 0.5).to_u32()
+}
+
+/// Values for inputs that no pattern has, or that every pattern with that name would cut short.
+priv fn input_faults(s: live.Show, inputs: Vec<(str, lang.Input)>, file: str, mut notes: Vec<live.Note>) {
+    let names = s.inputs.keys_view()
+    for k in 0..names.len() {
+        let name = names[k]
+        let x = (s.inputs.get_cloned_str(name) ?? 0.0).to_f64()
+        let having = [i.clone() for i in inputs if i.1.name == name]
+        let all: Vec<str> = []
+        for i in inputs { if !all.contains(i.1.name) { all.push(i.1.name.clone()) } }
+        if having.is_empty() {
+            let hint = if nearest(name, all) is .Some(near) { "; did you mean $near?" } else { "" }
+            notes.push(live.Note { file: file.clone(), text: "inputs.$name: no pattern reads it$hint" })
+        } else if having.all({ i => x < i.1.low || x > i.1.high }) {
+            let i = having[0]
+            notes.push(live.Note { file: file.clone(), text: "inputs.$name is ${short(x.to_f32())}, but it goes from ${short(i.1.low.to_f32())} to ${short(i.1.high.to_f32())} in ${i.0}" })
+        }
+    }
+}
+
+/// Reads every file as the player would, several at a time.
+priv fn media_faults(root: str, files: Vec<(show.File, show.Kind)>) -> Vec<live.Note> needs { decode.Win, std.sys.Fs, std.sys.Threads } {
+    let threads = Vec.new_linear<std.sys.Thread<Vec<live.Note>>>()
+    let here: Vec<live.Note> = []
+    for hand in 0..std.num.min(HANDS, files.len()) {
+        let pile = Pile { root: root.clone(), files: [], kinds: [] }
+        for i in 0..files.len() { if i % HANDS == hand { pile.files.push(files[i].0.clone()); pile.kinds.push(files[i].1) } }
+        match std.sys.Thread.spawn(move pile, { move pile => pile_faults(pile) }) {
+            .Ok(thread) => threads.push_linear(move thread)
+            .Err(refused) => here.append_move(pile_faults(refused.arg))
+        }
+    }
+    threads.drain_with() { move t => here.append_move(std.sys.Thread.join(move t)) }
+    here.sort_by { a, b => a.file.cmp(b.file) }
+    here
+}
+
+priv fn pile_faults(p: Pile) -> Vec<live.Note> needs { decode.Win, std.sys.Fs } {
+    let notes: Vec<live.Note> = []
+    for i in 0..p.files.len() {
+        let path = p.files[i].path
+        if show_ends(path, ".webm") {
+            let why = film_fault("${p.root}/$path")
+            if !why.is_empty() { notes.push(live.Note { file: path.clone(), text: why }) }
+            continue
+        }
+        let bytes = std.sys.Fs.read("${p.root}/$path") catch {
+            std.sys.IoError { kind, .. } => {
+                notes.push(live.Note { file: path.clone(), text: "cannot be read: ${kind.message()}" })
+                continue
+            }
+        }
+        let why = file_fault(path, p.kinds[i], move bytes)
+        if !why.is_empty() { notes.push(live.Note { file: path.clone(), text: why }) }
+    }
+    notes
+}
+
+/// What keeps a file from being shown or heard, or nothing.
+priv fn file_fault(path: str, kind: show.Kind, move bytes: Vec<u8>) -> str needs { decode.Win } {
+    if bytes.is_empty() { return "is empty" }
+    match kind {
+        .Picture => match try media.load_still(bytes, 64) {
+            .Ok(_) => if cut_short(bytes) { "is cut short; what is there is shown" } else { "" }
+            .Err(e) => error_words(e)
+        }
+        .Clip => match try media.Gif.open(move bytes, 64) {
+            .Ok(g) => if g.next() { "" } else { "is damaged" }
+            .Err(e) => error_words(e)
+        }
+        .Sound => match try decode.open(move bytes) {
+            .Ok(r) => {
+                let block = Vec.filled<f32>(8192, 0.0)
+                let n = r.read(mut block)
+                decode.close(move r)
+                if n == 0 { "has no sound in it" } else { "" }
+            }
+            .Err(.Unknown) => "is not a WAV, Ogg Vorbis, FLAC or MP3 file"
+            .Err(.Unsupported) => "is a kind of sound file trance cannot read"
+            .Err(.Malformed) => "is damaged"
+            .Err(.Media { hresult }) => "is an MP3 that Windows cannot read (error $hresult)"
+        }
+        .Font => if font_whole(bytes) { "" } else { "is not a font, or is cut short" }
+        .Words | .Pattern | .Junk | .Unreadable => ""
+    }
+}
+
+priv fn film_fault(path: str) -> str needs { std.sys.Fs } {
+    let file = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { kind, .. } => return "cannot be read: ${kind.message()}" }
+    let film = webm.Streamer.open(move file, 64) catch { e => return e.text() }
+    defer film.close()
+    let rgba: Vec<u8> = []
+    for _ in 0..FRAMES {
+        match try film.next_frame(mut rgba) {
+            .Ok(.Some(_)) => {}
+            .Ok(.None) => break
+            .Err(e) => return e.text()
+        }
+    }
+    if film.fault() is .Some(e) { "plays, but not all of it: ${e.text()}" } else { "" }
+}
+
+/// Whether a PNG or a JPEG lacks its end, which both of them mark. Such a file still shows its upper part.
+priv fn cut_short(d: [u8]) -> bool {
+    if d.starts_with(b"\x89PNG") { return last_at(d, b"IEND") is .None }
+    if !d.starts_with(b"\xff\xd8") { return false }
+    // The preview that many cameras put in front has an end of its own.
+    let .Some(data) = last_at(d, b"\xff\xda") else { return false }
+    if last_at(d, b"\xff\xd9") is .Some(end) { end < data } else { true }
+}
+
+priv fn last_at(d: [u8], mark: [u8]) -> Option<u64> {
+    let i = d.len()
+    while i >= mark.len() {
+        i -= 1
+        if d[i] == mark[mark.len() - 1] && d[..i + 1].ends_with(mark) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn error_words(e: media.Error) -> str { e.message("")[1..].clone() }
+
+priv fn file_name(path: str) -> str {
+    let at = path.len()
+    while at > 0 && path.byte(at - 1) != '/' && path.byte(at - 1) != '\\' { at -= 1 }
+    path[at..].clone()
+}
+
+priv fn show_ends(path: str, ending: str) -> bool { std.text.ascii_lower_str(path).ends_with(ending) }
+
+/// A font starts with a list of its parts, and each has to be inside the file.
+priv fn font_whole(d: [u8]) -> bool {
+    if d.len() < 12 { return false }
+    if !(d.starts_with(b"\x00\x01\x00\x00") || d.starts_with(b"OTTO") || d.starts_with(b"true")) { return false }
+    let count = d[4].to_u64() * 256 + d[5].to_u64()
+    if count == 0 || 12 + count * 16 > d.len() { return false }
+    for i in 0..count {
+        let at = 12 + i * 16 + 8
+        if word_at(d, at) + word_at(d, at + 4) > d.len() { return false }
+    }
+    true
+}
+
+priv fn word_at(d: [u8], k: u64) -> u64 { d[k].to_u64() << 24 | d[k + 1].to_u64() << 16 | d[k + 2].to_u64() << 8 | d[k + 3].to_u64() }
+
+/// The show package says its notes as text or as notes, depending on its version.
+pub trait Noted { fn note(x: Self) -> live.Note; }
+impl Noted for live.Note { fn note(x: Self) -> live.Note { x.clone() } }
+impl Noted for str {
+    fn note(x: Self) -> live.Note {
+        // `drift.pattern:3:9: expected f`
+        for i in 0..x.len() {
+            if x.byte(i) != ':' { continue }
+            let (line, a) = digits(x, i + 1)
+            if line == 0 || a >= x.len() || x.byte(a) != ':' { continue }
+            let (col, b) = digits(x, a + 1)
+            if b == a + 1 || !x[b..].starts_with(": ") { continue }
+            return live.Note { file: x[..i].clone(), line, col, text: x[b + 2..].clone() }
+        }
+        let (line, a) = digits(x, 0)
+        if line > 0 && a < x.len() && x.byte(a) == ':' {
+            let (col, b) = digits(x, a + 1)
+            if b > a + 1 && x[b..].starts_with(": ") { return live.Note { line, col, text: x[b + 2..].clone() } }
+        }
+        live.Note { text: x.clone() }
+    }
+}
+
+pub fn note_of<T: Noted>(x: T) -> live.Note { Noted.note(x) }
+
+/// The number at `at`, and where it ends.
+priv fn digits(s: str, at: u64) -> (u64, u64) {
+    let n: u64 = 0
+    let i = at
+    while i < s.len() && s.byte(i) >= '0' && s.byte(i) <= '9' && i < at + 9 {
+        n = n * 10 + (s.byte(i) - '0').to_u64()
+        i += 1
+    }
+    (n, i)
+}
