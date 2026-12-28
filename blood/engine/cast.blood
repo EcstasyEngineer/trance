@@ -1,0 +1,207 @@
+/// Which pattern plays.
+namespace engine
+
+/// A pattern of the show, as `show.Catalog` lists it but for its text.
+@derive(Eq)
+pub struct Entry {
+    pub id: u32
+    /// Goes up when its text changes.
+    pub rev: u32
+    /// How often it is chosen, against the others. 0 is never.
+    pub weight: u32
+    pub name: str
+}
+
+@derive(Copy, Eq)
+pub enum What { Pattern(u32), Played }
+
+/// Something to open with [[open]], away from the frame loop: the text of a pattern by its id, or the one that somebody asked
+/// to play.
+@derive(Copy, Eq)
+pub struct Order { pub what: What, priv ticket: u64 }
+
+/// What became of an order. Hand it to `Engine.take` whatever it is.
+pub struct Opened { priv ticket: u64, pub pattern: Result<visual.Playing, lang.Error> }
+
+/// Reads a pattern and makes it ready to play. Takes up to some milliseconds.
+pub fn open(order: Order, source: str) -> Opened { Opened { ticket: order.ticket, pattern: try visual.Playing.open(source) } }
+
+@derive(Copy, Eq)
+enum Who { Nobody, Own { id: u32, rev: u32 }, Played }
+
+/// What follows when the pattern on screen has ended.
+enum Next { Same, Ordered { id: u32, rev: u32, ticket: u64 }, Ready { who: Who, playing: visual.Playing } }
+
+@derive(Copy)
+priv struct Edit { ticket: u64, rev: u32 }
+
+/// The rules are those of the C++ (`Director::select_visual`):
+///
+/// - A pattern plays to its end. Then it either stays for another round or the next is drawn by weight, which may be the
+///   same again.
+/// - One that takes `STAY` seconds or less never stays; a longer one stays with a chance of `1 - STAY / seconds`, so half the
+///   time at 17 seconds. One that is off, or gone, does not stay.
+/// - With nothing to choose from, what plays goes on.
+/// - `play` cuts in at once and holds until it is let go, which cuts in as well.
+///
+/// The draw is made when a round begins, so that the next pattern can be opened while this one plays. Every order has a ticket
+/// of its own, and only the one that is still wanted is taken: whatever comes later than that is dropped.
+struct Cast {
+    pool: Vec<Entry> = []
+    /// Ids and revs that could not be opened.
+    priv broken: Vec<(u32, u32)> = []
+    /// The pattern on screen; none before the first.
+    now: Vec<visual.Playing> = Vec.with_capacity(1)
+    who: Who = .Nobody
+    next: Next = .Same
+    /// `play` holds what is on screen, or comes next.
+    holding: bool = false
+    /// The ticket of a `play` that is still being opened, and of a new version of the pattern on screen.
+    priv asked: Option<u64> = .None
+    priv edit: Option<Edit> = .None
+    priv tickets: u64 = 0
+    priv orders: Vec<Order> = Vec.with_capacity(8)
+}
+
+/// In the 120 ticks a second that patterns are written for.
+priv const STAY_TICKS: u64 = 1024
+
+fn Cast.new() -> Cast { Cast {} }
+
+priv fn Cast.order(mut c: Cast, what: What) -> Order {
+    c.tickets += 1
+    Order { what, ticket: c.tickets }
+}
+
+/// The next order that is still wanted.
+fn Cast.pending(mut c: Cast) -> Option<Order> {
+    while c.orders.len() > 0 {
+        let o = c.orders[0]
+        let _ = c.orders.try_remove(0)
+        if c.wants(o.ticket) { return .Some(o) }
+    }
+    .None
+}
+
+priv fn Cast.wants(c: Cast, ticket: u64) -> bool {
+    if c.next is .Ordered { ticket: t, .. } && t == ticket { return true }
+    c.edit is .Some(e) && e.ticket == ticket || c.asked is .Some(t) && t == ticket
+}
+
+fn Cast.play(mut c: Cast) -> Order {
+    let o = c.order(.Played)
+    c.asked = .Some(o.ticket)
+    o
+}
+
+fn Cast.release(mut c: Cast, mut rng: std.rand.Rng, fps: live.Fps) {
+    c.asked = .None
+    if !c.holding { return }
+    c.holding = false
+    c.next = .Same
+    c.decide(mut rng, fps)
+}
+
+/// The patterns there are now, all of them.
+fn Cast.list(mut c: Cast, move pool: Vec<Entry>, mut rng: std.rand.Rng, fps: live.Fps) {
+    let old = std.mem.replace(mut c.pool, move pool)
+    c.broken.retain { b => c.pool.any({ e => e.id == b.0 && e.rev == b.1 }) }
+    if c.who is .Own { id, rev } && c.rev_of(id) is .Some(new) && new != (if c.edit is .Some(e) { e.rev } else { rev }) {
+        let o = c.order(.Pattern(id))
+        c.edit = .Some(Edit { ticket: o.ticket, rev: new })
+        c.orders.push(o)
+    }
+    if c.holding { return }
+    // A draw stands unless its odds were others.
+    let same = old.len() == c.pool.len()
+    if same { for i in 0..old.len() { same = same && old[i].id == c.pool[i].id && old[i].weight == c.pool[i].weight } }
+    let (id, rev) = match c.next {
+        .Ordered { id, rev, .. } | .Ready { who: .Own { id, rev }, .. } => (id, rev)
+        _ => (0u32, 0u32)
+    }
+    if !same || !(c.next is .Same) && c.rev_of(id) != .Some(rev) { c.decide(mut rng, fps) }
+}
+
+priv fn Cast.rev_of(c: Cast, id: u32) -> Option<u32> {
+    for e in c.pool { if e.id == id { return .Some(e.rev) } }
+    .None
+}
+
+priv fn Cast.weight(c: Cast, e: Entry) -> u64 {
+    for b in c.broken { if b.0 == e.id && b.1 == e.rev { return 0 } }
+    e.weight.to_u64()
+}
+
+priv fn Cast.decide(mut c: Cast, mut rng: std.rand.Rng, fps: live.Fps) {
+    c.next = .Same
+    let total: u64 = 0
+    let stays = false
+    for e in c.pool {
+        let w = c.weight(e)
+        total += w
+        if w > 0 && c.who is .Own { id, .. } && id == e.id { stays = true }
+    }
+    if total == 0 { return }
+    if stays && c.now.len() > 0 {
+        let length = c.now[0].length().to_u64() * 120 / fps.to_u64()
+        if length > STAY_TICKS && rng.below(length) >= STAY_TICKS { return }
+    }
+    let at = rng.below(total)
+    for i in 0..c.pool.len() {
+        let w = c.weight(c.pool[i])
+        if at >= w {
+            at -= w
+            continue
+        }
+        let (id, rev) = (c.pool[i].id, c.pool[i].rev)
+        if c.who is .Own { id: on, .. } && on == id { return }
+        let o = c.order(.Pattern(id))
+        c.next = .Ordered { id, rev, ticket: o.ticket }
+        c.orders.push(o)
+        return
+    }
+}
+
+/// Before each tick. True when another pattern has come on, which has not had its first tick yet.
+fn Cast.step(mut c: Cast, mut rng: std.rand.Rng, fps: live.Fps) -> bool {
+    let over = c.now.is_empty() || c.now[0].done()
+    let cuts = !(c.who is .Own { .. }) || c.next is .Ready { who: .Played, .. }
+    let changes = c.next is .Ready { .. } && (over || cuts)
+    if changes && std.mem.replace(mut c.next, Next.Same) is .Ready { who, playing } {
+        c.now.clear()
+        c.now.push(move playing)
+        c.who = who
+        c.edit = .None
+    }
+    if (over || changes) && c.next is .Same && !c.holding && !c.now.is_empty() { c.decide(mut rng, fps) }
+    changes
+}
+
+/// Takes in what was opened. Gives a new version of the pattern on screen back, for the caller to put in its place.
+fn Cast.take(mut c: Cast, move o: Opened, mut rng: std.rand.Rng, fps: live.Fps) -> Option<visual.Playing> {
+    let Opened { ticket, pattern } = move o
+    let opened = (move pattern).ok()
+    if c.asked is .Some(t) && t == ticket {
+        c.asked = .None
+        if move opened is .Some(playing) {
+            c.next = .Ready { who: .Played, playing: move playing }
+            c.holding = true
+        }
+        return .None
+    }
+    if c.edit is .Some(e) && e.ticket == ticket {
+        c.edit = .None
+        if c.who is .Own { id, .. } { c.who = .Own { id, rev: e.rev } }
+        return move opened
+    }
+    if c.next is .Ordered { id, rev, ticket: t } && t == ticket {
+        match move opened {
+            .Some(playing) => c.next = .Ready { who: .Own { id, rev }, playing: move playing }
+            .None => {
+                c.broken.push((id, rev))
+                c.decide(mut rng, fps)
+            }
+        }
+    }
+    .None
+}

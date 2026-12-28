@@ -1,0 +1,218 @@
+/// A show in time: which pattern plays, when themes change, how many ticks a frame gets, and what is on screen. It has no
+/// window, clock, file, thread or sound of its own; a player and a program that makes films drive the same one.
+///
+///     let e = engine.Engine.new(move bank, seed)
+///     e.apply(show)                              // at the start, and whenever a setting has changed
+///     e.patterns(entries)                        // the same for the patterns of the show
+///     loop {
+///         while e.order() is .Some(o) { .. }     // to a helper thread, which calls `engine.open(o, source)`
+///         while .. is .Some(o) { e.take(move o) }// what has come back from it
+///         e.frame(elapsed_ns)                    // real time since the last call; or `e.film(30, 1)`
+///         // for each output: draw `e.scene.commands`
+///         e.held(mut ids)                        // pictures that the bank must keep
+///     }
+///
+/// The helper thread should be the one that keeps the show's folder, so that it never opens an older text than the one the
+/// engine was last told of.
+///
+/// `frame` and `film` do not allocate, except to make room for a phrase, or a frame of layers, longer than any before it. They
+/// free the memory of a pattern that has ended.
+namespace engine
+
+/// When the next pair of themes is due. Time is counted in ticks, so a film gets the same as a player.
+@derive(Copy)
+priv struct Turns {
+    mode: live.Turn = .Off
+    /// By time: seconds this pair has been on, up to `after`.
+    age: f64 = 0.0
+    after: f64 = 0.0
+    chance: f32 = 0.0
+    /// By chance: it has come up.
+    hit: bool = false
+    /// Somebody asked for the next.
+    asked: bool = false
+}
+
+/// An input on its way to where the show has it, for the next pattern with one of that name to go on from.
+priv struct Glide { name: str, now: f64, goal: f64, left: f64 }
+
+pub struct Engine<B> {
+    pub scene: Scene<B>
+    priv cast: Cast
+    priv pace: Pace = Pace {}
+    priv turns: Turns = Turns {}
+    priv fps: live.Fps = 120
+    /// Paused or hidden.
+    priv still: bool = false
+    /// The time before the next frame was not played.
+    priv resumed: bool = true
+    /// Of a film: what is left over of a tick, in parts of one picture a second.
+    priv rest: u64 = 0
+    priv values: Map<str, f32> = Map.new()
+    priv glides: Vec<Glide> = []
+}
+
+pub fn Engine.new<B: Bank>(move bank: B, seed: u64) -> Engine<B> { Engine { scene: Scene.new(move bank, seed), cast: Cast.new() } }
+
+/// Takes over what differs in `s` and leaves everything else as it is. Inputs take `seconds` to get where they are sent.
+pub fn Engine.apply<B>(mut e: Engine<B>, s: live.Show, seconds: f32 = 1.0) {
+    let still = s.paused || s.screen == .Hidden
+    if e.still && !still { e.resumed = true }
+    e.still = still
+    e.fps = s.fps
+    if s.theme_change != e.turns.mode { e.turns = Turns { mode: s.theme_change, asked: e.turns.asked } }
+    e.turns.after = s.theme_seconds.to_f64()
+    let chance: f32 = s.theme_chance
+    e.turns.chance = chance
+    e.scene.reverse = s.spiral.reverse
+    e.scene.whole = !s.words.say.is_empty()
+    e.steer(s.inputs, seconds)
+}
+
+/// Every pattern of the show. The one on screen goes on, and is changed where it is when its text has changed.
+pub fn Engine.patterns<B>(mut e: Engine<B>, move all: Vec<Entry>) { e.cast.list(move all, mut e.scene.rng, e.fps) }
+
+/// The next pattern to open, if one is needed.
+pub fn Engine.order<B>(mut e: Engine<B>) -> Option<Order> { e.cast.pending() }
+
+/// Asks for a pattern that is not one of the show's. Open its text with this order. It comes on as soon as it is taken, and
+/// holds until `release`. If it is refused nothing changes.
+pub fn Engine.play<B>(mut e: Engine<B>) -> Order { e.cast.play() }
+
+/// Back to the show's own choice.
+pub fn Engine.release<B>(mut e: Engine<B>) { e.cast.release(mut e.scene.rng, e.fps) }
+
+/// Takes in what was opened. What nobody wants any more is dropped.
+pub fn Engine.take<B>(mut e: Engine<B>, move o: Opened) {
+    let .Some(new) = move e.cast.take(move o, mut e.scene.rng, e.fps) else { return }
+    new.follow(e.values, 0.0)
+    e.cast.now[0].swap(move new)
+}
+
+/// Brings in the next themes as soon as they are loaded, whatever the setting.
+pub fn Engine.next_themes<B>(mut e: Engine<B>) { e.turns.asked = true }
+
+/// Plays what `elapsed_ns` of real time covers and writes the frame into `scene`. Gives the ticks that were played.
+pub fn Engine.frame<B: Bank>(mut e: Engine<B>, elapsed_ns: u64) -> u32 {
+    let seconds = std.num.min(elapsed_ns.to_f64() / 1.0e9, MOST)
+    if e.still || std.mem.replace(mut e.resumed, false) { seconds = 0.0 }
+    let ticks = if seconds > 0.0 { e.pace.ticks(seconds, e.fps) } else { 0 }
+    e.run(ticks, seconds)
+    ticks
+}
+
+/// The same for the next picture of a film that shows `pictures` every `seconds`, such as 30 and 1, or 30000 and 1001.
+pub fn Engine.film<B: Bank>(mut e: Engine<B>, pictures: u32, seconds: u32) -> u32 {
+    let ticks: u32 = 0
+    if !e.still {
+        e.rest += e.fps.to_u64() * seconds.to_u64()
+        ticks = (e.rest / pictures.to_u64()).to_u32()
+        e.rest %= pictures.to_u64()
+    }
+    e.run(ticks, if e.still { 0.0 } else { seconds.to_f64() / pictures.to_f64() })
+    ticks
+}
+
+priv fn Engine.run<B: Bank>(mut e: Engine<B>, ticks: u32, seconds: f64) {
+    for _ in 0..ticks { e.tick() }
+    for g in mut e.glides {
+        g.now = if seconds >= g.left { g.goal } else { g.now + (g.goal - g.now) * (seconds / g.left) }
+        g.left -= seconds
+    }
+    e.glides.retain { g => g.left > 0.0 }
+    e.scene.elapsed = seconds
+    e.scene.commands.clear()
+    for p in mut e.cast.now { p.render(mut e.scene) }
+}
+
+priv fn Engine.tick<B: Bank>(mut e: Engine<B>) {
+    let over = e.cast.now.len() > 0 && e.cast.now[0].done()
+    let new = e.cast.step(mut e.scene.rng, e.fps)
+    // Before the round's first tick, so that a change by chance comes with the round.
+    if over && e.turns.mode == .Chance && e.scene.chance(e.turns.chance) { e.turns.hit = true }
+    e.turn()
+    for p in mut e.cast.now {
+        if new {
+            p.follow(e.values, 0.0)
+            for g in e.glides { if e.values.contains(g.name) { let _ = p.set(g.name, g.now.to_f32(), 0.0) } }
+        }
+        p.tick(mut e.scene)
+        if new { for g in e.glides { if e.values.get_cloned(g.name) is .Some(v) { let _ = p.set(g.name, v, g.left) } } }
+    }
+    e.scene.bank.tick()
+}
+
+/// Changes themes when it is time and the next are there. What is on screen stays until its own next cut.
+priv fn Engine.turn<B: Bank>(mut e: Engine<B>) {
+    let t = e.turns
+    let step = 1.0 / e.fps.to_f64()
+    let due = match t.mode {
+        // To the nearest tick.
+        .Time => t.age + step / 2.0 >= t.after
+        .Chance => t.hit
+        .Off => false
+    }
+    if (due || t.asked) && e.scene.bank.change_themes() {
+        e.turns.age = 0.0
+        e.turns.hit = false
+        e.turns.asked = false
+        e.scene.restyle()
+    } else if e.scene.font.is_empty() || e.scene.small_font.is_empty() {
+        e.scene.change_fonts()
+    }
+    e.turns.age = std.num.min(e.turns.age + step, t.after)
+}
+
+priv fn Engine.steer<B>(mut e: Engine<B>, values: Map<str, f32>, seconds: f32) {
+    if values == e.values { return }
+    e.values = values.clone()
+    for p in mut e.cast.now {
+        let before = p.inputs()
+        p.follow(values, seconds.to_f64())
+        for d in p.inputs() {
+            if before.any({ b => b.name == d.name && b.goal == d.goal }) { continue }
+            e.glides.retain { g => g.name != d.name }
+            if d.now != d.goal { e.glides.push(Glide { name: d.name.clone(), now: d.now.to_f64(), goal: d.goal.to_f64(), left: seconds.to_f64() }) }
+        }
+    }
+}
+
+/// Appends the pictures that are on screen, or will be when it goes on. The bank must keep those; may repeat one.
+pub fn Engine.held<B>(e: Engine<B>, mut out: Vec<u64>) {
+    for p in e.cast.now { p.held(mut out) }
+    // An edit may just have taken a line away whose picture is still in the frame.
+    for c in e.scene.commands { if c is .Picture { picture, .. } { out.push(picture.id) } }
+}
+
+/// The name of the pattern on screen, or "" before the first.
+pub fn Engine.pattern<B>(e: Engine<B>) -> str {
+    if e.cast.who is .Own { id, .. } { for x in e.cast.pool { if x.id == id { return x.name.clone() } } }
+    if e.cast.now.is_empty() { "" } else { e.cast.now[0].name().to_owned() }
+}
+
+/// Whether a `play` holds the screen, for `live.Now.held`.
+pub fn Engine.holding<B>(e: Engine<B>) -> bool { e.cast.holding }
+
+/// What the pattern on screen lets one steer, for `live.Now.inputs`.
+pub fn Engine.inputs<B>(e: Engine<B>) -> Vec<live.Input> {
+    if e.cast.now.is_empty() { return [] }
+    [live.Input { name: d.name.clone(), at: live.Bounds { low: d.low, high: d.high, start: d.start, now: d.now, goal: d.goal } } for d in e.cast.now[0].inputs()]
+}
+
+/// How to draw the show.
+pub fn style(s: live.Show) -> render.Style {
+    render.Style {
+        zoom_intensity: s.zoom
+        spiral_a: colour(s.spiral.a), spiral_b: colour(s.spiral.b), main_text: colour(s.words.colour), shadow_text: colour(s.words.shadow)
+    }
+}
+
+/// `#RRGGBB` or `#RRGGBBAA`; nothing at all if it is neither.
+priv fn colour(s: str) -> core.Colour {
+    if !live.is_colour(s) { return core.Colour {} }
+    core.Colour { r: part(s, 1), g: part(s, 3), b: part(s, 5), a: if s.len() == 9 { part(s, 7) } else { 1.0 } }
+}
+
+priv fn part(s: str, at: u64) -> f32 { (digit(s.byte(at)) * 16 + digit(s.byte(at + 1))).to_f32() / 255.0 }
+
+priv fn digit(c: u8) -> u32 { (if c <= '9' { c - '0' } else { (c | 32) - 'a' + 10 }).to_u32() }
