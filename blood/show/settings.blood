@@ -88,7 +88,19 @@ priv fn plainly(e: std.json.Bad) -> str {
         .Missing => "nothing",
         .Other => "something else",
     }
+    // The contract's own words for a range are `Fps (self >= 1 && self <= 240)`.
+    if between(e.expected, "self >= ", " ") is .Some(low) && between(e.expected, "self <= ", ")") is .Some(high) {
+        return if e.found is .Number { "\"${e.field ?? "a value"}\" goes from $low to $high" } else { "${name}expected a number, found $found" }
+    }
     "${name}expected ${e.expected}, found $found"
+}
+
+/// What `text` has from `open` to the next `close`, without a `.0` at the end.
+priv fn between(text: str, open: str, close: str) -> Option<str> {
+    let from = (text.find(open) ?? { return .None }) + open.len()
+    let to = text.find_from(close, from) ?? { return .None }
+    let found = text[from..to]
+    .Some((if found.ends_with(".0") { found[..found.len() - 2] } else { found }).clone())
 }
 
 priv fn line_of_byte(text: str, at: u64) -> (u64, u64) {
@@ -98,27 +110,16 @@ priv fn line_of_byte(text: str, at: u64) -> (u64, u64) {
 
 priv struct Wrong { path: Vec<str>, why: str }
 
-/// Values that read as JSON but mean nothing. The contract gives names and types, not ranges.
+/// Text that reads as JSON but means nothing. Names, types and ranges have been checked by then.
 priv fn wrong_with(s: live.Show) -> Option<Wrong> {
-    if s.fps < 1 || s.fps > 240 { return .Some(Wrong { path: ["fps"], why: "fps goes from 1 to 240" }) }
-    if !share(s.opacity) { return .Some(Wrong { path: ["opacity"], why: "opacity goes from 0 to 1" }) }
-    if !share(s.zoom) { return .Some(Wrong { path: ["zoom"], why: "zoom goes from 0 to 1" }) }
-    if !share(s.sound.volume) { return .Some(Wrong { path: ["sound", "volume"], why: "volume goes from 0 to 1" }) }
     if bad_colour(s.spiral.a, "spiral", "a") is .Some(w) { return .Some(w) }
     if bad_colour(s.spiral.b, "spiral", "b") is .Some(w) { return .Some(w) }
     if bad_colour(s.words.colour, "words", "colour") is .Some(w) { return .Some(w) }
     bad_colour(s.words.shadow, "words", "shadow")
 }
 
-priv fn share(x: f32) -> bool { x >= 0.0 && x <= 1.0 }
-
 priv fn bad_colour(c: str, part: str, name: str) -> Option<Wrong> {
-    let good = (c.len() == 7 || c.len() == 9) && c.byte(0) == '#'
-    for i in 1..c.len() {
-        let b = std.text.ascii_lower(c.byte(i))
-        if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f') { good = false }
-    }
-    if good { return .None }
+    if live.is_colour(c) { return .None }
     .Some(Wrong { path: [part.clone(), name.clone()], why: "\"$c\" is not a colour such as #C81E78 or #C81E7880" })
 }
 

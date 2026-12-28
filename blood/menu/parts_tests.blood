@@ -13,7 +13,7 @@ test "what is sent and what is shown at once are the same change" {
         .Screen { to: .Overlay }, .Paused { on: true }, .Opacity { x: 0.35 }, .Fps { n: 90 }, .Zoom { x: 0.125 },
         .Colour { of: .Words, hex: "#112233" }, .Colour { of: .Shadow, hex: "#11223344" }, .Colour { of: .SpiralA, hex: "#000000" }, .Colour { of: .SpiralB, hex: "#FFFFFF" },
         .Reverse { on: true }, .Say { lines: ["a \"b\"", "c\n"] }, .Say { lines: [] }, .Mute { on: true }, .Volume { x: 0.5 }, .BedDb { x: -31.5 },
-        .Bed { tones: [live.Tone { hz: 99.5, binaural: 1.25, pulse: 0.0, db: -3.0 }] }, .Bed { tones: [] },
+        .Bed { tones: [live.Tone { hz: live.Pitch(99.5), binaural: live.Beat(1.25), pulse: live.Beat(0.0), db: live.Balance(-3.0) }] }, .Bed { tones: [] },
         .Input { name: "drift speed", x: -4.5 }, .Input { name: "new one", x: 1000000.0 },
         .Row { kind: .Theme, name: "coast", to: .On { on: false } }, .Row { kind: .Theme, name: "brand new", to: .Only { on: true } },
         .Row { kind: .Pattern, name: "drift", to: .Weight { weight: 12 } }, .Row { kind: .Pattern, name: "null", to: .On { on: false } },

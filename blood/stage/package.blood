@@ -2,6 +2,7 @@
 Package {
     name: "stage"
     entry: "stage.probe.main"
+    test_deps: [Dep { name: "verify", source: .Blood }]
     ffi: Ffi {
         symbols: [
             "@indirect", "stage_wndproc", "stage_tray_wndproc", "stage_tray_thread", "gl*",

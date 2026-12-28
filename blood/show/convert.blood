@@ -186,24 +186,34 @@ priv fn program(s: std.json.Value, name: str, p: std.json.Value, places: Vec<Pla
     words.push("colour", colour(p, "main_text_colour"))
     words.push("shadow", colour(p, "shadow_text_colour"))
     show.push("words", object(move words))
-    if p.get_view("entrainment") is .Some(bed) { show.push("sound", bed_of(bed)) }
+    if p.get_view("entrainment") is .Some(bed) { show.push("sound", bed_of(bed, who, mut lost)) }
     show.push("themes", themes_of(s, p, who, places, mut lost))
     show.push("patterns", patterns_of(s, p, who, builtins, mut lost))
     object(move show)
 }
 
-priv fn bed_of(bed: std.json.Value) -> std.json.Value {
+/// `v`, or the nearest a show allows.
+priv fn held(v: std.json.Value, low: f64, high: f64) -> std.json.Value {
+    let x = v.as_f64() ?? low
+    if x >= low && x <= high { v.clone() } else { std.json.Value.from_f64(if x > high { high } else { low }) }
+}
+
+priv fn bed_of(bed: std.json.Value, who: str, mut lost: Vec<str>) -> std.json.Value {
     let tones = std.buf.new<std.json.Value>()
     for l in list(bed, "layer") {
+        if !((number(l, "center_hz").as_f64() ?? 0.0) >= 20.0) {
+            lost.push("$who had a tone too low to hear. It is left out.")
+            continue
+        }
         let tone = std.json.object()
-        for (old, new) in [("center_hz", "hz"), ("binaural_hz", "binaural"), ("pulse_hz", "pulse"), ("amplitude_db", "db")] {
-            tone.push(new, number(l, old))
+        for (old, new, low, high) in [("center_hz", "hz", 20.0f64, 1000.0f64), ("binaural_hz", "binaural", 0.0f64, 40.0f64), ("pulse_hz", "pulse", 0.0f64, 40.0f64), ("amplitude_db", "db", -24.0f64, 0.0f64)] {
+            tone.push(new, held(number(l, old), low, high))
         }
         tones.push(object(move tone))
     }
     let sound = std.json.object()
     let level = number(bed, "master_db")
-    if level.as_f64() != .Some(0.0) { sound.push("bed_db", level) }
+    if level.as_f64() != .Some(0.0) { sound.push("bed_db", held(level, -60.0, -6.0)) }
     sound.push("bed", .List { items: move tones })
     object(move sound)
 }

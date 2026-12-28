@@ -97,8 +97,9 @@ priv fn plan(mut w: Wanted, mut a: Applied) -> Change {
         a.opacity = w.opacity
         w.reassert = false
     }
-    if w.focus && !w.hidden && !w.overlay {
-        c.focused = true
+    if w.focus && !w.hidden {
+        // An overlay cannot take it, and a request must not wait for a later moment.
+        c.focused = !w.overlay
         w.focus = false
     }
     c
