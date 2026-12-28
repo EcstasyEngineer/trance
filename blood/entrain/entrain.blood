@@ -102,18 +102,22 @@ pub struct Bed {
     priv sound: live.Sound = live.Sound { bed: [] }
     priv paused: bool = false
     priv leaving: bool = false
-    /// Applied volume, 0 to 1. It follows `wanted`, the whole way in 10 ms, so that nothing starts or stops with a click.
+    priv gain: f32 = 1.0
+    /// How much of it is let through, 0 to 1. It follows `wanted`, the whole way in 10 ms, so that nothing starts or stops with a click.
     priv level: f32 = 0.0
 }
 
 /// A bed with no tones, for a device or film of `rate` frames a second.
 pub fn Bed.new(rate: u32) -> Bed { Bed { rate } }
 
-/// Goes over to `sound`, in 0.3 s for tones and 10 ms for volume, mute and pause; what is the same already is left
+/// Goes over to `sound`, in 0.3 s for tones and loudness and 10 ms for mute and pause; what is the same already is left
 /// alone. While nothing can be heard, tones change at once. Tones match by position: new ones fade in and dropped ones
 /// fade out. Measuring new tones takes about 0.1 ms for each.
-pub fn Bed.set(mut b: Bed, sound: live.Sound, paused: bool) {
+///
+/// `gain`, 0 to 1, is no setting: with it a device can be tried without anybody hearing it.
+pub fn Bed.set(mut b: Bed, sound: live.Sound, paused: bool, gain: f32 = 1.0) {
     b.paused = paused
+    b.gain = gain
     let same = b.sound.bed == sound.bed && b.sound.bed_db == sound.bed_db
     b.sound = sound.clone()
     if same { return }
@@ -167,7 +171,7 @@ pub fn Bed.cut(mut b: Bed) {
 
 priv fn Bed.wanted(b: Bed) -> f32 {
     if b.leaving || b.paused || b.sound.mute { return 0.0 }
-    b.sound.volume
+    b.gain
 }
 
 /// Whether nothing is heard, and nothing will be until something else is set.

@@ -72,12 +72,15 @@ priv fn usual() -> Vec<Tone> { drone(DRONES[0]) ?? [] }
 priv const PITCH: Pitch = Pitch(200.0)
 priv const NO_BEAT: Beat = Beat(0.0)
 priv const EVEN: Balance = Balance(0.0)
-priv const FULL: Share = Share(1.0)
 priv const FAINT: Share = Share(0.35)
 priv const HALF: Share = Share(0.5)
 priv const BED: BedLevel = BedLevel(-28.0)
 priv const STAY: Seconds = Seconds(20.0)
 priv const QUARTER: Share = Share(0.25)
+/// How long inputs take when a request does not say, the same as `visual.GLIDE`.
+pub const GLIDE: Seconds = Seconds(1.0)
+/// Tones in a drone. Each is measured when it changes, which takes up to 0.3 ms.
+pub const MOST_TONES: u64 = 16
 
 /// One folder of media, named by its path from the show's root, such as `coast/night`. Loose files in the root are `/`.
 @derive(std.Json, std.JsonSchema, Eq)
@@ -140,18 +143,41 @@ pub struct Tone {
     pub db: Balance = EVEN
 }
 
-@derive(std.Json, std.JsonSchema, Eq)
-@std.Json(deny_unknown_fields)
+/// `SoundText` is how it is read; the two have the same fields.
+@derive(Eq)
 pub struct Sound {
     pub mute: bool = false
-    /// 0 to 1.
-    pub volume: Share = FULL
-    /// Loudness of the tones together at full volume, -60 to -6 dB.
     pub bed_db: BedLevel = BED
-    /// The drone: tones that play under the show, the only sound there is. Each is split between the ears for headphones and pulsed for
-    /// speakers. Empty is none.
     pub bed: Vec<Tone> = usual()
 }
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+priv struct SoundText {
+    /// No sound at all.
+    mute: bool = false
+    /// Loudness of the drone, -60 to -6 dB.
+    bed_db: BedLevel = BED
+    /// The drone, the only sound there is: up to 16 tones. Each is split between the ears for headphones and pulsed for
+    /// speakers. Empty is none.
+    bed: Vec<Tone> = usual()
+}
+
+// By hand only for the number of tones: Blood cannot yet read a list whose type limits its length.
+impl std.Json for Sound {
+    fn to_json(x: Sound, mut out: [u8], mut at: u64) {
+        std.Json.to_json(SoundText { mute: x.mute, bed_db: x.bed_db, bed: x.bed.clone() }, mut out, mut at)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Sound fails { std.json.Bad } { std.Json.from_json_at<Sound>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Sound fails { std.json.Bad } {
+        let start = at
+        let SoundText { mute, bed_db, bed } = std.Json.from_json_at<SoundText>(bytes, mut at, depth)?
+        if bed.len() > MOST_TONES { fail std.json.Bad { at: start, field: .Some("bed"), expected: "at most $MOST_TONES tones", found: .OpenList } }
+        Sound { mute, bed_db, bed }
+    }
+    fn absent() -> Sound fails { std.json.Bad } { Sound {} }
+}
+impl std.JsonSchema for Sound { fn json_schema() -> std.json.Value { std.JsonSchema.json_schema<SoundText>() } }
 
 @derive(std.Json, std.JsonSchema, Eq)
 @std.Json(rename_all: "lowercase")
@@ -184,13 +210,13 @@ pub struct Show {
     pub spiral: Spiral = Spiral {}
     /// Colours of words, and words to show instead of the themes' own.
     pub words: Words = Words {}
-    /// Mute, volume and the tones underneath.
+    /// The drone, how loud it is, and mute.
     pub sound: Sound = Sound {}
     /// By folder. A folder not named here plays with weight 1.
     pub themes: Map<str, Theme> = Map.new()
     /// By name. A pattern not named here plays with weight 1.
     pub patterns: Map<str, Pattern> = Map.new()
-    /// Values the playing pattern can read by name while it runs.
+    /// Values for the inputs of the playing pattern, by name.
     pub inputs: Map<str, f32> = Map.new()
 }
 
@@ -200,13 +226,14 @@ pub struct Show {
 pub enum Request {
     /// Every setting as it is now, and what is on screen.
     Look
-    /// A partial `Show` laid over the file. `null` takes a value back to what the file says.
-    Change { show: std.json.Value }
+    /// A partial `Show` laid over the file. `null` takes a value back to what the file says. `over` is how many seconds
+    /// inputs take to get there; everything else changes at once.
+    Change { show: std.json.Value, over: Seconds = GLIDE }
     /// Write the changes into the file.
     Save
     /// Drop every change since the file.
     Reset
-    /// Play this grammar until something else is asked for. Empty goes back to the show's own choice.
+    /// Play the pattern in this text until something else is asked for. Empty goes back to the show's own choice.
     Play { source: str }
     /// Bring in the next theme, as soon as it is loaded.
     Next
@@ -214,7 +241,7 @@ pub enum Request {
     See { path: str }
     /// Switch to another folder.
     Open { folder: str }
-    /// The grammar of a pattern by name, built in or from the folder.
+    /// The text of a pattern by name, one that came with trance or from the folder.
     Read { pattern: str }
     /// End the player.
     Quit
@@ -224,8 +251,9 @@ pub enum Request {
 @derive(std.Json, Copy, Eq)
 pub struct Bounds { pub low: f32, pub high: f32, pub start: f32, pub now: f32, pub goal: f32 }
 
+/// `time` says that its numbers are seconds.
 @derive(std.Json, Eq)
-pub struct Input { pub name: str, pub at: Bounds }
+pub struct Input { pub name: str, pub at: Bounds, pub time: bool = false }
 
 /// A problem worth fixing. `file` is empty when it is not about a file; `line` and `col` are 0 when unknown.
 @derive(std.Json, Eq)
@@ -238,6 +266,10 @@ pub struct Now {
     /// True while `play` holds one pattern in place of the show's own choice.
     pub held: bool
     pub themes: Vec<str>
+    /// The next theme is still being loaded, and a change waits for it.
+    pub loading: bool = false
+    /// One calm line about the headset, such as "Playing in the headset", or empty where there is none.
+    pub headset: str = ""
     /// Every theme folder and pattern found, on or not.
     pub found_themes: Vec<str>
     pub found_patterns: Vec<str>
@@ -311,4 +343,74 @@ pub fn is_colour(s: str) -> bool {
         if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) { return false }
     }
     true
+}
+
+/// The least and the most a number can be.
+@derive(Copy, Eq)
+pub struct Range { pub low: f32, pub high: f32 }
+
+/// What the setting at `path` can be, asked of its type. `[]` steps into a list, and themes, patterns and inputs can
+/// have any name. `.None` for what is not a number or has no range.
+pub fn range(path: [str]) -> Option<Range> {
+    // Larger than any range, and still a whole number that is read as one.
+    let v = std.json.Value.from_u64(4_000_000_000)
+    for i in 0..path.len() {
+        let step = path[path.len() - 1 - i]
+        if step == "[]" {
+            let one = std.buf.new<std.json.Value>()
+            one.push(move v)
+            v = .List { items: move one }
+        } else { v = with(empty(), step, move v) }
+    }
+    match try std.json.decode<Show>(v.encode()) { .Ok(_) => .None, .Err(bad) => range_in(bad) }
+}
+
+/// The range that a refused number should have been in.
+pub fn range_in(bad: std.json.Bad) -> Option<Range> {
+    let low = after(bad.expected, "self >= ")?
+    let high = after(bad.expected, "self <= ")?
+    .Some(Range { low, high })
+}
+
+priv fn after(text: str, words: str) -> Option<f32> {
+    let from = (text.find(words) ?? { return .None }) + words.len()
+    let to = from
+    while to < text.len() && text.byte(to) != ' ' && text.byte(to) != ')' { to += 1 }
+    (try std.num.parse_f32(text[from..to])).ok()
+}
+
+/// The schema of a `Show`, with the ranges that Blood leaves out of it.
+pub fn schema() -> std.json.Value { ranged(std.JsonSchema.json_schema<Show>(), []) }
+
+priv fn ranged(schema: std.json.Value, path: Vec<str>) -> std.json.Value {
+    let .Object { keys, values } = schema else { return schema.clone() }
+    let out = std.json.object()
+    let step = path.clone()
+    for i in 0..keys.len() {
+        match keys[i] {
+            "properties" => {
+                let .Object { keys: names, values: inner } = values[i] else { continue }
+                let all = std.json.object()
+                for k in 0..names.len() {
+                    step.push(names[k].clone())
+                    all.push(names[k], ranged(inner[k], step))
+                    step.truncate(path.len())
+                }
+                out.push("properties", all.finish())
+            }
+            "additionalProperties" | "items" => {
+                step.push(if keys[i] == "items" { "[]" } else { "x" })
+                out.push(keys[i], ranged(values[i], step))
+                step.truncate(path.len())
+            }
+            "minimum" | "maximum" => if range(path) is .None { out.push(keys[i], values[i].clone()) }
+            _ => out.push(keys[i], values[i].clone())
+        }
+    }
+    if (schema.get("type") ?? .Null) is .Str { value: "number" | "integer" } && range(path) is .Some(r) {
+        out.push("minimum", std.json.Value.from_f64(r.low.to_f64()))
+        out.push("maximum", std.json.Value.from_f64(r.high.to_f64()))
+    }
+    if path == ["sound", "bed"] { out.push("maxItems", std.json.Value.from_u64(MOST_TONES)) }
+    out.finish()
 }
