@@ -35,7 +35,7 @@ pub fn main() -> u8 {
         let (made, ended, kernel, user) = (0u64, 0u64, 0u64, 0u64)
         let _ = Gauge.times(Gauge.process(), mut made, mut ended, mut kernel, mut user)
         let took = (std.perf.now_ns() - began) / 1_000_000
-        std.sys.Stdio.eprintln("window after ${figures.window / 1_000_000} ms, first picture after ${figures.picture / 1_000_000}; ${figures.frames} frames in $took ms, ${figures.late} late, ${figures.missing} drawn without a picture")
+        std.sys.Stdio.eprintln("window after ${figures.window / 1_000_000} ms, first picture after ${figures.picture / 1_000_000}; ${figures.frames} frames in $took ms, ${figures.late} late, ${figures.missing} drawn without a picture, ${figures.clips} frames of films late")
         figures.work.sort()
         let n = figures.work.len()
         if n > 0 { std.sys.Stdio.eprintln("work in a frame: ${figures.work[n / 2]} us middle, ${figures.work[n * 99 / 100]} for 99 in 100, ${figures.work[n * 999 / 1000]} for 999 in 1000, ${figures.work[n - 1]} most") }

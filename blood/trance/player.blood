@@ -19,8 +19,9 @@ struct Setup {
 
 /// How long the window waits for the settings, which say what kind it is.
 priv const SETTINGS_NS: u64 = 1_000_000_000
-/// How long a loop with nothing to draw listens for something new.
-priv const STILL_NS: u64 = 8_000_000
+/// How long a loop with nothing to draw listens for something new. Keys wait as long; a hidden window gets none.
+priv const STILL_NS: u64 = 12_000_000
+priv const HIDDEN_NS: u64 = 30_000_000
 /// Frames after which a picture has come back from the graphics card.
 priv const BACK: u32 = 4
 /// As in the C++. Only a headset shows it.
@@ -40,6 +41,8 @@ struct Figures {
     worst: u64 = 0
     worst_at: str = ""
     late: u64 = 0
+    /// Frames of films that were due before they were there, of the last folder.
+    clips: u64 = 0
     missing: u64 = 0
     /// Longest time spent on laying text out in one frame, in ns, and bytes of pictures on the graphics card at the end.
     text: u64 = 0
@@ -208,7 +211,7 @@ priv fn Play.move_to(mut p: Play, root: str, lines: Lines, mut loader: themes.Lo
     let old = std.mem.replace(mut p.e, engine.Engine.new(move bank, place.seed + p.book.to_u64() + 1))
     std.mem.replace(mut loader, move new).close(move old.scene.bank, 0)
     p.book += 1
-    p.show = live.Show {}
+    // Until its settings are known the window stays as it is.
     p.known = false
     p.bare = false
     let _ = lines.roots.send(root.clone())
@@ -306,7 +309,8 @@ priv fn run(
     let drawn = last
     let notice = ""
     while !p.quit {
-        let spare = beat.spare()
+        // A headset waits by itself.
+        let spare = if paced { 0 } else { beat.spare() }
         if spare > 0 { std.sys.Clock.sleep(std.time.Duration { ns: spare.to_i64() }) }
         let began = std.perf.now_ns()
         if o.seconds > 0 && began - o.began > o.seconds * 1_000_000_000 { break }
@@ -441,7 +445,7 @@ priv fn run(
         }
         // Playing on unseen, for instance minimised, is paced by `beat`.
         if waits && still {
-            if (move lines.play.recv_timeout(STILL_NS)).ok() is .Some(m) { p.take(move m, lines.keeper) }
+            if (move lines.play.recv_timeout(if w.hidden { HIDDEN_NS } else { STILL_NS })).ok() is .Some(m) { p.take(move m, lines.keeper) }
         }
     }
     for x in move coming {
@@ -450,6 +454,7 @@ priv fn run(
     }
     p.figures.late = beat.late
     p.figures.missing = r.missing
+    p.figures.clips = p.e.scene.bank.figures().late
     p.figures.text = letters.worst
     p.figures.graphics = r.texture_bytes()
     let _ = letters.clear(mut r)

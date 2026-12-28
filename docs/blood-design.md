@@ -12,6 +12,8 @@ Status: being built. `blood/live/live.blood` is the contract; this page explains
 trance C:\path\to\show
 ```
 
+Without a folder it plays the one it was started in, which for a double-click on `trance.exe` is the one it lies in.
+
 - Every subfolder is a theme, named by its path. Files are sorted by what they are: pictures, clips, fonts, and words
   from `.txt` files. Every `.pattern` file is a pattern. Trance plays no sound files; a folder that holds some gets one
   note saying so.
