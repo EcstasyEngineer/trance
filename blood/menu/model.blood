@@ -24,7 +24,7 @@ priv fn title_of(s: Section) -> str {
 priv const PAGE: u64 = 40
 /// A changed pattern is tried once typing has paused this long.
 priv const SETTLE_MS: i64 = 400
-priv const NEW_TONE: live.Tone = live.Tone { hz: 200.0, binaural: 4.0, pulse: 0.0, db: -6.0 }
+priv const NEW_TONE: live.Tone = live.Tone { hz: live.Pitch(200.0), binaural: live.Beat(4.0), pulse: live.Beat(0.0), db: live.Balance(-6.0) }
 
 /// Something half typed. It wins over the stored value until it makes sense or the user moves on.
 @derive(Copy, Eq)

@@ -2,7 +2,7 @@ namespace ctl
 
 priv fn a_show() -> Sight {
     let show = live.Show {}
-    show.fps = 90
+    show.fps = live.Fps(90)
     show.themes.insert("coast/night 2.5", live.Theme { on: false, weight: 3 })
     show.themes.insert("sea.on", live.Theme {})
     show.inputs.insert("depth", 0.5)

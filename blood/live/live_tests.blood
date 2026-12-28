@@ -26,16 +26,27 @@ test "requests read as plain JSON" {
     assert std.json.decode<live.Request>("{\"play\":{\"source\":\"x\"}}")? == .Play { source: "x" }
 }
 
-test "the defaults are in range and nonsense is not" {
+test "nothing out of range can be read, and it is refused by name" {
+    for (text, name) in [
+        ("{\"fps\":0}", "fps"), ("{\"fps\":241}", "fps"), ("{\"zoom\":2}", "zoom"), ("{\"opacity\":-0.1}", "opacity")
+        ("{\"theme_seconds\":-3}", "theme_seconds"), ("{\"sound\":{\"volume\":1.5}}", "volume")
+        ("{\"sound\":{\"bed_db\":40}}", "bed_db"), ("{\"sound\":{\"bed\":[{\"hz\":5}]}}", "hz")
+        ("{\"sound\":{\"bed\":[{\"db\":60}]}}", "db"), ("{\"sound\":{\"bed\":[{\"pulse\":41}]}}", "pulse")
+    ] {
+        let r = try std.json.decode<live.Show>(text)
+        assert r is .Err(e) && e.format().contains("`$name`")
+        // The same as a change from a remote or an agent.
+        assert (try live.resolve("", json(text)?)) is .Err(_)
+    }
+}
+
+test "the default colours are colours and nonsense is not" {
     assert live.wrong_with(live.Show {}) is .None
-    assert live.wrong_with(live.Show { fps: 0 }) is .Some
-    assert live.wrong_with(live.Show { zoom: 2.0 }) is .Some
     assert live.wrong_with(live.Show { spiral: live.Spiral { a: "red" } }) is .Some
-    assert live.wrong_with(live.Show { sound: live.Sound { bed: [live.Tone { hz: 5.0 }] } }) is .Some
 }
 
 test "a show that says nothing about sound has the drone, and an empty list silences it" {
     let s = live.resolve("", json("{}")?)?
-    assert s.sound.bed.len() == 2 && s.sound.bed[0] == live.Tone { hz: 312.0, binaural: 3.0, pulse: 5.0 }
+    assert s.sound.bed.len() == 2 && s.sound.bed[0] == live.Tone { hz: live.Pitch(312.0), binaural: live.Beat(3.0), pulse: live.Beat(5.0) }
     assert live.resolve("{\"sound\":{\"bed\":[]}}", json("{}")?)?.sound.bed.is_empty()
 }

@@ -5,7 +5,8 @@
 /// record format that a listing makes unnecessary.
 namespace show
 
-priv struct Watch {
+/// Linear, so that a path that forgets `end_watch` does not compile.
+priv linear struct Watch {
     port: std.sys.WinWatchPort
     folder: std.sys.WinWatchDir
     cell: std.sys.WinWatchCell

@@ -409,22 +409,95 @@ test "opacity steps by a tenth and stays in range" {
     assert w.opacity == 0.0
 }
 
-/// Whatever arrives, in whatever batches, one reconcile settles it: the window matches the intent, a frame that
-/// hides leaves no overlay behind, and the next frame has nothing left to do.
-test "any run of requests settles in one frame" (seed: u64, mut t: std.Tape) {
-    let w = Wanted {}
-    let a = Applied {}
-    for _ in 0..30u64 {
-        for _ in 0..t.pick(4) {
-            let id = 1 + t.pick(9).to_u32()
-            if request_of(id) is .Some(r) { let _ = w.ask(r) }
-        }
-        let hidden = w.hidden
-        let c = plan(mut w, mut a)
-        assert w.hidden == hidden && a.hidden == hidden
-        assert a.overlay == w.overlay && !(c.hid && a.overlay)
-        assert !(c.assert_on && c.focused) && !(c.hid && c.focused)
-        assert !(w.focus && !w.hidden)
-        assert plan(mut w, mut a) == Change {}
+// Everything the tray, the hotkey, the menus and a remote can ask for, in every order, with frames in between: not a sample.
+
+@derive(Copy, Eq, Show, Hash)
+priv enum Hand { Asked(u32), Overlay(bool), Again, Frame }
+
+/// What is wanted, what is thought to be applied, and what the window has really been told.
+@derive(Copy, Eq, Hash)
+priv struct Seen {
+    wanted: [bool; 5]
+    applied: [bool; 2]
+    /// The bits of the wanted, the applied and the window's own opacity.
+    opacity: [u32; 3]
+    up: bool = true
+    over: bool = false
+    broken: bool = false
+}
+
+priv struct Pretend { forgetful: bool }
+
+/// `reconcile` with the window's calls written down instead of made. `forgetful` leaves the overlay on when hiding.
+priv fn Pretend.frame(m: Pretend, mut w: Wanted, mut a: Applied, mut s: Seen) {
+    let (hide, over) = (w.hidden, w.overlay && !(w.hidden && !a.hidden))
+    let c = plan(mut w, mut a)
+    if c.hid {
+        if !m.forgetful { s.over = false }
+        s.up = false
     }
+    if c.showed { s.up = true }
+    if c.assert_on {
+        s.over = true
+        s.opacity[2] = w.opacity.to_bits()
+    }
+    if c.assert_off { s.over = false }
+    // The window is as asked; the focus goes only to a window that can take it, and at once; an overlay is asked for again
+    // when the window comes back, in case Windows ignored it before; and then there is nothing left to do.
+    if s.up == hide || s.over != over || w.overlay != over || w.hidden != hide { s.broken = true }
+    if s.over && s.opacity[2] != w.opacity.to_bits() { s.broken = true }
+    if c.focused && (!s.up || s.over) || w.focus && s.up || c.showed && s.over && !c.assert_on { s.broken = true }
+    if !(plan(mut w, mut a) == Change {}) { s.broken = true }
+}
+
+impl verify.Model<Seen, Hand> for Pretend {
+    fn init(_m: Self, mut out: Vec<Seen>) {
+        let start = (0.5f32).to_bits()
+        out.push(Seen { wanted: [false; 5], applied: [false; 2], opacity: [start, start, start] })
+    }
+    fn actions(_m: Self, _s: Seen, mut out: Vec<Hand>) {
+        for id in 1..=9u32 { out.push(.Asked(id)) }
+        for a in [Hand.Overlay(true), Hand.Overlay(false), Hand.Again, Hand.Frame] { out.push(a) }
+    }
+    fn step(m: Self, s: Seen, h: Hand) -> Option<Seen> {
+        let n = s
+        let w = Wanted { hidden: s.wanted[0], overlay: s.wanted[1], paused: s.wanted[2], focus: s.wanted[3], reassert: s.wanted[4], opacity: std.f32.from_bits(s.opacity[0]) }
+        let a = Applied { hidden: s.applied[0], overlay: s.applied[1], opacity: std.f32.from_bits(s.opacity[1]) }
+        match h {
+            .Asked(id) => {
+                let from = w.opacity
+                if request_of(id) is .Some(r) { let _ = w.ask(r) }
+                // Three opacities stand for all: `plan` only asks whether two are the same.
+                w.opacity = if w.opacity > from { from + 0.5 } else if w.opacity < from { from - 0.5 } else { from }
+            }
+            .Overlay(on) => w.overlay = on
+            .Again => if w.overlay { w.reassert = true }
+            .Frame => m.frame(mut w, mut a, mut n)
+        }
+        n.wanted = [w.hidden, w.overlay, w.paused, w.focus, w.reassert]
+        n.applied = [a.hidden, a.overlay]
+        n.opacity = [w.opacity.to_bits(), a.opacity.to_bits(), n.opacity[2]]
+        .Some(n)
+    }
+    fn check(_m: Self, s: Seen, mut broken: Vec<verify.FailureId>) {
+        if s.broken { broken.push(verify.FailureId.invariant("window", .Custom("frame"))) }
+    }
+}
+
+impl verify.Named<Hand> for Pretend {
+    fn action_name(_m: Self, h: Hand) -> str { match h { .Asked(_) => "asked", .Overlay(_) => "overlay", .Again => "again", .Frame => "frame" } }
+}
+
+priv fn explored(forgetful: bool) -> verify.Proof<Hand> {
+    let sp = verify.spec<Pretend, Seen, Hand>(Pretend { forgetful })
+    let seen = sp.try_explore(.{ name: "window", max_states: .Some(2_000_000) })
+    seen.verdict.clone()
+}
+
+test "no order of requests leaves the window other than as asked" {
+    let proof = explored(false)
+    proof.assert_proved()
+    assert proof is .Proved { stats: .Graph { states, .. } } && states > 2_000
+    // The same search must notice when a rule is broken.
+    explored(true).assert_violated()
 }

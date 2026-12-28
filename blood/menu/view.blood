@@ -510,7 +510,7 @@ priv fn look_page(mut v: ui.View<Act>, m: Model) {
     heading(mut v, k, "Look", "")
     refused(mut v, m)
     card(mut v, k, "motion") { mut v =>
-        dial(mut v, k, "fps", "Speed", "${s.fps} steps/s", s.fps.to_f32(), Range { lo: 15.0, hi: 240.0, step: 1.0 }) { x, done => .Set { edit: .Fps { n: x.to_u32() }, done } }
+        dial(mut v, k, "fps", "Speed", "${s.fps.to_u64()} steps/s", s.fps.to_f32(), Range { lo: 15.0, hi: 240.0, step: 1.0 }) { x, done => .Set { edit: .Fps { n: x.to_u32() }, done } }
         dial(mut v, k, "zoom", "Zoom", "${fixed(s.zoom * 100.0, 0)}%", s.zoom, Range {}) { x, done => .Set { edit: .Zoom { x }, done } }
         hairline(mut v, k, 0)
         setting(mut v, k, "reverse", "Turn the spiral the other way", "") { mut v => switch(mut v, k, "switch", "Turn the spiral the other way", s.spiral.reverse, .Set { edit: .Reverse { on: !s.spiral.reverse }, done: true }) }
@@ -625,10 +625,10 @@ priv fn tone_row(mut v: ui.View<Act>, k: Look, i: u64, bed: Vec<live.Tone>, open
     }
     if !open { return }
     v.col("pane", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 12.0 } }) { mut v =>
-        dial(mut v, k, "pitch", "Pitch", "${fixed(t.hz, 0)} Hz", t.hz, Range { lo: 20.0, hi: 1000.0, step: 1.0, log: true }) { x, done => tone_to(bed, i, live.Tone { hz: x, ..t }, done) }
-        dial(mut v, k, "beat", "Left/right beat", hz(t.binaural, "off"), t.binaural, Range { lo: 0.0, hi: 40.0, step: 0.05 }) { x, done => tone_to(bed, i, live.Tone { binaural: x, ..t }, done) }
-        dial(mut v, k, "pulse", "Pulse", hz(t.pulse, "continuous"), t.pulse, Range { lo: 0.0, hi: 40.0, step: 0.05 }) { x, done => tone_to(bed, i, live.Tone { pulse: x, ..t }, done) }
-        dial(mut v, k, "level", "Balance", "${fixed(t.db, 1)} dB", t.db, Range { lo: -24.0, hi: 0.0, step: 0.5 }) { x, done => tone_to(bed, i, live.Tone { db: x, ..t }, done) }
+        dial(mut v, k, "pitch", "Pitch", "${fixed(t.hz, 0)} Hz", t.hz, Range { lo: 20.0, hi: 1000.0, step: 1.0, log: true }) { x, done => tone_to(bed, i, live.Tone { hz: live.Pitch.check(x) ?? t.hz, ..t }, done) }
+        dial(mut v, k, "beat", "Left/right beat", hz(t.binaural, "off"), t.binaural, Range { lo: 0.0, hi: 40.0, step: 0.05 }) { x, done => tone_to(bed, i, live.Tone { binaural: live.Beat.check(x) ?? t.binaural, ..t }, done) }
+        dial(mut v, k, "pulse", "Pulse", hz(t.pulse, "continuous"), t.pulse, Range { lo: 0.0, hi: 40.0, step: 0.05 }) { x, done => tone_to(bed, i, live.Tone { pulse: live.Beat.check(x) ?? t.pulse, ..t }, done) }
+        dial(mut v, k, "level", "Balance", "${fixed(t.db, 1)} dB", t.db, Range { lo: -24.0, hi: 0.0, step: 0.5 }) { x, done => tone_to(bed, i, live.Tone { db: live.Balance.check(x) ?? t.db, ..t }, done) }
         let rest: Vec<live.Tone> = []
         for j in 0..bed.len() { if j != i { rest.push(bed[j]) } }
         button(mut v, k, "remove", "Remove this tone", .Plain, true, .Set { edit: .Bed { tones: move rest }, done: true })
