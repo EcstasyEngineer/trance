@@ -14,11 +14,15 @@ pub enum Command {
     Warp { amp: f32, wavelength: f32, speed: f32 }
 }
 
-/// Draws `commands` in order into the current pass. Lay the text out first.
+/// Draws `commands` in order into the current pass. Lay the text out first. A picture that is not on the GPU yet is
+/// replaced by the one its layer drew last, with the zoom and opacity asked for now, and goes to the head of the queue.
 pub fn Renderer.play(mut r: Renderer, commands: [Command]) needs { stage.Gl11, stage.GlCall } {
+    let layer: u64 = 0
     for c in commands {
         match c {
             .Picture { picture, alpha, origin, zoom, slot } => {
+                let picture = r.stand_in(picture, layer)
+                layer += 1
                 r.draw_animation_or_image(.None, picture, alpha, origin, zoom, slot, { _ => false }, { _ => picture })
             }
             .Spiral { phase, width, kind } => r.draw_spiral(phase, width, kind)
@@ -28,4 +32,21 @@ pub fn Renderer.play(mut r: Renderer, commands: [Command]) needs { stage.Gl11, s
             .Warp { amp, wavelength, speed } => r.set_warp(amp, wavelength, speed)
         }
     }
+    if r.mutations_enabled() {
+        r.pictures.shown.truncate(layer)
+        r.pictures.sweep(r.gl)
+    }
+}
+
+/// `picture`, or what `layer` drew last if it is on its way. Nothing arrives within a frame, so all passes agree.
+fn Renderer.stand_in(mut r: Renderer, picture: core.Picture, layer: u64) -> core.Picture {
+    while r.pictures.shown.len() <= layer { r.pictures.shown.push(core.Picture {}) }
+    let known = r.pictures.find(picture.id) is .Some(_)
+    if known && !r.pictures.arrived(picture.id) {
+        if !r.pictures.wanted.contains(picture.id) { r.pictures.wanted.push(picture.id) }
+        if r.pictures.arrived(r.pictures.shown[layer].id) { return r.pictures.shown[layer] }
+        return picture
+    }
+    r.pictures.shown[layer] = picture
+    picture
 }

@@ -255,29 +255,85 @@ test "an alpha atlas and a white RGBA atlas draw alike, and one can grow under l
     } }
 }
 
-test "large pictures trickle in, and one that is drawn first is finished at once" {
-    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+fn show(id: u64, wide: u32, high: u32, zoom: f32) -> render.Command { .Picture { picture: core.Picture { id, width: wide, height: high }, alpha: 1.0, origin: 0.0, zoom, slot: .Primary } }
+
+/// One frame of `commands`, with a porter if there is one.
+fn turn(mut s: Stage, porter: Option<view render.Porter>, commands: [render.Command]) -> Vec<u8> needs { stage.Gl11, stage.GlCall } {
+    if porter is .Some(p) { s.r.trade(p) }
+    s.r.begin_frame(0.016)
+    s.r.begin_pass(target(s, .Desktop))
+    s.r.play(commands)
+    let out = frame(s)
+    s.r.end_pass()
+    out
+}
+
+/// The same story with and without a porter: a big picture is asked for the moment it is sent, while another waits.
+fn late(mut s: Stage, porter: Option<view render.Porter>) needs { stage.Gl11, stage.GlCall } fails { render.BadUpload } {
+    let small = core.Picture { id: 1, width: 160, height: 100 }
+    send(mut s, small, 0)?
+    let first = turn(mut s, porter, [])
+    for _ in 0..200u64 { if !s.r.arrived(1) { first = turn(mut s, porter, []) } }
+    first = turn(mut s, porter, [show(1, 160, 100, 0.0)])
+    assert lit(first)
+    send(mut s, core.Picture { id: 2, width: 4000, height: 3000 }, 1)?
+    send(mut s, core.Picture { id: 3, width: 1600, height: 1000 }, 0)?
+    // Dropped while it is the only thing to show, so it has to stay.
+    s.r.apply(.Drop { id: 1 })?
+    let frames: u64 = 0
+    while !s.r.arrived(3) && frames < 2000 {
+        let zoom = std.f32.min(0.5, frames.to_f32() / 10.0)
+        let seen = turn(mut s, porter, [show(3, 1600, 1000, zoom)])
+        frames += 1
+        assert lit(seen)
+        // The old picture goes on moving: the same content at the zoom asked for now.
+        if frames == 3 && !s.r.arrived(3) { assert differ(first, seen).1 > 0 }
+    }
+    // Asked for, so it overtook the one before it.
+    assert s.r.arrived(3) && s.r.missing == 0
+    let there = turn(mut s, porter, [show(3, 1600, 1000, 0.0)])
+    // The same ramp at ten times the size: all of it, upright, down to the bottom right.
+    for (x, y) in [(80u64, 50u64), (150, 92), (8, 6), (150, 6)] {
+        let a = pixel(first, x, y)
+        let b = pixel(there, x, y)
+        assert std.num.max(a.0, b.0) - std.num.min(a.0, b.0) <= 4 && std.num.max(a.1, b.1) - std.num.min(a.1, b.1) <= 4
+    }
+    assert s.r.pictures.find(1).is_none()
+    for _ in 0..2000u64 { if s.r.uploads_waiting() > 0 { let _ = turn(mut s, porter, [show(3, 1600, 1000, 0.0)]) } }
+    assert s.r.uploads_waiting() == 0
+    let big = turn(mut s, porter, [show(2, 4000, 3000, 0.0)])
+    assert pixel(big, 80, 98).1 > 230 && pixel(big, 80, 2).1 < 20
+}
+
+test "a picture that is late is stood in for by the last one, still moving, and is sent next" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall, std.tasks.PoolTasks } {
         let s = open()?
-        let big = core.Picture { id: 1, width: 1600, height: 1500 }
-        let next = core.Picture { id: 2, width: 1600, height: 1500 }
-        send(mut s, big, 0)?
-        send(mut s, next, 1)?
-        s.r.begin_frame(0.0)
-        assert s.r.uploads_waiting() == 2
-        s.r.begin_pass(target(s, .Desktop))
-        s.r.draw_picture(next, 1.0, 0.0, 0.0)
-        assert s.r.uploads_waiting() == 1
-        let hurried = frame(s)
-        // The bottom of the picture is there, though its turn had not come.
-        assert pixel(hurried, 80, 98).1 > 230
-        for _ in 0..3u64 { s.r.begin_frame(0.0) }
-        assert s.r.uploads_waiting() == 0
-        s.r.begin_pass(target(s, .Desktop))
-        s.r.draw_picture(next, 1.0, 0.0, 0.0)
-        assert differ(hurried, frame(s)) == (0, 0)
-        s.r.begin_pass(target(s, .Desktop))
-        s.r.draw_picture(big, 1.0, 0.0, 0.0)
-        assert pixel(frame(s), 80, 98).1 > 230
+        late(mut s, .None)?
+        assert s.r.pictures.dock.is_none()
+        let porter = render.Porter.new()
+        defer porter.release()
+        let orders = porter.orders()
+        let done = porter.done()
+        scope {
+            let task = fork { render.carry(orders, done) }
+            defer std.tasks.Task.join_ok(move task)
+            defer porter.close()
+            for id in 1..4u64 { s.r.apply(.Drop { id })? }
+            let _ = turn(mut s, .None, [])
+            late(mut s, .Some(porter))?
+            // Dropped halfway, and one sent again under the same name: neither may leave its rows in the other.
+            for i in 0..20u64 {
+                send(mut s, core.Picture { id: 9, width: 1600, height: 1000 }, (i % 2).to_u32())?
+                let _ = turn(mut s, .Some(porter), [])
+            }
+            for _ in 0..2000u64 { if s.r.uploads_waiting() > 0 { let _ = turn(mut s, .Some(porter), []) } }
+            assert s.r.arrived(9)
+            let last = turn(mut s, .Some(porter), [show(9, 1600, 1000, 0.0)])
+            send(mut s, core.Picture { id: 10, width: 1600, height: 1000 }, 1)?
+            for _ in 0..2000u64 { if s.r.uploads_waiting() > 0 { let _ = turn(mut s, .Some(porter), []) } }
+            assert differ(last, turn(mut s, .Some(porter), [show(10, 1600, 1000, 0.0)])) == (0, 0)
+        }
+        assert s.r.pictures.dock.is_some()
         close(move s)
     } }
 }

@@ -145,8 +145,10 @@ fn run() needs { stage.Win32, stage.Gl11, stage.GlCall, std.sys.Stdio } fails { 
     stage.close_window(window)
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
-    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    provide { std.Unsafe } { provide { stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, render.steady.Timer, std.tasks.PoolTasks } {
+        if args.len() > 0 && args[0] == "steady" { return render.steady.run(if args.len() > 1 { std.num.parse_u64(args[1]) ?? 180 } else { 180 }) }
         try {
             run()?
             0

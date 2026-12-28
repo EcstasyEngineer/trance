@@ -1,0 +1,132 @@
+/// Proves that arriving pictures do not hold up frames: a 3840x2160 scene of three 12-megapixel pictures, a spiral, a
+/// title and subtext plays against the display's own clock while a new picture arrives every sixth frame and is asked
+/// for at once. The window stays hidden; the scene goes to a framebuffer object. Exits 1 if a vertical blank was missed.
+///
+///     blood build render.bench.main -o render-bench.exe && render-bench.exe steady 180
+namespace render.steady
+
+const WIDE: u32 = 4000
+const HIGH: u32 = 3000
+const EVERY: u64 = 6
+
+/// Timer queries, which only this program needs.
+pub extern service Timer {
+    @indirect fn gen(fp: u64, n: i32, mut id: u32)
+    @indirect fn begin(fp: u64, target: u32, id: u32)
+    @indirect fn end(fp: u64, target: u32)
+    @indirect fn result(fp: u64, id: u32, name: u32, mut ns: u64)
+}
+
+fn ms(ns: u64) -> f64 { (ns / 1000).to_f64() / 1000.0 }
+
+fn say(name: str, mut v: Vec<u64>) needs { std.sys.Stdio } {
+    v.sort()
+    if v.is_empty() { return }
+    std.sys.Stdio.eprintln("$name: ${ms(v[v.len() / 2])} ms middle, ${ms(v[v.len() * 99 / 100])} for 99 in 100, ${ms(v[v.len() - 1])} worst")
+}
+
+/// Decoded pictures, as a loader would hand them over.
+fn load(out: std.sync.Channel<Vec<u8>>) {
+    let one = render.scene.pixels(WIDE, HIGH, 1)
+    let two = render.scene.pixels(WIDE, HIGH, 0)
+    let i: u64 = 0
+    while out.send(if i % 2 == 0 { one.clone() } else { two.clone() }) is .Ok(_) { i += 1 }
+}
+
+fn play(seconds: u64, arrivals: std.sync.Channel<Vec<u8>>, porter: render.Porter) -> u8 needs { stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, Timer, std.sys.Stdio } fails { stage.Error, render.BadUpload } {
+    let screen = stage.Screen.open(c"trance steady", stage.Options { mode: .Windowed { width: 640, height: 360 }, unmapped: true, grab_cursor: false })?
+    defer screen.close()
+    let r = render.Renderer.new(stage.load_gl()?)?
+    r.style = render.scene.style()
+    let .Some(canvas) = r.canvas(3840, 2160) else { fail .Context }
+    let t = render.Target { framebuffer: canvas.framebuffer, width: 3840, height: 2160 }
+    r.set_atlas(render.Atlas { id: 1, width: 256, height: 256, alpha: true, rows: 256 }, render.scene.atlas())?
+    let (gen, begin, end, result) = (stage.Win32.wgl_proc(c"glGenQueries"), stage.Win32.wgl_proc(c"glBeginQuery"), stage.Win32.wgl_proc(c"glEndQuery"), stage.Win32.wgl_proc(c"glGetQueryObjectui64v"))
+    let queries: [u32; 8] = [0; 8]
+    for i in 0..8u64 {
+        let id: u32 = 0
+        Timer.gen(gen, 1, mut id)
+        queries[i] = id
+    }
+    let period = 1.0e9 / 59.94
+    let warm: u64 = 120
+    let frames = warm + (seconds.to_f64() * 59.94).to_u64()
+    let cpu: Vec<u64> = Vec.with_capacity(frames)
+    let gpu: Vec<u64> = Vec.with_capacity(frames)
+    let gaps: Vec<u64> = Vec.with_capacity(frames)
+    let newest: u64 = 0
+    let shown: u64 = 0
+    let lines = render.scene.lines()
+    let last = std.perf.now_ns()
+    let began = last
+    for i in 0..frames {
+        let a = std.perf.now_ns()
+        Timer.begin(begin, 0x88BF, queries[i % 8])
+        if i % EVERY == 0 && arrivals.try_recv().ok() is .Some(rgba) {
+            newest += 1
+            r.apply(.Upload { picture: core.Picture { id: newest, width: WIDE, height: HIGH }, rgba: move rgba })?
+            if newest > 4 { r.apply(.Drop { id: newest - 4 })? }
+        }
+        trade(mut r, porter)
+        r.begin_frame(0.0167)
+        r.begin_pass(t)
+        r.layout_subtext(1, lines, render.scene.shape)
+        r.layout_title(1, "drift", render.scene.shape)
+        let zoom = (i % 600).to_f32() / 600.0
+        let commands: [render.Command; 6] = [
+            layer(newest, 1.0, zoom), layer(newest - std.num.min(newest, 1), 0.5, zoom / 2.0), layer(newest - std.num.min(newest, 2), 0.3, 0.2)
+            .Spiral { phase: zoom, width: 60, kind: 3 }, .Subtext { alpha: 0.5, origin: 0.2 }
+            .Title { origin: 0.0, zoom: 0.2, shadow_origin: 0.0, shadow_zoom: 0.1 }
+        ]
+        r.play(commands)
+        r.end_pass()
+        Timer.end(end, 0x88BF)
+        let b = std.perf.now_ns()
+        screen.present()
+        let now = std.perf.now_ns()
+        if i == warm { began = now }
+        if i > warm {
+            cpu.push(b - a)
+            gaps.push(now - last)
+            let ns: u64 = 0
+            Timer.result(result, queries[(i + 1) % 8], 0x8866, mut ns)
+            gpu.push(ns)
+        }
+        last = now
+    }
+    let missed: u64 = 0
+    for g in gaps { missed += (g.to_f64() / period + 0.4).to_u64().saturating_sub(1) }
+    let whole = ((last - began).to_f64() / period + 0.5).to_u64()
+    say("CPU a frame", mut cpu)
+    say("GPU a frame", mut gpu)
+    say("from one present to the next", mut gaps)
+    std.sys.Stdio.eprintln("$newest pictures of 48 MB arrived; ${gaps.len()} frames in $whole refreshes; $missed vertical blanks missed")
+    r.drop_canvas(canvas)
+    r.close()
+    if missed > 0 { 1 } else { 0 }
+}
+
+fn layer(id: u64, alpha: f32, zoom: f32) -> render.Command { .Picture { picture: core.Picture { id, width: WIDE, height: HIGH }, alpha, origin: 0.0, zoom, slot: .Primary } }
+
+fn trade(mut r: render.Renderer, porter: render.Porter) needs { stage.Gl11, stage.GlCall } { r.trade(porter) }
+
+pub fn run(seconds: u64) -> u8 needs { stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, Timer, std.tasks.Tasks, std.sys.Stdio } {
+    let arrivals: std.sync.Channel<Vec<u8>> = std.sync.Channel.new(2)
+    defer std.sync.Channel.release(move arrivals)
+    let porter = render.Porter.new()
+    defer porter.release()
+    let orders = porter.orders()
+    let done = porter.done()
+    scope {
+        let loader = fork { load(arrivals) }
+        defer std.tasks.Task.join_ok(move loader)
+        let carrier = fork { render.carry(orders, done) }
+        defer std.tasks.Task.join_ok(move carrier)
+        defer porter.close()
+        defer std.sync.Channel.close(arrivals)
+        try { play(seconds, arrivals, porter)? } catch {
+            stage.Error.Shader { log } => { std.sys.Stdio.eprintln(log); 2 }
+            _ => { std.sys.Stdio.eprintln("no OpenGL window"); 2 }
+        }
+    }
+}

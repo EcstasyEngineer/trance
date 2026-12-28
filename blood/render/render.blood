@@ -90,6 +90,8 @@ pub struct Renderer {
     priv run: Run
     priv corners: Vec<stage.Corner>
     priv replay: Replay
+    /// The driver has no memory to share, so the frame thread copies.
+    priv dockless: bool = false
     priv target: Target = Target { width: 0, height: 0 }
     priv elapsed: f64 = 0.0
     priv passes: u32 = 0
@@ -151,14 +153,36 @@ pub fn Renderer.close(move r: Renderer) needs { stage.Gl11, stage.GlCall } {
     for p in [r.image.id, r.text.id, r.spiral.id] { gl.drop_program(p) }
 }
 
-/// Queues or drops a picture. Pixels go to the GPU over the next frames, or at once if the picture is drawn first.
+/// Queues or drops a picture. Pixels go to the GPU over the next frames; choose the picture once `arrived` says it is
+/// there.
 pub fn Renderer.apply(mut r: Renderer, move op: core.TextureOp) needs { stage.Gl11 } fails { BadUpload } {
     r.texture = 0
     r.pictures.apply(r.gl, move op)?
 }
 
+/// Whether `id` can be drawn. One drawn sooner is not waited for: see `play`.
+pub fn Renderer.arrived(r: Renderer, id: u64) -> bool { r.pictures.arrived(id) }
+
 /// Pictures still on their way to the GPU.
-pub fn Renderer.uploads_waiting(r: Renderer) -> u64 { r.pictures.waiting.len() }
+pub fn Renderer.uploads_waiting(r: Renderer) -> u64 {
+    let n: u64 = 0
+    for l in r.pictures.live { if !l.texture.complete() { n += 1 } }
+    n
+}
+
+/// Lets the task that runs `carry(porter)` do the copying. Call it every frame, after `apply` and before `begin_frame`.
+pub fn Renderer.trade(mut r: Renderer, porter: Porter) needs { stage.Gl11, stage.GlCall } {
+    if r.pictures.dock.is_none() && r.dockless { return }
+    if r.pictures.dock.is_none() {
+        r.pictures.dock = r.gl.dock(BAYS * BAY_BYTES)
+        r.dockless = r.pictures.dock.is_none()
+        if r.pictures.dock is .Some(dock) { let _ = porter.orders.send(.Enter { calls: r.gl.docks, dock }) }
+    }
+    let .Some(dock) = r.pictures.dock else { return }
+    r.gl.unit0()
+    r.texture = 0
+    r.pictures.trade(r.gl, porter, dock)
+}
 
 pub fn Renderer.set_atlas(mut r: Renderer, a: Atlas, bytes: [u8]) needs { stage.Gl11, stage.GlCall } fails { BadUpload } {
     let row = a.width.to_u64() * (if a.alpha { 1u64 } else { 4 })
@@ -203,10 +227,11 @@ pub fn Renderer.begin_frame(mut r: Renderer, elapsed_seconds: f64) needs { stage
     r.elapsed = elapsed_seconds
     r.passes = 0
     r.layers.clear()
-    if r.pictures.waiting.len() > 0 {
+    if r.pictures.dock.is_none() && !r.pictures.waiting.is_empty() {
         r.gl.unit0()
-        r.pictures.pump(r.gl, FRAME_BYTES)
+        r.pictures.pump(r.gl)
     }
+    r.pictures.wanted.clear()
 }
 
 /// Clears `target` and draws there until `end_pass`.
@@ -304,12 +329,15 @@ pub fn Renderer.draw_picture(mut r: Renderer, picture: core.Picture, alpha: f32,
     let across = 2.0 * tiles(c * x, 1.0 + r.style.eye_spacing.abs()) - 1.0
     let down = 2.0 * tiles(c * y, 1.0) - 1.0
     let .Some(p) = lens.place(origin, zoom, x * across, y * down, 0.0, 0.0) else { return }
-    // Finishing an upload binds its texture.
-    if r.pictures.waiting.len() > 0 { r.texture = 0 }
-    let .Some(name) = r.pictures.ready(r.gl, picture.id) else {
+    let .Some(at) = r.pictures.find(picture.id) else {
         r.missing += 1
         return
     }
+    if !r.pictures.live[at].texture.complete() {
+        if !r.pictures.wanted.contains(picture.id) { r.pictures.wanted.push(picture.id) }
+        return
+    }
+    let name = r.pictures.live[at].texture.name
     let u = r.image
     r.use_program(u.id, r.shapes.array)
     r.use_texture(name)
