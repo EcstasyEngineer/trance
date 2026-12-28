@@ -123,6 +123,16 @@ test "a theme of which nothing can be shown leaves the rotation, until a file of
     assert b.slots[0] == 2 || b.slots[1] == 2 || b.slots[2] == 2
 }
 
+test "nobody waits for a theme of which nothing can be shown" {
+    for film in [false, true] {
+        let b = Bank.new(Options { root: "", width: 1920, height: 1080, memory: Memory { graphics: 60 * MB, main: 32 * MB }, seed: 7, film })
+        let s = Stage {}
+        b.apply(told([a_theme(1, 1, some_files(1, "2x1-*.png", 3)), a_theme(2, 9, [], some_files(2, "broken-*.gif", 2, 500), ["WORDS"])]))
+        for _ in 0..200u64 { s.turn(mut b, 0) }
+        assert !b.hungry() && b.change_themes() is .Alone
+    }
+}
+
 test "when themes change, each picture and movie stays until its own next cut" {
     let b = a_bank(300)
     let s = Stage {}

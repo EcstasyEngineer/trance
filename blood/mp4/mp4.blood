@@ -35,6 +35,8 @@ pub struct Options {
     pub codec: Codec = .H264
     /// Use the graphics chip's encoder where there is one.
     pub hardware: bool = true
+    /// Take the place of a film that is there already. Otherwise it is left alone, also one that appears meanwhile.
+    pub replace: bool = true
 }
 
 @derive(Copy, Eq, Show)
@@ -112,7 +114,7 @@ pub fn open(path: str, o: Options) -> Movie needs { Win } fails { Error } {
     let height = o.height + o.height % 2
     let whole = std.sys.to_win32_wide_path(path)
     let part = std.sys.to_win32_wide_path("$path.part")
-    may_replace(whole)?
+    may_replace(whole, o.replace)?
     may_write(part)?
     let cookie = start_media()?
     errdefer stop_media(cookie)
@@ -177,8 +179,9 @@ pub fn finish(move m: Movie) needs { Win } fails { Error } {
         cancel(move m)
         fail e
     }
+    let how = if m.o.replace { REPLACE } else { 0 }
     let (part, path) = close(move m)
-    if Win.file_move(part, path, REPLACE) == 0 { fail .CannotWrite { code: Win.last_error() } }
+    if Win.file_move(part, path, how) == 0 { fail .CannotWrite { code: Win.last_error() } }
 }
 
 /// Stops and removes what was written.
@@ -198,10 +201,14 @@ priv fn close(move m: Movie) -> (Vec<u16>, Vec<u16>) needs { Win } {
 
 /// Refuses before any work is done what could not be put in place at the end: a folder, a file that is read-only, or one
 /// that is open elsewhere.
-priv fn may_replace(path: [u16]) needs { Win } fails { Error } {
+priv fn may_replace(path: [u16], wanted: bool) needs { Win } fails { Error } {
     let file = Win.file_open(path, FILE_WRITE | FILE_DELETE, 0, 0, OPEN_EXISTING, 0, 0)
-    if file != NO_FILE { let _ = Win.close_handle(file); return }
     let code = Win.last_error()
+    if file != NO_FILE {
+        let _ = Win.close_handle(file)
+        if wanted { return }
+        fail .CannotWrite { code: FILE_EXISTS }
+    }
     if code != FILE_NOT_FOUND { fail .CannotWrite { code } }
 }
 

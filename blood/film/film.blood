@@ -1,0 +1,93 @@
+/// Films a show: the engine, the bank and the renderer as in a player, but for a clock that waits for them.
+///
+/// The bank and the engine go on in steps of a 120th of a second or less, however many pictures a second the film has, and the
+/// bank takes no step before the last one is done. So the same show and seed give the same film, and one with half the pictures
+/// has every second picture of the other.
+namespace film
+
+pub struct Failed { pub why: str }
+
+/// Steps a second of the bank and the engine, at least.
+priv const STEPS: u32 = 120
+/// Pictures, clips and themes that have not moved at all for this long are not waited for any more.
+priv const STUCK_NS: u64 = 60_000_000_000
+priv const RATE: u64 = 48_000
+
+/// Makes the film, and gives back what is worth telling the owner. After a failure, or a stop, nothing of it is left. `stop` is called
+/// for each picture, and while waiting for one, with the pictures done so far. True stops the film, with an empty `why`.
+pub fn make(p: Plan, stop: u64 -> bool from { stop }) -> Vec<str> needs { stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, themes.Os, show.Native, mp4.Win, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    if !p.replace && (std.sys.Fs.exists(p.film) ?? false) { fail Failed { why: "${p.film} is there already. Add \"replace\" to write over it." } }
+    let what = read(p.show)?
+    let o = mp4.Options { width: p.width, height: p.height, fps: p.fps, quality: p.quality, sample_rate: RATE.to_u32(), replace: p.replace }
+    let movie = mp4.open(p.film, o) catch { e => fail Failed { why: spoilt(p.film, e) } }
+    let end = try perform(p, move what, mut movie, stop)
+    match move end {
+        .Ok(notes) => {
+            mp4.finish(move movie) catch { e => fail Failed { why: spoilt(p.film, e) } }
+            notes
+        }
+        .Err(e) => {
+            mp4.cancel(move movie)
+            fail e
+        }
+    }
+}
+
+priv fn spoilt(film: str, e: mp4.Error) -> str {
+    match e {
+        .CannotWrite { code: 2 | 3 } => "There is no folder for $film."
+        .CannotWrite { code: 5 } => "$film cannot be written: it is read-only, a folder, or not yours to change."
+        .CannotWrite { code: 32 } => "$film is open in another program."
+        .CannotWrite { code: 80 | 183 } => "Another $film has come in the meantime. This one is beside it, as $film.part."
+        _ => "$film was not made: ${e.text()}."
+    }
+}
+
+/// A show as it was when the film was begun. What changes on disk after that is for the next film.
+priv struct Read { root: str, updates: Vec<show.Update>, patterns: Vec<show.Pattern>, show: live.Show, notes: Vec<str> }
+
+priv fn read(folder: str) -> Read needs { show.Native, std.sys.Fs, std.sys.Clock } fails { Failed } {
+    let check: fn(str) -> Option<show.Fault> = { source =>
+        match try lang.read(source) { .Ok(_) => .None, .Err(e) => .Some(show.Fault { line: e.line, col: e.col, why: e.message.clone() }) }
+    }
+    let builtin = [show.Builtin { name: b.name.clone(), source: lang.builtin(b.kind) } for b in lang.BUILTINS]
+    let f = show.open(folder, show.Options { check, builtin }) catch { show.Refused { why } => fail Failed { why } }
+    let updates: Vec<show.Update> = []
+    let more = true
+    while more {
+        if f.poll() is .Some(u) {
+            more = u.more
+            updates.push(move u)
+        }
+    }
+    let r = Read { root: f.root().to_owned(), updates: move updates, patterns: f.catalog().patterns.clone(), show: f.show().to_owned(), notes: f.notes().to_owned() }
+    f.close()
+    // A film is always seen and heard.
+    r.show.paused = false
+    r.show.screen = .Full
+    r
+}
+
+priv fn perform(p: Plan, move what: Read, mut movie: mp4.Movie, stop: u64 -> bool from { stop }) -> Vec<str> needs { stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, themes.Os, mp4.Win, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    let loader = themes.Loader.start() catch { _ => fail Failed { why: "Windows starts no more threads." } }
+    let Read { root, updates, patterns, show: settings, notes } = move what
+    let system_font = themes.system_font({ path => std.sys.Fs.exists(path) ?? false })
+    let bank = themes.Bank.new(themes.Options { root: root.clone(), width: p.width, height: p.height, memory: themes.Memory.of(themes.ram()), system_font, seed: p.seed, film: true })
+    for u in move updates { bank.apply(move u) }
+    let e = engine.Engine.new(move bank, p.seed)
+    e.apply(settings)
+    e.patterns([engine.Entry { id: x.id, rev: x.rev, weight: x.weight, name: x.name.clone() } for x in patterns])
+    let c = Camera { e: move e, loader: move loader, patterns: move patterns, letters: Letters.new(p.height), notes: move notes }
+    let end = try c.film(p, settings, mut movie, stop)
+    let Camera { e, loader, letters, notes, .. } = move c
+    for n in e.scene.bank.notes() {
+        let line = if n.file.is_empty() { n.text.clone() } else { "${n.file} ${n.text}" }
+        // A clip can have been tried for more than one theme.
+        if !notes.contains(line) { notes.push(move line) }
+    }
+    for path in letters.bad { notes.push("${if path.starts_with("$root/") { path[root.len() + 1..] } else { path }} cannot be read as a font, so its words are missing") }
+    let bank = move e.scene.bank
+    loader.close(move bank)
+    end?
+    notes
+}

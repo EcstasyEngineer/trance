@@ -437,7 +437,10 @@ priv fn Bank.leave(mut b: Bank, id: u32) {
     if id == NONE || b.is_on(id) { return }
     let .Some(i) = b.at(id) else { return }
     while !b.themes[i].resident.is_empty() { b.unload(i, 0) }
+    // One that left because nothing of it can be shown stays out until something of it changes.
+    let barren = b.themes[i].barren
     b.themes[i].refresh()
+    b.themes[i].barren = barren
 }
 
 /// The next theme is ready to be shown.

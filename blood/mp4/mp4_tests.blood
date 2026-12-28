@@ -66,6 +66,24 @@ test "nothing is lost or left behind when a film cannot be written" {
     } }
 }
 
+test "a film that is there already is only replaced if that is wanted" {
+    provide { std.Unsafe, std.sys.Host } { provide { Win } {
+        let dir = std.r#test.TempDir.with_prefix("mp4")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("film.mp4")?
+        let o = Options { replace: false, sample_rate: 0, ..SMALL }
+        let m = open(path, o)?
+        // Somebody else's comes in the meantime.
+        let other = try { std.sys.write_text(path, "another film")? }
+        let fed = try { m.picture(draw(o, 0))? }
+        let end = try { finish(move m)? }
+        assert other is .Ok(_) && fed is .Ok(_) && end is .Err(.CannotWrite { .. })
+        assert std.sys.Fs.read_text(path)? == "another film" && std.sys.Fs.exists("$path.part")?
+        assert refusal(path, o) == .Some(.CannotWrite { code: 80 })
+        assert std.sys.Fs.read_text(path)? == "another film"
+    } }
+}
+
 test "what makes no sense is refused" {
     provide { std.Unsafe } { provide { Win } {
         assert refusal("x.mp4", Options { width: 0, ..SMALL }) == .Some(.BadInput)

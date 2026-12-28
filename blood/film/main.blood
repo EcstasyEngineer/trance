@@ -1,0 +1,82 @@
+/// `trance-render SHOW FILM.mp4 LENGTH`: makes a film of a show.
+///
+///     blood build film.main --opt z --lto full -o trance-render.exe
+namespace film
+
+/// Exit status: 0 when the film is there, 1 when it is not, 2 when the words made no sense.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.Unsafe } { provide { stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, themes.Os, show.Native, mp4.Win, Console, std.tasks.PoolTasks } {
+        // Names can hold any letter, and a console otherwise shows bytes in an old code page.
+        let page = if std.sys.Stdio.is_tty(1) || std.sys.Stdio.is_tty(2) { Console.code_page() } else { 0 }
+        if page != 0 { let _ = Console.set_code_page(65001) }
+        let status = run(std.os.args())
+        if page != 0 { let _ = Console.set_code_page(page) }
+        status
+    } }
+}
+
+priv fn run(words: Vec<str>) -> u8 needs { stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, themes.Os, show.Native, mp4.Win, Console, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    if words.is_empty() || words[0] == "help" || words[0] == "--help" || words[0] == "/?" {
+        say("$HELP\n")
+        return 0
+    }
+    let p = plan(words) catch { Wrong { why } => {
+        std.sys.Stdio.eprintln("$why\nWith nothing after it, trance-render says how it is used.")
+        return 2
+    } }
+    let event = listen()
+    let line = Line { all: p.pictures(), fps: p.fps, on: std.sys.Stdio.is_tty(2), start: std.perf.now_ns() }
+    let end = try make(p) { done =>
+        line.tell(done)
+        asked(event)
+    }
+    line.clear()
+    let took = clock((std.perf.now_ns() - line.start) / 1_000_000_000)
+    match move end {
+        .Ok(notes) => {
+            say("${p.film}: ${clock(p.seconds)} long, made in $took\n")
+            for n in notes { say("- $n\n") }
+            0
+        }
+        .Err(e) => {
+            std.sys.Stdio.eprintln(if e.why.is_empty() { "Stopped. Nothing is left of the film." } else { e.why })
+            1
+        }
+    }
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(text) }
+
+/// The one line that says how far it is.
+priv struct Line { all: u64, fps: u32, on: bool, start: u64, next: u64 = 0, first: u64 = 0, width: u64 = 0 }
+
+priv fn Line.tell(mut l: Line, done: u64) needs { std.sys.Stdio } {
+    let now = std.perf.now_ns()
+    if !l.on || now < l.next { return }
+    l.next = now + 250_000_000
+    // Loading the first pictures says nothing about how fast it will be.
+    if done == 0 { l.first = now }
+    l.put(progress(done, l.all, l.fps, now - l.first))
+}
+
+priv fn Line.put(mut l: Line, text: str) needs { std.sys.Stdio } {
+    let out = "\r$text"
+    for _ in text.len()..l.width { out.push(" ") }
+    l.width = text.len()
+    let _ = try std.sys.Stdio.write_err_bytes(out)
+}
+
+priv fn Line.clear(mut l: Line) needs { std.sys.Stdio } {
+    if l.width == 0 { return }
+    l.put("")
+    let _ = try std.sys.Stdio.write_err_bytes("\r")
+}
+
+/// `done` of `all` pictures in `ns`.
+fn progress(done: u64, all: u64, fps: u32, ns: u64) -> str {
+    let f = fps.to_u64()
+    let far = "${done * 100 / all}%, ${clock(done / f)} of ${clock(all / f)}"
+    if done == 0 || ns < 1_000_000_000 { return far }
+    let speed = done.to_f64() * 1.0e9 / ns.to_f64()
+    "$far, ${speed.round().to_u64()} pictures a second, ${clock(((all - done).to_f64() / speed).ceil().to_u64())} left"
+}
