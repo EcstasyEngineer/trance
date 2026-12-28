@@ -14,7 +14,7 @@ released as v4.0. No Blood branch contains any of it. Making this `master` as it
 | **The version 4 pattern language**: `parallel`, `sequence`, `cycle`, in text or JSON, with a web composer. Version 3 was removed there. | Version 3 only, with its own additions (inputs, live editing). A version 4 pattern file will not load. |
 | **Theme rotation on a clock**: every 20 s of playback, or by chance at each section, or off, and a "next" button. Font and spiral shape are drawn again with it. | Only the older rule: at the start of a pattern, once `theme_seconds` (17) have passed, three times in four. The importer names the new settings as "not known here" (ran). |
 | **Eight drones** to choose from: bimbo-drone, reactor, descent, dreamy, celestial, warm, floating, sacred. | One, 312 and 60 Hz. |
-| Weighted inheritance for words, clips and sounds, not only pictures | See 4 |
+| Weighted inheritance for words, clips and sounds, not only pictures | See 5 |
 | Pinned words shown whole and in order, with captions repeating them | `words.say` exists; order and echo are not specified |
 | Mute the drone alone, from the tray | Only mute everything, or empty the list |
 | Repeatable preview without a window | None in the new design |
@@ -41,25 +41,29 @@ Most important first.
    2048, 0. The count starts again whenever another pattern plays in between, so in the normal mix it hardly ever moves. The
    original, and version 4, spread it over the cuts (35 of 140). `docs/spec-grammar-v3.md` describes this as intended; it
    is a fault copied from the C++.
-4. **Weighted inheritance cannot be done fully from what the folder code hands over.** Each file says which folder it came
+4. **`simple` is half of what it was.** The original drew two pictures at once: the main theme's, and half a turn later the
+   other theme's over it at half strength. It was cut to one picture in December 2017. An audit on `origin/main`
+   (`docs/exploration/v4/PARALLEL-IDENTITY-AUDIT.md`) found this from the owner's memory of it, and version 4 put it back
+   under the name `parallel`. Blood has the single picture.
+5. **Weighted inheritance cannot be done fully from what the folder code hands over.** Each file says which folder it came
    from, so pictures, clips and sounds can be weighted. Three gaps:
    - Words are one flat list with no source, so a small folder's words drown in a large parent's.
    - `only` on a child sets its parent's weight to 0 (ran: parent 5 became 0). The C++ keeps the parent's own weight for
      the mix, so playing one theme alone changes its mix here.
    - The rebuilt bank (`blood/bank2`) deals from one flat deck in the parts written so far; the part that would choose the
      source is not there yet. The old Blood bank does weight pictures, and its tests pass (ran, 29 of 29).
-5. **Nothing asks for "next".** No `Request` brings in the next theme or pattern. Someone running a session from `tist` will
+6. **Nothing asks for "next".** No `Request` brings in the next theme or pattern. Someone running a session from `tist` will
    want that before most settings. The C++ now has it.
-6. **`zoom` lost its partner.** `draw_depth` in `system.json` sets how strong the approach is, on the desktop too. It is in
+7. **`zoom` lost its partner.** `draw_depth` in `system.json` sets how strong the approach is, on the desktop too. It is in
    neither the contract nor the importer, so anyone who changed it gets a different look. Eye spacing is missing too, and
    the headset needs it.
-7. **Linux** builds in the C++, as experimental. Blood is Windows only, and the design does not say so.
-8. **The guide for agents gives wrong advice.** `blood/ctl/guide.blood` says never to cut faster than 21 ticks and that the
+8. **Linux** builds in the C++, as experimental. Blood is Windows only, and the design does not say so.
+9. **The guide for agents gives wrong advice.** `blood/ctl/guide.blood` says never to cut faster than 21 ticks and that the
    player holds cuts back. Both were dropped today, and three of the eight patterns break that rule on purpose.
-9. **TGA, PSD, HDR, PPM, PGM and QOI** are taken for pictures by `blood/show/kinds.blood` (ran for TGA: listed, no note),
+10. **TGA, PSD, HDR, PPM, PGM and QOI** are taken for pictures by `blood/show/kinds.blood` (ran for TGA: listed, no note),
    but the new decoders in `blood/media` read none of them. The C++ reads all but QOI. Either report them as unreadable or
    read them. AIFF sound is also gone; that one is reported.
-10. **Phrases with `|`** are being split into wordings in `blood/bank2`. Only the spacing of repeats was agreed. This is a
+11. **Phrases with `|`** are being split into wordings in `blood/bank2`. Only the spacing of repeats was agreed. This is a
     feature nobody asked for, and it changes text that contains `|`.
 
 ## Kept and working
@@ -115,9 +119,10 @@ To bring it back:
 
 ## What the original patterns did that these do not
 
-The original drawing code cannot be looked up: `docs/intent-screenplays.md` points at commit `ae7d94c`, which is in
-no branch here since the history was rewritten. What is left is that page and the comments in `builtin_patterns_v3.cpp`.
-An old clone with that commit would settle gate 2 better than the version 3 text can.
+The original drawing code is not in this repository: `docs/intent-screenplays.md` points at commit `ae7d94c`, which went
+when the history was rewritten. The audit named above read it from an old copy kept on this computer. I did not go looking
+in other folders for it, so this table rests on that page, that audit and the comments in `builtin_patterns_v3.cpp`. The
+old copy is the thing to compare against if "as it was" means the original and not version 3.
 
 | Pattern | For | Known differences from the original |
 |---|---|---|
@@ -125,7 +130,7 @@ An old clone with that commit would settle gate 2 better than the version 3 text
 | `slow_flash` | Slow against fast | No call and answer between caption and word; fast words do not blink |
 | `sub_text` | A wall of words | No phrase spelled out in front; themes by lot, not in turn; the refill does not slow from pass to pass |
 | `flash_text` | Melting | Words stay on through the whole dissolve; no moving dissolve |
-| `simple` | A resting base | No whole phrase. **The original drew two pictures, half a turn apart.** Version 4 brought that back as `parallel`. |
+| `simple` | A resting base | One picture where there were two, see 4; no whole phrase |
 | `super_parallel` | A stack of three | No solos |
 | `animation` | The moving picture is the subject | Close: the still fades over 8 ticks, not 16, to keep the empty half |
 | `super_fast` | A held picture out of a blur | No glimpse of the next cut; no change of theme after a hold |
