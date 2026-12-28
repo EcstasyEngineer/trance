@@ -179,22 +179,38 @@ test "every spiral matches the C++ in every eye" {
 }
 
 fn atlas(mut s: Stage) needs { stage.Gl11, stage.GlCall } fails { render.BadUpload } {
-    s.r.set_atlas(render.Atlas { id: 1, width: 256, height: 256, alpha: true, rows: 256 }, render.scene.atlas())?
+    s.r.set_atlas(render.Atlas { id: 1, size: 256, w: 256, h: 256 }, render.scene.atlas())?
 }
 
-test "subtext matches the C++ in every eye" {
+test "title, subtext and small text match the C++ in every eye" {
     provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
         let s = open()?
         atlas(mut s)?
         let texture = s.gl.texture(256, 256, false)
         s.gl.write_rows(s.gl.buffer(), 0, 256, 256, stage.RGBA, render.scene.atlas_rgba())
         let size = (256u32, 256u32)
+        let run = render.Run.new()
+        render.scene.shape("drift down", mut run)
+        let small = render.Run.new()
+        render.scene.shape("softly", mut small)
         for eye in [render.Eye.Desktop, render.Eye.Left, render.Eye.Right] {
             let cpp = render.reference.Cpp.new(s.gl, s.r.style, target(s, eye))?
+            let shadow = render.quantise(s.r.style.shadow_text, 1.0)
+            let main = render.quantise(s.r.style.main_text, 1.0)
             let faint = render.quantise(s.r.style.shadow_text, 0.7)
             s.r.begin_frame(0.0)
             s.r.begin_pass(target(s, eye))
             let v = s.r.view()
+            s.r.layout_title(1, "drift down", render.scene.shape)
+            s.r.draw_title(0.2, 0.6, 0.5, 0.1)
+            let mine = frame(s)
+            let scale = render.title_scale(run.width, run.height, v)
+            render.reference.begin(cpp)
+            render.reference.text(cpp, texture, size, run, shadow, 1.2 * scale, 0.0, 0.0, 0.5, 0.3)
+            render.reference.text(cpp, texture, size, run, main, scale, 0.0, 0.0, 0.2, 0.4)
+            assert lit(mine) && differ(mine, frame(s)).1 == 0
+
+            s.r.begin_pass(target(s, eye))
             s.r.layout_subtext(1, render.scene.lines(), render.scene.shape)
             s.r.draw_subtext(0.7, 0.4)
             let rows = frame(s)
@@ -202,13 +218,21 @@ test "subtext matches the C++ in every eye" {
             render.reference.subtext(cpp, texture, size, render.scene.lines(), v, faint, 0.4, 0.4, render.scene.shape)
             let (_, count) = differ(rows, frame(s))
             assert lit(rows) && count == 0
+
+            s.r.begin_pass(target(s, eye))
+            s.r.layout_small(1, "softly", render.scene.shape)
+            s.r.draw_small_subtext(0.7, 0.4, 0.25, -0.5)
+            let one = frame(s)
+            render.reference.begin(cpp)
+            render.reference.text(cpp, texture, size, small, faint, render.small_height(v) / (small.height / v.height.to_f32()), 0.125, -0.25, 0.4, 0.4)
+            assert lit(one) && differ(one, frame(s)).1 == 0
         }
         assert s.r.missing == 0
         close(move s)
     } }
 }
 
-test "an alpha atlas and a white RGBA atlas draw alike, and one can grow under laid-out text" {
+test "an atlas can grow under laid-out text, and takes letters one at a time" {
     provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
         let s = open()?
         atlas(mut s)?
@@ -216,44 +240,110 @@ test "an alpha atlas and a white RGBA atlas draw alike, and one can grow under l
         s.r.begin_pass(target(s, .Desktop))
         s.r.layout_title(1, "drift", render.scene.shape)
         s.r.draw_title(0.0, 0.0, 0.0, 0.0)
-        let alpha = frame(s)
-        s.r.set_atlas(render.Atlas { id: 1, width: 256, height: 256, alpha: false, rows: 0 }, render.scene.atlas_rgba())?
+        let before = frame(s)
+        // In the middle of a pass, as the letters of a new word come.
         s.r.begin_pass(target(s, .Desktop))
+        s.r.set_atlas(render.Atlas { id: 1, size: 512, x: 300, y: 300, w: 2, h: 3 }, [1, 2, 3, 4, 5, 6])?
         s.r.draw_title(0.0, 0.0, 0.0, 0.0)
-        assert lit(alpha) && differ(alpha, frame(s)).1 == 0
-        let taller = render.scene.atlas()
-        taller.resize_u8(256 * 512, 0)
-        s.r.set_atlas(render.Atlas { id: 1, width: 256, height: 512, alpha: true, rows: 0 }, taller)?
+        assert lit(before) && differ(before, frame(s)) == (0, 0)
+        // The same atlas, a sixteenth at a time.
+        let whole = render.scene.atlas()
+        for i in 0..16u32 {
+            let part: Vec<u8> = []
+            let (x, y) = (i % 4 * 64, i / 4 * 64)
+            for row in 0..64u32 { let at = ((y + row) * 256 + x).to_u64(); part.push_bytes(whole[at..at + 64]) }
+            s.r.set_atlas(render.Atlas { id: 2, size: 256, x, y, w: 64, h: 64 }, part)?
+        }
         s.r.begin_pass(target(s, .Desktop))
+        s.r.layout_title(2, "drift") { text, mut run =>
+            render.scene.shape(text, mut run)
+            run.atlas = 2
+        }
         s.r.draw_title(0.0, 0.0, 0.0, 0.0)
-        assert differ(alpha, frame(s)).1 == 0
+        assert differ(before, frame(s)) == (0, 0) && stage.Gl11.get_error() == 0
         close(move s)
     } }
 }
 
-test "large pictures trickle in, and one that is drawn first is finished at once" {
-    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+fn show(id: u64, wide: u32, high: u32, zoom: f32) -> render.Command { .Picture { picture: core.Picture { id, width: wide, height: high }, alpha: 1.0, origin: 0.0, zoom, slot: .Primary } }
+
+/// One frame of `commands`, with a porter if there is one.
+fn turn(mut s: Stage, porter: Option<view render.Porter>, commands: [render.Command]) -> Vec<u8> needs { stage.Gl11, stage.GlCall } {
+    if porter is .Some(p) { s.r.trade(p) }
+    s.r.begin_frame(0.016)
+    s.r.begin_pass(target(s, .Desktop))
+    s.r.play(commands)
+    let out = frame(s)
+    s.r.end_pass()
+    out
+}
+
+/// The same story with and without a porter: a big picture is asked for the moment it is sent, while another waits.
+fn late(mut s: Stage, porter: Option<view render.Porter>) needs { stage.Gl11, stage.GlCall } fails { render.BadUpload } {
+    let small = core.Picture { id: 1, width: 160, height: 100 }
+    send(mut s, small, 0)?
+    let first = turn(mut s, porter, [])
+    for _ in 0..200u64 { if !s.r.arrived(1) { first = turn(mut s, porter, []) } }
+    first = turn(mut s, porter, [show(1, 160, 100, 0.0)])
+    assert lit(first)
+    send(mut s, core.Picture { id: 2, width: 4000, height: 3000 }, 1)?
+    send(mut s, core.Picture { id: 3, width: 1600, height: 1000 }, 0)?
+    // Dropped while it is the only thing to show, so it has to stay.
+    s.r.apply(.Drop { id: 1 })?
+    let frames: u64 = 0
+    while !s.r.arrived(3) && frames < 2000 {
+        let zoom = std.f32.min(0.5, frames.to_f32() / 10.0)
+        let seen = turn(mut s, porter, [show(3, 1600, 1000, zoom)])
+        frames += 1
+        assert lit(seen)
+        // The old picture goes on moving: the same content at the zoom asked for now.
+        if frames == 3 && !s.r.arrived(3) { assert differ(first, seen).1 > 0 }
+    }
+    // Asked for, so it overtook the one before it.
+    assert s.r.arrived(3) && s.r.missing == 0
+    let there = turn(mut s, porter, [show(3, 1600, 1000, 0.0)])
+    // The same ramp at ten times the size: all of it, upright, down to the bottom right.
+    for (x, y) in [(80u64, 50u64), (150, 92), (8, 6), (150, 6)] {
+        let a = pixel(first, x, y)
+        let b = pixel(there, x, y)
+        assert std.num.max(a.0, b.0) - std.num.min(a.0, b.0) <= 4 && std.num.max(a.1, b.1) - std.num.min(a.1, b.1) <= 4
+    }
+    assert s.r.pictures.find(1).is_none()
+    for _ in 0..2000u64 { if s.r.uploads_waiting() > 0 { let _ = turn(mut s, porter, [show(3, 1600, 1000, 0.0)]) } }
+    assert s.r.uploads_waiting() == 0
+    let big = turn(mut s, porter, [show(2, 4000, 3000, 0.0)])
+    assert pixel(big, 80, 98).1 > 230 && pixel(big, 80, 2).1 < 20
+}
+
+test "a picture that is late is stood in for by the last one, still moving, and is sent next" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall, std.tasks.PoolTasks } {
         let s = open()?
-        let big = core.Picture { id: 1, width: 1600, height: 1500 }
-        let next = core.Picture { id: 2, width: 1600, height: 1500 }
-        send(mut s, big, 0)?
-        send(mut s, next, 1)?
-        s.r.begin_frame(0.0)
-        assert s.r.uploads_waiting() == 2
-        s.r.begin_pass(target(s, .Desktop))
-        s.r.draw_picture(next, 1.0, 0.0, 0.0)
-        assert s.r.uploads_waiting() == 1
-        let hurried = frame(s)
-        // The bottom of the picture is there, though its turn had not come.
-        assert pixel(hurried, 80, 98).1 > 230
-        for _ in 0..3u64 { s.r.begin_frame(0.0) }
-        assert s.r.uploads_waiting() == 0
-        s.r.begin_pass(target(s, .Desktop))
-        s.r.draw_picture(next, 1.0, 0.0, 0.0)
-        assert differ(hurried, frame(s)) == (0, 0)
-        s.r.begin_pass(target(s, .Desktop))
-        s.r.draw_picture(big, 1.0, 0.0, 0.0)
-        assert pixel(frame(s), 80, 98).1 > 230
+        late(mut s, .None)?
+        assert s.r.pictures.dock.is_none()
+        let porter = render.Porter.new()
+        defer porter.release()
+        let orders = porter.orders()
+        let done = porter.done()
+        scope {
+            let task = fork { render.carry(orders, done) }
+            defer std.tasks.Task.join_ok(move task)
+            defer porter.close()
+            for id in 1..4u64 { s.r.apply(.Drop { id })? }
+            let _ = turn(mut s, .None, [])
+            late(mut s, .Some(porter))?
+            // Dropped halfway, and one sent again under the same name: neither may leave its rows in the other.
+            for i in 0..20u64 {
+                send(mut s, core.Picture { id: 9, width: 1600, height: 1000 }, (i % 2).to_u32())?
+                let _ = turn(mut s, .Some(porter), [])
+            }
+            for _ in 0..2000u64 { if s.r.uploads_waiting() > 0 { let _ = turn(mut s, .Some(porter), []) } }
+            assert s.r.arrived(9)
+            let last = turn(mut s, .Some(porter), [show(9, 1600, 1000, 0.0)])
+            send(mut s, core.Picture { id: 10, width: 1600, height: 1000 }, 1)?
+            for _ in 0..2000u64 { if s.r.uploads_waiting() > 0 { let _ = turn(mut s, .Some(porter), []) } }
+            assert differ(last, turn(mut s, .Some(porter), [show(10, 1600, 1000, 0.0)])) == (0, 0)
+        }
+        assert s.r.pictures.dock.is_some()
         close(move s)
     } }
 }
@@ -288,7 +378,7 @@ test "pixels that do not match their size are refused" {
         let p = core.Picture { id: 7, width: 10, height: 10 }
         let r = try { s.r.apply(.Upload { picture: p, rgba: [1, 2, 3] })? }
         assert r is .Err(e) && e.id == 7
-        let a = try { s.r.set_atlas(render.Atlas { id: 3, width: 4, height: 4, alpha: true, first: 3, rows: 2 }, Vec.zeroed_u8(16))? }
+        let a = try { s.r.set_atlas(render.Atlas { id: 3, size: 4, y: 3, w: 4, h: 2 }, Vec.zeroed_u8(8))? }
         assert a is .Err(e) && e.id == 3
         close(move s)
     } }
@@ -367,6 +457,7 @@ test "recorded commands draw what direct calls do" {
             .Spiral { phase: 0.2, width: 60, kind: 2 }
             .Subtext { alpha: 0.5, origin: 0.3 }
             .SmallSubtext { alpha: 0.6, origin: 0.1, x: 0.2, y: 0.4 }
+            .Title { origin: 0.0, zoom: 0.3, shadow_origin: 0.0, shadow_zoom: 0.1 }
         ]
         let shown: Vec<Vec<u8>> = []
         for recorded in [true, false] {
@@ -381,6 +472,7 @@ test "recorded commands draw what direct calls do" {
                 s.r.draw_spiral(0.2, 60, 2)
                 s.r.draw_subtext(0.5, 0.3)
                 s.r.draw_small_subtext(0.6, 0.1, 0.2, 0.4)
+                s.r.draw_title(0.0, 0.3, 0.0, 0.1)
             }
             shown.push(frame(s))
             assert s.r.layers.len() == (if recorded { 1 } else { 0 })
@@ -390,127 +482,16 @@ test "recorded commands draw what direct calls do" {
     } }
 }
 
-fn luminance(j: Judge, p: (u8, u8, u8)) -> f32 { 0.2126 * j.curve[p.0.to_u64()] + 0.7152 * j.curve[p.1.to_u64()] + 0.0722 * j.curve[p.2.to_u64()] }
-
-/// Letters with hard edges, as a font's are: a solid block in each cell.
-fn crisp(mut s: Stage) needs { stage.Gl11, stage.GlCall } fails { render.BadUpload } {
-    let out: Vec<u8> = Vec.with_capacity(65536)
-    for y in 0..256u64 { for x in 0..256u64 { out.push_byte(if x % 16 > 3 && x % 16 < 12 && y % 16 > 2 && y % 16 < 13 { 255 } else { 0 }) } }
-    s.r.set_atlas(render.Atlas { id: 1, width: 256, height: 256, alpha: true, rows: 256 }, out)?
-}
-
-/// The lowest contrast any pixel of plain word colour has with what lies within three pixels of it, as WCAG counts it.
-fn contrast(j: Judge, rgba: Vec<u8>, words: core.Colour) -> f32 {
-    let want = ((words.r * 255.0).to_u8(), (words.g * 255.0).to_u8(), (words.b * 255.0).to_u8())
-    let own = luminance(j, want)
-    let least: f32 = 99.0
-    for y in 4..H.to_u64() - 4 { for x in 4..W.to_u64() - 4 {
-        let p = pixel(rgba, x, y)
-        if p != want || pixel(rgba, x + 1, y) == want { continue }
-        // The right-hand end of a stroke.
-        let best: f32 = 1.0
-        for dx in 1..4u64 {
-            let l = luminance(j, pixel(rgba, x + dx, y))
-            best = std.f32.max(best, (std.f32.max(l, own) + 0.05) / (std.f32.min(l, own) + 0.05))
-        }
-        least = std.f32.min(least, best)
-    } }
-    least
-}
-
-test "a title stands out from any picture, whatever colours it was given" {
-    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
-        let s = open()?
-        stock(mut s)?
-        crisp(mut s)?
-        s.r.guarded = false
-        let j = judge()
-        let pink = core.Colour { r: 1.0, g: 0.588, b: 0.784, a: 1.0 }
-        for (words, shadow) in [(pink, core.Colour { a: 0.75 }), (core.Colour { a: 1.0 }, core.Colour { a: 0.75 }), (core.Colour { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, pink)] {
-            s.r.style.main_text = words
-            s.r.style.shadow_text = shadow
-            for back in [1u64, 2, 4] {
-                // The measure cannot tell the words from a picture of their own colour.
-                if (back == 1 && words.g == 1.0) || (back == 2 && words.r == 0.0) { continue }
-                s.r.begin_frame(0.0)
-                s.r.begin_pass(target(s, .Desktop))
-                s.r.layout_title(1, "ooo", render.scene.shape)
-                s.r.play([layer(back, 1.0, 0.0), .Title { origin: 0.0, zoom: 0.0, shadow_origin: 0.0, shadow_zoom: 0.0 }])
-                let seen = contrast(j, frame(s), words)
-                assert seen >= 4.5 && seen < 99.0
-            }
-        }
-        close(move s)
-    } }
-}
-
-/// The box of what differs from black, as (left, right, top, bottom).
-fn extent(a: Vec<u8>) -> (u64, u64, u64, u64) {
-    let e = (W.to_u64(), 0u64, H.to_u64(), 0u64)
-    for y in 0..H.to_u64() { for x in 0..W.to_u64() {
-        let p = pixel(a, x, y)
-        if p.0 > 90 { e = (std.num.min(e.0, x), std.num.max(e.1, x), std.num.min(e.2, y), std.num.max(e.3, y)) }
-    } }
-    e
-}
-
-test "a caption is readable at the faintness patterns ask for, stays inside, and keeps clear of a title" {
-    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
-        let s = open()?
-        stock(mut s)?
-        crisp(mut s)?
-        s.r.guarded = false
-        s.r.style.shadow_text = core.Colour { a: 1.0 }
-        s.r.begin_frame(0.0)
-        s.r.begin_pass(target(s, .Desktop))
-        s.r.layout_title(1, "down", render.scene.shape)
-        s.r.layout_small(1, "nothing left to do but listen", render.scene.shape)
-        for (x, y) in [(1.0f32, -0.3f32), (-1.0, 0.1), (0.2, 1.0)] {
-            s.r.begin_pass(target(s, .Desktop))
-            s.r.draw_small_subtext(0.15, 0.0, x, y)
-            let e = extent(frame(s))
-            assert e.0 > 1 && e.1 < 158 && e.2 > 1 && e.3 < 98
-            let reach = s.r.title_reach([.Title { origin: 0.0, zoom: 0.0, shadow_origin: 0.0, shadow_zoom: 0.0 }], s.r.title.meshes[s.r.title.newest])
-            let m = s.r.small.meshes[s.r.small.newest]
-            let (scale, _, at) = render.caption(m, s.r.view(), x, y, reach)
-            assert reach > 0.2 && at.abs() - m.height * scale / 100.0 >= reach
-        }
-        assert contrast(judge(), frame(s), core.Colour { r: 0.9, g: 0.9, b: 0.9, a: 1.0 }) >= 4.5
-        close(move s)
-    } }
-}
-
 test "a screenshot is opaque" {
     provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
         let s = open()?
-        send(mut s, core.Picture { id: 1, width: 64, height: 64 }, 0)?
+        let p = core.Picture { id: 1, width: 64, height: 64 }
+        send(mut s, p, 0)?
         s.r.begin_frame(0.0)
         s.r.begin_pass(target(s, .Desktop))
-        s.r.play([.Picture { picture: core.Picture { id: 1, width: 64, height: 64 }, alpha: 0.5, origin: 0.0, zoom: 0.0, slot: .Primary }])
+        s.r.draw_picture(p, 0.5, 0.0, 0.0)
         let got = frame(s)
         for i in 0..got.len() / 4 { assert got[i * 4 + 3] == 255 }
-        close(move s)
-    } }
-}
-
-test "words that change while a frame is held appear with the next frame, not before" {
-    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
-        let s = open()?
-        stock(mut s)?
-        rest(mut s)
-        let title: render.Command = .Title { origin: 0.0, zoom: 0.0, shadow_origin: 0.0, shadow_zoom: 0.0 }
-        let seen: Vec<Vec<u8>> = []
-        // White with the first word, then black with the second: too soon, so the first stays, then the second comes.
-        for i in 0..12u64 {
-            s.r.begin_frame(0.02)
-            s.r.begin_pass(target(s, .Desktop))
-            s.r.layout_title(if i == 0 { 1 } else { 2 }, if i == 0 { "one" } else { "another" }, render.scene.shape)
-            s.r.play([layer(if i == 0 { 1 } else { 2 }, 1.0, 0.0), title])
-            assert s.r.held == (i > 0 && i < 9)
-            seen.push(frame(s))
-            s.r.end_pass()
-        }
-        assert differ(seen[0], seen[8]) == (0, 0) && differ(seen[0], seen[9]).1 > 0 && differ(seen[9], seen[11]) == (0, 0)
         close(move s)
     } }
 }

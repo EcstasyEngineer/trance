@@ -1,26 +1,47 @@
 /// The least-recently-used font cache, and where missing characters come from.
 ///
-/// Nothing here reads a file: `wanted` lists what to read, on whatever thread may wait for a disk, with `read_font`;
-/// `deliver` takes the bytes. Drawing letters is cut into slices small enough for a frame by `ready` and `idle`.
+/// The slow work, reading and opening files and drawing letters, is handed out as `Job`s: take them from `jobs`, `run`
+/// them on any thread that may take its time, and give them back to `finish`. What the frame thread keeps is small:
+/// looking outlines up and laying text out.
 namespace glyphs
 
 priv const PRELOAD: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-!?():;,.'\u{2019}"
-/// Square pixels of letters drawn in one call: five letters at 180 pixels.
-priv const SLICE: u64 = 150_000
+/// Outlines looked up in one call, at some ten microseconds each.
+priv const OUTLINES: u64 = 8
 /// Fonts of Windows' own kept open to borrow from. The largest is 20 MB.
 priv const LENDERS: u64 = 3
 
-priv struct Lender { path: str, face: Option<Face> }
+/// Something slow, and once it has run, its result.
+pub struct Job { priv work: Work }
+
+priv enum Work {
+    Read { path: str, lender: bool }
+    Opened { font: Font, lender: bool }
+    Letter { font: u64, px: u32, sketch: Sketch }
+    Drawn { font: u64, px: u32, glyph: Glyph, alpha: Vec<u8> }
+}
+
+/// `root` is the folder that font paths are relative to; it may be empty.
+pub fn Job.run(move j: Job, root: str) -> Job needs { std.sys.Fs } {
+    let Job { work } = move j
+    match move work {
+        .Read { path, lender } => {
+            let data = read_font(root, path)
+            Job { work: .Opened { font: Font.from_bytes(path, 0, move data), lender } }
+        }
+        .Letter { font, px, sketch } => Job { work: .Drawn { font, px, glyph: sketch.glyph, alpha: draw(sketch) } }
+        done => Job { work: move done }
+    }
+}
 
 /// `fonts` runs from most to least recently used, so after `choose` or `load` the wanted font is `fonts[0]`.
 pub struct FontCache {
     pub fonts: Vec<Font>
     /// Ids of fonts dropped since the renderer last emptied this; their textures can go too.
     pub evicted: Vec<u64>
-    /// Font files to read and hand to `deliver`, as `choose` and `ready` were given them. The caller empties it.
-    pub wanted: Vec<str>
-    /// Main text size, a sixth of the output height up to 240. Short words are shown larger, and the renderer keeps
-    /// them sharp.
+    /// Work the caller takes, runs and gives to `finish`.
+    pub jobs: Vec<Job>
+    /// Main text size, a third of the output height.
     pub large: u32
     /// Subtitle size, a twelfth of the output height.
     pub small: u32
@@ -30,7 +51,7 @@ pub struct FontCache {
     /// Asked for and not delivered yet.
     priv asked: Vec<str>
     priv borrowing: Vec<str>
-    priv lenders: Vec<Lender>
+    priv lenders: Vec<Font>
     /// How many lenders have been searched for a character in vain.
     priv hunt: Vec<(u32, u64)>
 }
@@ -41,8 +62,8 @@ pub fn FontCache.open(root: str, height: u32, limit: u32) -> FontCache {
     FontCache {
         fonts: [],
         evicted: [],
-        wanted: [],
-        large: std.num.clamp(height / 6, 1, 240),
+        jobs: [],
+        large: std.num.max(height / 3, 1),
         small: std.num.max(height / 12, 1),
         root: root.clone(),
         limit: std.num.max(limit, 1).to_u64(),
@@ -81,7 +102,7 @@ pub fn FontCache.choose(mut c: FontCache, path: str) -> bool {
     }
     if !c.asked.contains(path) {
         c.asked.push(path.clone())
-        c.wanted.push(path.clone())
+        c.jobs.push(Job { work: .Read { path: path.clone(), lender: false } })
     }
     false
 }
@@ -89,51 +110,78 @@ pub fn FontCache.choose(mut c: FontCache, path: str) -> bool {
 /// `choose`, reading the file here and now.
 pub fn FontCache.load(mut c: FontCache, path: str) needs { std.sys.Fs } {
     if c.choose(path) { return }
-    c.wanted.retain { w => w != path }
-    let data = read_font(c.root, path)
-    c.deliver(path, move data)
-}
-
-/// Takes the bytes of a file from `wanted`; none if it could not be read, which is not tried again. A font goes to the
-/// front, and the one unused for longest is dropped past the limit.
-pub fn FontCache.deliver(mut c: FontCache, path: str, move data: Vec<u8>) {
-    let own = c.asked.contains(path)
-    if c.borrowing.contains(path) {
-        c.borrowing.retain { b => b != path }
-        let copy = if own { data.clone() } else { std.mem.take(mut data) }
-        if c.lenders.len() >= LENDERS { c.lenders.drop_front(1) }
-        c.lenders.push(Lender { path: path.clone(), face: (try { open_face(move copy)? }).ok() })
-    }
-    if !own { return }
-    c.asked.retain { a => a != path }
-    c.fonts.push(Font.from_bytes(path, c.next_id, move data))
-    c.next_id += 1
-    let i = c.fonts.len() - 1
-    while i > 0 {
-        c.fonts.swap(i, i - 1)
-        i -= 1
-    }
-    if c.fonts.len() > c.limit {
-        let old = c.fonts.pop() ?? return
-        c.evicted.push(old.id)
+    for j in move std.mem.take(mut c.jobs) {
+        let done = j.run(c.root)
+        c.finish(move done)
     }
 }
 
-/// Draws a slice of what `text` needs at size `px` from the font in front, and asks for the fonts that its missing
-/// characters are in. True once the text can be laid out at no cost; until then keep showing what is there, and ask
-/// again next frame.
+/// Takes the result of a job. A font goes to the front, also one that could not be read, which is not tried again, and
+/// the one unused for longest is dropped past the limit. A letter for a dropped font is forgotten.
+pub fn FontCache.finish(mut c: FontCache, move j: Job) {
+    let Job { work } = move j
+    match move work {
+        .Opened { font, lender: true } => {
+            let font = move font
+            c.borrowing.retain { b => b != font.path }
+            if c.lenders.len() >= LENDERS { c.lenders.drop_front(1) }
+            c.lenders.push(move font)
+        }
+        .Opened { font, .. } => {
+            let font = move font
+            c.asked.retain { a => a != font.path }
+            font.id = c.next_id
+            c.next_id += 1
+            c.fonts.push(move font)
+            let i = c.fonts.len() - 1
+            while i > 0 {
+                c.fonts.swap(i, i - 1)
+                i -= 1
+            }
+            if c.fonts.len() > c.limit {
+                let old = c.fonts.pop() ?? return
+                c.evicted.push(old.id)
+            }
+        }
+        .Drawn { font, px, glyph, alpha } => {
+            let alpha = move alpha
+            for f in mut c.fonts {
+                if f.id != font { continue }
+                for p in mut f.pages { if p.px == px { arrive(mut p, glyph, std.mem.take(mut alpha)) } }
+            }
+        }
+        // It never ran; doing it again is up to whoever asks again.
+        .Read { path, .. } => {
+            c.asked.retain { a => a != path }
+            c.borrowing.retain { b => b != path }
+        }
+        .Letter { .. } => {}
+    }
+}
+
+/// Whether the font in front can lay `text` out at size `px` without drawing anything. If not, `jobs` gains what is
+/// missing: letters, or system fonts to look for characters in. Until then keep showing what is there, and ask again
+/// next frame.
 pub fn FontCache.ready(mut c: FontCache, text: str, px: u32) -> bool {
     if c.fonts.is_empty() || !c.borrow(text) { return false }
-    prepare(mut c.fonts[0], text, px, SLICE).1
+    c.ask(0, text, px)
 }
 
-/// Draws a slice of the alphabet in the fonts that are loaded, for frames with time to spare. True when it is done.
+/// Asks for the alphabet in the fonts that are loaded, a few letters at a time. True when all of it is there.
 pub fn FontCache.idle(mut c: FontCache) -> bool {
     for i in 0..c.fonts.len() {
         if c.fonts[i].error.is_some() { continue }
-        for px in [c.large, c.small] { if !prepare(mut c.fonts[i], PRELOAD, px, SLICE).1 { return false } }
+        for px in [c.large, c.small] { if !c.ask(i, PRELOAD, px) { return false } }
     }
     true
+}
+
+priv fn FontCache.ask(mut c: FontCache, at: u64, text: str, px: u32) -> bool {
+    let id = c.fonts[at].id
+    let got: Vec<Sketch> = []
+    let complete = order(mut c.fonts[at], text, px, OUTLINES) { move s => got.push(move s) }
+    for s in move got { c.jobs.push(Job { work: .Letter { font: id, px, sketch: move s } }) }
+    complete
 }
 
 priv const SYSTEM: str = "C:/Windows/Fonts/"
@@ -175,7 +223,7 @@ priv fn FontCache.borrow(mut c: FontCache, text: str) -> bool {
                 complete = false
                 if !c.borrowing.contains(path) {
                     c.borrowing.push(path.clone())
-                    if !c.wanted.contains(path) { c.wanted.push(move path) }
+                    c.jobs.push(Job { work: .Read { path: move path, lender: true } })
                 }
                 break
             }

@@ -300,14 +300,10 @@ void main()
 pub const TEXT_FRAGMENT: str = """
 uniform sampler2D atlas;
 uniform vec4 colour;
-// How many times larger than drawn the glyphs are; 1 or more.
-uniform float sharp;
 varying vec2 coord;
 
 void main()
 {
-  vec4 ink = texture2D(atlas, coord);
-  ink.a = clamp((ink.a - .5) * sharp + .5, 0., 1.);
-  gl_FragColor = colour * ink;
+  gl_FragColor = colour * texture2D(atlas, coord);
 }
 """

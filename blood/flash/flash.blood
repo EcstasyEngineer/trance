@@ -1,0 +1,194 @@
+/// How a series of frames measures against ITU-R BT.1702 and WCAG 2.3.1.
+///
+/// A flash is a pair of opposite changes of a tenth or more of full brightness where the darker side is below 0.8, or
+/// a pair of changes to or from saturated red. More than three in any second fail, if they cover a quarter of the
+/// screen (BT.1702) or a quarter of any box a third as wide and high as the screen, which stands for ten degrees of
+/// view (WCAG). The screen is judged in 48 by 36 parts by their average, so flicker finer than that is not seen. The
+/// limits on striped patterns and on flashing for longer than five seconds are not judged.
+namespace flash
+
+const COLS: u64 = 48
+const ROWS: u64 = 36
+const PARTS: u64 = COLS * ROWS
+const BOX_COLS: u64 = 16
+const BOX_ROWS: u64 = 12
+/// Opposite changes in a second that make more than three flashes.
+const TOO_MANY: u32 = 7
+
+/// What a part did last, for one kind of light, and when it turned within the last second.
+struct Part { low: f32, high: f32, way: i32 = 0, turns: Vec<f64> }
+
+/// The worst second under one limit. `flashes` were seen by at least a quarter; `share` saw more than three.
+@derive(Copy, Eq, Show)
+pub struct Worst { pub flashes: f64 = 0.0, pub at: f64 = 0.0, pub share: f64 = 0.0, pub share_at: f64 = 0.0 }
+
+/// A stretch of time during which a limit was broken, from the start of its first bad second.
+@derive(Copy, Eq, Show)
+pub struct Spell { pub from: f64, pub to: f64, pub flashes: f64, pub share: f64 }
+
+pub struct Limit { pub worst: Worst = Worst {}, pub spells: Vec<Spell> }
+
+pub fn Limit.passes(l: Limit) -> bool { l.spells.is_empty() }
+
+pub struct Report {
+    pub frames: u64 = 0
+    pub seconds: f64 = 0.0
+    pub screen: Limit
+    pub box: Limit
+    pub screen_red: Limit
+    pub box_red: Limit
+}
+
+pub fn Report.passes(r: Report) -> bool { r.screen.passes() && r.box.passes() && r.screen_red.passes() && r.box_red.passes() }
+
+pub struct Meter { priv width: u64, priv height: u64, priv curve: Vec<f32>, priv bright: Vec<Part>, priv red: Vec<Part>, priv report: Report }
+
+fn limit() -> Limit { Limit { spells: [] } }
+
+pub fn Meter.new(width: u32, height: u32) -> Meter {
+    let curve: Vec<f32> = []
+    for i in 0..256u64 {
+        let v = i.to_f32() / 255.0
+        curve.push(if v <= 0.04045 { v / 12.92 } else { std.f32.pow((v + 0.055) / 1.055, 2.4) })
+    }
+    let bright: Vec<Part> = []
+    let red: Vec<Part> = []
+    Meter { width: width.to_u64(), height: height.to_u64(), curve, bright, red, report: Report { screen: limit(), box: limit(), screen_red: limit(), box_red: limit() } }
+}
+
+/// The average light of a part, by the sRGB curve: red, green and blue.
+fn Meter.light(m: Meter, rgba: [u8], col: u64, row: u64) -> (f32, f32, f32) {
+    let left = col * m.width / COLS
+    let right = std.num.max((col + 1) * m.width / COLS, left + 1)
+    let top = row * m.height / ROWS
+    let bottom = std.num.max((row + 1) * m.height / ROWS, top + 1)
+    let r: f32 = 0.0
+    let g: f32 = 0.0
+    let b: f32 = 0.0
+    for y in top..bottom {
+        for x in left..right {
+            let at = (y * m.width + x) * 4
+            r += m.curve[rgba[at].to_u64()]
+            g += m.curve[rgba[at + 1].to_u64()]
+            b += m.curve[rgba[at + 2].to_u64()]
+        }
+    }
+    let n = ((bottom - top) * (right - left)).to_f32()
+    (r / n, g / n, b / n)
+}
+
+fn Part.see(mut p: Part, v: f32, change: f32, dark: f32, at: f64) {
+    let way: i32 = if p.way <= 0 && v - p.low >= change && p.low < dark { 1 } else if p.way >= 0 && p.high - v >= change && v < dark { -1 } else { 0 }
+    if way == 0 {
+        p.low = std.f32.min(p.low, v)
+        p.high = std.f32.max(p.high, v)
+    } else {
+        p.way = way
+        p.low = v
+        p.high = v
+        p.turns.push(at)
+    }
+    // A second holds one end only, or three flashes a second would be counted as three and a half.
+    let old: u64 = 0
+    while old < p.turns.len() && p.turns[old] < at - 0.999999 { old += 1 }
+    p.turns.drop_front(old)
+}
+
+/// The next frame, top row first, shown `at` seconds from the start. False if it is not the size it should be.
+pub fn Meter.see(mut m: Meter, rgba: [u8], at: f64) -> bool {
+    if m.width < COLS || m.height < ROWS || rgba.len() != m.width * m.height * 4 { return false }
+    let first = m.bright.is_empty()
+    for row in 0..ROWS {
+        for col in 0..COLS {
+            let (r, g, b) = m.light(rgba, col, row)
+            let light = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            let sum = r + g + b
+            let red = if sum > 0.0 && r / sum >= 0.8 { std.f32.max(0.0, r - g - b) * 320.0 } else { 0.0 }
+            if first {
+                m.bright.push(Part { low: light, high: light, turns: [] })
+                m.red.push(Part { low: red, high: red, turns: [] })
+            } else {
+                let i = row * COLS + col
+                m.bright[i].see(light, 0.1, 0.8, at)
+                // "More than 20", and no limit on how bright the other side is.
+                m.red[i].see(red, 20.001, 1000.0, at)
+            }
+        }
+    }
+    m.report.frames += 1
+    m.report.seconds = at
+    let bright = counts(m.bright)
+    let red = counts(m.red)
+    judge(mut m.report.screen, bright, COLS, ROWS, at)
+    judge(mut m.report.box, bright, BOX_COLS, BOX_ROWS, at)
+    judge(mut m.report.screen_red, red, COLS, ROWS, at)
+    judge(mut m.report.box_red, red, BOX_COLS, BOX_ROWS, at)
+    true
+}
+
+pub fn Meter.report(m: Meter) -> view Report { m.report }
+
+fn counts(parts: Vec<Part>) -> Vec<u32> { [std.num.min(p.turns.len(), 1000).to_u32() for p in parts] }
+
+/// Looks at every box of `wide` by `high` parts for the most changes that at least a quarter of one made.
+fn judge(mut l: Limit, counts: Vec<u32>, wide: u64, high: u64, at: f64) {
+    let most: u32 = 0
+    for c in counts { most = std.num.max(most, c) }
+    if most == 0 { return }
+    let quarter = ((wide * high + 3) / 4).to_u32()
+    let flashes: u32 = 0
+    let share: u32 = 0
+    for top in 0..ROWS - high + 1 {
+        for left in 0..COLS - wide + 1 {
+            // How many parts made each number of changes.
+            let tally: [u32; 256] = [0; 256]
+            let over: u32 = 0
+            for row in top..top + high {
+                for col in left..left + wide {
+                    let n = std.num.min(counts[row * COLS + col], 255)
+                    tally[n.to_u64()] += 1
+                    if n >= TOO_MANY { over += 1 }
+                }
+            }
+            share = std.num.max(share, over)
+            let seen: u32 = 0
+            let n: u64 = 255
+            while n > flashes.to_u64() {
+                seen += tally[n]
+                if seen >= quarter {
+                    flashes = n.to_u32()
+                    break
+                }
+                n -= 1
+            }
+        }
+    }
+    let f = flashes.to_f64() / 2.0
+    let s = share.to_f64() / (wide * high).to_f64()
+    let from = std.f64.max(0.0, at - 1.0)
+    if f > l.worst.flashes { l.worst = Worst { flashes: f, at: from, ..l.worst } }
+    if s > l.worst.share { l.worst = Worst { share: s, share_at: from, ..l.worst } }
+    if flashes < TOO_MANY { return }
+    let last = l.spells.len()
+    if last > 0 && l.spells[last - 1].to >= from {
+        let old = l.spells[last - 1]
+        l.spells[last - 1] = Spell { from: old.from, to: at, flashes: std.f64.max(old.flashes, f), share: std.f64.max(old.share, s) }
+    } else { l.spells.push(Spell { from, to: at, flashes: f, share: s }) }
+}
+
+priv fn round(x: f64) -> f64 { std.f64.floor(x * 100.0 + 0.5) / 100.0 }
+
+priv fn describe(name: str, l: Limit, mut out: str) {
+    out.push("$name: ${if l.passes() { "pass" } else { "FAIL" }}. Worst second: ${l.worst.flashes} flashes over a quarter or more, at ${round(l.worst.at)} s; more than three over ${round(l.worst.share * 100.0)} percent.\n")
+    for s in l.spells { out.push("  ${round(s.from)} to ${round(s.to)} s: up to ${s.flashes} flashes a second, more than three over ${round(s.share * 100.0)} percent\n") }
+}
+
+/// The report in words, one line for each limit and one for each stretch that breaks it.
+pub fn Report.text(r: Report) -> str {
+    let out = "${r.frames} frames, ${round(r.seconds)} s\n"
+    describe("ITU-R BT.1702, the whole screen", r.screen, mut out)
+    describe("ITU-R BT.1702, saturated red", r.screen_red, mut out)
+    describe("WCAG 2.3.1, any ten degrees", r.box, mut out)
+    describe("WCAG 2.3.1, saturated red", r.box_red, mut out)
+    out
+}

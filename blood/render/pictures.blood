@@ -1,44 +1,131 @@
-/// Textures by picture id, filled a slice at a time so a large picture never holds up a frame.
+/// Textures by picture id, filled a slice at a time so that no picture, however large, holds up a frame.
+///
+/// With a `Porter`, a task of its own copies pixels into memory the GPU reads from, and the frame thread only tells the
+/// GPU which rows to fetch: about a quarter of a millisecond for 8 MB. Measured against the alternatives at 3840x2160
+/// with pictures arriving all the time: copying on the frame thread takes 3 to 5 ms of every frame, and a second
+/// OpenGL context sending whole pictures takes none but made one vertical blank in ten late.
 namespace render
 
-/// Bytes sent per frame while nothing is waiting for them: a 1080p picture takes two frames.
-const FRAME_BYTES: u64 = 4_194_304
-/// And while a picture that should be on screen is: about 2 ms of work, so twelve megapixels take three frames.
+/// Bytes sent per frame, and per frame while a picture that was asked for is still missing.
+const FRAME_BYTES: u64 = 8_388_608
 const WANTED_BYTES: u64 = 16_777_216
-/// Bytes per pixel-buffer transfer.
-const CHUNK_BYTES: u64 = 2_097_152
+/// Without a porter the frame thread copies, so it sends less.
+const ALONE_BYTES: u64 = 4_194_304
+/// The porter's memory: `BAYS` slices of `BAY_BYTES`, enough for the next frame while the GPU still reads the last.
+const BAY_BYTES: u64 = 2_097_152
+const BAYS: u64 = 24
 /// Dropped textures kept for the next picture of the same size, which is what an animation needs every frame.
-const SPARE_BYTES: u64 = 67_108_864
+const SPARE_BYTES: u64 = 134_217_728
 
 /// Pixels that do not match the picture's size.
 @derive(Copy, Eq, Show)
 pub struct BadUpload { pub id: u64 }
 
+/// `rows` of the picture are there. `serial` tells apart two pictures sent under one id.
 @derive(Copy)
-struct Texture { name: u32, width: u32, height: u32, rows: u32 }
+struct Texture { name: u32, width: u32, height: u32, rows: u32, serial: u64 }
 
 fn Texture.bytes(t: Texture) -> u64 { t.width.to_u64() * t.height.to_u64() * 4 }
 
-struct Upload { id: u64, rgba: Vec<u8> }
+fn Texture.complete(t: Texture) -> bool { t.rows == t.height }
 
-/// A dropped picture that is still on screen.
-struct Ghost { id: u64, texture: Texture }
+pub struct Upload { priv serial: u64, priv rgba: Vec<u8> }
 
-/// A picture that has been sent, and what the flash guard needs to know of it.
-struct Live { id: u64, texture: Texture, summary: Vec<f32> }
+@derive(Copy)
+struct Live { id: u64, texture: Texture }
+
+/// The `turn`th mark, counted from 1, in the GPU's work.
+@derive(Copy)
+pub struct Mark { priv turn: u64 = 0, priv sync: u64 = 0 }
+
+/// Work for the porter, done in order. Only this package makes them.
+pub enum Order {
+    /// Keep these pixels until `Forget`.
+    Take(Upload)
+    /// Copy part of them to an address, once the GPU has passed `after`.
+    Copy { serial: u64, from: u64, bytes: u64, to: u64, after: Mark }
+    Forget(u64)
+    /// Work for this dock from now on.
+    Enter { calls: stage.Docks, dock: stage.Dock }
+}
+
+/// The frame thread's end of the task that runs `carry`.
+pub linear struct Porter { priv orders: std.sync.Channel<Order>, priv done: Atomic<u64> }
+
+pub fn Porter.new() -> Porter { Porter { orders: std.sync.Channel.unbounded(), done: Atomic.new(0) } }
+
+/// The two things `carry` needs, for a `fork`, which cannot be lent a linear struct.
+pub fn Porter.orders(p: Porter) -> view std.sync.Channel<Order> { p.orders }
+pub fn Porter.done(p: Porter) -> view Atomic<u64> { p.done }
+
+/// Makes `carry` return once it has done what it was given.
+pub fn Porter.close(p: Porter) { std.sync.Channel.close(p.orders) }
+
+/// After `close`, and once `carry` has returned.
+pub fn Porter.release(move p: Porter) {
+    let Porter { orders, .. } = move p
+    std.sync.Channel.close_drain(move orders) { move o => { let _ = o } }
+}
+
+/// Copies pixels for a renderer until `close`. Give it a task of its own, and join that before `Renderer.close`.
+pub fn carry(orders: std.sync.Channel<Order>, done: Atomic<u64>) needs { stage.GlCall } {
+    let held: Vec<Upload> = []
+    let at: Option<(stage.Docks, stage.Dock)> = .None
+    let passed: u64 = 0
+    while (try orders.recv()).ok() is .Some(order) {
+        match move order {
+            .Take(u) => held.push(move u)
+            .Forget(serial) => held.retain { u => u.serial != serial }
+            .Enter { calls, dock } => {
+                calls.enter(dock, true)
+                at = .Some((calls, dock))
+            }
+            .Copy { serial, from, bytes, to, after } => {
+                let .Some((calls, _)) = at else { continue }
+                // Bays go round in order, so a mark is met once, by the first bay it covers.
+                if after.turn > passed {
+                    calls.wait(after.sync)
+                    passed = after.turn
+                }
+                for u in held { if u.serial == serial { calls.fill(to, u.rgba[from..from + bytes]) } }
+                let _ = done.fetch_add(1, .Release)
+            }
+        }
+    }
+    if at is .Some((calls, dock)) { calls.enter(dock, false) }
+}
+
+/// A slice on its way: the porter's `order`th copy, for a bay.
+@derive(Copy)
+struct Slice { order: u64, bay: u64, serial: u64, y: u32, rows: u32 }
 
 struct Pictures {
     live: Vec<Live>
     waiting: Vec<Upload>
     spare: Vec<Texture>
-    /// Pictures on screen, which must outlast being dropped while the frame that shows them is held.
-    shown: Vec<u64>
-    ghosts: Vec<Ghost>
+    /// What each layer showed last, which stands in for a picture that is not there yet.
+    shown: Vec<core.Picture>
+    /// Dropped, but still standing in.
+    leaving: Vec<u64>
+    /// Asked for and not there: these go first.
+    wanted: Vec<u64>
     staging: u32
+    dock: Option<stage.Dock>
+    serial: u64
+    /// The upload the porter has, and how many of its rows have been handed out.
+    carried: Option<(u64, u32)>
+    orders: u64
+    flying: Vec<Slice>
+    /// For each bay, the mark after which the GPU has read it.
+    marks: Vec<Mark>
+    turns: u64
 }
 
 fn Pictures.new(gl: stage.Gl) -> Pictures needs { stage.GlCall } {
-    Pictures { live: [], waiting: [], spare: [], shown: Vec.with_capacity(16), ghosts: [], staging: gl.buffer() }
+    Pictures {
+        live: [], waiting: [], spare: [], shown: Vec.with_capacity(16), leaving: [], wanted: Vec.with_capacity(16), staging: gl.buffer()
+        dock: .None, serial: 0, carried: .None, orders: 0, flying: [], marks: Vec.filled(BAYS, Mark {}), turns: 0
+    }
 }
 
 fn Pictures.apply(mut p: Pictures, gl: stage.Gl, move op: core.TextureOp) needs { stage.Gl11 } fails { BadUpload } {
@@ -47,11 +134,14 @@ fn Pictures.apply(mut p: Pictures, gl: stage.Gl, move op: core.TextureOp) needs 
             let size = picture.width.to_u64() * picture.height.to_u64() * 4
             if size == 0 || rgba.len() != size { fail BadUpload { id: picture.id } }
             p.drop(gl, picture.id)
+            p.serial += 1
             let t = p.storage(gl, picture.width, picture.height)
-            p.live.push(Live { id: picture.id, texture: t, summary: summary(rgba, picture.width, picture.height) })
-            p.waiting.push(Upload { id: picture.id, rgba })
+            p.live.push(Live { id: picture.id, texture: t })
+            p.waiting.push(Upload { serial: p.serial, rgba })
         }
-        .Drop { id } => p.drop(gl, id)
+        .Drop { id } => {
+            if p.shown.any({ s => s.id == id }) { p.leaving.push(id) } else { p.drop(gl, id) }
+        }
     }
 }
 
@@ -65,31 +155,18 @@ fn Pictures.storage(mut p: Pictures, gl: stage.Gl, width: u32, height: u32) -> T
         let t = p.spare[i]
         if t.width == width && t.height == height {
             let _ = p.spare.swap_remove(i) catch { NotFound {} => t }
-            return Texture { rows: 0, ..t }
+            return Texture { rows: 0, serial: p.serial, ..t }
         }
     }
-    Texture { name: gl.texture(width, height, false), width, height, rows: 0 }
+    Texture { name: gl.texture(width, height, false), width, height, rows: 0, serial: p.serial }
 }
 
 fn Pictures.drop(mut p: Pictures, gl: stage.Gl, id: u64) needs { stage.Gl11 } {
+    p.leaving.retain { l => l != id }
     let .Some(at) = p.find(id) else { return }
     let t = p.live[at].texture
     p.live.retain { l => l.id != id }
-    p.waiting.retain { u => u.id != id }
-    if p.shown.contains(id) && !p.ghosts.any({ g => g.id == id }) {
-        p.ghosts.push(Ghost { id, texture: t })
-    } else {
-        p.retire(gl, t)
-    }
-}
-
-/// A new frame is on screen, showing `shown`: what the old one kept alive can go.
-fn Pictures.release(mut p: Pictures, gl: stage.Gl) needs { stage.Gl11 } {
-    if p.ghosts.is_empty() { return }
-    for g in move std.mem.take(mut p.ghosts) { p.retire(gl, g.texture) }
-}
-
-fn Pictures.retire(mut p: Pictures, gl: stage.Gl, t: Texture) needs { stage.Gl11 } {
+    p.waiting.retain { u => u.serial != t.serial }
     p.spare.push(t)
     let held: u64 = 0
     for s in p.spare { held += s.bytes() }
@@ -101,66 +178,109 @@ fn Pictures.retire(mut p: Pictures, gl: stage.Gl, t: Texture) needs { stage.Gl11
     }
 }
 
-/// Sends up to `budget` bytes of waiting pictures, oldest first.
-fn Pictures.pump(mut p: Pictures, gl: stage.Gl, budget: u64) needs { stage.Gl11, stage.GlCall } {
-    let left = budget
-    while left > 0 && p.waiting.len() > 0 {
-        let sent = p.send(gl, 0, left)
-        left = if sent < left { left - sent } else { 0 }
+/// Drops what no longer stands in for anything.
+fn Pictures.sweep(mut p: Pictures, gl: stage.Gl) needs { stage.Gl11 } {
+    let i: u64 = 0
+    while i < p.leaving.len() {
+        let id = p.leaving[i]
+        if p.shown.any({ s => s.id == id }) { i += 1 } else { p.drop(gl, id) }
     }
 }
 
-/// Sends more of `id`, ahead of its turn, and answers whether it is complete. One that never arrived is not waited for.
-fn Pictures.hurry(mut p: Pictures, gl: stage.Gl, id: u64, mut budget: u64) -> bool needs { stage.Gl11, stage.GlCall } {
-    for i in 0..p.waiting.len() {
-        if p.waiting[i].id != id { continue }
-        if budget == 0 { return false }
-        let sent = p.send(gl, i, budget)
-        budget = if sent < budget { budget - sent } else { 0 }
-        return !p.waiting.any({ u => u.id == id })
+fn Pictures.arrived(p: Pictures, id: u64) -> bool { p.find(id) is .Some(i) && p.live[i].texture.complete() }
+
+/// The upload to go on with: one that was asked for, else the oldest.
+fn Pictures.next(p: Pictures) -> u64 {
+    for id in p.wanted {
+        let .Some(at) = p.find(id) else { continue }
+        for i in 0..p.waiting.len() { if p.waiting[i].serial == p.live[at].texture.serial { return i } }
     }
-    true
+    0
 }
 
-/// Sends whole rows of `waiting[i]`, about `budget` bytes, and retires it when it is complete.
-fn Pictures.send(mut p: Pictures, gl: stage.Gl, i: u64, budget: u64) -> u64 needs { stage.Gl11, stage.GlCall } {
-    let at = p.find(p.waiting[i].id) ?? std.u64.MAX
-    let t = p.live[at].texture
-    gl.bind_texture(t.name)
-    let row = t.width.to_u64() * 4
-    let sent: u64 = 0
-    while sent < budget && t.rows < t.height {
-        let rows = std.num.min((std.num.min(CHUNK_BYTES, budget - sent) + row - 1) / row, (t.height - t.rows).to_u64())
+/// Notes that rows of an upload are in the GPU's hands. Every draw after this sees them.
+fn Pictures.landed(mut p: Pictures, serial: u64, rows: u32) {
+    for l in mut p.live { if l.texture.serial == serial { l.texture.rows += rows } }
+}
+
+/// Copies and sends rows on this thread, for a program without a porter.
+fn Pictures.pump(mut p: Pictures, gl: stage.Gl) needs { stage.Gl11, stage.GlCall } {
+    let left = ALONE_BYTES
+    while left > 0 && !p.waiting.is_empty() {
+        let i = p.next()
+        let serial = p.waiting[i].serial
+        let .Some(t) = p.texture(serial) else { return }
+        let row = t.width.to_u64() * 4
+        let rows = std.num.min((std.num.min(BAY_BYTES, left) + row - 1) / row, (t.height - t.rows).to_u64())
         let from = t.rows.to_u64() * row
+        gl.bind_texture(t.name)
         gl.write_rows(p.staging, t.rows, t.width, rows.to_u32(), stage.RGBA, p.waiting[i].rgba[from..from + rows * row])
-        t.rows += rows.to_u32()
-        sent += rows * row
+        p.landed(serial, rows.to_u32())
+        left = left.saturating_sub(rows * row)
+        if t.rows + rows.to_u32() == t.height { p.waiting.retain { u => u.serial != serial } }
     }
-    let id = p.waiting[i].id
-    p.live[at].texture = t
-    if t.rows == t.height { p.waiting.retain { u => u.id != id } }
-    sent
 }
 
-/// The texture to draw `id` with, complete: a picture wanted before its turn is finished now.
-fn Pictures.ready(mut p: Pictures, gl: stage.Gl, id: u64) -> Option<u32> needs { stage.Gl11, stage.GlCall } {
-    for g in p.ghosts { if g.id == id { return .Some(g.texture.name) } }
-    let .Some(at) = p.find(id) else { return .None }
-    let t = p.live[at].texture
-    if t.rows < t.height {
-        for i in 0..p.waiting.len() {
-            if p.waiting[i].id == id {
-                let _ = p.send(gl, i, std.u64.MAX)
-                break
-            }
+fn Pictures.texture(p: Pictures, serial: u64) -> Option<Texture> {
+    for l in p.live { if l.texture.serial == serial { return .Some(l.texture) } }
+    .None
+}
+
+/// A frame's dealings with the porter: send the GPU after what it has copied, and hand it more to copy. Bays go round;
+/// the porter waits for the GPU before it fills one again.
+fn Pictures.trade(mut p: Pictures, gl: stage.Gl, porter: Porter, dock: stage.Dock) needs { stage.Gl11, stage.GlCall } {
+    let done = porter.done.load(.Acquire)
+    let left = if p.wanted.is_empty() { FRAME_BYTES } else { WANTED_BYTES }
+    let n: u64 = 0
+    while n < p.flying.len() && p.flying[n].order < done && left >= BAY_BYTES {
+        let s = p.flying[n]
+        // One dropped on the way has no texture to go to.
+        if p.texture(s.serial) is .Some(t) {
+            gl.bind_texture(t.name)
+            gl.unload(dock, s.bay * BAY_BYTES, s.y, t.width, s.rows)
+            p.landed(s.serial, s.rows)
+            left -= BAY_BYTES
         }
+        n += 1
     }
-    .Some(t.name)
+    if n > 0 {
+        p.turns += 1
+        let mark = Mark { turn: p.turns, sync: gl.mark() }
+        for i in 0..n { p.marks[p.flying[i].bay] = mark }
+        p.flying.drop_front(n)
+    }
+
+    while p.flying.len() < BAYS {
+        if p.carried is .Some((serial, _)) && p.texture(serial).is_none() { p.set_down(porter, serial) }
+        if p.carried.is_none() {
+            if p.waiting.is_empty() { return }
+            let u = p.waiting.remove(p.next()) catch { NotFound {} => return }
+            p.carried = .Some((u.serial, 0))
+            let _ = porter.orders.send(.Take(move u))
+        }
+        let .Some((serial, from)) = p.carried else { return }
+        let .Some(t) = p.texture(serial) else { continue }
+        let row = t.width.to_u64() * 4
+        // A row wider than a bay would need a picture half a million pixels across.
+        let rows = std.num.min(BAY_BYTES / row, (t.height - from).to_u64())
+        let bay = p.orders % BAYS
+        let to = dock.base + bay * BAY_BYTES
+        let _ = porter.orders.send(.Copy { serial, from: from.to_u64() * row, bytes: rows * row, to, after: p.marks[bay] })
+        p.flying.push(Slice { order: p.orders, bay, serial, y: from, rows: rows.to_u32() })
+        p.orders += 1
+        p.carried = .Some((serial, from + rows.to_u32()))
+        if from + rows.to_u32() == t.height { p.set_down(porter, serial) }
+    }
+}
+
+fn Pictures.set_down(mut p: Pictures, porter: Porter, serial: u64) {
+    let _ = porter.orders.send(.Forget(serial))
+    p.carried = .None
 }
 
 fn Pictures.close(p: Pictures, gl: stage.Gl) needs { stage.Gl11, stage.GlCall } {
     for l in p.live { gl.drop_texture(l.texture.name) }
     for t in p.spare { gl.drop_texture(t.name) }
-    for g in p.ghosts { gl.drop_texture(g.texture.name) }
     gl.drop_buffer(p.staging)
+    if p.dock is .Some(d) { gl.drop_dock(d) }
 }

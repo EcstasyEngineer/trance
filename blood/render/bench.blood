@@ -48,51 +48,10 @@ fn theirs(c: render.reference.Cpp, t: render.Target, texture: u32, atlas: u32, p
         for scale in [1.2f32, 1.0] {
             let run = render.Run.new()
             render.scene.shape("drift", mut run)
-            let fit = render.title_room(false).scale(run.width, run.height, run.height, v)
+            let fit = render.title_scale(run.width, run.height, v)
             render.scene.shape("drift", mut run)
             render.reference.text(c, atlas, size, run, white, scale * fit, 0.0, 0.0, 0.0, 0.1)
         }
-    }
-}
-
-/// What the flash guard adds: to each frame of a scene that cuts all the time, and to each picture that arrives.
-fn guard(mut r: render.Renderer, t: render.Target, p: core.Picture) needs { stage.Gl11, stage.GlCall, std.sys.Stdio } fails { render.BadUpload } {
-    for guarded in [false, true] {
-        r.guarded = guarded
-        let cpu: Vec<u64> = []
-        let all: Vec<u64> = []
-        for i in 0..FRAMES {
-            stage.Gl11.finish()
-            let a = std.perf.now_ns()
-            r.begin_frame(0.008)
-            r.begin_pass(t)
-            r.layout_title(1, "drift", render.scene.shape)
-            r.play([
-                .Picture { picture: p, alpha: 1.0, origin: 0.0, zoom: 0.1, slot: .Primary }
-                .Picture { picture: p, alpha: (i % 2).to_f32(), origin: 0.0, zoom: 0.4, slot: .Primary }
-                .Picture { picture: p, alpha: 0.3, origin: 0.0, zoom: 0.7, slot: .Primary }
-                .Spiral { phase: 0.3, width: 60, kind: 3 }
-                .Title { origin: 0.0, zoom: 0.2, shadow_origin: 0.0, shadow_zoom: 0.1 }
-            ])
-            r.end_pass()
-            let b = std.perf.now_ns()
-            stage.Gl11.finish()
-            cpu.push(b - a)
-            all.push(std.perf.now_ns() - a)
-        }
-        say(if guarded { "3 pictures, spiral and title, guarded" } else { "3 pictures, spiral and title, not guarded" }, mut cpu, mut all)
-    }
-    for (name, w, h) in [("720p", 1280u32, 720u32), ("1080p", 1920, 1080), ("12 megapixels", 4000, 3000)] {
-        let pixels = render.scene.pixels(w, h, 1)
-        let times: Vec<u64> = []
-        for i in 0..20u64 {
-            let copy = pixels.clone()
-            let a = std.perf.now_ns()
-            r.apply(.Upload { picture: core.Picture { id: 90, width: w, height: h }, rgba: move copy })?
-            times.push(std.perf.now_ns() - a)
-            r.apply(.Drop { id: 90 })?
-        }
-        std.sys.Stdio.eprintln("a $name picture handed over: ${middle(mut times).to_f64() / 1000.0} us median")
     }
 }
 
@@ -110,7 +69,7 @@ fn run() needs { stage.Win32, stage.Gl11, stage.GlCall, std.sys.Stdio } fails { 
     let atlas = gl.texture(256, 256, false)
     gl.write_rows(staging, 0, 256, 256, stage.RGBA, render.scene.atlas_rgba())
     r.apply(.Upload { picture: p, rgba: render.scene.pixels(p.width, p.height, 1) })?
-    r.set_atlas(render.Atlas { id: 1, width: 256, height: 256, alpha: true, rows: 256 }, render.scene.atlas())?
+    r.set_atlas(render.Atlas { id: 1, size: 256, w: 256, h: 256 }, render.scene.atlas())?
     let c = render.reference.Cpp.new(gl, r.style, t)?
     let lines = render.scene.lines()
     let scenes = [
@@ -146,8 +105,6 @@ fn run() needs { stage.Win32, stage.Gl11, stage.GlCall, std.sys.Stdio } fails { 
         say("${scene.0}, C++ way", mut before, mut before_all)
         say("${scene.0}, ours   ", mut after, mut after_all)
     }
-
-    guard(mut r, t, p)?
 
     // A 4K picture arrives while the same scene plays.
     let big = core.Picture { id: 2, width: 3840, height: 2160 }
@@ -188,8 +145,10 @@ fn run() needs { stage.Win32, stage.Gl11, stage.GlCall, std.sys.Stdio } fails { 
     stage.close_window(window)
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
-    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    provide { std.Unsafe } { provide { stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, render.steady.Timer, std.tasks.PoolTasks } {
+        if args.len() > 0 && args[0] == "steady" { return render.steady.run(if args.len() > 1 { std.num.parse_u64(args[1]) ?? 180 } else { 180 }) }
         try {
             run()?
             0
