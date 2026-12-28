@@ -1,0 +1,90 @@
+/// The whole program but for its command line, in a window that is never shown. It needs OpenGL and Windows' encoders.
+namespace film
+
+priv fn wrong(words: [str]) -> bool { (try plan(words)).is_err() }
+
+test "a film is described in plain words" {
+    let p = plan(["show", "a.mp4", "1h30m"]) catch { _ => { assert false; return } }
+    assert p == Plan { show: "show", film: "a.mp4", seconds: 5400 }
+    let q = plan(["show", "A.MP4", "90", "size", "1280x720", "replace", "fps", "24", "seed", "9", "quality", "60"])?
+    assert q == Plan { show: "show", film: "A.MP4", seconds: 90, width: 1280, height: 720, fps: 24, quality: 60, seed: 9, replace: true }
+    for (text, seconds) in [("5m", 300u64), ("1m30s", 90), ("90s", 90), ("24h", 86_400)] { assert length(text) == .Some(seconds) }
+    for text in ["", "0", "m", "5m5", "5s5m", "5x", "25h", "-5", "1.5m", "9999999"] { assert length(text) is .None }
+    assert wrong([]) && wrong(["show", "a.mp4"]) && wrong(["show", "a.avi", "5m"]) && wrong(["show", ".mp4", "5m"])
+    for more in [["size", "16x16"], ["size", "1920"], ["size", "8000x4000"], ["fps", "0"], ["fps", "241"], ["quality", "101"], ["speed", "2"]] {
+        assert wrong(["show", "a.mp4", "5m", more[0].clone(), more[1].clone()])
+    }
+    assert wrong(["show", "a.mp4", "5m", "seed"])
+}
+
+test "how far it is, and how long it still takes" {
+    assert clock(5) == "0:05" && clock(3661) == "1:01:01"
+    assert progress(0, 600, 60, 0) == "0%, 0:00 of 0:10"
+    assert progress(300, 600, 60, 10_000_000_000) == "50%, 0:05 of 0:10, 30 pictures a second, 0:10 left"
+}
+
+test "the pictures share out every sample of the sound" {
+    for fps in 1..=240u32 {
+        let sum: u64 = 0
+        for k in 0..fps.to_u64() * 3 { sum += samples(k, fps) }
+        assert sum == 3 * RATE
+        assert steps(fps) * fps.to_u64() >= STEPS.to_u64() && (steps(fps) - 1) * fps.to_u64() < STEPS.to_u64()
+    }
+}
+
+test "what does not move for a minute is given up, and what moves slowly is not" {
+    let second: u64 = 1_000_000_000
+    let f = themes.Figures { graphics: 0, main: 0, pictures: [0; 3], frames: [0; 3], late: 0 }
+    let p = Patience {}
+    for i in 0..500u64 {
+        f.graphics = i / 50
+        assert p.lasts(i * second, f, 0)
+    }
+    for i in 500..511u64 { assert p.lasts(i * second, f, 0) }
+    assert !p.lasts(512 * second, f, 0) && !p.lasts(513 * second, f, 0)
+    // Something came after all.
+    assert p.lasts(514 * second, f, 1)
+}
+
+/// How differently often each byte comes up. Windows puts the same pictures and sound into the file in an order that varies a little.
+priv fn apart(a: [u8], b: [u8]) -> u64 {
+    let n: [i64; 256] = [0; 256]
+    for x in a { n[x.to_u64()] += 1 }
+    for x in b { n[x.to_u64()] -= 1 }
+    let sum: u64 = 0
+    for x in n { sum += x.abs().to_u64() }
+    sum
+}
+
+test "a small show becomes the same film twice, and never writes over another" {
+    provide { std.sys.Host, std.Unsafe } { provide { stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, themes.Os, show.Native, mp4.Win, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("film")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        for t in ["one", "two"] {
+            std.sys.Fs.make_dir_all(dir.join(t)?)?
+            for i in 0..4u32 {
+                let rgba: Vec<u8> = []
+                for at in 0..4096u32 { for c in [at % 256, i * 60, at / 16, 255] { rgba.push(c.to_u8()) } }
+                std.sys.Fs.write(dir.join("$t/$i.png")?, media.png_encode(64, 64, rgba))?
+            }
+            std.sys.write_text(dir.join("$t/words.txt")?, "some words\nand more\n")?
+        }
+        std.sys.write_text(dir.join("one/bad.png")?, "nothing")?
+        std.sys.write_text(dir.join("show.json")?, "{\"paused\": true, \"screen\": \"hidden\", \"theme_seconds\": 1}")?
+        let p = Plan { show: dir.path().clone(), film: dir.join("a.mp4")?, seconds: 3, width: 320, height: 180, fps: 30 }
+        let notes = make(p) { _ => false } catch { e => { assert e.why == ""; return } }
+        assert notes.len() == 1 && notes[0].starts_with("one/bad.png ")
+        let first = std.sys.Fs.read(p.film)?
+        assert first.len() > 10_000
+        assert (try { make(p) { _ => false }? }) is .Err(_)
+        let q = Plan { film: dir.join("b.mp4")?, ..p.clone() }
+        assert (try { make(q) { _ => false }? }) is .Ok(_)
+        assert apart(first, std.sys.Fs.read(q.film)?) < 1500
+        // Stopped in the middle, it leaves what was there.
+        let r = Plan { replace: true, seed: 2, ..p.clone() }
+        assert (try { make(r) { done => done >= 20 }? }) is .Err(_)
+        assert std.sys.Fs.read(p.film)? == first && !std.sys.Fs.exists("${p.film}.part")?
+        assert (try { make(r) { _ => false }? }) is .Ok(_)
+        assert apart(first, std.sys.Fs.read(p.film)?) > 5000
+    } }
+}

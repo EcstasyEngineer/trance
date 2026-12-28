@@ -15,7 +15,7 @@ reason, until it is tried again. "The C++ version" is `main`, now v4.0, not the 
 | 8 | Is WebM decoding at most 20 percent slower than libvpx, and still exact? | **yes**, on made-up clips and one processor core: VP8 is about 14 percent faster than libvpx, VP9 up to 16 percent slower at the median, and every frame is the same. No real film was timed |
 | 9 | Does it work in a real headset? | no: finds the headset software by itself now, but never tried on one. The steps are in [headset-check.md](headset-check.md) |
 | 10 | Can someone run a session from another computer with `tist.exe`, and is it off until allowed? | no: `tist.exe` works against a stand-in player on one computer, not yet with the real one or over a network |
-| 11 | Does `trance-render.exe` make an MP4 that looks and sounds like the show? | no: writing MP4 works, the program is not built |
+| 11 | Does `trance-render.exe` make an MP4 that looks and sounds like the show? | no: the program works. On made-up shows all eight patterns come out, sound and pictures are equally long, and two runs show the same. Nobody has watched and heard a film beside the player, which is not built yet, and no real show was filmed |
 | 12 | Does everything it needs come with it or with Windows? | no: the menus still ask for a runtime DLL |
 | 13 | Does it have what `main` has: its patterns, theme changes by time, by chance or off, and the eight drones? | no: the patterns match, the player is not built. The language itself is a new version 4, and old pattern files do not load |
 | 14 | Has the owner used it for a week and not gone back? | no |

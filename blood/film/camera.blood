@@ -1,0 +1,141 @@
+/// The film loop.
+namespace film
+
+struct Camera {
+    e: engine.Engine<themes.Bank>
+    loader: themes.Loader
+    patterns: Vec<show.Pattern>
+    letters: Letters
+    notes: Vec<str>
+    held: Vec<u64> = []
+    gone: Vec<u64> = []
+    patience: Patience = Patience {}
+}
+
+/// Tells a slow disk from something that never comes.
+@derive(Copy)
+struct Patience { seen: Option<themes.Figures> = .None, notes: u64 = 0, since: u64 = 0, spent: bool = false }
+
+/// Whether to go on waiting at `now`, with the bank as it is.
+fn Patience.lasts(mut p: Patience, now: u64, f: themes.Figures, notes: u64) -> bool {
+    if !(p.seen is .Some(old) && old == f) || p.notes != notes { p = Patience { seen: .Some(f), notes, since: now } }
+    if now - p.since > STUCK_NS { p.spent = true }
+    !p.spent
+}
+
+/// Steps of the bank and the engine for each picture.
+fn steps(fps: u32) -> u64 { ((STEPS + fps - 1) / fps).to_u64() }
+
+/// Samples for each ear that go with picture `k`.
+fn samples(k: u64, fps: u32) -> u64 { (k + 1) * RATE / fps.to_u64() - k * RATE / fps.to_u64() }
+
+/// Films all of `p`. Everything the renderer was lent is back in the bank when this returns.
+fn Camera.film(mut c: Camera, p: Plan, settings: live.Show, mut movie: mp4.Movie, stop: u64 -> bool from { stop }) needs { stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, themes.Os, mp4.Win, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    // OpenGL wants a window. This one is never on screen.
+    let screen = stage.Screen.open(c"trance-render", stage.Options { mode: .Windowed { width: 64, height: 64 }, vsync: false, unmapped: true, grab_cursor: false }) catch { _ => fail Failed { why: NO_GRAPHICS } }
+    defer screen.close()
+    let gl = stage.load_gl() catch { _ => fail Failed { why: NO_GRAPHICS } }
+    let porter = render.Porter.new()
+    let r = render.Renderer.new(gl, porter) catch { _ => {
+        porter.drop()
+        fail Failed { why: NO_GRAPHICS }
+    } }
+    r.style = engine.style(settings)
+    let orders = porter.orders()
+    let answers = porter.answers()
+    let end: Result<(), Failed> = .Ok(())
+    scope {
+        let carrier = fork { render.carry(orders, answers) }
+        end = try c.roll(p, settings.sound, porter, mut r, mut movie, screen, stop)
+        porter.close()
+        std.tasks.Task.join_ok(move carrier)
+    }
+    r.close(move porter, mut c.e.scene.bank)
+    end?
+}
+
+priv const NO_GRAPHICS: str = "The graphics driver cannot draw this: it lacks what trance needs of OpenGL."
+
+priv fn Camera.roll(mut c: Camera, p: Plan, sound: live.Sound, porter: render.Porter, mut r: render.Renderer, mut movie: mp4.Movie, screen: stage.Screen, stop: u64 -> bool from { stop }) needs { stage.Win32, stage.Gl11, stage.GlCall, themes.Os, mp4.Win, std.sys.Fs, std.sys.Clock } fails { Failed } {
+    let .Some(canvas) = r.canvas(p.width, p.height) else { fail Failed { why: NO_GRAPHICS } }
+    defer r.drop_canvas(canvas)
+    let target = render.Target { framebuffer: canvas.framebuffer, width: p.width, height: p.height }
+    let bed = entrain.Bed.new(RATE.to_u32())
+    bed.set(sound, false)
+    let heard: Vec<f32> = Vec.filled((RATE / p.fps.to_u64() + 1) * 2, 0.0)
+    let rgba: Vec<u8> = []
+    let every = steps(p.fps)
+    let rate = p.fps * every.to_u32()
+    let all = p.pictures()
+    let fade = p.seconds * RATE - RATE / 100
+    let step: u64 = 0
+    let played: u64 = 0
+    for k in 0..all {
+        while screen.poll() is .Some(_) {}
+        // The first picture is the start of the show, so that picture `k` is the same moment at any speed.
+        for _ in 0..if k == 0 { 1 } else { every } {
+            c.serve()
+            step += 1
+            if !c.wait(porter, mut r, step * 1_000_000_000 / rate.to_u64() - (step - 1) * 1_000_000_000 / rate.to_u64(), { => stop(k) }) { fail Failed { why: "" } }
+            let _ = c.e.film(rate, 1)
+        }
+        r.begin_frame(1.0 / p.fps.to_f64())
+        r.begin_pass(target)
+        c.letters.lay(mut r, c.e.scene)
+        r.play(c.e.scene.commands)
+        r.read_frame(mut rgba)
+        r.end_pass()
+        let n = samples(k, p.fps)
+        // The end comes 10 ms early, for the drone to fade out in.
+        let loud = std.num.min(fade.saturating_sub(played), n)
+        bed.fill(mut heard[..loud * 2])
+        if loud < n {
+            bed.leave()
+            bed.fill(mut heard[loud * 2..n * 2])
+        }
+        played += n
+        let put = try {
+            movie.sound(heard[..n * 2])?
+            movie.picture(rgba)?
+        }
+        if put is .Err(e) { fail Failed { why: spoilt(p.film, e) } }
+    }
+}
+
+/// Opens the patterns that the engine wants next.
+priv fn Camera.serve(mut c: Camera) {
+    while c.e.order() is .Some(o) {
+        let .Pattern(id) = o.what else { continue }
+        if c.patterns.find_index({ x => x.id == id }) is .Some(i) { c.e.take(engine.open(o, c.patterns[i].source)) }
+    }
+}
+
+/// Has the bank take a step of `elapsed` and waits until everything that the next moment needs is there. False: stop.
+priv fn Camera.wait(mut c: Camera, porter: render.Porter, mut r: render.Renderer, elapsed: u64, stop: () -> bool from { stop }) -> bool needs { stage.Gl11, stage.GlCall, themes.Os, std.sys.Clock } {
+    let left = elapsed
+    loop {
+        r.trade(porter, mut c.e.scene.bank)
+        c.e.scene.bank.update(left)
+        left = 0
+        c.loader.turn(mut c.e.scene.bank)
+        c.held.clear()
+        c.gone.clear()
+        c.e.held(mut c.held)
+        c.e.scene.bank.drops(c.held, mut c.gone)
+        for id in c.gone { r.drop(id) }
+        r.trade(porter, mut c.e.scene.bank)
+        if !c.e.scene.bank.hungry() {
+            c.patience = Patience {}
+            return !stop()
+        }
+        if stop() { return false }
+        let had = c.patience.spent
+        let f = c.e.scene.bank.figures()
+        if !c.patience.lasts(std.perf.now_ns(), f, c.e.scene.bank.note_count()) {
+            if !had { c.notes.push("Something did not load within a minute, and the film went on without it") }
+            return true
+        }
+        // Pixels on their way to the graphics card take a fraction of a millisecond, and nobody rings when they are there.
+        if f.main > 0 { std.sys.Clock.sleep(std.time.Duration { ns: 100_000 }) } else { c.loader.wait(20) }
+    }
+}

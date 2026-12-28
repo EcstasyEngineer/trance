@@ -37,7 +37,7 @@ Changes made while it runs form a layer over the file: JSON merge patch, where `
 |---|---|
 | `trance.exe` | Plays a show. The menus (F2) are part of it. |
 | `tist.exe` | The remote control: the same menus for someone running the session from another computer, like a DJ. The same program works from a command line (`tist fps 90`, `tist themes.coast.on false`) and serves an agent (`tist mcp`: `look`, `change`, `see`). |
-| `trance-render.exe` | Turns a show into an MP4, with the drone. |
+| `trance-render.exe` | Turns a show into an MP4, with the drone: `trance-render FOLDER film.mp4 5m`. The same show and seed give the same film, however fast the computer is. |
 
 The menus are one package that talks in typed questions and answers and never waits for either. In `trance.exe` they are
 handed straight to the player; nothing goes over a network to change a setting on the same machine. In `tist.exe` the same

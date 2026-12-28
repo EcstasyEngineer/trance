@@ -100,6 +100,7 @@ priv const OPEN_EXISTING: u32 = 3
 priv const NO_FILE: u64 = 0xffff_ffff_ffff_ffff
 priv const REPLACE: u32 = 1
 priv const FILE_NOT_FOUND: u32 = 2
+priv const FILE_EXISTS: u32 = 80
 priv const HANDLE_DISK_FULL: u32 = 39
 priv const DISK_FULL: u32 = 112
 priv const PRECISE_TIMER: u32 = 2
