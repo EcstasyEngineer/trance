@@ -1,0 +1,8 @@
+// Made by CMake from guide.txt; edit that.
+#include "tist/text.h"
+
+namespace tist {
+
+const string_view GUIDE = R"guide(@guide@)guide";
+
+}  // namespace tist
