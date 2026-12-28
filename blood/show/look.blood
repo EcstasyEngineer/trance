@@ -306,7 +306,7 @@ priv fn theme_of(f: Folder, i: u64, any_only: bool) -> Option<Theme> {
     let s: view live.Theme = setting(f.show.themes, name) ?? plain
     let t = Theme {
         id: i.to_u32(), weight: weight_of(s.on, s.only, s.weight, any_only), name
-        pictures: [], clips: [], sounds: [], fonts: [], words: []
+        pictures: [], clips: [], fonts: [], words: []
     }
     gather(f, i, s.skip, [], mut t)
     let at = i
@@ -336,7 +336,6 @@ priv fn gather(f: Folder, i: u64, skip: Vec<str>, also: Vec<str>, mut t: Theme) 
         match e.kind {
             .Picture => t.pictures.push(move file),
             .Clip => t.clips.push(move file),
-            .Sound => t.sounds.push(move file),
             .Font => t.fonts.push(move file),
             .Words | .Pattern | .Junk | .Unreadable => {},
         }
@@ -377,6 +376,8 @@ priv fn notes_of(f: Folder) -> Vec<str> {
     if f.fault != "" { notes.push("${f.file}${f.fault}") }
     let endings: Vec<str> = []
     let counts: Vec<u64> = []
+    let sounds: u64 = 0
+    let quiet: Vec<str> = []
     for d in f.dirs {
         if !d.here { continue }
         if d.fault != "" && d.up != ROOT || d.fault != "" && d.name != "" { notes.push(d.fault.clone()) }
@@ -389,6 +390,11 @@ priv fn notes_of(f: Folder) -> Vec<str> {
         }
         for l in d.links { notes.push("$folder$l is a link to another folder. Links are not followed.") }
         for s in d.strange {
+            if is_sound(s) {
+                sounds += 1
+                if quiet.is_empty() || quiet[quiet.len() - 1] != d.name { quiet.push(d.name.clone()) }
+                continue
+            }
             if (try endings.index_of(s)) is .Ok(i) {
                 counts[i] += 1
             } else {
@@ -396,6 +402,10 @@ priv fn notes_of(f: Folder) -> Vec<str> {
                 counts.push(1)
             }
         }
+    }
+    if sounds > 0 {
+        let place = if quiet.len() > 1 { "${quiet.len()} folders" } else if quiet[0] == "" { "the show's own folder" } else { quiet[0].clone() }
+        notes.push("trance plays no sound files; $sounds left out in $place.")
     }
     for i in 0..endings.len() {
         notes.push("${counts[i]} .${endings[i]} ${if counts[i] == 1 { "file is" } else { "files are" }} left out: trance cannot read that kind.")

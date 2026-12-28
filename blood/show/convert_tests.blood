@@ -38,7 +38,7 @@ test "a full session says what became of everything" {
       "theme_map": {
         "coast": { "scan": { "dir": "./media\\coast/", "inherit": true, "exclude": ["media/coast/x.png", "other/y.png"] } },
         "/root/": { "scan": "media" },
-        "picked": { "image_path": ["pics\\1.png", "pics/2.png"], "text_line": ["LET\nGO", "CAFÉ"] },
+        "picked": { "image_path": ["pics\\1.png", "pics/2.png"], "text_line": ["LET\nGO", "CAFÉ"], "audio_path": ["music/hum.ogg"] },
         "scattered": { "image_path": ["a/1.png", "b/2.png"] },
         "outside": { "scan": "../elsewhere" } },
       "program_map": {
@@ -64,6 +64,7 @@ test "a full session says what became of everything" {
         assert all.contains(word)
     }
     assert !all.contains("_note")
+    assert all.contains("music\\a.mp3. Trance plays no sound files: its only sound is the drone.") && all.contains("sounds of the theme \"picked\" are not")
 }
 
 test "what is not a session is refused" {
