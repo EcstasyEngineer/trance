@@ -1,0 +1,44 @@
+/// Ctrl+C, and letters in the console.
+namespace film
+
+pub shareable extern service Console {
+    @c_symbol("film_interrupted")
+    priv fn interrupted_address() -> std.ffi.CFn<fn(u32) -> i32>
+    priv fn on_interrupt(handler: std.ffi.CFn<fn(u32) -> i32>, add: i32) -> i32 = "SetConsoleCtrlHandler"
+    priv fn create_event(attributes: u64, manual: i32, set: i32, @ptr name: [u8]) -> u64 = "CreateEventA"
+    priv fn open_event(access: u32, inherit: i32, @ptr name: [u8]) -> u64 = "OpenEventA"
+    priv fn set_event(event: u64) -> i32 = "SetEvent"
+    priv fn wait(event: u64, ms: u32) -> u32 = "WaitForSingleObject"
+    priv fn process() -> u32 = "GetCurrentProcessId"
+    fn code_page() -> u32 = "GetConsoleOutputCP"
+    fn set_code_page(page: u32) -> i32 = "SetConsoleOutputCP"
+}
+
+/// The handler runs on a thread of Windows' own and shares nothing with the program, so it finds the event by name.
+priv fn event_name() -> Vec<u8> needs { Console } {
+    let name = std.bytes.of_str("Local\\trance-render-${Console.process()}")
+    name.push(0)
+    name
+}
+
+/// 0 is Ctrl+C and 1 Ctrl+Break; the rest close the window or the session, and the program ends when this returns.
+@c_fn("film_interrupted")
+fn interrupted(what: u32) -> i32 {
+    provide { std.Unsafe } { provide { Console } {
+        let event = Console.open_event(0x0010_0002, 0, event_name())
+        // Asked for a second time, Windows ends the program at once.
+        if event == 0 || what < 2 && Console.wait(event, 0) == 0 { return 0 }
+        let _ = Console.set_event(event)
+        if what >= 2 { let _ = Console.wait(0xffff_ffff_ffff_ffff, 4500) }
+        1
+    } }
+}
+
+/// Gives the event that says somebody wants to stop.
+fn listen() -> u64 needs { Console } {
+    let event = Console.create_event(0, 1, 0, event_name())
+    let _ = Console.on_interrupt(Console.interrupted_address(), 1)
+    event
+}
+
+fn asked(event: u64) -> bool needs { Console } { Console.wait(event, 0) == 0 }

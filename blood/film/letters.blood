@@ -1,0 +1,65 @@
+/// Words on their way to the renderer: reads fonts, draws letters and lays text out, all here and now, as a film can wait.
+namespace film
+
+/// Fonts kept at once: those on screen, and the last two.
+priv const FONTS: u32 = 4
+
+struct Letters { cache: glyphs.FontCache, corners: Vec<glyphs.Vertex> = [], bad: Vec<str> = [] }
+
+fn Letters.new(height: u32) -> Letters { Letters { cache: glyphs.FontCache.open("", height, FONTS) } }
+
+/// Lays out what has changed in `s`, for the pass that has begun.
+fn Letters.lay<B>(mut l: Letters, mut r: render.Renderer, s: engine.Scene<B>) needs { std.sys.Fs, stage.Gl11, stage.GlCall } {
+    // Both are asked for every time, so that the one on screen is never the one that goes.
+    if !s.small_font.is_empty() {
+        let px = l.cache.small
+        l.take_font(s.small_font)
+        r.layout_small(s.caption_stamp, s.caption) { text, run => l.shape(text, px, mut run) }
+        r.layout_subtext(s.rows_stamp, s.rows()) { text, run => l.shape(text, px, mut run) }
+        l.send(mut r, px)
+    }
+    if !s.font.is_empty() {
+        let px = l.cache.large
+        l.take_font(s.font)
+        r.layout_title(s.title_stamp, s.title) { text, run => l.shape(text, px, mut run) }
+        l.send(mut r, px)
+    }
+    for id in l.cache.evicted { for large in [false, true] { r.drop_atlas(atlas(id, large)) } }
+    l.cache.evicted.clear()
+}
+
+priv fn atlas(font: u64, large: bool) -> u64 { font * 2 + (if large { 1 } else { 0 }) }
+
+/// Brings a font to the front, reading it if it is new.
+priv fn Letters.take_font(mut l: Letters, path: str) needs { std.sys.Fs } {
+    if l.cache.choose(path) { return }
+    l.cache.load(path)
+    if l.cache.fonts[0].error.is_some() && !l.bad.contains(path) { l.bad.push(path.clone()) }
+}
+
+/// Lays `text` out in the font in front.
+priv fn Letters.shape(mut l: Letters, text: str, px: u32, mut run: render.Run) needs { std.sys.Fs } {
+    // Letters the font lacks are borrowed from others, which have to be read first.
+    while !l.cache.ready(text, px) && !l.cache.jobs.is_empty() {
+        for j in move std.mem.take(mut l.cache.jobs) {
+            let done = j.run("")
+            l.cache.finish(move done)
+        }
+    }
+    l.corners.clear()
+    let size = l.cache.fonts[0].quads(text, px, mut l.corners)
+    if l.corners.is_empty() { return }
+    run.atlas = atlas(l.cache.fonts[0].id, px == l.cache.large)
+    run.width = size.x
+    run.height = size.y
+    for c in l.corners { run.corners.push(stage.Corner { x: c.x, y: c.y, u: c.u, v: c.v }) }
+}
+
+/// The letters drawn since the last time.
+priv fn Letters.send(mut l: Letters, mut r: render.Renderer, px: u32) needs { stage.Gl11, stage.GlCall } {
+    let id = atlas(l.cache.fonts[0].id, px == l.cache.large)
+    let (size, patches) = l.cache.fonts[0].patches(px)
+    for p in patches {
+        let _ = try r.set_atlas(render.Atlas { id, size, x: p.x, y: p.y, w: p.w, h: p.h }, p.alpha)
+    }
+}
