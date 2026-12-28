@@ -7,6 +7,7 @@
 /// - **Hidden**: the way out when somebody walks in, and the way back.
 /// - **Paused** and **Overlay**: an overlay cannot be paused or ended any other way.
 /// - **Allow remote control**: whoever sits here sees at a glance that it is on, and can stop it at once.
+/// - **Copy pairing code**: what the other computer asks for, without a way through the menus. Grey while nobody may use it.
 /// - **Menus**: everything else. A double-click on the icon does the same.
 /// - **Quit**.
 ///
@@ -26,6 +27,8 @@ pub enum Request {
     Overlay { on: bool }
     /// Whoever allows it here needs the pairing code, so open the menus on its page too.
     Remote { on: bool }
+    /// Put the pairing code on the clipboard: `SystemControl.put_text`.
+    CopyCode
     Menus
     Quit
 }
@@ -53,6 +56,7 @@ const MENU_OVERLAY: u32 = 3
 const MENU_REMOTE: u32 = 4
 const MENU_MENUS: u32 = 5
 const MENU_QUIT: u32 = 6
+const MENU_COPY: u32 = 8
 /// Not on the menu: the ring's word for the hotkey.
 const PRESSED_SAFETY: u32 = 7
 /// Added to an entry that is not ticked, and so asks to be.
@@ -65,6 +69,7 @@ priv fn request_of(id: u32) -> Option<Request> {
         MENU_PAUSED => .Some(.Paused { on })
         MENU_OVERLAY => .Some(.Overlay { on })
         MENU_REMOTE => .Some(.Remote { on })
+        MENU_COPY => .Some(.CopyCode)
         MENU_MENUS => .Some(.Menus)
         MENU_QUIT => .Some(.Quit)
         PRESSED_SAFETY => .Some(.Safety)
@@ -116,6 +121,51 @@ pub fn SystemControl.set_status(mut c: SystemControl, status: Status) needs { Wi
     let _ = Win32.set_long(c.hwnd, AT_STATUS, status_bits(status))
 }
 
+/// Puts text on the clipboard. False when another program keeps it to itself. The text is a secret, so Windows is asked to keep
+/// it out of the clipboard's history and off other computers.
+pub fn SystemControl.put_text(c: SystemControl, text: str) -> bool needs { Win32 } {
+    if c.hwnd == 0 { return false }
+    let open = for _ in 0..10 {
+        if Win32.open_clipboard(c.hwnd) != 0 { break true }
+        let _ = Win32.wait(c.thread, 5)
+    } else { false }
+    if !open { return false }
+    let _ = Win32.empty_clipboard()
+    let no: [u8; 4] = [0; 4]
+    for name in [c"ExcludeClipboardContentFromMonitorProcessing", c"CanIncludeInClipboardHistory", c"CanUploadToCloudClipboard"] {
+        let _ = put_clipboard(Win32.clipboard_format(name), no)
+    }
+    // CF_UNICODETEXT.
+    let ok = put_clipboard(13, clipboard_bytes(text))
+    let _ = Win32.close_clipboard()
+    ok
+}
+
+/// UTF-16, low byte first, with a zero at the end.
+priv fn clipboard_bytes(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for u in std.utf16.utf8_to_utf16(text) {
+        out.push((u & 0xFF).to_u8())
+        out.push((u >> 8).to_u8())
+    }
+    out.push(0)
+    out.push(0)
+    out
+}
+
+/// From here on the memory belongs to Windows, unless it says no.
+priv fn put_clipboard(format: u32, bytes: [u8]) -> bool needs { Win32 } {
+    // GMEM_MOVEABLE, as the clipboard wants it.
+    let block = Win32.global_alloc(2, bytes.len())
+    if block == 0 { return false }
+    let at = Win32.global_lock(block)
+    if at != 0 { Win32.copy_in(at, bytes, bytes.len()) }
+    let _ = Win32.global_unlock(block)
+    if at != 0 && Win32.set_clipboard(format, block) != 0 { return true }
+    let _ = Win32.global_free(block)
+    false
+}
+
 /// How installation went, exactly once, on the first call after the thread finished. Not waited for, because
 /// Explorer can take seconds to accept an icon.
 pub fn SystemControl.startup(mut c: SystemControl) -> Option<Startup> needs { Win32 } {
@@ -142,7 +192,7 @@ priv fn icon_data(hwnd: u64) -> NotifyIcon needs { Win32 } {
     let tip: [u8; 64] = [0; 64]
     let name = b"trance"
     for i in 0..name.len() { tip[i] = name[i] }
-    NotifyIcon { size: 104, pad: 0, hwnd, id: 1, flags: 7, message: WM_TRAY, pad2: 0, icon: Win32.load_icon(0, 32512), tip }
+    NotifyIcon { size: 104, pad: 0, hwnd, id: 1, flags: 7, message: WM_TRAY, pad2: 0, icon: own_icon(49), tip }
 }
 
 priv fn add_icon(hwnd: u64) -> bool needs { Win32 } { Win32.notify_icon(0, icon_data(hwnd)) != 0 }
@@ -165,6 +215,8 @@ priv fn build_menu(bits: i64) -> u64 needs { Win32 } {
     state(menu, bits & 4 != 0, MENU_OVERLAY, c"Overlay")
     separator(menu)
     state(menu, bits & 8 != 0, MENU_REMOTE, c"Allow remote control")
+    // MF_GRAYED.
+    item(menu, if bits & 8 != 0 { 0 } else { 1 }, MENU_COPY, c"Copy pairing code")
     // MF_DEFAULT: bold, because a double-click on the icon does it.
     item(menu, 0x1000, MENU_MENUS, c"Menus\tF2")
     separator(menu)
@@ -192,7 +244,13 @@ fn tray_wndproc(hwnd: u64, msg: u32, w: u64, l: i64) -> i64 {
             WM_TRAY => match l & 0xFFFF {
                 // WM_RBUTTONUP, WM_CONTEXTMENU.
                 0x0205 | 0x007B => show_menu(hwnd)
-                0x0203 => push(hwnd, MENU_MENUS.to_u64())
+                0x0203 => {
+                    // Windows lets a program come to the front right after a click on its icon, but not a moment later, when
+                    // the menus are there. Whoever is in front may hand that on to another window of its own.
+                    // Without an icon nobody clicked.
+                    if Win32.get_long(hwnd, AT_STARTUP) & 2 != 0 { let _ = Win32.set_foreground(hwnd) }
+                    push(hwnd, MENU_MENUS.to_u64())
+                }
                 _ => {}
             }
             WM_TRAY_STOP => { let _ = Win32.destroy_window(hwnd) }

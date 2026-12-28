@@ -136,6 +136,9 @@ pub fn Bank.resize(mut b: Bank, width: u32, height: u32) {
     b.frame_limit = std.u64.MAX
 }
 
+/// Another limit, for a program that learns only later how much memory the graphics card has.
+pub fn Bank.limit_to(mut b: Bank, memory: Memory) { b.memory = memory }
+
 pub fn Bank.last_id(b: Bank) -> u64 { b.out.last_id }
 
 // Changes

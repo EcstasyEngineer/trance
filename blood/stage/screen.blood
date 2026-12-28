@@ -13,8 +13,6 @@ pub enum Mode {
 pub struct Options {
     pub mode: Mode = .Fullscreen
     pub vsync: bool = true
-    /// Confine the pointer while focused, as the C++ player does unless it starts as an overlay.
-    pub grab_cursor: bool = true
     /// Never put the window on screen or take the focus, whatever is asked later: for tests and benchmarks, which
     /// draw into a framebuffer of their own.
     pub unmapped: bool = false
@@ -22,6 +20,9 @@ pub struct Options {
 
 const WS_BORDERLESS: u32 = 0x8600_0000
 const WS_WINDOWED: u32 = 0x06CF_0000
+const WS_VISIBLE: i64 = 0x1000_0000
+const WS_MINIMISED: i64 = 0x2000_0000
+const WS_MAXIMISED: i64 = 0x0100_0000
 
 const SWP_NOSIZE: u32 = 0x01
 const SWP_NOMOVE: u32 = 0x02
@@ -57,6 +58,8 @@ pub linear struct Screen {
     priv frequency: i64
     priv due: i64
     priv applied: Applied
+    /// Where the window was when it last had a frame.
+    priv place: Option<Rect>
     priv unmapped: bool
 }
 
@@ -64,7 +67,9 @@ pub linear struct Screen {
 pub fn Screen.open(title: std.ffi.CStr, o: Options) -> Screen needs { Win32, WglCall, std.sys.Stdio } fails { Error } {
     let win = open_as(title, o.mode)?
     upgrade_context(mut win)
-    if o.grab_cursor { let _ = Win32.set_long(win.hwnd, AT_GRAB, 1) }
+    // WM_SETICON, for the title bar and for the taskbar.
+    let _ = Win32.post_message(win.hwnd, 0x0080, 0, own_icon(49).to_i64())
+    let _ = Win32.post_message(win.hwnd, 0x0080, 1, own_icon(11).to_i64())
     let fp = Win32.wgl_proc(c"wglSwapIntervalEXT")
     let frequency: i64 = 0
     let _ = Win32.frequency(mut frequency)
@@ -73,7 +78,7 @@ pub fn Screen.open(title: std.ffi.CStr, o: Options) -> Screen needs { Win32, Wgl
     let timer = if sharp != 0 { sharp } else { Win32.create_timer(0, 0, 0, 0x1F0003) }
     let s = Screen {
         win, before: .None, swap_interval: if loaded(fp) { fp } else { 0 }, vsync: o.vsync, limit: 0,
-        external: false, timer, frequency, due: 0, applied: Applied {}, unmapped: o.unmapped,
+        external: false, timer, frequency, due: 0, applied: Applied { windowed: o.mode is .Windowed { .. } }, place: .None, unmapped: o.unmapped,
     }
     if o.vsync && s.swap_interval == 0 {
         std.sys.Stdio.eprintln("Setting vertical sync not supported")
@@ -86,7 +91,6 @@ pub fn Screen.open(title: std.ffi.CStr, o: Options) -> Screen needs { Win32, Wgl
 
 pub fn Screen.close(move s: Screen) needs { Win32, std.sys.Stdio } {
     if s.before is .Some(_) { s.overlay_off() }
-    if grabs(s.win.hwnd) { clip(s.win.hwnd, false) }
     let Screen { win, timer, .. } = move s
     let _ = Win32.close_handle(timer)
     close_window(win)
@@ -108,6 +112,31 @@ pub fn Screen.hide(mut s: Screen) needs { Win32, std.sys.Stdio } {
 /// without a visible window to close, such as `taskkill`, ask the topmost, and a driver's would swallow the request.
 pub fn Screen.raise(s: Screen) needs { Win32 } { let _ = Win32.set_pos(s.win.hwnd, 0, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE) }
 
+/// Gives the window a frame, where it last had one, or takes the frame away and covers the display it is on. Not for an overlay.
+pub fn Screen.frame(mut s: Screen, on: bool) needs { Win32 } {
+    let hwnd = s.win.hwnd
+    let old = Win32.get_long(hwnd, GWL_STYLE)
+    let shown = old & WS_VISIBLE
+    if on {
+        let _ = Win32.set_long(hwnd, GWL_STYLE, WS_WINDOWED.to_i64() | shown)
+        let m = monitor_rect(hwnd)
+        let r = s.place ?? {
+            fit_client(hwnd, m.width() * 2 / 3, m.height() * 2 / 3)
+            let _ = Win32.set_pos(hwnd, 0, 0, 0, 0, 0, SWP_RESTYLE | SWP_NOZORDER)
+            return
+        }
+        let _ = Win32.set_pos(hwnd, 0, r.left, r.top, r.width(), r.height(), SWP_QUIET | SWP_FRAMECHANGED)
+        return
+    }
+    // One that fills the screen or is minimised goes back first, or Windows would keep it so without a frame.
+    if old & (WS_MAXIMISED | WS_MINIMISED) != 0 { let _ = Win32.show_window(hwnd, 9) }
+    let r = NO_RECT
+    if Win32.window_rect(hwnd, mut r) != 0 { s.place = .Some(r) }
+    let m = monitor_rect(hwnd)
+    let _ = Win32.set_long(hwnd, GWL_STYLE, WS_BORDERLESS.to_i64() | shown)
+    let _ = Win32.set_pos(hwnd, 0, m.left, m.top, m.width(), m.height(), SWP_QUIET | SWP_FRAMECHANGED)
+}
+
 /// Client size in pixels; (0, 0) while minimised.
 pub fn Screen.size(s: Screen) -> (u32, u32) needs { Win32 } {
     let r = NO_RECT
@@ -119,10 +148,10 @@ pub fn Screen.minimised(s: Screen) -> bool needs { Win32 } { Win32.is_iconic(s.w
 
 pub fn Screen.focused(s: Screen) -> bool needs { Win32 } { Win32.foreground() == s.win.hwnd }
 
-/// Takes the keyboard focus, or flashes the taskbar button when Windows refuses. Call it only while the window is
-/// shown and not an overlay.
+/// Takes the keyboard focus, or flashes the taskbar button when Windows refuses. Not for an overlay.
+/// A window that nobody can see takes nothing.
 pub fn Screen.focus(s: Screen) needs { Win32 } {
-    if s.unmapped { return }
+    if s.unmapped || Win32.is_visible(s.win.hwnd) == 0 { return }
     if Win32.set_foreground(s.win.hwnd) == 0 { let _ = Win32.flash(s.win.hwnd, 1) }
     let _ = Win32.set_active(s.win.hwnd)
 }
@@ -171,6 +200,23 @@ pub fn refresh_hz() -> u32 needs { Win32 } {
     // DEVMODEW: dmSize at 68, dmDisplayFrequency at 184.
     mode[68] = 220
     if Win32.display_settings(0, 0xFFFF_FFFF, mut mode) == 0 { return 0 }
+    named_hz(mode[184].to_u32() | (mode[185].to_u32() << 8) | (mode[186].to_u32() << 16))
+}
+
+/// The same for the display the window is on.
+pub fn Screen.refresh_hz(s: Screen) -> u32 needs { Win32 } { s.win.refresh_hz() }
+
+/// Windows can take its time over this, so while it matters it is better asked on another thread.
+pub fn Window.refresh_hz(w: Window) -> u32 needs { Win32 } {
+    // MONITORINFOEXA: its size, then from byte 40 a name such as `\\.\DISPLAY1`.
+    let info: [u8; 72] = [0; 72]
+    info[0] = 72
+    let mode: [u8; 220] = [0; 220]
+    mode[68] = 220
+    let name: [u16; 33] = [0; 33]
+    if Win32.monitor_name(Win32.monitor_of(w.hwnd, 2), mut info) == 0 { return refresh_hz() }
+    for i in 0..32u64 { name[i] = info[40 + i].to_u16() }
+    if Win32.display_settings_of(name, 0xFFFF_FFFF, mut mode) == 0 { return refresh_hz() }
     named_hz(mode[184].to_u32() | (mode[185].to_u32() << 8) | (mode[186].to_u32() << 16))
 }
 
@@ -231,7 +277,11 @@ priv fn warn(what: str, then: str) needs { Win32, std.sys.Stdio } {
 ///
 /// One pixel of overscan and the strip of the layered style keep the compositor from promoting an exactly
 /// fullscreen GL window to a path that ignores its opacity.
-pub fn Screen.overlay_on(mut s: Screen, opacity: f32) needs { Win32, std.sys.Stdio } {
+pub fn Screen.overlay_on(mut s: Screen, opacity: f32) needs { Win32, std.sys.Stdio } { s.cover(opacity, false) }
+
+/// With `keep` it stays where it is among the windows on top: the menus may be above it, while somebody drags the slider for
+/// `opacity` in them.
+fn Screen.cover(mut s: Screen, opacity: f32, keep: bool) needs { Win32, std.sys.Stdio } {
     if s.unmapped { return }
     let hwnd = s.win.hwnd
     let ex = Win32.get_long(hwnd, GWL_EXSTYLE)
@@ -240,9 +290,6 @@ pub fn Screen.overlay_on(mut s: Screen, opacity: f32) needs { Win32, std.sys.Std
         let ok = Win32.window_rect(hwnd, mut r) != 0
         if !ok { warn("GetWindowRect", "overlay-off may not restore the previous window bounds") }
         s.before = .Some(Before { ex_style: ex, frame: if ok { .Some(r) } else { .None } })
-        // The pointer has to be free to click what is underneath.
-        if grabs(hwnd) { clip(hwnd, false) }
-        if Win32.get_long(hwnd, AT_GRAB) > 0 { let _ = Win32.set_long(hwnd, AT_GRAB, -1) }
     }
     let m = monitor_rect(hwnd)
     if Win32.set_pos(hwnd, 0, m.left - 1, m.top - 1, m.width() + 2, m.height() + 2, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED) == 0 {
@@ -253,7 +300,7 @@ pub fn Screen.overlay_on(mut s: Screen, opacity: f32) needs { Win32, std.sys.Std
         let _ = Win32.set_pos(hwnd, 0, 0, 0, 0, 0, SWP_RESTYLE | SWP_NOZORDER)
     }
     let _ = Win32.set_long(hwnd, GWL_EXSTYLE, ex | EX_OVERLAY)
-    let _ = Win32.set_pos(hwnd, TOPMOST, 0, 0, 0, 0, SWP_RESTYLE)
+    let _ = Win32.set_pos(hwnd, TOPMOST, 0, 0, 0, 0, if keep && ex & EX_TOPMOST != 0 { SWP_RESTYLE | SWP_NOZORDER } else { SWP_RESTYLE })
     // Now and then, for a second or so at a time, Windows reports success and leaves the window where it was.
     // Repeating the call does nothing; leaving the topmost band first does.
     if Win32.get_long(hwnd, GWL_EXSTYLE) & EX_TOPMOST == 0 {
@@ -279,7 +326,6 @@ pub fn Screen.overlay_off(mut s: Screen) needs { Win32, std.sys.Stdio } {
             warn("restore SetWindowPos", "window keeps the overscanned overlay bounds")
         }
     } else { let _ = Win32.set_pos(hwnd, NOT_TOPMOST, 0, 0, 0, 0, SWP_RESTYLE) }
-    if Win32.get_long(hwnd, AT_GRAB) < 0 { let _ = Win32.set_long(hwnd, AT_GRAB, 1) }
 }
 
 pub fn Screen.overlaid(s: Screen) -> bool { s.before is .Some(_) }

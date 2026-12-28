@@ -1,0 +1,5 @@
+/// trance's icon, for every program that depends on this package. All of it is in `icon.c`.
+namespace icon
+
+/// The number of the resource, for whoever asks Windows for it.
+pub const NUMBER: u32 = 1

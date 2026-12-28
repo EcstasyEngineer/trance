@@ -18,7 +18,9 @@ One directory is one package.
 | Sound | `entrain` (makes the drone), `sound` (plays it). The drone is the only sound |
 | Films | `film` (`trance-render.exe`: a show into an MP4) |
 | Control | `wire` (the network door), `menu` (menus), `tist` (the remote) |
-| Checks | `flash` (tests a film for flashing, changes nothing), `joined` (measures bank and renderer together) |
+| The player | `trance` (joins all of the above: `player.blood` draws, `keeper.blood` keeps the folder, `desk.blood` answers the tray, the menus and remotes) |
+| Checks | `flash` (tests a film for flashing, changes nothing), `joined` (measures bank and renderer together), `measure` (the whole player, unseen and silent) |
+| Icon | `icon` (the same for every program; to change it see `icon.c`) |
 
 ## Rules
 
@@ -37,6 +39,7 @@ Blood 0.0.25 and Clang 16+ with `lld-link` have to be on `PATH`. From this direc
 blood check engine
 blood test engine
 blood build tist.main --opt z -o tist.exe
+blood build trance.main --opt z -o ../build/blood/trance.exe
 blood build film.main --opt z --lto full -o trance-render.exe
 ```
 

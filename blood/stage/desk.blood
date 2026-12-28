@@ -6,6 +6,8 @@ namespace stage
 pub struct Wanted {
     pub hidden: bool = false
     pub overlay: bool = false
+    /// In a frame, or over all of its display. Unsaid, it stays as it was opened. An overlay has no frame.
+    pub windowed: Option<bool> = .None
     pub opacity: f32 = 0.35
     pub paused: bool = false
     /// One-shot: take the focus as soon as the window can hold it.
@@ -21,6 +23,7 @@ pub enum Ask {
     /// The menus are a window of their own, so whatever the show does stays as it is.
     OpenMenus
     AllowRemote { on: bool }
+    CopyCode
     Quit
 }
 
@@ -36,6 +39,7 @@ pub fn Wanted.ask(mut w: Wanted, r: Request) -> Ask {
             w.reassert = true
         }
         .Remote { on } => return .AllowRemote { on }
+        .CopyCode => return .CopyCode
         .Menus => return .OpenMenus
         .Quit => return .Quit
     }
@@ -47,7 +51,7 @@ pub fn Wanted.status(w: Wanted, remote: bool) -> Status { Status { hidden: w.hid
 
 /// What the window has, as far as we know.
 @derive(Copy, Eq, Show)
-priv struct Applied { hidden: bool = false, overlay: bool = false, opacity: f32 = 0.35 }
+priv struct Applied { hidden: bool = false, windowed: bool = false, overlay: bool = false, opacity: f32 = 0.35 }
 
 /// What changed this frame, for the parts the app owns.
 @derive(Copy, Eq, Show)
@@ -59,6 +63,9 @@ pub struct Change {
     /// The overlay was just put up.
     pub engaged: bool = false
     pub focused: bool = false
+    /// The overlay went above all other windows, so what has to be seen over it must go there again.
+    pub raised: bool = false
+    priv reframe: bool = false
     priv assert_on: bool = false
     priv assert_off: bool = false
 }
@@ -83,6 +90,7 @@ priv fn plan(mut w: Wanted, mut a: Applied) -> Change {
         if w.overlay {
             c.assert_on = true
             c.engaged = !a.overlay
+            c.raised = c.engaged || w.reassert
             w.focus = false
         } else {
             c.assert_off = true
@@ -92,6 +100,12 @@ priv fn plan(mut w: Wanted, mut a: Applied) -> Change {
         a.opacity = w.opacity
         w.reassert = false
     }
+    if w.windowed is .Some(framed) && (framed && !w.overlay) != a.windowed {
+        a.windowed = framed && !w.overlay
+        c.reframe = true
+        // Another style makes the window forget its place among the others.
+        if w.overlay { c.assert_on = true; c.raised = true }
+    }
     if w.focus && !w.hidden {
         // An overlay cannot take it, and a request must not wait for a later moment.
         c.focused = !w.overlay
@@ -100,16 +114,17 @@ priv fn plan(mut w: Wanted, mut a: Applied) -> Change {
     c
 }
 
-/// Applies `w` to the window: hide or show, then overlay, then focus. Steady state makes no native call.
+/// Applies `w` to the window: hide, take the overlay off, frame, show, put the overlay on, focus. Steady state makes no native call.
 ///
 /// To start as an overlay, call this once before `show` and set `w.reassert` after it: Windows may ignore hints
 /// given to a window it has never shown. To start hidden, set `w.hidden` and never call `show`.
 pub fn Screen.reconcile(mut s: Screen, mut w: Wanted) -> Change needs { Win32, std.sys.Stdio } {
     let c = plan(mut w, mut s.applied)
     if c.hid { s.hide() }
-    if c.showed { s.show() }
-    if c.assert_on { s.overlay_on(w.opacity) }
     if c.assert_off { s.overlay_off() }
+    if c.reframe { s.frame(s.applied.windowed) }
+    if c.showed { s.show() }
+    if c.assert_on { s.cover(w.opacity, !c.raised) }
     if c.focused { s.focus() }
     c
 }

@@ -101,3 +101,38 @@ test "inside the player the menus live on a thread of their own, which costs not
         b.close()
     }
 }
+
+/// Whether some window of these menus has been put above all others, for at most two seconds.
+priv fn soon_above(process: u32, want: bool) -> bool needs { Wall } {
+    for _ in 0..200 {
+        let at: u64 = 0
+        loop {
+            at = Wall.find_window(0, at, c"BloodUiWindowClass", 0)
+            if at == 0 { break }
+            let owner: [u8; 4] = [0; 4]
+            let _ = Wall.process_of(at, mut owner)
+            let id = owner[0].to_u32() | (owner[1].to_u32() << 8) | (owner[2].to_u32() << 16) | (owner[3].to_u32() << 24)
+            if id == process && (Wall.get_long(at, -20) & 8 != 0) == want { return true }
+        }
+        Wall.sleep(10)
+    }
+    false
+}
+
+test "over an overlay the menus are above all other windows, also when they were open before it" {
+    provide { ui.WindowHost, Wall } {
+        let me = Wall.process_id()
+        let b = Booth.unseen()
+        // Said before they are open.
+        b.keep_above(true)
+        let _ = b.show(true)
+        // Without Direct3D 12 there is no window to look at.
+        if !soon_above(me, true) && !soon_above(me, false) { b.close(); return }
+        assert soon_above(me, true)
+        b.keep_above(false)
+        assert soon_above(me, false)
+        b.keep_above(true)
+        assert soon_above(me, true)
+        b.close()
+    }
+}

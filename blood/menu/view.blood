@@ -101,7 +101,7 @@ priv fn sidebar(mut v: ui.View<Act>, m: Model) {
             let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(k.muted), radius: 7.0, pad: ui.Insets.xy(10.0, 5.0), hover_bg: .Some(k.card), bg: .Some(k.clear) })
             v.button_box("leave", "Another player", .Fill, .Fixed(28.0), st, .Leave)
         }
-        let word = if !m.gone.is_empty() { "Not connected" } else if m.slow { "Waiting for an answer" } else if m.show.paused { "Paused" } else if m.show.screen is .Hidden { "Hidden" } else if m.show.sound.mute { "Playing, muted" } else { "Playing" }
+        let word = if !m.gone.is_empty() { "Not connected" } else if m.slow { "Waiting for an answer" } else if m.show.screen is .Hidden { "Hidden" } else if m.show.paused { "Paused" } else if m.show.sound.mute { "Playing, muted" } else { "Playing" }
         let status = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(if word == "Playing" { k.faint } else { k.warn }), pad: ui.Insets.xy(10.0, 0.0) })
         v.text("status", word, status)
     }

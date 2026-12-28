@@ -12,6 +12,8 @@ Status: being built. `blood/live/live.blood` is the contract; this page explains
 trance C:\path\to\show
 ```
 
+Without a folder it plays the one it was started in, which for a double-click on `trance.exe` is the one it lies in.
+
 - Every subfolder is a theme, named by its path. Files are sorted by what they are: pictures, clips, fonts, and words
   from `.txt` files. Every `.pattern` file is a pattern. Trance plays no sound files; a folder that holds some gets one
   note saying so.
@@ -90,4 +92,5 @@ state is one calm line in the menus, never a warning, unless a headset that was 
 ## Size
 
 No DLLs beyond Windows itself, and as small as is sensible. The first complete build was 6.4 MB. The player without
-menus should land near 1.2 MB; the menus add to that, and are worth it.
+menus should land near 1.2 MB; the menus add to that, and are worth it. The first `trance.exe` with
+everything in it is 3.1 MB, or 2.9 MB built with `--lto full`.

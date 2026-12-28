@@ -2,6 +2,6 @@ Workspace {
     members: [
         "core", "live", "stage", "film",
         "lang", "sched", "visual", "show", "themes", "media", "webm", "vp8", "vp9", "sound", "entrain",
-        "render", "joined", "glyphs", "flash", "mp4", "wire", "menu", "tist", "xr", "engine",
+        "render", "joined", "glyphs", "flash", "mp4", "wire", "menu", "tist", "xr", "engine", "trance", "measure", "icon",
     ]
 }

@@ -1,0 +1,169 @@
+namespace trance
+
+priv fn parsed(text: str) -> std.json.Value { std.json.decode<std.json.Value>(text) ?? .Null }
+
+test "being hidden is no setting" {
+    let (rest, seeing) = split_screen(parsed("{\"screen\":\"hidden\",\"fps\":90}"), .Full)
+    assert rest.encode() == "{\"fps\":90}" && seeing == .Hide
+    let (rest, seeing) = split_screen(parsed("{\"screen\":\"overlay\"}"), .Full)
+    assert rest.encode() == "{\"screen\":\"overlay\"}" && seeing == .Show
+    // The menus go back to what was there before with this, which is nothing to save.
+    let (rest, seeing) = split_screen(parsed("{\"screen\":\"window\"}"), .Window)
+    assert rest.encode() == "{}" && seeing == .Show
+    // Back to what the file says.
+    let (rest, seeing) = split_screen(parsed("{\"screen\":null}"), .Full)
+    assert rest.encode() == "{\"screen\":null}" && seeing == .Show
+    let (rest, seeing) = split_screen(parsed("{\"fps\":90}"), .Full)
+    assert rest.encode() == "{\"fps\":90}" && seeing == .Same
+}
+
+test "small pictures keep their shape" {
+    assert fitted(1920, 1080, 384) == (384, 216) && fitted(1080, 1920, 384) == (216, 384)
+    assert fitted(300, 200, 384) == (300, 200) && fitted(5000, 2, 100) == (100, 1)
+}
+
+test "a picture from the graphics card is turned over and made solid" {
+    let p: Vec<u8> = [1, 1, 1, 0, 2, 2, 2, 9, 3, 3, 3, 3]
+    turn_over(mut p, 4)
+    assert p == [3, 3, 3, 255, 2, 2, 2, 255, 1, 1, 1, 255]
+}
+
+test "rows are cut to the width of the picture" {
+    let p: Vec<u8> = [1, 1, 9, 2, 2, 9, 3, 3, 9]
+    narrow(mut p, 3, 2)
+    assert p == [1, 1, 2, 2, 3, 3]
+}
+
+test "what is wrong with a file is said with its place" {
+    assert note_of("a/b.pattern:3:14: no such word") == live.Note { file: "a/b.pattern", line: 3, col: 14, text: "no such word" }
+    assert note_of("c:/x is odd: 3") == live.Note { text: "c:/x is odd: 3" }
+}
+
+/// What came of it: the answers, whether the one that draws was told to hide, and what the settings file holds in the end.
+priv struct Outcome { replies: Vec<live.Reply>, hides: Vec<bool>, text: str }
+
+/// The desk and the keeper as in the program, with a real folder and a real pipe, and somebody who stands in for the one that draws.
+priv fn with_desk(number: u32, hidden: bool, file: str, requests: Vec<live.Request>) -> Outcome needs {
+    wire.Win, menu.Wall, stage.Win32, Names, show.Disk, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Env
+} fails { std.sys.IoError, wire.Error, std.Malformed } {
+    let dir = std.r#test.TempDir.with_prefix("trance")?
+    let root = dir.path()
+    let _ = try std.sys.write_text("$root/show.json", file)
+    let play: std.sync.Channel<ToStage> = std.sync.Channel.unbounded()
+    let keeper: std.sync.Channel<ToKeeper> = std.sync.Channel.unbounded()
+    let desk: std.sync.Channel<ToDesk> = std.sync.Channel.unbounded()
+    let hides: std.sync.Channel<bool> = std.sync.Channel.unbounded()
+    let id = 0x7000_0000 + (std.perf.now_ns() % 0xFFFF).to_u32() * 16 + number
+    let how = Manner { hidden, alone: true, pipe: id }
+    let replies: Vec<live.Reply> = []
+    scope {
+        let a = fork { keep(root, keeper, play, desk) }
+        let b = fork { attend(how, desk, play, keeper) }
+        let c = fork { stand_in(play, desk, hides) }
+        // The desk opens its door on a thread of its own.
+        std.sys.Clock.sleep(std.time.millis(300))
+        match move try wire.connect(id) {
+            .Ok(client) => {
+                let client = move client
+                for r in requests { replies.push(client.ask(r, 5000) ?? refusal("no answer")) }
+                client.close()
+            }
+            .Err(_) => {}
+        }
+        let _ = desk.send(.Stop)
+        std.tasks.Task.join_ok(move b)
+        std.sync.Channel.close(keeper)
+        std.tasks.Task.join_ok(move a)
+        std.sync.Channel.close(play)
+        std.tasks.Task.join_ok(move c)
+    }
+    std.sync.Channel.release(move play)
+    std.sync.Channel.release(move keeper)
+    std.sync.Channel.release(move desk)
+    let told = std.sync.Channel.into_vec(move hides)
+    let text = std.sys.Fs.read_text("$root/show.json") ?? ""
+    std.r#test.TempDir.close(move dir)?
+    Outcome { replies: move replies, hides: move told, text: move text }
+}
+
+priv fn stand_in(play: std.sync.Channel<ToStage>, desk: std.sync.Channel<ToDesk>, hides: std.sync.Channel<bool>) {
+    while (try play.recv()).ok() is .Some(m) {
+        match m {
+            .Look => { let _ = desk.send(.Seen(Seen { pattern: "drift" })) }
+            .Hide { on } => { let _ = hides.send(on) }
+            _ => {}
+        }
+    }
+}
+
+priv fn change(patch: str) -> live.Request { .Change { show: parsed(patch) } }
+
+/// The screen and whether there is something to save, from an answer to `Look`.
+priv fn screen_in(r: live.Reply) -> Option<(live.Screen, bool)> { if r is .Look { show: s, now } { .Some((s.screen.clone(), now.changed)) } else { .None } }
+
+test "saving while hidden keeps the screen that the owner chose" {
+    provide { wire.Win, menu.Wall, stage.Win32, Names, show.Native, std.tasks.PoolTasks, std.sys.Host } {
+        let o = with_desk(1, false, "{\"screen\":\"window\"}\n", [
+            change("{\"screen\":\"hidden\"}"), .Look, change("{\"fps\":90}"), .Save, change("{\"screen\":null}"), .Look
+        ])?
+        assert o.replies.len() == 6
+        assert o.replies[0] == .Ok && o.replies[2] == .Ok && o.replies[3] == .Ok && o.replies[4] == .Ok
+        assert screen_in(o.replies[1]) == .Some((.Hidden, false))
+        assert screen_in(o.replies[5]) == .Some((.Window, false))
+        assert o.hides == [true, false]
+        assert o.text.contains("\"window\"") && o.text.contains("90") && !o.text.contains("hidden")
+    }
+}
+
+test "one that was started hidden saves no trace of it, and shows itself when a screen is chosen" {
+    provide { wire.Win, menu.Wall, stage.Win32, Names, show.Native, std.tasks.PoolTasks, std.sys.Host } {
+        let o = with_desk(2, true, "", [
+            .Look, change("{\"paused\":true}"), .Save, change("{\"screen\":\"sideways\"}"), .Look, change("{\"screen\":\"overlay\"}"), .Look
+        ])?
+        assert o.replies.len() == 7
+        assert screen_in(o.replies[0]) == .Some((.Hidden, false))
+        // A wrong name shows nothing.
+        assert o.replies[2] == .Ok && o.replies[3] is .Error { .. }
+        assert screen_in(o.replies[4]) == .Some((.Hidden, false))
+        assert screen_in(o.replies[6]) == .Some((.Overlay, true))
+        assert o.hides == [false]
+        assert o.text.contains("paused") && !o.text.contains("screen")
+    }
+}
+
+test "patterns are read, refused with their place, and other folders opened" {
+    provide { wire.Win, menu.Wall, stage.Win32, Names, show.Native, std.tasks.PoolTasks, std.sys.Host } {
+        let o = with_desk(3, false, "", [
+            .Read { pattern: "accelerate" }, .Read { pattern: "none" }, .Play { source: "pattern x for 8s {\n  evry 1s { image }\n}\n" }
+            .Play { source: "" }, .Open { folder: "C:\\no\\such\\folder" }, .Open { folder: "C:\\Windows\\Fonts" }, .Look
+        ])?
+        assert o.replies.len() == 7
+        assert o.replies[0] is .Source { text } && text.contains("pattern accelerate")
+        assert o.replies[1] is .Error { .. }
+        assert o.replies[2] is .Error { why } && why.line == 2
+        assert o.replies[3] == .Ok && o.replies[4] is .Error { .. } && o.replies[5] == .Ok
+        assert o.replies[6] is .Look { now, .. } && now.folder == "C:/Windows/Fonts" && now.pattern == "drift"
+    }
+}
+
+test "Escape and the tray hide everything, which is no change of the settings, and the code is there only while it is allowed" {
+    let play: std.sync.Channel<ToStage> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move play)
+    let keeper: std.sync.Channel<ToKeeper> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move keeper)
+    provide { wire.Win, menu.Wall, stage.Win32, std.sys.Host } {
+        let d = Desk.open(Manner { alone: true, pipe: wire.test_number() ^ 0x4000_0000 })
+        d.facts.show.screen = .Overlay
+        assert d.covers()
+        d.hear(.Hide, play, keeper)
+        assert d.hidden && !d.covers()
+        assert play.try_recv().ok() is .Some(.Hide { on: true })
+        // Again changes nothing: it is not a toggle, for nobody can press it in a window that is gone.
+        d.hear(.Hide, play, keeper)
+        assert d.hidden && play.try_recv().ok() is .None && keeper.try_recv().ok() is .None
+        assert d.code() is .None
+        d.door[0].share_at(wire.Rules { allow: true, code: "K7QD-M2XP-9RTW-4HJC" }, 0x0100_007F, 0)
+        assert d.code() == Option.Some("K7QD-M2XP-9RTW-4HJC")
+        d.close()
+    }
+}

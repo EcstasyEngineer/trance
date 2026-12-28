@@ -1,0 +1,406 @@
+/// The desk: the one task that answers the tray, the menus and programs that steer, near or far. It knows the settings and
+/// what is on screen from the others, so it never keeps anybody waiting for long, and never holds up a frame.
+namespace trance
+
+/// How long it listens to the others before it looks at the tray, the menus and the door again. Shorter while somebody is there.
+priv const QUIET_NS: u64 = 15_000_000
+priv const BUSY_NS: u64 = 4_000_000
+/// How often it asks what is on screen while somebody watches, and how long an answer to a look waits for it.
+priv const WATCH_NS: u64 = 500_000_000
+priv const PATIENCE_NS: u64 = 300_000_000
+
+/// Who asked, to be answered later.
+linear enum Who { Door(wire.Asked), Menus, Nobody }
+
+/// How this program starts, for the tests and the probe as well.
+struct Manner {
+    hidden: bool = false
+    /// Without a tray icon, a hotkey, or anything that others can reach.
+    alone: bool = false
+    /// The remote's port on this computer only, and the code, for trying it out.
+    port: u16 = 0
+    code: str = ""
+    /// The number of its pipe, or 0 for that of the process.
+    pipe: u32 = 0
+}
+
+/// A question that the keeper has, or the one for pictures.
+priv linear struct Sent { who: Who, reveals: bool = false }
+
+linear struct Desk {
+    /// One, or none if Windows would not give us a door.
+    priv door: Vec<wire.Server>
+    priv booth: menu.Booth
+    /// Who waits, in the order of the answers to come: from the keeper, from the one that draws, and from the one for pictures.
+    priv told: Queue<Sent>
+    priv looks: Queue<Who>
+    priv shots: Queue<Who>
+    priv facts: Facts = Facts {}
+    priv seen: Seen = Seen {}
+    /// Nothing is to be seen or heard, whatever the settings say. Not one of them, so that it is never saved.
+    priv hidden: bool
+    /// The screen to go back to from an overlay.
+    priv solid: live.Screen = .Full
+    /// Since when the oldest look waits, or 0, and when we last asked by ourselves.
+    priv waiting: u64 = 0
+    priv asked: u64 = 0
+    priv news: bool = false
+    priv troubles: Vec<str> = []
+}
+
+/// First come, first served, for what must not be lost.
+priv linear struct Queue<T> { back: Vec<T>, front: Vec<T> }
+
+priv fn Queue.new<T: ?Discard>() -> Queue<T> { Queue { back: Vec.new_linear<T>(), front: Vec.new_linear<T>() } }
+priv fn Queue.put<T: ?Discard>(mut q: Queue<T>, move x: T) { q.back.push_linear(move x) }
+priv fn Queue.next<T: ?Discard>(mut q: Queue<T>) -> Option<T> {
+    if q.front.is_empty_linear() { while (try q.back.pop_linear()).ok() is .Some(x) { q.front.push_linear(move x) } }
+    (try q.front.pop_linear()).ok()
+}
+priv fn Queue.is_empty<T: ?Discard>(q: Queue<T>) -> bool { q.back.is_empty_linear() && q.front.is_empty_linear() }
+priv fn Queue.drain<T: ?Discard>(move q: Queue<T>, each: (move T) -> () from { each }) {
+    let Queue { back, front } = move q
+    front.drain_with(each)
+    back.drain_with(each)
+}
+
+priv fn setting(name: str, value: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    o.push(name, value)
+    o.finish()
+}
+
+priv fn word(s: live.Screen) -> std.json.Value {
+    .Str(match s { .Full => "full", .Window => "window", .Overlay => "overlay", .Hidden => "hidden" })
+}
+
+/// `patch` but for what it says about `name`.
+fn without(patch: std.json.Value, name: str) -> std.json.Value {
+    let .Object { keys, values } = patch else { return patch.clone() }
+    let o = std.json.object()
+    for i in 0..keys.len() { if keys[i] != name { o.push(keys[i], values[i].clone()) } }
+    o.finish()
+}
+
+/// What a change of the settings means for whether we are hidden. Being hidden is no setting.
+@derive(Eq, Show)
+enum Seeing { Same, Hide, Show }
+
+/// Splits a patch into what the settings get and that. `now` is the screen in the settings.
+fn split_screen(patch: std.json.Value, now: live.Screen) -> (std.json.Value, Seeing) {
+    let .Some(screen) = patch.get_view("screen") else { return (patch.clone(), .Same) }
+    let named: Option<live.Screen> = (try std.json.decode<live.Screen>(screen.encode())).ok()
+    if named is .Some(.Hidden) { return (without(patch, "screen"), .Hide) }
+    // What the settings say already is not a change that could be saved.
+    if named is .Some(s) && s == now { return (without(patch, "screen"), .Show) }
+    (patch.clone(), .Show)
+}
+
+fn Desk.open(how: Manner) -> Desk needs { wire.Win } {
+    let d = Desk {
+        door: Vec.new_linear(), booth: if how.alone { menu.Booth.unseen() } else { menu.Booth.new() }
+        told: Queue.new(), looks: Queue.new(), shots: Queue.new(), hidden: how.hidden
+    }
+    match move try { if how.pipe == 0 { wire.open()? } else { wire.open_as(how.pipe)? } } {
+        .Ok(s) => {
+            let s = move s
+            if !how.alone { s.remember() } else if how.port != 0 { s.share_at(wire.Rules { allow: true, code: how.code.clone() }, 0x0100_007F, how.port) }
+            d.door.push_linear(move s)
+        }
+        .Err(e) => d.troubles.push("Other programs cannot reach this one: $e")
+    }
+    move d
+}
+
+fn Desk.close(move d: Desk) needs { wire.Win, menu.Wall } {
+    let Desk { door, booth, told, looks, shots, .. } = move d
+    booth.close()
+    let s = move door
+    // Whoever still waits is told that it is over.
+    told.drain { move t => { let Sent { who, .. } = move t; bid_farewell(mut s, move who) } }
+    looks.drain { move who => bid_farewell(mut s, move who) }
+    shots.drain { move who => bid_farewell(mut s, move who) }
+    s.drain_with { move x => x.close() }
+}
+
+priv fn bid_farewell(mut door: Vec<wire.Server>, move who: Who) needs { wire.Win } {
+    match move who {
+        .Door(asked) => door[0].answer(move asked, refusal("trance is ending."))
+        .Menus | .Nobody => {}
+    }
+}
+
+priv fn Desk.reply(mut d: Desk, move who: Who, move reply: live.Reply) needs { wire.Win, menu.Wall } {
+    match move who {
+        .Door(asked) => d.door[0].answer(move asked, reply)
+        .Menus => d.booth.answer(.Reply(move reply))
+        .Nobody => {}
+    }
+}
+
+/// Nothing is seen or heard, for whichever reason.
+priv fn Desk.unseen(d: Desk) -> bool { d.hidden || d.facts.show.screen == .Hidden }
+
+/// The show lies over everything else.
+fn Desk.covers(d: Desk) -> bool { !d.unseen() && d.facts.show.screen == .Overlay }
+
+priv fn Desk.hide(mut d: Desk, on: bool, play: std.sync.Channel<ToStage>) needs { menu.Wall } {
+    d.news = true
+    if on { let _ = d.booth.show(false) }
+    if d.hidden == on { return }
+    d.hidden = on
+    d.booth.keep_above(d.covers())
+    let _ = play.send(.Hide { on })
+}
+
+/// The tray and the key ask for this.
+priv fn Desk.set_unseen(mut d: Desk, on: bool, play: std.sync.Channel<ToStage>, keeper: std.sync.Channel<ToKeeper>) needs { wire.Win, menu.Wall } {
+    // If the show itself says hidden, there is no other screen to go back to.
+    if !on && d.facts.show.screen == .Hidden { d.change(.Nobody, setting("screen", word(.Full)), live.GLIDE, play, keeper) } else { d.hide(on, play) }
+}
+
+priv fn Desk.change(mut d: Desk, move who: Who, patch: std.json.Value, over: live.Seconds, play: std.sync.Channel<ToStage>, keeper: std.sync.Channel<ToKeeper>) needs { wire.Win, menu.Wall } {
+    let (rest, seeing) = split_screen(patch, d.facts.show.screen)
+    if seeing == .Hide { d.hide(true, play) }
+    if rest is .Object { keys, .. } && keys.len() == 0 {
+        if seeing == .Show { d.hide(false, play) }
+        d.reply(move who, .Ok)
+        return
+    }
+    // It is shown once the settings have changed, so that nobody sees it the old way for a moment.
+    d.told.put(Sent { who: move who, reveals: seeing == .Show })
+    let _ = keeper.send(.Change { patch: move rest, over })
+}
+
+priv fn Desk.forward(mut d: Desk, move who: Who, move wanted: ToKeeper, keeper: std.sync.Channel<ToKeeper>) {
+    d.told.put(Sent { who: move who })
+    let _ = keeper.send(move wanted)
+}
+
+priv fn Desk.look(mut d: Desk, move who: Who, play: std.sync.Channel<ToStage>) needs { std.sys.Clock } {
+    if d.waiting == 0 { d.waiting = std.sys.Clock.now() }
+    d.looks.put(move who)
+    let _ = play.send(.Look)
+}
+
+priv fn Desk.carry_out(mut d: Desk, move who: Who, request: live.Request, play: std.sync.Channel<ToStage>, keeper: std.sync.Channel<ToKeeper>) needs { wire.Win, menu.Wall, std.sys.Clock } {
+    match request {
+        .Look => d.look(move who, play)
+        .Change { show, over } => d.change(move who, show, over, play, keeper)
+        .Save => d.forward(move who, .Save, keeper)
+        .Reset => d.forward(move who, .Reset, keeper)
+        .Read { pattern } => d.forward(move who, .Read { pattern: pattern.clone() }, keeper)
+        .Open { folder } => d.forward(move who, .Open { folder: folder.clone() }, keeper)
+        .Next => { let _ = play.send(.Next); d.reply(move who, .Ok) }
+        .See { path } => {
+            d.shots.put(move who)
+            let _ = play.send(.Picture { side: 0, path: path.clone() })
+        }
+        .Play { source } => {
+            if source.trim().is_empty() {
+                let _ = play.send(.Release)
+                d.reply(move who, .Ok)
+            } else if (try lang.read(source)) is .Err(e) {
+                d.reply(move who, .Error { why: live.Note { line: e.line, col: e.col, text: e.message.clone() } })
+            } else {
+                let _ = play.send(.Play { source: source.clone() })
+                d.reply(move who, .Ok)
+            }
+            d.news = true
+        }
+        .Quit => { d.reply(move who, .Ok); let _ = play.send(.Quit) }
+    }
+}
+
+/// Something from the other threads.
+fn Desk.hear(mut d: Desk, move m: ToDesk, play: std.sync.Channel<ToStage>, keeper: std.sync.Channel<ToKeeper>) needs { wire.Win, menu.Wall, stage.Win32, std.sys.Clock } {
+    match move m {
+        .Hertz { window } => { let _ = play.send(.Hertz { hz: window.refresh_hz() }) }
+        // F2 in the window with the pictures. If that covers the screen, menus that are open are behind it and wanted in front.
+        .Menus => { let _ = d.booth.show(!d.booth.is_up() || d.facts.show.screen == .Full) }
+        .Hide => d.set_unseen(true, play, keeper)
+        .Raised => d.booth.keep_above(d.covers())
+        .Pause => d.change(.Nobody, setting("paused", .Bool(!d.facts.show.paused)), live.GLIDE, play, keeper)
+        .Mute => d.change(.Nobody, setting("sound", setting("mute", .Bool(!d.facts.show.sound.mute))), live.GLIDE, play, keeper)
+        .Said(reply) => if d.told.next() is .Some(sent) {
+            let Sent { who, reveals } = move sent
+            if reveals && !(reply is .Error { .. }) { d.hide(false, play) }
+            d.reply(move who, move reply)
+        }
+        .Folder(facts) => {
+            let was = d.covers()
+            d.facts = move facts
+            if d.covers() != was { d.booth.keep_above(d.covers()) }
+            if d.facts.show.screen is .Full | .Window { d.solid = d.facts.show.screen.clone() }
+            d.news = true
+        }
+        .Seen(seen) => {
+            let was = std.mem.replace(mut d.seen, move seen)
+            let moving = std.mem.take(mut was.inputs)
+            if (Seen { inputs: move moving, ..was }) != d.seen { d.news = true }
+            if d.looks.next() is .Some(who) { d.reply(move who, answer(d.facts, d.seen, d.hidden, d.troubles)) }
+            d.waiting = if d.looks.is_empty() { 0 } else { std.sys.Clock.now() }
+        }
+        .Drawn(png) => if d.shots.next() is .Some(who) {
+            match move who {
+                .Door(asked) => if png.is_empty() { d.door[0].answer(move asked, refusal("There is no picture now.")) } else { d.door[0].picture(move asked, png) }
+                .Menus => d.booth.answer(.Picture(move png))
+                .Nobody => {}
+            }
+        }
+        .Written(reply) => if d.shots.next() is .Some(who) { d.reply(move who, move reply) }
+        .Stop => {}
+    }
+}
+
+priv fn Desk.follow(mut d: Desk, r: stage.Request, play: std.sync.Channel<ToStage>, keeper: std.sync.Channel<ToKeeper>) needs { wire.Win, menu.Wall } {
+    match r {
+        .Safety => d.set_unseen(!d.unseen(), play, keeper)
+        .Hidden { on } => d.set_unseen(on, play, keeper)
+        .Paused { on } => d.change(.Nobody, setting("paused", .Bool(on)), live.GLIDE, play, keeper)
+        .Overlay { on } => d.change(.Nobody, setting("screen", word(if on { .Overlay } else { d.solid.clone() })), live.GLIDE, play, keeper)
+        .Remote { on } => if d.door.len_linear() > 0 {
+            d.door[0].set_rules(wire.Rules { allow: on, ..d.door[0].rules().to_owned() })
+            if on { let _ = d.booth.show_remote() }
+            d.news = true
+        }
+        // Answered where the tray is.
+        .CopyCode => {}
+        .Menus => { let _ = d.booth.show(true) }
+        .Quit => { let _ = play.send(.Quit) }
+    }
+}
+
+/// The pairing code, while it is of any use.
+fn Desk.code(d: Desk) -> Option<str> {
+    if d.door.is_empty_linear() || !d.door[0].rules().allow { .None } else { .Some(d.door[0].rules().code.clone()) }
+}
+
+priv fn Desk.sharing(d: Desk) -> wire.Sharing needs { wire.Win } {
+    if d.door.len_linear() > 0 { d.door[0].sharing() } else { wire.Sharing { rules: wire.Rules {}, remotes: 0, addresses: [], trouble: "Windows gave no door." } }
+}
+
+/// Answers everybody until told to stop.
+fn attend(how: Manner, inbox: std.sync.Channel<ToDesk>, play: std.sync.Channel<ToStage>, keeper: std.sync.Channel<ToKeeper>) needs { wire.Win, menu.Wall, stage.Win32, std.sys.Clock } {
+    let d = Desk.open(how)
+    let tray: Vec<stage.SystemControl> = Vec.new_linear()
+    if !how.alone { tray.push_linear(stage.SystemControl.start()) }
+    let on = true
+    while on {
+        let callers = d.door.len_linear() > 0 && d.door[0].callers_now() > 0
+        let got = inbox.recv_timeout(if callers || d.booth.is_up() { BUSY_NS } else { QUIET_NS })
+        while move got.ok() is .Some(m) {
+            if m is .Stop { on = false }
+            d.hear(move m, play, keeper)
+            got = inbox.recv_timeout(0)
+        }
+        for i in 0..tray.len_linear() {
+            while tray[i].drain() is .Some(r) {
+                if r != .CopyCode { d.follow(r, play, keeper); continue }
+                // If another program holds the clipboard, the page with the code is the next best.
+                if d.code() is .Some(code) && !tray[i].put_text(code) { let _ = d.booth.show_remote() }
+            }
+            if tray[i].startup() is .Some(s) && !s.hotkey { d.troubles.push("Shift+F11 belongs to another program, perhaps another trance. The tray icon hides this one."); d.news = true }
+        }
+        for i in 0..d.door.len_linear() {
+            while move d.door[i].poll() is .Some(asked) {
+                let ask = asked.ask.clone()
+                match move ask {
+                    .Do(request) => d.carry_out(.Door(move asked), request, play, keeper)
+                    .Picture { side } => {
+                        d.shots.put(.Door(move asked))
+                        let _ = play.send(.Picture { side, path: "" })
+                    }
+                }
+            }
+        }
+        while d.booth.next() is .Some(note) {
+            match move note {
+                .Closed => {}
+                .Asked(q) => match move q {
+                    .Do(request) => d.carry_out(.Menus, request, play, keeper)
+                    .Picture { side } => {
+                        d.shots.put(.Menus)
+                        let _ = play.send(.Picture { side, path: "" })
+                    }
+                    .Sharing => d.booth.answer(.Sharing(d.sharing()))
+                    .Share(rules) => {
+                        if d.door.len_linear() > 0 { d.door[0].set_rules(rules) }
+                        d.booth.answer(.Sharing(d.sharing()))
+                        d.news = true
+                    }
+                    // Only `tist` has these.
+                    .Find | .Call { .. } | .Leave => d.booth.answer(.Reply(.Ok))
+                }
+            }
+        }
+        let now = std.sys.Clock.now()
+        // The one that draws answers in its next frame, unless somebody drags the window by its frame. Then the last is good enough.
+        if d.waiting != 0 && now - d.waiting > PATIENCE_NS {
+            while d.looks.next() is .Some(who) { d.reply(move who, answer(d.facts, d.seen, d.hidden, d.troubles)) }
+            d.waiting = 0
+        }
+        if (callers || d.booth.is_up()) && now - d.asked > WATCH_NS {
+            d.asked = now
+            let _ = play.send(.Look)
+        }
+        if d.news {
+            d.news = false
+            for i in 0..d.door.len_linear() { d.door[i].changed() }
+            d.booth.changed()
+            let remote = d.door.len_linear() > 0 && d.door[0].rules().allow
+            for i in 0..tray.len_linear() {
+                tray[i].set_status(stage.Status { hidden: d.unseen(), paused: d.facts.show.paused, overlay: d.facts.show.screen == .Overlay, remote })
+            }
+        }
+    }
+    tray.drain_with { move t => t.stop() }
+    d.close()
+}
+
+/// Makes the pictures that somebody asked for, until `inbox` is closed.
+fn develop(inbox: std.sync.Channel<Shot>, play: std.sync.Channel<ToStage>, desk: std.sync.Channel<ToDesk>) needs { stage.GlCall, stage.Win32, show.Disk } {
+    while (try inbox.recv()).ok() is .Some(shot) {
+        let Shot { pixels, width, height, row, path } = move shot
+        let rgba: Vec<u8> = []
+        match move pixels {
+            .Here(all) => rgba = move all
+            .Back(back) => {
+                back.fetch(row.to_u64() * height.to_u64() * 4, mut rgba)
+                let _ = play.send(.Took { back: move back })
+                narrow(mut rgba, row.to_u64() * 4, width.to_u64() * 4)
+                turn_over(mut rgba, width.to_u64() * 4)
+            }
+            .None => {}
+        }
+        let png = if rgba.is_empty() { [] } else { media.png_encode(width, height, rgba) }
+        let answer: ToDesk = if path.is_empty() { .Drawn(move png) } else if png.is_empty() { .Written(refusal("There is no picture now.")) } else {
+            match try show.Disk.replace(path, png) {
+                .Ok(_) => .Written(.Ok)
+                .Err(e) => .Written(refusal("The picture could not be written to $path: ${e.kind.message()}."))
+            }
+        }
+        let _ = desk.send(move answer)
+    }
+}
+
+/// Keeps the first `to` bytes of every `from`.
+fn narrow(mut rgba: Vec<u8>, from: u64, to: u64) {
+    if from == to { return }
+    let high = rgba.len() / from
+    for y in 1..high { rgba.copy_within(y * to, y * from, to) }
+    rgba.truncate(high * to)
+}
+
+/// OpenGL gives the bottom row first, and leaves in alpha what blending made of it.
+fn turn_over(mut rgba: Vec<u8>, row: u64) {
+    let high = rgba.len() / row
+    let held = Vec.zeroed_u8(row)
+    for y in 0..high / 2 {
+        let (top, bottom) = (y * row, (high - 1 - y) * row)
+        held.copy_from_slice(0, rgba, top, row)
+        rgba.copy_within(top, bottom, row)
+        rgba.copy_from_slice(bottom, held, 0, row)
+    }
+    for i in 0..rgba.len() / 4 { rgba[i * 4 + 3] = 255 }
+}

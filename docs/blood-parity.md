@@ -1,7 +1,7 @@
 # What the Blood version lacks, and what it does differently
 
 First checked on 27 December 2026 at `e7287f9`, and corrected the same day for patterns, sound, themes and the tray. "Ran"
-means a test was run for this page; everything else was read in the code. The player itself is not built yet, so this is about
+means a test was run for this page; everything else was read in the code. The player was not built then, so this is about
 its parts. What Blood takes from the newest C++ is in [since-october.md](since-october.md).
 
 ## Settled since the first check

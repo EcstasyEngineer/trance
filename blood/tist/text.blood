@@ -45,6 +45,7 @@ pub fn status_text(s: Sight) -> str {
     out.push("playing   $playing\n")
     if s.now.loading { out.push("loading   the next theme\n") }
     if !s.now.headset.is_empty() { out.push("headset   ${s.now.headset}\n") }
+    if s.now.late > 0 { out.push("late      ${s.now.late} frames since the start\n") }
     if s.hidden() { out.push("hidden    nothing is seen or heard; screen null shows it as the show's file says\n") }
     if s.now.held { out.push("held      this pattern stays on until play alone gives the choice back to the show\n") }
     if s.now.changed { out.push("unsaved   there are changes: save keeps them, reset drops them\n") }

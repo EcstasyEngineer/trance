@@ -2,8 +2,8 @@
 
 Blood was built from `0822c53`. `origin/main` is `ff5cf60`, 27 commits newer. The pattern language is in `v4-review.md`.
 
-**Little is lost.** Blood already does most of the speed work, often better. Four things must go in before the player is
-built (1 to 4). The settings need theme changes by time, by chance or off, a "next", and the eight drones. The new theme
+**Little is lost.** Blood already does most of the speed work, often better. Four things had to go in before the player was
+built (1 to 4), and are in it. The settings need theme changes by time, by chance or off, a "next", and the eight drones. The new theme
 bank repeats two faults the C++ has since fixed (7, 8). Not everything on main is good; what to leave there is listed below.
 
 "Ran" means tried for this page in throwaway tests; the rest was read. Branches as of bank2 `8ec995e`, tist `00ad945`,

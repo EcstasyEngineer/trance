@@ -1,0 +1,6 @@
+/// `icon`: gives a program trance's icon. Depending on it is enough.
+Package {
+    name: "icon"
+    caps: []
+    ffi: Ffi { windows: Link { c_sources: ["icon.c"] } }
+}

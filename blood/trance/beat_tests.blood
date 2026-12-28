@@ -1,0 +1,72 @@
+namespace trance
+
+/// Plays `frames` refreshes of `ns`, each off by up to `jitter`, with `lost` more refreshes after every `every`th frame. Gives
+/// how many frames stood for something else than one refresh, all that they stood for, and the frames counted as late.
+priv fn pace_of(hz: u32, ns: f64, jitter: f64, frames: u64, every: u64, lost: f64) -> (u64, u64, u64) {
+    let b = Beat.new(hz)
+    let rng = std.rand.seeded(3)
+    let (odd, sum) = (0u64, 0u64)
+    let clock: f64 = 1.0e9
+    for i in 0..frames {
+        let gave = b.step((clock + (rng.unit_f32().to_f64() * 2.0 - 1.0) * jitter).to_u64())
+        if i > 800 && (gave.to_f64() / ns - 1.0).abs() > 0.02 { odd += 1 }
+        sum += gave
+        clock += ns
+        if every > 0 && i % every == every - 1 { clock += lost * ns }
+    }
+    (odd, sum, b.late)
+}
+
+test "every frame stands for one refresh, whatever the jitter" {
+    // 59.94 Hz is called 59, and 143.86 Hz 144. A display that Windows did not mean comes at a rate of its own.
+    for (hz, ns) in [(60u32, 16_666_667.0f64), (59, 16_683_350.0), (144, 6_951_202.0), (60, 6_944_444.0), (60, 11_111_111.0)] {
+        let (odd, sum, late) = pace_of(hz, ns, ns * 0.2, 20_000, 0, 0.0)
+        assert odd == 0 && late == 0
+        assert (sum.to_f64() / ns / 19_999.0 - 1.0).abs() < 0.002
+    }
+}
+
+test "frames that come late are counted, once each" {
+    let (_, sum, late) = pace_of(60, 16_666_667.0, 1_000_000.0, 20_000, 500, 1.0)
+    assert late >= 39 && late <= 40
+    // They stand for all that has passed.
+    assert (sum.to_f64() / 16_666_667.0 - 20_039.0).abs() < 30.0
+    let (_, _, two) = pace_of(60, 16_666_667.0, 1_000_000.0, 5_000, 1_000, 3.0)
+    assert two >= 12 && two <= 15
+}
+
+test "a frame that the queue makes up for is not late" {
+    let b = Beat.new(60)
+    let at: u64 = 1_000_000_000
+    for i in 0..2_000u64 {
+        // Every hundredth returns 15 ms late, and the next so much sooner.
+        let _ = b.step(at + if i % 100 == 50 { 15_000_000 } else { 0 })
+        at += 16_666_667
+    }
+    assert b.late == 0
+}
+
+test "a display that sleeps does not make the loop run away" {
+    let b = Beat.new(60)
+    let at: u64 = 1_000_000_000
+    let frames: u64 = 0
+    while at < 11_000_000_000 {
+        let _ = b.step(at)
+        frames += 1
+        at += 100_000 + b.spare()
+    }
+    assert frames > 590 && frames < 630
+    assert b.late == 0
+}
+
+test "a rest is not a late frame" {
+    let b = Beat.new(60)
+    let at: u64 = 1_000_000_000
+    for i in 0..1_000u64 {
+        if i % 200 == 100 { b.rest(); at += 5_000_000_000 }
+        let gave = b.step(at)
+        assert gave < 20_000_000
+        at += 16_666_667
+    }
+    assert b.late == 0
+}

@@ -13,6 +13,7 @@ const FRAGMENT_SHADER: u32 = 0x8B30
 const COMPILE_STATUS: u32 = 0x8B81
 const LINK_STATUS: u32 = 0x8B82
 const PIXEL_UNPACK_BUFFER: u32 = 0x88EC
+const PIXEL_PACK_BUFFER: u32 = 0x88EB
 const DYNAMIC_DRAW: u32 = 0x88E8
 const TEXTURE_2D: u32 = 0x0DE1
 const FRAMEBUFFER: u32 = 0x8D40
@@ -30,6 +31,10 @@ pub shareable extern service Gl11 {
     fn blend_func(s: u32, d: u32) = "glBlendFunc"
     fn draw_arrays(mode: u32, first: i32, count: i32) = "glDrawArrays"
     fn read_pixels(x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, @ptr mut out: [u8]) = "glReadPixels"
+    /// Into the bound pack buffer, from `offset` on. Returns before it is done.
+    priv fn read_into(x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, offset: u64) = "glReadPixels"
+    priv fn get_texture(target: u32, level: i32, format: u32, kind: u32, offset: u64) = "glGetTexImage"
+    priv fn get_integer(name: u32, @ptr mut out: [i32]) = "glGetIntegerv"
     fn finish() = "glFinish"
     fn flush() = "glFlush"
     fn disable(cap: u32) = "glDisable"
@@ -74,6 +79,7 @@ pub shareable extern service GlCall {
     @indirect fn map_range(fp: u64, target: u32, at: i64, bytes: i64, access: u32) -> u64
     /// `memcpy`.
     @indirect fn copy(fp: u64, to: u64, from: u64, bytes: u64) -> u64
+    @indirect fn copy_out(fp: u64, @ptr mut to: [u8], from: u64, bytes: u64) -> u64
     @indirect fn attrib_pointer(fp: u64, index: u32, size: i32, kind: u32, norm: u8, stride: i32, offset: u64)
 }
 
@@ -312,8 +318,20 @@ pub fn Gl.unit0(g: Gl) needs { GlCall } { GlCall.unit_u32(g.active_texture, 0x84
 /// Storage with linear filtering and `GL_CLAMP` edges; contents undefined. `alpha` stores one byte per texel and
 /// samples as white with that alpha. Leaves the texture bound.
 pub fn Gl.texture(g: Gl, w: u32, h: u32, alpha: bool) -> u32 needs { Gl11 } {
+    let id = g.texture_name()
+    g.make_texture(id, w, h, alpha)
+    id
+}
+
+/// A name for `make_texture`. This asks OpenGL, and so may wait for the display; a program that must not wait gets its names early.
+pub fn Gl.texture_name(g: Gl) -> u32 needs { Gl11 } {
     let id: u32 = 0
     Gl11.gen_textures(1, mut id)
+    id
+}
+
+/// Gives texture `id` this size, instead of what it was before. Never waits.
+pub fn Gl.make_texture(g: Gl, id: u32, w: u32, h: u32, alpha: bool) needs { Gl11 } {
     Gl11.bind_texture(TEXTURE_2D, id)
     Gl11.tex_parameter(TEXTURE_2D, 0x2802, 0x2900)
     Gl11.tex_parameter(TEXTURE_2D, 0x2803, 0x2900)
@@ -327,7 +345,6 @@ pub fn Gl.texture(g: Gl, w: u32, h: u32, alpha: bool) -> u32 needs { Gl11 } {
     } else {
         Gl11.tex_image(TEXTURE_2D, 0, 0x8058, w.to_i32(), h.to_i32(), 0, RGBA, UNSIGNED_BYTE, .None)
     }
-    id
 }
 
 pub fn Gl.bind_texture(g: Gl, id: u32) needs { Gl11 } { Gl11.bind_texture(TEXTURE_2D, id) }
@@ -404,6 +421,10 @@ pub fn Helper.send(h: Helper, slot: u64, name: u32, y: u32, w: u32, rows: u32, a
     }
     GlCall.sub_image_at(h.sub_image, TEXTURE_2D, 0, 0, y.to_i32(), w.to_i32(), rows.to_i32(), RGBA, UNSIGNED_BYTE, if docked { slot } else { at })
     if docked { GlCall.unit_u32x2(h.bind, PIXEL_UNPACK_BUFFER, 0) }
+    h.mark()
+}
+
+priv fn Helper.mark(h: Helper) -> u64 needs { Gl11, GlCall } {
     let mark = if h.fence == 0 || h.wait == 0 || h.drop_mark == 0 { 0 } else { GlCall.fence(h.fence, 0x9117, 0) }
     Gl11.flush()
     mark
@@ -436,6 +457,19 @@ pub fn Gl.framebuffer(g: Gl, texture: u32) -> Option<u32> needs { GlCall } {
     .None
 }
 
+/// Puts another texture behind framebuffer `id` and leaves it bound, without asking whether the driver likes it.
+pub fn Gl.look_at(g: Gl, id: u32, texture: u32) needs { GlCall } {
+    g.use_framebuffer(id)
+    GlCall.framebuffer_texture(g.framebuffer_texture, FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, texture, 0)
+}
+
+/// A framebuffer with nothing behind it yet.
+pub fn Gl.framebuffer_name(g: Gl) -> u32 needs { GlCall } {
+    let id: u32 = 0
+    GlCall.gen(g.gen_framebuffers, 1, mut id)
+    id
+}
+
 pub fn Gl.use_framebuffer(g: Gl, id: u32) needs { GlCall } { GlCall.unit_u32x2(g.bind_framebuffer, FRAMEBUFFER, id) }
 
 pub fn Gl.drop_framebuffer(g: Gl, move id: u32) needs { GlCall } { GlCall.delete(g.delete_framebuffers, 1, mut id) }
@@ -459,3 +493,65 @@ pub fn Gl.unstream(g: Gl, buffer: u32, program: u32, name: std.ffi.CStr) needs {
     GlCall.unit_u32(g.disable_attrib, GlCall.location(g.attrib_loc, program, name).to_u32())
     g.drop_buffer(buffer)
 }
+
+/// Memory that the graphics card has of its own, in bytes, or 0 if its driver does not say: only those of NVIDIA and AMD do. It
+/// asks OpenGL and so waits; for the start of a program.
+pub fn video_memory() -> u64 needs { Gl11 } {
+    let kb: [i32; 4] = [0; 4]
+    // GL_GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX, then GL_TEXTURE_FREE_MEMORY_ATI. An unknown name leaves zeroes and an error.
+    for name in [0x9047u32, 0x87FC] {
+        Gl11.get_integer(name, mut kb)
+        let _ = Gl11.get_error()
+        if kb[0] > 0 { return kb[0].to_u64() << 10 }
+    }
+    0
+}
+
+/// Main memory that the graphics card writes pictures into: `bytes` at address `at`.
+@derive(Copy)
+pub struct ReadBack { pub at: u64, pub bytes: u64, priv buffer: u32 }
+
+/// Makes room for a picture. `.None` where OpenGL is older than 4.4. This asks OpenGL, and so may wait for the display.
+pub fn Gl.room_for(g: Gl, bytes: u64) -> Option<ReadBack> needs { GlCall } {
+    let k = g.helper
+    for fp in [k.storage, k.map, k.gen, k.bind, k.drop] { if fp == 0 { return .None } }
+    let b = ReadBack { at: 0, bytes, buffer: 0 }
+    GlCall.gen(k.gen, 1, mut b.buffer)
+    GlCall.unit_u32x2(k.bind, PIXEL_PACK_BUFFER, b.buffer)
+    // Read by us, mapped for good, seen without a flush, and kept in main memory, where reading is fast.
+    let how: u32 = 0x1 | 0x40 | 0x80
+    GlCall.buffer_storage(k.storage, PIXEL_PACK_BUFFER, bytes.to_i64(), 0, how | 0x200)
+    b.at = GlCall.map_range(k.map, PIXEL_PACK_BUFFER, 0, bytes.to_i64(), how)
+    GlCall.unit_u32x2(k.bind, PIXEL_PACK_BUFFER, 0)
+    if b.at != 0 { return .Some(b) }
+    g.drop_read(move b)
+    .None
+}
+
+/// Has the pixels of the bound framebuffer put there as RGBA8, bottom row first, where they are a few frames later. Measured, this
+/// call alone waits a whole refresh; `Helper.read_back` is the way for a program that must not.
+pub fn Gl.read_back(g: Gl, b: ReadBack, w: u32, h: u32) needs { Gl11, GlCall } {
+    if w.to_u64() * h.to_u64() * 4 > b.bytes { return }
+    GlCall.unit_u32x2(g.helper.bind, PIXEL_PACK_BUFFER, b.buffer)
+    Gl11.read_into(0, 0, w.to_i32(), h.to_i32(), RGBA, UNSIGNED_BYTE, 0)
+    GlCall.unit_u32x2(g.helper.bind, PIXEL_PACK_BUFFER, 0)
+}
+
+/// The same for a whole texture, for the thread that has the second context. Gives a mark, as `send`.
+pub fn Helper.read_back(h: Helper, texture: u32, b: ReadBack) -> u64 needs { Gl11, GlCall } {
+    Gl11.bind_texture(TEXTURE_2D, texture)
+    GlCall.unit_u32x2(h.bind, PIXEL_PACK_BUFFER, b.buffer)
+    Gl11.get_texture(TEXTURE_2D, 0, RGBA, UNSIGNED_BYTE, 0)
+    GlCall.unit_u32x2(h.bind, PIXEL_PACK_BUFFER, 0)
+    h.mark()
+}
+
+/// Copies the first `bytes`, on any thread. The caller answers for their being there still, and for their having arrived.
+pub fn ReadBack.fetch(b: ReadBack, bytes: u64, mut out: Vec<u8>) needs { GlCall, Win32 } {
+    let n = std.num.min(bytes, b.bytes)
+    if out.len() != n { out = Vec.zeroed_u8(n) }
+    let _ = GlCall.copy_out(Win32.proc_address(Win32.module_handle(.Some(c"ntdll.dll")), c"memcpy"), mut out, b.at, n)
+}
+
+/// Nobody may read from it any more.
+pub fn Gl.drop_read(g: Gl, move b: ReadBack) needs { GlCall } { GlCall.delete(g.helper.drop, 1, mut b.buffer) }

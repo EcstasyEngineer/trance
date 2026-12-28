@@ -1,0 +1,127 @@
+/// The task that keeps the show's folder: it hears of changes on disk, changes and saves the settings, and reads patterns. A
+/// slow drive holds up nobody else.
+namespace trance
+
+/// How long it listens for requests before it looks at the folder again.
+priv const LOOK_NS: u64 = 40_000_000
+
+fn builtins() -> Vec<show.Builtin> { [show.Builtin { name: b.name.clone(), source: lang.builtin(b.kind) } for b in lang.BUILTINS] }
+
+/// What keeps a pattern from playing.
+fn fault_in(source: str) -> Option<show.Fault> {
+    match try lang.read(source) {
+        .Ok(_) => .None
+        .Err(e) => .Some(show.Fault { line: e.line, col: e.col, why: e.message.clone() })
+    }
+}
+
+/// What `show` says about a file: `name:line:col: why`, or without a place.
+fn note_of(x: str) -> live.Note {
+    for i in 0..x.len() {
+        if x.byte(i) != ':' { continue }
+        let (line, a) = digits(x, i + 1)
+        if line == 0 || a >= x.len() || x.byte(a) != ':' { continue }
+        let (col, b) = digits(x, a + 1)
+        if b == a + 1 || !x[b..].starts_with(": ") { continue }
+        return live.Note { file: x[..i].clone(), line, col, text: x[b + 2..].clone() }
+    }
+    live.Note { text: x.clone() }
+}
+
+/// The number at `at`, and where it ends.
+priv fn digits(s: str, at: u64) -> (u64, u64) {
+    let n: u64 = 0
+    let i = at
+    while i < s.len() && s.byte(i) >= '0' && s.byte(i) <= '9' && i < at + 9 {
+        n = n * 10 + (s.byte(i) - '0').to_u64()
+        i += 1
+    }
+    (n, i)
+}
+
+priv fn open_folder(path: str) -> show.Folder needs { std.sys.Fs, std.sys.Clock, show.Disk } fails { show.Refused } {
+    show.open(path, show.Options { check: fault_in, builtin: builtins() })?
+}
+
+/// Until `inbox` is closed.
+fn keep(path: str, inbox: std.sync.Channel<ToKeeper>, play: std.sync.Channel<ToStage>, desk: std.sync.Channel<ToDesk>) needs { std.sys.Fs, std.sys.Clock, show.Disk, Names } {
+    let f = open_folder(path) catch { show.Refused { why } => {
+        let _ = play.send(.Refused { why })
+        return
+    } }
+    let _ = play.send(.Folder { root: f.root().to_owned() })
+    let more = true
+    loop {
+        // Something found, so perhaps there is more.
+        let over = live.GLIDE
+        let got = inbox.recv_timeout(if more { 0 } else { LOOK_NS })
+        if got is .Err(.Closed) { break }
+        let .Some(wanted) = (move got).ok() else {
+            more = tell(mut f, false, over, play, desk)
+            continue
+        }
+        match move wanted {
+            .Pattern { book, order, source } => {
+                let text = move source ?? { if order.what is .Pattern(id) && f.catalog().pattern(id) is .Some(p) { p.source.clone() } else { "" } }
+                let _ = play.send(.Opened { book, pattern: engine.open(order, text) })
+            }
+            .Open { folder } => {
+                match move try open_folder(whole_path(folder)) {
+                    .Ok(next) => {
+                        f.close()
+                        f = move next
+                        let _ = play.send(.Folder { root: f.root().to_owned() })
+                        let _ = tell(mut f, true, over, play, desk)
+                        let _ = desk.send(.Said(.Ok))
+                    }
+                    .Err(e) => { let _ = desk.send(.Said(refusal(e.why))) }
+                }
+                more = true
+            }
+            asked => {
+                if asked is .Change { over: seconds, .. } { over = seconds }
+                let reply = do_as_asked(mut f, asked)
+                // First what came of it, then the answer, so that whoever asks next sees it.
+                more = tell(mut f, true, over, play, desk)
+                let _ = desk.send(.Said(move reply))
+            }
+        }
+    }
+    f.close()
+}
+
+priv fn do_as_asked(mut f: show.Folder, asked: ToKeeper) -> live.Reply needs { show.Disk } {
+    let done: Result<(), show.Refused> = match asked {
+        .Change { patch, .. } => try f.change(patch)
+        .Save => try f.save()
+        .Reset => { f.reset(); return .Ok }
+        .Read { pattern } => {
+            for p in f.catalog().patterns { if p.name == pattern { return .Source { text: p.source.clone() } } }
+            return refusal("There is no pattern called $pattern.")
+        }
+        .Open { .. } | .Pattern { .. } => .Ok(())
+    }
+    if done is .Err(e) { refusal(e.why) } else { .Ok }
+}
+
+/// Looks at the folder for some milliseconds and tells both what is new. `always` tells the desk in any case. True when there
+/// is more to be found at once.
+priv fn tell(mut f: show.Folder, always: bool, over: live.Seconds, play: std.sync.Channel<ToStage>, desk: std.sync.Channel<ToDesk>) -> bool needs { std.sys.Fs, std.sys.Clock, show.Disk } {
+    let news = f.poll()
+    if news.is_none() && !always { return false }
+    let c = f.catalog()
+    let _ = desk.send(.Folder(Facts {
+        folder: f.root().to_owned(), show: f.show().to_owned(), changed: f.changed(), notes: [note_of(n.clone()) for n in f.notes()]
+        themes: [t.name.clone() for t in c.themes], patterns: [p.name.clone() for p in c.patterns]
+    }))
+    let .Some(u) = move news else { return false }
+    let more = u.more
+    let patterns: Option<Vec<engine.Entry>> = .None
+    if !u.patterns.is_empty() || !u.gone_patterns.is_empty() {
+        patterns = .Some([engine.Entry { id: p.id, rev: p.rev, weight: p.weight, name: p.name.clone() } for p in c.patterns])
+    }
+    let bare = !more && !c.themes.any({ t => !t.pictures.is_empty() || !t.clips.is_empty() || !t.words.is_empty() })
+    let settings = u.show.clone()
+    let _ = play.send(.Found { update: move u, show: move settings, patterns: move patterns, over, bare })
+    more
+}

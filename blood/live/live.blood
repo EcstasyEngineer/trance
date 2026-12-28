@@ -276,6 +276,8 @@ pub struct Now {
     pub loading: bool = false
     /// One calm line about the headset, such as "Playing in the headset", or empty where there is none.
     pub headset: str = ""
+    /// Frames that came late since the start.
+    pub late: u64 = 0
     /// Every theme folder and pattern found, on or not.
     pub found_themes: Vec<str>
     pub found_patterns: Vec<str>

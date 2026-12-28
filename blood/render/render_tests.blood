@@ -365,7 +365,8 @@ test "a lender can be closed while the renderer goes on with another" {
             assert old.out > 0
             while !s.r.reclaim(s.porter, mut old) { std.sys.Clock.sleep(std.time.Duration { ns: 500_000 }) }
             assert old.out == 0
-            s.r.drop(1)
+            s.r.clear()
+            assert s.r.texture_bytes() == 0
             let new = render.scene.Shelf.new()
             new.add(core.Picture { id: 2, width: 160, height: 100 }, render.scene.pixels(160, 100, 1))
             while !new.is_empty() {

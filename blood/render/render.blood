@@ -82,6 +82,10 @@ pub linear struct Renderer {
     priv shapes: stage.Mesh
     priv pictures: Pictures
     priv atlases: Vec<AtlasTexture>
+    /// Textures for atlases to come, and a framebuffer to copy one from. Made at the start, because making them asks OpenGL, which
+    /// can take a whole refresh.
+    priv spare: Vec<u32>
+    priv copier: u32
     priv title: TextMesh
     priv small: TextMesh
     priv desktop_rows: TextMesh
@@ -103,6 +107,9 @@ pub linear struct Renderer {
     priv warp_sent: Option<(f32, f32, f32)> = .None
     priv spiral_sent: bool = false
 }
+
+/// Atlases there can be before one has to be made while playing: two for each of eight fonts, and some that are growing.
+const SPARE: u64 = 24
 
 fn text_mesh(gl: stage.Gl) -> TextMesh needs { stage.GlCall } {
     TextMesh { mesh: gl.mesh(4), stamp: .None, view: View { width: 0, height: 0 }, atlas: 0, width: 0.0, height: 0.0, count: 0, rows: Rows {} }
@@ -131,7 +138,7 @@ pub fn Renderer.new(gl: stage.Gl, porter: Porter) -> Renderer needs { stage.Gl11
         }
         shapes
         pictures: Pictures.new(gl, porter)?
-        atlases: []
+        atlases: [], spare: [gl.texture_name() for _ in 0..SPARE], copier: gl.framebuffer_name()
         title: text_mesh(gl), small: text_mesh(gl), desktop_rows: text_mesh(gl), eye_rows: text_mesh(gl), overlay: text_mesh(gl)
         run: Run.new()
         corners: []
@@ -144,9 +151,11 @@ pub fn Renderer.new(gl: stage.Gl, porter: Porter) -> Renderer needs { stage.Gl11
 /// Deletes everything the renderer made in the context, and gives back what it was lent. After `Porter.close`, and once `carry`
 /// has returned. Pictures that were on their way stay incomplete, so close the lender too.
 pub fn Renderer.close<L: core.Lender>(move r: Renderer, move porter: Porter, mut lender: L) needs { stage.Gl11, stage.GlCall } {
-    let Renderer { gl, pictures, atlases, shapes, title, small, desktop_rows, eye_rows, overlay, image, text, spiral, .. } = move r
+    let Renderer { gl, pictures, atlases, spare, copier, shapes, title, small, desktop_rows, eye_rows, overlay, image, text, spiral, .. } = move r
     pictures.close(gl, move porter, mut lender)
     for a in atlases { gl.drop_texture(a.name) }
+    for name in spare { gl.drop_texture(name) }
+    gl.drop_framebuffer(copier)
     for m in [shapes, title.mesh, small.mesh, desktop_rows.mesh, eye_rows.mesh, overlay.mesh] { gl.drop_mesh(m) }
     for p in [image.id, text.id, spiral.id] { gl.drop_program(p) }
 }
@@ -174,6 +183,13 @@ pub fn Renderer.reclaim<L: core.Lender>(mut r: Renderer, porter: Porter, mut len
     r.pictures.lent.is_empty_linear()
 }
 
+/// Drops every picture. After `reclaim`, when the next lender takes over.
+pub fn Renderer.clear(mut r: Renderer) needs { stage.Gl11 } {
+    r.texture = 0
+    let all = [t.id for t in r.pictures.live]
+    for id in all { r.pictures.drop(r.gl, id) }
+}
+
 /// Bytes of all its textures for pictures.
 pub fn Renderer.texture_bytes(r: Renderer) -> u64 {
     let sum: u64 = 0
@@ -199,15 +215,14 @@ pub fn Renderer.set_atlas(mut r: Renderer, p: Atlas, alpha: [u8]) needs { stage.
     let old = r.atlas(id)
     let name: u32 = 0
     if old is .Some(t) && t.size >= size { name = t.name } else {
-        name = r.gl.texture(size, size, true)
+        name = (try r.spare.pop()).ok() ?? r.gl.texture_name()
+        r.gl.make_texture(name, size, size, true)
         if old is .Some(t) {
-            if r.gl.framebuffer(t.name) is .Some(from) {
-                r.gl.bind_texture(name)
-                r.gl.copy_into(from, t.size, t.size)
-                r.gl.drop_framebuffer(from)
-            }
+            r.gl.look_at(r.copier, t.name)
+            r.gl.bind_texture(name)
+            r.gl.copy_into(r.copier, t.size, t.size)
             r.gl.use_framebuffer(r.target.framebuffer)
-            r.gl.drop_texture(t.name)
+            r.put_away(t.name)
         }
         r.atlases.retain { t => t.id != id }
         r.atlases.push(AtlasTexture { id, name, size })
@@ -224,8 +239,14 @@ fn Renderer.atlas(r: Renderer, id: u64) -> Option<AtlasTexture> {
     .None
 }
 
+/// Keeps the name of a texture for another atlas, and hardly any memory.
+fn Renderer.put_away(mut r: Renderer, name: u32) needs { stage.Gl11 } {
+    r.gl.make_texture(name, 1, 1, true)
+    r.spare.push(name)
+}
+
 pub fn Renderer.drop_atlas(mut r: Renderer, id: u64) needs { stage.Gl11 } {
-    if r.atlas(id) is .Some(t) { r.gl.drop_texture(t.name) }
+    if r.atlas(id) is .Some(t) { r.put_away(t.name) }
     r.atlases.retain { t => t.id != id }
     r.texture = 0
 }
@@ -486,6 +507,17 @@ pub fn Renderer.canvas(mut r: Renderer, width: u32, height: u32) -> Option<Canva
     if framebuffer is .Some(id) { return .Some(Canvas { framebuffer: id, texture, width, height }) }
     r.gl.drop_texture(texture)
     .None
+}
+
+/// Has all of a canvas brought back to `to`, by the task that runs `carry`, bottom row first. What was drawn there has to be a frame
+/// or two old, for the two contexts do not wait for each other.
+pub fn Renderer.bring_back(r: Renderer, porter: Porter, c: Canvas, to: stage.ReadBack) { let _ = porter.orders.send(.Back { texture: c.texture, to }) }
+
+/// True once for each that has come back, as seen by `trade`.
+pub fn Renderer.came_back(mut r: Renderer) -> bool {
+    if r.pictures.back == 0 { return false }
+    r.pictures.back -= 1
+    true
 }
 
 pub fn Renderer.drop_canvas(r: Renderer, c: Canvas) needs { stage.Gl11, stage.GlCall } {

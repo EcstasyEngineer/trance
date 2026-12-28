@@ -1,0 +1,20 @@
+/// `measure`: the whole player, drawing where nobody sees it, and what that cost.
+Package {
+    name: "measure"
+    entry: "measure.main"
+    caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio]
+    ffi: Ffi {
+        symbols: ["@indirect", "K32GetProcessMemoryInfo", "GetCurrentProcess", "GetProcessTimes"]
+        windows: Link { libs: ["kernel32"] }
+    }
+    deps: [
+        Dep { name: "trance", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio] }
+        Dep { name: "core" }, Dep { name: "lang" }, Dep { name: "live" }, Dep { name: "engine", allow_ffi: true }, Dep { name: "glyphs" }, Dep { name: "media" }
+        Dep { name: "stage", allow_ffi: true }, Dep { name: "render", allow_ffi: true }, Dep { name: "xr", allow_ffi: true }
+        Dep { name: "wire", allow_ffi: true }
+        Dep { name: "themes", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Stdio] }
+        Dep { name: "show", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Stdio] }
+        Dep { name: "menu", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Stdio] }
+        Dep { name: "sound", allow_ffi: true, caps: [.Clock, .Scheduler, .Stdio] }
+    ]
+}

@@ -47,7 +47,9 @@ struct TrackMouse { size: u32, flags: u32, hwnd: u64, hover: u32, pad: u32 }
 @repr(C) @derive(Copy)
 struct NotifyIcon { size: u32, pad: u32, hwnd: u64, id: u32, flags: u32, message: u32, pad2: u32, icon: u64, tip: [u8; 64] }
 
-pub extern service Win32 {
+/// Any thread may call these. What a window is told goes to the thread that made it, and so does everything it hears, so a `Screen`
+/// stays where it was opened; the tray has a thread of its own and is asked from whichever one likes.
+pub shareable extern service Win32 {
     @c_symbol("stage_wndproc")
     priv fn wndproc_address() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>
     @c_symbol("stage_tray_wndproc")
@@ -93,16 +95,19 @@ pub extern service Win32 {
     priv fn system_metric(index: i32) -> i32 = "GetSystemMetrics"
     priv fn system_rect(action: u32, param: u32, mut r: Rect, flags: u32) -> i32 = "SystemParametersInfoA"
     priv fn display_settings(device: u64, mode: u32, @ptr mut out: [u8]) -> i32 = "EnumDisplaySettingsW"
+    priv fn display_settings_of(@ptr device: [u16], mode: u32, @ptr mut out: [u8]) -> i32 = "EnumDisplaySettingsW"
+    priv fn monitor_name(monitor: u64, @ptr mut info: [u8]) -> i32 = "GetMonitorInfoA"
     priv fn monitor_of(hwnd: u64, fallback: u32) -> u64 = "MonitorFromWindow"
     priv fn monitor_info(monitor: u64, mut info: MonitorInfo) -> i32 = "GetMonitorInfoA"
     /// These two take the address a message carries, so no raw pointer is read or written in Blood.
     priv fn write_rect(at: u64, left: i32, top: i32, right: i32, bottom: i32) -> i32 = "SetRect"
     priv fn read_rect(mut out: Rect, at: u64) -> i32 = "CopyRect"
 
-    priv fn clip_cursor(r: Option<Rect>) -> i32 = "ClipCursor"
-    priv fn client_to_screen(from: u64, to: u64, mut r: Rect, points: u32) -> i32 = "MapWindowPoints"
     priv fn load_cursor(instance: u64, id: u64) -> u64 = "LoadCursorA"
     priv fn set_capture(hwnd: u64) -> u64 = "SetCapture"
+    priv fn key_now(vk: i32) -> i16 = "GetAsyncKeyState"
+    priv fn get_capture() -> u64 = "GetCapture"
+    priv fn active() -> u64 = "GetActiveWindow"
     priv fn release_capture() -> i32 = "ReleaseCapture"
     priv fn track_mouse(mut t: TrackMouse) -> i32 = "TrackMouseEvent"
     priv fn key_state(vk: i32) -> i16 = "GetKeyState"
@@ -130,6 +135,17 @@ pub extern service Win32 {
     priv fn register_hotkey(hwnd: u64, id: i32, mods: u32, vk: u32) -> i32 = "RegisterHotKey"
     priv fn unregister_hotkey(hwnd: u64, id: i32) -> i32 = "UnregisterHotKey"
     priv fn load_icon(instance: u64, id: u64) -> u64 = "LoadIconA"
+    priv fn load_image(instance: u64, id: u64, kind: u32, w: i32, h: i32, flags: u32) -> u64 = "LoadImageA"
+    priv fn open_clipboard(hwnd: u64) -> i32 = "OpenClipboard"
+    priv fn empty_clipboard() -> i32 = "EmptyClipboard"
+    priv fn set_clipboard(format: u32, memory: u64) -> u64 = "SetClipboardData"
+    priv fn clipboard_format(name: std.ffi.CStr) -> u32 = "RegisterClipboardFormatA"
+    priv fn close_clipboard() -> i32 = "CloseClipboard"
+    priv fn global_alloc(flags: u32, bytes: u64) -> u64 = "GlobalAlloc"
+    priv fn global_lock(memory: u64) -> u64 = "GlobalLock"
+    priv fn global_unlock(memory: u64) -> i32 = "GlobalUnlock"
+    priv fn global_free(memory: u64) -> u64 = "GlobalFree"
+    priv fn copy_in(to: u64, @ptr from: [u8], bytes: u64) = "RtlMoveMemory"
     priv fn notify_icon(action: u32, icon: NotifyIcon) -> i32 = "Shell_NotifyIconA"
     priv fn create_menu() -> u64 = "CreatePopupMenu"
     priv fn append_menu(menu: u64, flags: u32, id: u64, text: Option<std.ffi.CStr>) -> i32 = "AppendMenuA"
@@ -257,4 +273,13 @@ pub fn close_window(w: Window) needs { Win32 } {
     let _ = Win32.wgl_delete(w.rc)
     let _ = Win32.release_dc(w.hwnd, w.dc)
     let _ = Win32.destroy_window(w.hwnd)
+}
+
+/// The program's own icon, resource 1, in the size that system metric `across` gives at the scaling of the display: 11 for a
+/// window's large one, 49 for its small one and the tray's. Windows' plain one for a program without. Nobody has to free it.
+priv fn own_icon(across: i32) -> u64 needs { Win32 } {
+    let side = Win32.system_metric(across)
+    // IMAGE_ICON, LR_SHARED.
+    let own = Win32.load_image(Win32.module_handle(.None), 1, 1, side, side, 0x8000)
+    if own != 0 { own } else { Win32.load_icon(0, 32512) }
 }
