@@ -90,7 +90,7 @@ priv fn sidebar(mut v: ui.View<Act>, m: Model) {
         }
         v.rect("gap", ui.Box { w: .Fill, h: .Fill })
         let n = m.now.notes.len()
-        if m.gone.is_empty() && n > 0 {
+        if m.gone.is_empty() && !choosing(m) && n > 0 {
             let warn = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(k.warn), radius: 7.0, pad: ui.Insets.xy(10.0, 5.0), hover_bg: .Some(k.card), bg: .Some(k.clear) })
             v.button_box("notes", if n == 1 { "1 problem" } else { "$n problems" }, .Fill, .Fixed(28.0), warn, .Go { to: .Show })
         }
@@ -156,7 +156,7 @@ priv fn seats_page(mut v: ui.View<Act>, m: Model) {
     if !m.calling.is_empty() { banner(mut v, k, "calling", .Good, "Connecting to ${m.calling}…") }
     card(mut v, k, "found") { mut v =>
         if m.seats.is_empty() {
-            v.row("none", ui.Box { pad: ui.Insets.xy(0.0, 10.0) }) { mut v => para(mut v, "words", if m.finding { "Looking around…" } else { "None found. One on another computer shows up here only if it allows remote control and is on this network." }, 13.0, k.muted) }
+            v.row("none", ui.Box { pad: ui.Insets.xy(0.0, 10.0) }) { mut v => para(mut v, "words", if m.finding { "Looking around…" } else { "No trance is running here. Start it, then look again. One on another computer shows up here only if it allows remote control and is on this network." }, 13.0, k.muted) }
         }
         for i in 0..m.seats.len() {
             let seat = m.seats[i]

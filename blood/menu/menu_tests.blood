@@ -254,8 +254,14 @@ test "a remote is asked which player, and never for what only the person there m
         r.b.now += 5000
         after(mut r)
         assert r.b.m.gone.is_empty()
+        assert !r.b.m.now.notes.is_empty()
         act(mut r, .Leave)
-        assert choosing(r.b.m)
+        assert choosing(r.b.m) && r.b.m.now.notes.is_empty()
+        // The number of a player on this computer is not put in the fields for others.
+        let typed = r.b.m.place.clone()
+        act(mut r, .Call { place: "#12", code: "" })
+        assert r.b.m.place == typed
+        act(mut r, .Leave)
         // What went wrong on the way in is said on the first page.
         r.b.m.sent = .Some(.Call { place: "x", code: "y" })
         let _ = got(mut r.b.m, .Joined { name: "x", far: true, trouble: "The code could not be kept." })

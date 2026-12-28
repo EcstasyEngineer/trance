@@ -352,3 +352,11 @@ test "an idle frame allocates nothing" {
     }
 }
 
+
+test "only pipes that begin the way ours do are players, so test runs and the owner's never mix" {
+    let name = b"trance-12\0 and what was there before"
+    assert wire.player_id(name, "trance-") == .Some(12)
+    assert wire.player_id(name, "trance.test-") is .None
+    assert wire.player_id(b"trance.test-12\0", "trance.test-") == .Some(12)
+    assert wire.player_id(b"trance.test-12\0", "trance-") is .None
+}

@@ -337,6 +337,8 @@ priv fn leave(mut m: Model) {
     m.joined = ""
     m.calling = ""
     m.gone = ""
+    m.now.notes = []
+    m.now.headset = ""
     m.shot_w = 0
     m.draft = .None
     close_theme(mut m)
@@ -426,7 +428,11 @@ priv fn on(mut m: Model, move act: Act, mut cmds: ui.Cmds<Act>) {
         .QuitPlayer => m.asks.push(.Quit)
         .Share { rules } => m.asks.push(.Share { rules })
         .FindPlayers => if !m.finding { m.finding = true; m.asks.push(.Find) }
-        .Call { place, code } => { m.place = place.clone(); m.code = code.clone(); call(mut m, place, code) }
+        .Call { place, code } => {
+            // The fields are for other computers. One of the players here has only a number.
+            if !place.starts_with("#") { m.place = place.clone(); m.code = code.clone() }
+            call(mut m, place, code)
+        }
         .Leave => leave(mut m)
         .Shut => {
             let asked = if m.draft is .Some(d) { d.leaving } else { true }
