@@ -49,6 +49,17 @@ struct SmallSubtext {
 }  // namespace draw
 using Command = std::variant<draw::Picture, draw::Spiral, draw::Title, draw::Subtext, draw::SmallSubtext>;
 
+// A frame, ready to draw in as many outputs as there are. A stamp goes up when its text or font changes, which is when that has to
+// be laid out again. `commands` and the texts belong to the engine and stay until its next frame.
+struct Frame {
+    std::vector<Command> commands;
+    // The path of the font for titles, and of the one for everything else. Empty draws nothing.
+    std::string font, small_font;
+    std::string title, caption;
+    std::vector<std::string> rows;
+    std::uint64_t title_stamp = 0, caption_stamp = 0, rows_stamp = 0;
+};
+
 // What a pattern asks of whoever plays it: the engine, or a test. `second` is theme 2.
 //
 // Themes change on the show's clock, not the pattern's, and whatever is on screen then stays until its own next cut.

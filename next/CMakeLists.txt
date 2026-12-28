@@ -56,7 +56,7 @@ add_test(NAME size COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:next_trance>
 
 # What Blood does, to the bit: see golden/README.txt. checks/golden_NAME.cpp is the test golden_NAME.
 file(GLOB goldens CONFIGURE_DEPENDS checks/golden_*.cpp)
-add_executable(next_golden checks/golden.cpp ${goldens})
+add_executable(next_golden checks/golden.cpp checks/headers.cpp ${goldens})
 target_link_libraries(next_golden PRIVATE next_options ${next_parts})
 foreach(file ${goldens})
   get_filename_component(name ${file} NAME_WE)
