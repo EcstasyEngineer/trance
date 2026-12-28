@@ -450,10 +450,12 @@ TEST("no plane shows at the edge of another") {
 int jostle(std::uint64_t seed, bool careless) {
     Shelf shelf(careless);
     Stand s;
+    Reference c(s.r->style);
     core::Rng rng(seed);
     struct Here {
         core::Picture p;
-        std::uint32_t number;
+        // The same picture, put there by this thread itself, without the way that is tested.
+        GLuint texture;
     };
     std::vector<Here> here;
     int wrong = 0, checked = 0;
@@ -461,8 +463,9 @@ int jostle(std::uint64_t seed, bool careless) {
         if (!rng.below(3)) {
             const std::pair<std::uint32_t, std::uint32_t> sizes[] = {{700, 500}, {320, 200}, {1800, 1100}, {160, 100}};
             const auto [w, h] = sizes[rng.below(4)];
-            here.push_back({{i + 1, w, h}, i + 1});
-            shelf.add(here.back().p, made_up::pixels(w, h, i + 1));
+            Data d = made_up::pixels(w, h, i + 1);
+            here.push_back({{i + 1, w, h}, s.raw(w, h, d.data())});
+            shelf.add(here.back().p, std::move(d));
         }
         if (!rng.below(6) && !here.empty()) {
             const std::size_t k = rng.below(here.size());
@@ -471,22 +474,17 @@ int jostle(std::uint64_t seed, bool careless) {
             here.erase(here.begin() + static_cast<std::ptrdiff_t>(k));
         }
         s.r->trade(shelf);
-        Sleep(1);
+        // A frame takes time.
+        for (const auto from = core::now_ns(); core::now_ns() - from < 500'000;) Sleep(0);
         if (rng.below(4)) continue;
         for (const Here& x : here) {
             if (!s.r->has(x.p.id)) continue;
             ++checked;
-            const Data pixels = made_up::pixels(x.p.width, x.p.height, x.number), got = s.drawn(frame({show(x.p)}));
-            Shelf one;
-            const core::Picture again{1000 + x.p.id, x.p.width, x.p.height};
-            // By this thread itself, without the way that is tested.
-            const GLuint texture = s.raw(x.p.width, x.p.height, pixels.data());
-            Reference c(s.r->style);
+            const Data got = s.drawn(frame({show(x.p)}));
             c.begin(s.target());
-            old_picture(c, texture, show(x.p));
+            old_picture(c, x.texture, show(x.p));
             // The checks have hard edges, where the old way of drawing can be a pixel off.
             wrong += differ(got, s.read()).over > static_cast<int>(got.size() / 50);
-            glDeleteTextures(1, &texture);
         }
     }
     // Ends with copies on their way.

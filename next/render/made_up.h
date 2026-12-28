@@ -13,11 +13,15 @@ using Data = std::vector<std::uint8_t>;
 
 // Red rises to the right and green downwards, so that a misplaced texel shows. A `seed` above 0 adds checks with hard edges.
 inline Data pixels(std::uint32_t w, std::uint32_t h, std::uint32_t seed) {
-    Data d;
-    d.reserve(std::size_t{w} * h * 4);
+    Data d(std::size_t{w} * h * 4);
+    std::uint8_t* to = d.data();
     for (std::uint32_t y = 0; y < h; ++y)
-        for (std::uint32_t x = 0; x < w; ++x)
-            d.insert(d.end(), {static_cast<std::uint8_t>(x * 255 / w), static_cast<std::uint8_t>(y * 255 / h), static_cast<std::uint8_t>(seed ? (x / 8 + y / 8 + seed) % 2 * 200 : 0), 255});
+        for (std::uint32_t x = 0; x < w; ++x, to += 4) {
+            to[0] = static_cast<std::uint8_t>(x * 255 / w);
+            to[1] = static_cast<std::uint8_t>(y * 255 / h);
+            to[2] = static_cast<std::uint8_t>(seed ? (x / 8 + y / 8 + seed) % 2 * 200 : 0);
+            to[3] = 255;
+        }
     return d;
 }
 
