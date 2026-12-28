@@ -10,7 +10,7 @@ Give your MCP host this server, with the full path to where `tist.exe` is:
 { "command": "C:\\trance\\tist.exe", "args": ["mcp"] }
 ```
 
-`trance.exe` has to be in the same folder if the agent is to start it. For a player on another computer, pair with it once
+`trance.exe` has to be in the same folder if the agent is to start it. A player that an agent starts is hidden and silent until the agent, or you with the tray icon, shows it. For a player on another computer, pair with it once
 ([how](controls.md#from-another-computer)), and then:
 
 ```json
@@ -24,12 +24,12 @@ at the player allows it.
 
 | Tool | What it does |
 |---|---|
-| `look` | The whole show as JSON: every setting, the pattern and themes on screen, what can be steered and how far, and problems. With `pattern`, the text of that pattern. With `guide`, how to write one. |
-| `change` | `show`: any settings, in the shape `look` gives them; `null` takes a value back to what the file says. `over`: seconds to take, for numbers. `play`: a pattern by name or as text. Also `open`, `reset`, `save` and `quit`. |
+| `look` | The whole show as JSON: every setting, the pattern and themes on screen, what can be steered and how far, whether the next theme is still loading, and problems. With `pattern`, the text of that pattern. With `guide`, how to write one. |
+| `change` | `show`: any settings, in the shape `look` gives them; `null` takes a value back to what the file says. `over`: seconds to take, up to an hour for the inputs of the pattern. `play`: a pattern by name or as text. `drone`: one of the eight by name. `next`: the next theme. Also `open`, `reset`, `save` and `quit`. |
 | `see` | A picture of the screen, at most 1200 pixels on a side. |
 
 Changes show at once and are not written to disk unless `save` is passed. Unknown settings, themes and patterns are refused
-with the nearest name, and a mistake in a pattern comes back with its line.
+with the nearest name, a number out of range with the range, and a mistake in a pattern with its line and what to write.
 
 With several players on one computer, each tool takes `player`: a number or part of a folder, as `look` lists them.
 
