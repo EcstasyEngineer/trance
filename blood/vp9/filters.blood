@@ -362,7 +362,7 @@ struct Filters {
     mid: [u8; 4608] = [0; 4608]
 }
 
-/// Samples `from` at `at` and `fx`, `fy` sixteenths further on, across and then down, rounding after each. Up to 3 lines
+/// Samples `from` at `at` and `fx`, `fy` sixteenths further on, across and then down, rounding after each. Up to 4 lines
 /// more than needed are read.
 @overflow(wrap)
 fn filter(

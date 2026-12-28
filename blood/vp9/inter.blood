@@ -80,22 +80,56 @@ priv fn part(
     let m = h.to_u64()
     let fx = (sx & 15).to_u64()
     let fy = (sy & 15).to_u64()
-    // The filters reach 3 pixels back and 4 on.
-    let x0 = (sx >> 4) - 3
-    let y0 = (sy >> 4) - 3
+    // The filters reach 3 pixels back and 4 on, in the directions they are used.
+    let x0 = (sx >> 4) - (if fx != 0 { 3 } else { 0 })
+    let y0 = (sy >> 4) - (if fy != 0 { 3 } else { 0 })
     let stride = from.strides[plane]
-    if x0 >= 0 && y0 >= 0 && x0 + w + 7 <= from_wide && y0 + h + 7 <= from_high {
-        let start = (y0 + 3).to_u64() * stride + (x0 + 3).to_u64()
+    if x0 >= 0 && y0 >= 0 && (sx >> 4) + w + (if fx != 0 { 4 } else { 0 }) <= from_wide
+        && (sy >> 4) + h + (if fy != 0 { 4 } else { 0 }) <= from_high
+    {
+        let start = (sy >> 4).to_u64() * stride + (sx >> 4).to_u64()
         filter(mut out.planes[plane], at, out.strides[plane], from.planes[plane], start, stride, fx, fy, n, m, b.filter, blend, mut f)
         return
     }
-    // Near the edge, from a copy with the outermost pixels repeated.
-    let source: [u8] = from.planes[plane]
-    for i in 0..m + 8 {
-        let line = clamp(y0 + i.to_i32(), 0, from_high - 1).to_u64() * stride
-        for j in 0..n + 7 { patch[i * 80 + j] = source[line + clamp(x0 + j.to_i32(), 0, from_wide - 1).to_u64()] }
-    }
+    surround(from.planes[plane], stride, from_wide, from_high, (sx >> 4) - 3, (sy >> 4) - 3, n + 7, m + 8, mut patch)
     filter(mut out.planes[plane], at, out.strides[plane], patch, 243, 80, fx, fy, n, m, b.filter, blend, mut f)
+}
+
+/// Copies `w` by `h` pixels from `x0`, `y0`, which may lie past the edges, where the outermost pixels repeat, into rows of 80.
+/// Each row may spoil the start of the next, which is written after it.
+@inline(never) @overflow(wrap)
+priv fn surround(
+    from: [u8], stride: u64, wide: i32, high: i32, x0: i32, y0: i32, w: u64, h: u64, mut patch: [u8]
+) {
+    let before = clamp(-x0, 0, w.to_i32()).to_u64()
+    let first = clamp(x0, 0, wide - 1).to_u64()
+    // How much of a row lies left of the right edge.
+    let until = clamp(wide - x0, 0, w.to_i32()).to_u64()
+    for i in 0..h {
+        let line = clamp(y0 + i.to_i32(), 0, high - 1).to_u64() * stride
+        let to = i * 80
+        if before > 0 {
+            let v = std.simd.u8x32.splat(from[line])
+            let x: u64 = 0
+            while x < before {
+                v.store(mut patch, to + x)
+                x += 32
+            }
+        }
+        let x = before
+        while x < until {
+            std.simd.u8x32.load(from, line + first + x - before).store(mut patch, to + x)
+            x += 32
+        }
+        if until < w {
+            let v = std.simd.u8x32.splat(from[line + (wide - 1).to_u64()])
+            x = until
+            while x < w {
+                v.store(mut patch, to + x)
+                x += 32
+            }
+        }
+    }
 }
 
 @overflow(wrap)

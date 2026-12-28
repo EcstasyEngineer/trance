@@ -116,6 +116,8 @@ struct State {
     cache: [u8; 1024] = [0; 1024]
     half: [i32; 1024] = [0; 1024]
     filters: Filters = Filters {}
+    /// An edge between columns, turned.
+    lines: [u8; 512] = [0; 512]
     patch: [u8; 9216] = [0; 9216]
 }
 

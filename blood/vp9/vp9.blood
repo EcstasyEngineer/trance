@@ -169,14 +169,14 @@ priv fn decode_frame(mut d: Decoder, data: [u8]) fails { Error } {
     d.shown = if h.shown { .Some(current) } else { .None }
 }
 
-/// Room for whole superblocks and three lines more, and for vector loads and stores to run over the end.
+/// Room for whole superblocks and four lines of chroma more, and for vector loads and stores to run over the end.
 @overflow(wrap)
 priv fn resize_frame(mut f: Frame, width: u32, height: u32) {
     if f.width == width && f.height == height { return }
     f.width = width
     f.height = height
     let w = ((width.to_u64() + 63) & ~63u64) + 64
-    let h = ((height.to_u64() + 63) & ~63u64) + 6
+    let h = ((height.to_u64() + 63) & ~63u64) + 8
     f.strides = [w, w / 2, w / 2]
     f.planes = [Vec.filled(w * h + 64, 0), Vec.filled(w * h / 4 + 64, 0), Vec.filled(w * h / 4 + 64, 0)]
 }
