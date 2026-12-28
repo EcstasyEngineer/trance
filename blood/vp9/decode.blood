@@ -62,7 +62,7 @@ priv fn decode_block(
                         let mode = if plane > 0 { b.uv_mode } else { b.modes[quarter] }
                         predict_square(
                             mut out.planes[plane], at, stride, tx, mode, p.row > 0 || y > 0, p.col > p.left || x > 0
-                            tx == 0 && x + 1 < wide, ((cols - x) * 4).to_u64(), ((rows - y) * 4).to_u64()
+                            tx == 0 && x + 1 < wide, ((cols - x) * 4).to_u64(), ((rows - y) * 4).to_u64(), mut s.around
                         )
                         if plane == 0 && tx < 3 && !s.h.lossless { sines = SINES[mode].to_u32() }
                     }

@@ -120,6 +120,7 @@ struct State {
     /// An edge between columns, turned.
     lines: [u8; 512] = [0; 512]
     patch: [u8; 9216] = [0; 9216]
+    around: [u8; 576] = [0; 576]
 }
 
 /// One picture. Rows are `stride` bytes apart; there is spare room past the right and bottom edges.
