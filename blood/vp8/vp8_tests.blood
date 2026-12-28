@@ -171,6 +171,16 @@ test "a frame may be cut where a section starts, or within the last, as libvpx a
     assert lengths_taken(all)? == want
 }
 
+test "a section said to be empty is refused, as by libvpx" {
+    let all = frames(unpack(MIXED_A)?)
+    let d = Decoder.new()
+    defer Decoder.close(move d)
+    let _ = d.decode(all[0])?
+    // The size of the first of its two sections.
+    for i in 52..55 { all[1][i] = 0 }
+    assert (try { d.decode(all[1])? }) is .Err(.Short)
+}
+
 /// Interpolation as the format defines it, a pixel at a time over an endless plane.
 priv fn plain(from: [u8], p: Plane, stride: u64, x: i64, y: i64, fx: u64, fy: u64, taps: [i16]) -> u8 {
     let rows = [0i32; 6]

@@ -282,7 +282,8 @@ priv fn frame(mut d: Decoder, data: [u8], tag: u32) fails { Error } {
         // Once a frame ends exactly between sections, libvpx takes the rest to be empty whatever the table says.
         let last = i + 1 == sections || at == data.len()
         let size = if last { data.len() - at } else { std.bytes.load_u24_le(data, table + 3 * i).to_u64() }
-        if size > data.len() - at { fail .Short }
+        // Only the rest of a frame that has ended may be empty, not a section said to be.
+        if size > data.len() - at || (size == 0 && at < data.len()) { fail .Short }
         tokens[i] = Bits { data: data[at..at + size] }
         at += size
     }
