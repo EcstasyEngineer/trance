@@ -424,21 +424,34 @@ pub fn Helper.send(h: Helper, slot: u64, name: u32, y: u32, w: u32, rows: u32, a
     h.mark()
 }
 
-priv fn Helper.mark(h: Helper) -> u64 needs { Gl11, GlCall } {
+/// A mark in the work of the current context, or 0 where OpenGL has none.
+fn Helper.mark(h: Helper) -> u64 needs { Gl11, GlCall } {
     let mark = if h.fence == 0 || h.wait == 0 || h.drop_mark == 0 { 0 } else { GlCall.fence(h.fence, 0x9117, 0) }
     Gl11.flush()
     mark
 }
 
-/// Waits until the GPU has passed a mark, for five seconds at most, and uses it up.
+/// Waits until the GPU has passed a mark of this context, and uses it up. If waiting for the mark fails, or takes five seconds, for
+/// all that this context has asked for.
 pub fn Helper.wait(h: Helper, mark: u64) needs { Gl11, GlCall } {
-    if mark == 0 {
-        Gl11.finish()
-        return
-    }
-    let _ = GlCall.wait_sync(h.wait, mark, 1, 5_000_000_000)
-    GlCall.unit_u64(h.drop_mark, mark)
+    if !h.passed(mark) { Gl11.finish() }
 }
+
+/// Waits until the GPU has passed a mark, whichever context made it, for five seconds at most, and uses it up. False if that is not known.
+pub fn Helper.passed(h: Helper, mark: u64) -> bool needs { GlCall } {
+    if mark == 0 { return false }
+    // Already passed, passed just now; or the time is up, or it is no mark.
+    let got = GlCall.wait_sync(h.wait, mark, 1, 5_000_000_000)
+    GlCall.unit_u64(h.drop_mark, mark)
+    got == 0x911A || got == 0x911C
+}
+
+/// A mark in the work of this context, for `Helper.passed` on the other thread. 0 where OpenGL has none. Measured, it takes 0.03 ms, and
+/// half a millisecond at most.
+pub fn Gl.mark(g: Gl) -> u64 needs { Gl11, GlCall } { g.helper.mark() }
+
+/// Forgets a mark that nobody will wait for.
+pub fn Gl.drop_mark(g: Gl, mark: u64) needs { GlCall } { if mark != 0 { GlCall.unit_u64(g.helper.drop_mark, mark) } }
 
 /// Copies the texture behind framebuffer `from`, `w` by `h`, into the corner of the bound texture.
 pub fn Gl.copy_into(g: Gl, from: u32, w: u32, h: u32) needs { Gl11, GlCall } {
@@ -528,7 +541,8 @@ pub fn Gl.room_for(g: Gl, bytes: u64) -> Option<ReadBack> needs { GlCall } {
     .None
 }
 
-/// Has the pixels of the bound framebuffer put there as RGBA8, bottom row first, where they are a few frames later. Measured, this
+/// Has the pixels of the bound framebuffer put there as RGBA8, bottom row first, where they are once the GPU has passed a
+/// `mark` made after it. Measured, this
 /// call alone waits a whole refresh; `Helper.read_back` is the way for a program that must not.
 pub fn Gl.read_back(g: Gl, b: ReadBack, w: u32, h: u32) needs { Gl11, GlCall } {
     if w.to_u64() * h.to_u64() * 4 > b.bytes { return }

@@ -94,6 +94,11 @@ pub fn Playing.length(p: Playing) -> u32 { p.tree.length(0) }
 /// Frames shown of it.
 pub fn Playing.position(p: Playing) -> u32 { p.tree.position(0) }
 
+/// Lets go of those of `pictures` that are not on screen now, for a bank with no room for them.
+pub fn Playing.forget(mut p: Playing, pictures: [u64]) { forget(p.tree, mut p.visual, pictures) }
+
+priv fn forget(tree: sched.Tree, mut v: Visual, pictures: [u64]) { v.forget(tree, pictures) }
+
 /// Appends the pictures it still shows, for the theme bank to keep; may repeat one.
 pub fn Playing.held(p: Playing, mut out: Vec<u64>) { p.visual.held(mut out) }
 

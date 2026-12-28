@@ -35,7 +35,7 @@ pub enum Request {
 
 /// What is ticked.
 @derive(Copy, Eq, Show)
-pub struct Status { pub hidden: bool = false, pub paused: bool = false, pub overlay: bool = false, pub remote: bool = false }
+pub struct Status { pub hidden: bool = false, pub paused: bool = false, pub overlay: bool = false, pub remote: bool = false, pub unsaved: bool = false }
 
 /// How the installation went, once the thread knows.
 @derive(Copy, Eq, Show)
@@ -77,8 +77,23 @@ priv fn request_of(id: u32) -> Option<Request> {
     }
 }
 
+/// In the status: quitting would lose changes of the settings.
+const UNSAVED: i64 = 16
+
+/// Whether the choice of `id` has to be asked about first. A request from outside to close is not: nobody may be there.
+priv fn asks_first(id: u64, bits: i64) -> bool { id == MENU_QUIT.to_u64() && bits & UNSAVED != 0 }
+
+/// Asks whoever chose Quit, in a box of Windows' own. It holds up only the tray's thread. False too while it is open already.
+priv fn sure(hwnd: u64) -> bool needs { Win32 } {
+    if Win32.set_long(hwnd, AT_TRACKING, 1) != 0 { return false }
+    // MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST, as the show may lie over everything. 6 is Yes.
+    let yes = Win32.ask(hwnd, c"The changes to this show are not saved. Quit anyway?", c"trance", 0x5_0134) == 6
+    let _ = Win32.set_long(hwnd, AT_TRACKING, 0)
+    yes
+}
+
 priv fn status_bits(s: Status) -> i64 {
-    (if s.hidden { 1 } else { 0 }) | (if s.paused { 2 } else { 0 }) | (if s.overlay { 4 } else { 0 }) | (if s.remote { 8 } else { 0 })
+    (if s.hidden { 1 } else { 0 }) | (if s.paused { 2 } else { 0 }) | (if s.overlay { 4 } else { 0 }) | (if s.remote { 8 } else { 0 }) | (if s.unsaved { UNSAVED } else { 0 })
 }
 
 /// Installs the tray icon and the hotkey. Returns once the thread's window exists; `startup` reports the rest.
@@ -258,7 +273,7 @@ fn tray_wndproc(hwnd: u64, msg: u32, w: u64, l: i64) -> i64 {
             // hidden player running with no icon and no key to bring it back.
             0x0010 => push(hwnd, MENU_QUIT.to_u64())
             0x0312 => if w == 1 { push(hwnd, PRESSED_SAFETY.to_u64()) }
-            0x0111 => push(hwnd, w & 0xFFFF)
+            0x0111 => if !asks_first(w & 0xFFFF, Win32.get_long(hwnd, AT_STATUS)) || sure(hwnd) { push(hwnd, w & 0xFFFF) }
             // WM_DESTROY: while the window still exists, so both calls can name it.
             0x0002 => {
                 let done = Win32.get_long(hwnd, AT_STARTUP)

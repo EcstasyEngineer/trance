@@ -13,7 +13,8 @@ priv const ROUND_TRIP: f32 = 0.1
 priv const BATCH: u64 = 4
 /// How far ahead a long clip is decoded, in seconds.
 priv const AHEAD: f32 = 0.4
-/// A tick shows one frame at most, so this only stops a nonsense delay walking a whole clip.
+/// Frames that one tick may pass, or as many of the shortest as there are in it if the ticks are far apart. It only stops a nonsense
+/// delay walking a whole clip.
 priv const MAX_STEPS: u64 = 8
 priv const MIN_DELAY: f32 = 0.004166667
 
@@ -90,7 +91,7 @@ struct Reel {
     priv waits: bool = false
     /// The clip has come to its end once.
     passed: bool = false
-    /// The last of its frames has been decoded once, so its end is near.
+    /// The last of its frames has been decoded, so its end is near.
     ending: bool = false
     /// Frames that were due and not there.
     late: u64 = 0
@@ -139,7 +140,8 @@ fn Reel.install(mut r: Reel, theme: u32, change: bool, mut out: Outbox) {
     r.waits = false
     r.unsent = 0
     r.passed = false
-    r.ending = false
+    // A short one, such as a picture in a GIF, may all be here already, and then its end is not heard of again.
+    r.ending = r.tracks[r.on].state == .Whole
 }
 
 /// Moves on by `seconds`. A frame changes when its own delay is paid, so a clip keeps its file's speed. If the next one is not
@@ -148,7 +150,7 @@ fn Reel.advance(mut r: Reel, seconds: f32, mut out: Outbox) -> bool {
     let i = r.on
     if r.tracks[i].shots.is_empty() { return false }
     r.time += seconds
-    for step in 0..MAX_STEPS {
+    for step in 0..std.num.max(MAX_STEPS, (seconds / MIN_DELAY).to_u64() + 1) {
         let n = r.tracks[i].shots.len()
         let at = r.tracks[i].at
         let delay = std.num.max(MIN_DELAY, r.tracks[i].shots[at].delay)

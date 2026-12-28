@@ -15,6 +15,7 @@ pub shareable extern service Os {
     priv fn raise(entry: u64, level: i32) -> i32 = "AvSetMmThreadPriority"
     priv fn wait(handle: u64, ms: u32) -> u32 = "WaitForSingleObject"
     priv fn close_handle(handle: u64) -> i32 = "CloseHandle"
+    priv fn duplicate(from: u64, handle: u64, to: u64, mut copy: u64, access: u32, inherit: i32, how: u32) -> i32 = "DuplicateHandle"
     priv fn create_event(attributes: u64, manual: i32, set: i32, name: u64) -> u64 = "CreateEventA"
     priv fn set_event(event: u64) -> i32 = "SetEvent"
     priv fn heap() -> u64 = "GetProcessHeap"

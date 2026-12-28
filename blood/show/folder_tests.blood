@@ -320,3 +320,22 @@ test "a clash with somebody else's settings is still asked about after the file 
         assert (try f.save()) is .Ok(_) && std.sys.Fs.read_text("/s/show.json")?.contains("90")
     }
 }
+
+test "whoever was told that there is more is told when there is not, even if the last folders are empty" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Disk.Plain } {
+        file("/s/a/x.png", "1")?
+        std.sys.Fs.make_dir_all("/s/b")?
+        std.sys.Fs.make_dir_all("/s/c")?
+        let f = open("/s", plain())?
+        defer f.close()
+        let copy = Catalog {}
+        let first = all_news(mut f, mut copy)
+        assert first[0].more && !first[first.len() - 1].more
+        assert all_news(mut f, mut copy).is_empty()
+        // The same once it is open.
+        std.sys.Fs.make_dir_all("/s/d")?
+        file("/s/b/y.png", "1")?
+        let next = all_news(mut f, mut copy)
+        assert !next.is_empty() && !next[next.len() - 1].more
+    }
+}

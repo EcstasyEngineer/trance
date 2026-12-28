@@ -122,3 +122,38 @@ test "the frame loop and the program with it go before others that keep the proc
         assert Os.priority_of(Os.this_thread()) > 0
     }
 }
+
+priv extern service Count { priv fn handles(process: u64, mut n: u32) -> i32 = "GetProcessHandleCount" }
+
+priv fn handles() -> u32 needs { Os, Count } {
+    let n: u32 = 0
+    let _ = Count.handles(Os.this_process(), mut n)
+    n
+}
+
+/// Has a large picture loaded and goes in the middle of it.
+priv fn leave(root: str) needs { Os, std.sys.Clock } {
+    let b = bank_at(root)
+    let l = started()
+    b.apply(told([a_theme(1, 1, [one(1, "0.png")])]))
+    for _ in 0..3u64 { b.update(50_000_000); l.turn(mut b) }
+    std.sys.Clock.sleep(std.time.millis(5))
+    l.close(move b, 0)
+}
+
+test "a show that is left while its threads work leaves nothing open" {
+    provide { std.sys.Host, Os, Count } {
+        let dir = std.r#test.TempDir.with_prefix("trance-leave")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = dir.path().replace("\\", "/")
+        std.sys.Fs.write("$root/0.png", picture(3000, 2000))?
+        leave(root)
+        std.sys.Clock.sleep(std.time.millis(1000))
+        let before = handles()
+        for _ in 0..30u64 { leave(root) }
+        // The threads finish the picture they are at, and go.
+        let until = std.sys.Clock.now() + 15 * SECOND
+        while handles() > before + 5 && std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(50)) }
+        assert handles() <= before + 5
+    }
+}

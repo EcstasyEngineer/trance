@@ -14,7 +14,7 @@ Package {
             "SystemParametersInfoA", "EnumDisplaySettingsW", "MonitorFromWindow", "GetMonitorInfoA",
             "GetWindowLongPtrW", "SetWindowLongPtrW", "SetWindowPos", "GetWindowRect", "SetRect", "CopyRect",
             "SetLayeredWindowAttributes", "GetLayeredWindowAttributes", "DwmSetWindowAttribute",
-            "SetForegroundWindow", "GetForegroundWindow", "SetActiveWindow", "FlashWindow", "IsIconic",
+            "SetForegroundWindow", "GetForegroundWindow", "SetActiveWindow", "FlashWindow", "MessageBoxA", "IsIconic",
             "IsWindow", "IsWindowVisible", "IsWindowUnicode",
             "ScreenToClient", "GetCursorPos", "LoadCursorA", "LoadIconA", "LoadImageA",
             "OpenClipboard", "EmptyClipboard", "SetClipboardData", "RegisterClipboardFormatA", "CloseClipboard",

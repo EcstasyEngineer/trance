@@ -75,6 +75,7 @@ fn collect(desk: u64, way: u64, mut bytes: Vec<u8>) -> bool needs { Os } {
 
 priv fn clear_away(desk: u64) needs { Os } {
     let _ = Os.close_handle(word(desk + WAKE))
+    if word(desk + NEWS) != 0 { let _ = Os.close_handle(word(desk + NEWS)) }
     let _ = Os.free(Os.heap(), 0, desk)
 }
 
@@ -98,7 +99,10 @@ pub fn Loader.start() -> Loader needs { Os } fails { NoThreads } {
         }
         l.desks[i] = desk
         put_word(desk + WAKE, Os.create_event(0, 0, 0, 0))
-        put_word(desk + NEWS, l.news)
+        // One of its own, as a thread that is left behind may still ring it. 2 asks for the same rights.
+        let news: u64 = 0
+        if l.news == 0 || Os.duplicate(Os.this_process(), l.news, Os.this_process(), mut news, 0, 0, 2) == 0 { good = false }
+        put_word(desk + NEWS, if good { news } else { 0 })
         put_word(desk + PATIENT_ONE, if i == 0 { 1 } else { 0 })
         // 0x10000: the size is what may be used, not what is used from the start.
         l.threads[i] = Os.create_thread(0, 4 << 20, Os.worker_address(), desk, 0x10000, 0)
@@ -178,8 +182,7 @@ priv fn Loader.stop(move l: Loader, grace_ms: u32) needs { Os } {
         }
         let _ = Os.close_handle(threads[i])
     }
-    // A thread left behind may still ring it.
-    if news != 0 && !abandoned { let _ = Os.close_handle(news) }
+    if news != 0 { let _ = Os.close_handle(news) }
 }
 
 priv fn decode_done(bytes: [u8]) -> Option<Done> {

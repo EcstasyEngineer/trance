@@ -150,6 +150,16 @@ pub fn Screen.frame(mut s: Screen, on: bool) needs { Win32 } {
     let _ = Win32.set_pos(hwnd, 0, m.left, m.top, m.width(), m.height(), SWP_QUIET | SWP_FRAMECHANGED)
 }
 
+/// Has a window without a frame cover the display that it is on now. An overlay does that by itself when it is asserted again.
+pub fn Screen.cover_display(s: Screen) needs { Win32 } {
+    let hwnd = s.win.hwnd
+    if s.applied.windowed || s.before is .Some(_) || Win32.get_long(hwnd, GWL_STYLE) & (0x00C0_0000 | WS_MINIMISED) != 0 { return }
+    let r = NO_RECT
+    let m = monitor_rect(hwnd)
+    if Win32.window_rect(hwnd, mut r) != 0 && r == m { return }
+    let _ = Win32.set_pos(hwnd, 0, m.left, m.top, m.width(), m.height(), SWP_QUIET)
+}
+
 /// Client size in pixels; (0, 0) while minimised.
 pub fn Screen.size(s: Screen) -> (u32, u32) needs { Win32 } {
     let r = NO_RECT
