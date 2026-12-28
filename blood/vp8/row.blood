@@ -46,7 +46,7 @@ priv fn transform(mut coef: [i16; 512], g: u64, counts: u32, averages: bool) -> 
 
 /// Predicts a macroblock from picture `from`.
 @overflow(wrap)
-priv fn inter(from: [u8], m: Block, vectors: [Vector; 16], version: u32, mut words: [u8; 4096], mut out: [u8], col: u64, row: u64, cols: u64, rows: u64, stride: u64) {
+priv fn inter(from: [u8], m: Block, vectors: [Vector; 16], version: u32, mut words: [u8; 4096], mut patch: [u8; 2048], mut out: [u8], col: u64, row: u64, cols: u64, rows: u64, stride: u64) {
     let two = version != 0
     let grid: i32 = if version == 3 { -8 } else { -1 }
     let x = col * 16
@@ -57,10 +57,10 @@ priv fn inter(from: [u8], m: Block, vectors: [Vector; 16], version: u32, mut wor
     if m.mode != .Split {
         let vy = m.vector.y.to_i32()
         let vx = m.vector.x.to_i32()
-        fetch(from, luma, 0, stride, x.to_i64(), y.to_i64(), vy, vx, two, mut words, mut out, luma.start + y * stride + x, 16, 16)
-        vy = (vy / 2) & grid
-        vx = (vx / 2) & grid
-        fetch(from, chroma, half, stride, (x / 2).to_i64(), (y / 2).to_i64(), vy, vx, two, mut words, mut out, chroma.start + y / 2 * stride + x / 2, 8, 8)
+        fetch(from, luma, 0, stride, x.to_i64(), y.to_i64(), vy, vx, two, mut words, mut patch, mut out, luma.start + y * stride + x, 16, 16)
+        vy = halved_down(vy) & grid
+        vx = halved_down(vx) & grid
+        fetch(from, chroma, half, stride, (x / 2).to_i64(), (y / 2).to_i64(), vy, vx, two, mut words, mut patch, mut out, chroma.start + y / 2 * stride + x / 2, 8, 8)
         return
     }
     for i in [0u64, 2, 8, 10] {
@@ -71,20 +71,26 @@ priv fn inter(from: [u8], m: Block, vectors: [Vector; 16], version: u32, mut wor
             let by = y + (k >> 2) * 4
             let size: u64 = if even { 8 } else { 4 }
             let w = vectors[k]
-            fetch(from, luma, 0, stride, bx.to_i64(), by.to_i64(), w.y.to_i32(), w.x.to_i32(), two, mut words, mut out, luma.start + by * stride + bx, size, size)
+            fetch(from, luma, 0, stride, bx.to_i64(), by.to_i64(), w.y.to_i32(), w.x.to_i32(), two, mut words, mut patch, mut out, luma.start + by * stride + bx, size, size)
             if even { break }
         }
         let vy = eighth(v.y.to_i32() + vectors[i + 1].y.to_i32() + vectors[i + 4].y.to_i32() + vectors[i + 5].y.to_i32()) & grid
         let vx = eighth(v.x.to_i32() + vectors[i + 1].x.to_i32() + vectors[i + 4].x.to_i32() + vectors[i + 5].x.to_i32()) & grid
         let bx = x / 2 + (i & 3) * 2
         let by = y / 2 + (i >> 2) * 2
-        fetch(from, chroma, half, stride, bx.to_i64(), by.to_i64(), vy, vx, two, mut words, mut out, chroma.start + by * stride + bx, 4, 4)
+        fetch(from, chroma, half, stride, bx.to_i64(), by.to_i64(), vy, vx, two, mut words, mut patch, mut out, chroma.start + by * stride + bx, 4, 4)
     }
 }
 
+// Division is spelled out in shifts, since a build for size would really divide.
+
+/// `v / 2`, rounded towards zero.
+@inline @overflow(wrap)
+priv fn halved_down(v: i32) -> i32 { (v + (if v < 0 { 1 } else { 0 })) >> 1 }
+
 /// `v / 8`, rounded to the nearest, halves away from zero.
-@overflow(wrap)
-priv fn eighth(v: i32) -> i32 { (if v < 0 { v - 4 } else { v + 4 }) / 8 }
+@inline @overflow(wrap)
+priv fn eighth(v: i32) -> i32 { (v + (if v < 0 { 3 } else { 4 })) >> 3 }
 
 @inline(never) @overflow(wrap)
 priv fn decode_row(
@@ -137,7 +143,7 @@ priv fn decode_row(
         let u = chroma + col * 8
         let v = u + half
         if m.source != 0 {
-            inter(d.pictures[d.references[m.source.to_u64()]], m, vectors, h.version, mut d.words, mut out, col, row, cols, d.rows, stride)
+            inter(d.pictures[d.references[m.source.to_u64()]], m, vectors, h.version, mut d.words, mut d.patch, mut out, col, row, cols, d.rows, stride)
         } else {
             let t = 1 + col * 16
             if m.mode == .Sub {
@@ -185,8 +191,8 @@ priv fn decode_row(
         // Prediction uses these pixels as they are now, before filtering, which follows one macroblock behind: near enough
         // to find everything still in the cache, far enough to leave what the next one's prediction needs.
         std.simd.u8x16.load(out, y + 15 * stride).store(mut d.next_edge, 1 + col * 16)
-        put(std.simd.u8x16.load(out, u + 7 * stride), mut d.next_edge, side + 1 + col * 8, 8)
-        put(std.simd.u8x16.load(out, v + 7 * stride), mut d.next_edge, side * 2 + 1 + col * 8, 8)
+        std.bytes.store_u64_le_slice(mut d.next_edge, side + 1 + col * 8, std.bytes.load_u64_le(out, u + 7 * stride))
+        std.bytes.store_u64_le_slice(mut d.next_edge, side * 2 + 1 + col * 8, std.bytes.load_u64_le(out, v + 7 * stride))
         if f.on && col > 0 { filter_at(mut d, row, col - 1, f, mut out) }
     }
 

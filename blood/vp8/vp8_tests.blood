@@ -192,6 +192,7 @@ test "blocks fetched from anywhere match the definition" (seed: u64) {
     let stride: u64 = 48
     let from: Vec<u8> = [r.below(256).to_u8() for _ in 0..stride * 32 + 32]
     let words = motion_kit()
+    let patch = [0u8; 2048]
     for _ in 0..400 {
         // One plane as wide as a row, or two side by side.
         let other = [0u64, 24][r.below(2)]
@@ -204,7 +205,7 @@ test "blocks fetched from anywhere match the definition" (seed: u64) {
         let vx = r.below(700).to_i32() - 350
         let vy = r.below(700).to_i32() - 350
         let out: Vec<u8> = Vec.filled(stride * 32 + 32, 7)
-        fetch(from, plane, other, stride, x.to_i64(), y.to_i64(), vy, vx, two, mut words, mut out, y * stride + x, size, size)
+        fetch(from, plane, other, stride, x.to_i64(), y.to_i64(), vy, vx, two, mut words, mut patch, mut out, y * stride + x, size, size)
         for i in 0..stride * 32 {
             let col = i % stride
             let row = i / stride

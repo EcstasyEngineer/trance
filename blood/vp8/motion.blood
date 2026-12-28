@@ -181,12 +181,38 @@ priv fn copy_large(from: [u8], at: u64, step: u64, mut out: [u8], to: u64, out_s
     }
 }
 
+/// Copies two runs of 8 pixels, or of 4, a step.
+@inline(never) @overflow(wrap)
+priv fn copy_small(from: [u8], at: u64, s: Shape, mut out: [u8], to: u64) {
+    if from.len() < 8 || out.len() < 8 { return }
+    let last = from.len() - 8
+    let out_last = out.len() - 8
+    let a = at
+    let b = to
+    let i: u64 = 0
+    while i < s.count {
+        let c = a + s.gap
+        let d = b + s.out_gap
+        if a > last || c > last || b > out_last || d > out_last { return }
+        if s.w == 8 {
+            std.bytes.store_u64_le_slice(mut out, b, std.bytes.load_u64_le(from, a))
+            std.bytes.store_u64_le_slice(mut out, d, std.bytes.load_u64_le(from, c))
+        } else {
+            std.bytes.store_u32_le_slice(mut out, b, std.bytes.load_u32_le(from, a))
+            std.bytes.store_u32_le_slice(mut out, d, std.bytes.load_u32_le(from, c))
+        }
+        a += s.step
+        b += s.out_step
+        i += 1
+    }
+}
+
 /// Copies or interpolates the block at `at` in `from` to `to` in `out`. `fx` and `fy` are eighths of a pixel; `two` picks
 /// the shorter filters.
 @overflow(wrap)
 priv fn blend(from: [u8], at: u64, s: Shape, fx: u64, fy: u64, two: bool, mut words: [u8; 4096], mut out: [u8], to: u64) {
-    if fx + fy == 0 && s.w == 16 {
-        copy_large(from, at, s.step, mut out, to, s.out_step)
+    if fx + fy == 0 {
+        if s.w == 16 { copy_large(from, at, s.step, mut out, to, s.out_step) } else { copy_small(from, at, s, mut out, to) }
         return
     }
     let start = at
@@ -222,7 +248,7 @@ priv struct Plane { start: u64, w: i64, h: i64 }
 @inline(never) @overflow(wrap)
 priv fn fetch(
     from: [u8], plane: Plane, other: u64, stride: u64, x: i64, y: i64, vy: i32, vx: i32, two: bool, mut words: [u8; 4096]
-    mut out: [u8], to: u64, w: u64, h: u64
+    mut patch: [u8; 2048], mut out: [u8], to: u64, w: u64, h: u64
 ) {
     let fx = (vx & 7).to_u64()
     let fy = (vy & 7).to_u64()
@@ -238,20 +264,33 @@ priv fn fetch(
     if left < 2 || above < 2 || left + w.to_i64() + 3 > plane.w || above + h.to_i64() + 4 > plane.h {
         let whole_inside = fx + fy == 0 && left >= 0 && above >= 0 && left + w.to_i64() <= plane.w && above + h.to_i64() <= plane.h
         if !whole_inside {
-            fetch_edge(from, plane, stride, left - 2, above - 2, fx, fy, two, s, mut words, mut out, to, w, h)
+            fetch_edge(from, plane, stride, left - 2, above - 2, fx, fy, two, s, mut words, mut patch, mut out, to, w, h)
             return
         }
     }
     blend(from, plane.start + left.to_u64() + above.to_u64() * stride, s, fx, fy, two, mut words, mut out, to)
 }
 
-/// `fetch` for a block that reaches past an edge, from a copy with the edge pixels repeated.
+/// Hands on where to read 16 bytes of a row, and how to order them, to get the pixels from `x` on with the edge pixels
+/// repeated.
+@inline @overflow(wrap)
+priv fn held(x: i64, w: i64, then: (u64, simd<u8, 16>) -> ()) {
+    let first = if x > w - 16 { w - 16 } else { x }
+    if first < 0 { first = 0 }
+    let steps = std.simd.i16x16.from_array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]) + std.simd.i16x16.splat(x.to_i16())
+    let none = std.simd.i16x16.splat(0)
+    let most = std.simd.i16x16.splat((w - 1).to_i16())
+    let low = std.simd.i16x16.select(steps > none, steps, none)
+    squeeze(std.simd.i16x16.select(low < most, low, most) - std.simd.i16x16.splat(first.to_i16())) { order => then(first.to_u64(), order) }
+}
+
+/// `fetch` for a block that reaches past an edge, from a copy in `patch` with the edge pixels repeated: rows 32 apart, and the
+/// second plane 736 after the first.
 @inline(never) @overflow(wrap)
 priv fn fetch_edge(
-    from: [u8], plane: Plane, stride: u64, x: i64, y: i64, fx: u64, fy: u64, two: bool, s: Shape, mut words: [u8; 4096]
-    mut out: [u8], to: u64, w: u64, h: u64
+    from: [u8], plane: Plane, stride: u64, x: i64, y: i64, fx: u64, fy: u64, two: bool, s: Shape
+    mut words: [u8; 4096], mut patch: [u8; 2048], mut out: [u8], to: u64, w: u64, h: u64
 ) {
-    let patch = [0u8; 1536]
     let t = s
     let planes: u64 = 1
     if s.two_rows {
@@ -264,19 +303,22 @@ priv fn fetch_edge(
             planes = 2
         }
     }
-    for k in 0..planes {
-        for j in 0..h + 6 {
-            let row = plane.start + k * s.gap + inside(y + j.to_i64(), plane.h) * stride
-            let to = k * 736 + j * 32
-            if x >= 0 && x + w.to_i64() + 5 <= plane.w {
-                std.simd.u8x32.load(from, row + x.to_u64()).store(mut patch, to)
-            } else {
-                for i in 0..w + 5 { patch[to + i] = from[row + inside(x + i.to_i64(), plane.w)] }
+    if from.len() < 16 { return }
+    let last = from.len() - 16
+    held(x, plane.w) { a, order => held(x + 8, plane.w) { b, later =>
+        for k in 0..planes {
+            let start = plane.start + k * s.gap
+            for j in 0..h + 6 {
+                let row = start + inside(y + j.to_i64(), plane.h) * stride
+                let put = (k * 736 + j * 32) & 2016
+                if row + a > last || row + b > last { return }
+                std.simd.u8x16.load(from, row + a).swizzle(order).store(mut patch, put)
+                std.simd.u8x16.load(from, row + b).swizzle(later).store(mut patch, put + 8)
             }
         }
-    }
+    } }
     blend(patch, 66, t, fx, fy, two, mut words, mut out, to)
 }
 
-@inline(always) @overflow(wrap)
+@inline @overflow(wrap)
 priv fn inside(v: i64, size: i64) -> u64 { (if v < 0 { 0 } else if v >= size { size - 1 } else { v }).to_u64() }
