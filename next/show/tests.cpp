@@ -367,10 +367,12 @@ TEST("the end of the first look is told even if the last folders are empty") {
     s.disk.make("/s/c");
     test_time = 1;
     s.f = Folder::open("/s", {.check = picky, .builtin = {}, .disk = &s.disk, .clock = [] { return test_time; }, .helpers = 0}, s.why);
-    int turns = 0;
-    do s.f->poll();
-    while (s.f->more() && ++turns < 100);
-    CHECK(turns < 100 && !s.f->opening());
+    bool more = false;
+    for (int i = 0; i < 100; ++i) {
+        if (const auto u = s.f->poll()) more = u->more;
+        if (i == 0) CHECK(more);
+    }
+    CHECK(!more && !s.f->opening());
 }
 
 TEST("a pattern whose file has been broken from the start is said, and one of the same name still plays") {

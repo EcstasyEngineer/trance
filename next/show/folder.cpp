@@ -128,7 +128,8 @@ std::optional<Update> Folder::poll() {
             news_ = true;
         }
     }
-    if (!news_) return {};
+    // Whoever was told that there is more waits to hear that this was all.
+    if (!news_ && !(told_more_ && !more())) return {};
     news_ = false;
     return settle();
 }
@@ -379,12 +380,14 @@ std::optional<Update> Folder::settle() {
     restyled_ = false;
     if (reset_show_) u.show = std::make_shared<const core::Show>(show_);
     reset_show_ = false;
+    u.more = more();
     std::vector<core::Note> notes = all_notes();
     if (notes != notes_) {
         notes_ = std::move(notes);
         u.notes = notes_;
     }
-    if (u.themes.empty() && u.patterns.empty() && u.gone.empty() && u.gone_patterns.empty() && !u.show && !u.notes) return {};
+    if (u.themes.empty() && u.patterns.empty() && u.gone.empty() && u.gone_patterns.empty() && !u.show && !u.notes && (u.more || !told_more_)) return {};
+    told_more_ = u.more;
     return u;
 }
 

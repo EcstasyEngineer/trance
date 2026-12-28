@@ -187,6 +187,8 @@ private:
     std::vector<core::Note> notes_;
     // The next `poll` has something to work out: anything; what the settings say of themes and patterns; the settings.
     bool news_ = false, restyled_ = false, reset_show_ = true;
+    // The last update said that more is being found.
+    bool told_more_ = false;
 };
 
 }  // namespace show
