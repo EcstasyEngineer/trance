@@ -425,3 +425,18 @@ test "going through every pattern notices a turn that is steered while it runs" 
     w.hasty = true
     verify.spec<Watch, Moment, Event>(move w).try_explore(.{ name: "hasty" }).verdict.assert_violated()
 }
+
+test "starting blocks that begin later takes no longer the deeper they lie in each other" {
+    // As deep as the language allows. One look at each block at a time is over at once; two for each level is not over today.
+    let deep: u32 = 32
+    let blocks: Vec<core.Block> = [core.Block { enters: true, length: 64, end: deep + 1 }]
+    for _ in 0..deep { blocks.push(core.Block { enters: true, length: 64, after: 63, end: deep + 1 }) }
+    let t = compile(blocks, [])
+    let entered: Vec<u32> = []
+    for i in 0..200u32 {
+        entered.clear()
+        t.advance(mut entered, { _ => 1 }, { _ => false })
+        assert t.position(0) == i % 64 + 1
+        for at in 1..=deep { assert t.position(at) >= 1 && t.position(at) <= 64 }
+    }
+}
