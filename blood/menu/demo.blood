@@ -2,11 +2,77 @@
 /// `blood run menu.demo.main`. The tests and the pictures in `shots` use the same one.
 namespace menu
 
+/// A player with a file and changes over it but no pictures.
+priv struct Fake {
+    file: str = ""
+    layer: std.json.Value = .Null
+    now: live.Now
+    sharing: wire.Sharing = wire.Sharing { rules: wire.Rules {}, remotes: 0, addresses: [], trouble: "" }
+    seats: Vec<Seat> = []
+    /// Every request, oldest first.
+    heard: Vec<live.Request> = []
+    /// Set to make it unreachable.
+    gone: bool = false
+}
+
+priv fn settings_of(f: Fake) -> live.Show { live.resolve(f.file, f.layer) ?? live.Show {} }
+
+priv fn note(text: str) -> live.Note { live.Note { text: text.clone() } }
+
+priv fn reply_of(mut f: Fake, request: live.Request) -> live.Reply {
+    f.heard.push(request.clone())
+    match request {
+        .Look => .Look { show: settings_of(f), now: f.now.clone() }
+        .Change { show } => {
+            let layer = live.overlay(f.layer.clone(), show)
+            let _ = live.resolve(f.file, layer) catch { e => return .Error { why: note(e.format()) } }
+            f.layer = move layer
+            f.now.changed = true
+            let inputs = settings_of(f).inputs
+            for i in 0..f.now.inputs.len() {
+                let start = f.now.inputs[i].at.start
+                f.now.inputs[i].at.goal = inputs.get_cloned_str(f.now.inputs[i].name) ?? start
+            }
+            .Ok
+        }
+        .Save => {
+            f.file = std.json.encode(settings_of(f))
+            f.layer = .Null
+            f.now.changed = false
+            .Ok
+        }
+        .Reset => { f.layer = .Null; f.now.changed = false; .Ok }
+        .Play { source } => if source.contains("every {") { .Error { why: live.Note { line: 2, col: 9, text: "expected a duration" } } } else { .Ok }
+        .Open { folder } => { f.now.folder = folder.clone(); .Ok }
+        .Read { pattern } => if f.now.found_patterns.contains(pattern) { .Source { text: "pattern $pattern for 1024f {\n  every 64f { image alternate }\n}\n" } } else { .Error { why: note("there is no $pattern") } }
+        .See { .. } | .Quit => .Ok
+    }
+}
+
+priv fn answer_of(mut f: Fake, question: Question) -> Answer {
+    if f.gone { return .Gone { why: "The other computer does not answer." } }
+    match question {
+        .Do(request) => .Reply(reply_of(mut f, request))
+        .Picture { .. } => .Picture(media.png_encode(320, 180, painted(320, 180)))
+        .Sharing => .Sharing(f.sharing.clone())
+        .Share(rules) => {
+            f.sharing.rules = rules.clone()
+            if rules.allow && rules.code.is_empty() { f.sharing.rules.code = "K7QD-M2XP-9RTW-4HJC" }
+            .Sharing(f.sharing.clone())
+        }
+        .Find => .Found(f.seats.clone())
+        .Call { place, .. } => .Joined { name: place.clone(), far: place != "here" }
+        .Leave => .Found([])
+    }
+}
+
 priv fn names_of(list: str) -> Vec<str> { [n.trim() for n in list.split(",")] }
+
+priv fn dialled(name: str, low: f32, high: f32, start: f32, goal: f32) -> live.Input { live.Input { name: name.clone(), at: live.Bounds { low, high, start, now: goal, goal } } }
 
 /// `extra` themes are added to the named ones, to see how a large library behaves.
 priv fn sample(extra: u64) -> Fake {
-    let themes = names_of("., coast, coast/night, coast/storm, city, city/rain, city/rooftops at first light, forest")
+    let themes = names_of("/, coast, coast/night, coast/storm, city, city/rain, city/rooftops at first light, forest")
     for i in 0..extra { themes.push("library/set ${1000 + i}") }
     Fake {
         file: """
@@ -23,9 +89,15 @@ priv fn sample(extra: u64) -> Fake {
         now: live.Now {
             folder: "D:/shows/evening", pattern: "drift", themes: ["coast", "coast/night"], found_themes: move themes
             found_patterns: names_of("accelerate, slow_flash, sub_text, flash_text, simple, super_parallel, animation, drift, custom_1, tide")
-            inputs: ["drift_speed", "cut", "depth", "calm"], changed: false
-            notes: ["custom_1.pattern:2:9: expected a duration", "coast/storm/IMG_10222.jpg: the file is damaged"]
+            held: false, inputs: [dialled("drift_speed", 0.0, 4.0, 1.5, 2.6), dialled("cut", 16.0, 256.0, 64.0, 64.0), dialled("depth", 0.0, 10.0, 5.0, 7.5), dialled("calm", 0.0, 1.0, 0.0, 0.0)], changed: false
+            notes: [live.Note { file: "custom_1.pattern", line: 2, col: 9, text: "expected a duration" }, live.Note { file: "coast/storm/IMG_10222.jpg", text: "the file is damaged" }]
         }
+        sharing: wire.Sharing { rules: wire.Rules { allow: true, code: "K7QD-M2XP-9RTW-4HJC" }, remotes: 1, addresses: ["192.168.1.20"], trouble: "" }
+        seats: [
+            Seat { name: "On this computer", place: "here", about: "D:/shows/evening" }
+            Seat { name: "living-room", place: "192.168.1.20", code: "K7QD-M2XP-9RTW-4HJC", far: true }
+            Seat { name: "studio", place: "192.168.1.31", far: true }
+        ]
     }
 }
 
@@ -49,20 +121,17 @@ pattern custom_1 for 1024f {
 
 """
 
-priv fn write(path: str, bytes: [u8]) needs { std.sys.Fs } { std.sys.Fs.write_atomic(path, bytes) catch { std.sys.IoError { .. } => assert false } }
-
-/// The show's folder, for a file system that is only in memory.
-priv fn furnish() needs { std.sys.Fs } {
+/// The show's folder, on a disk that is only in memory.
+priv fn furnish() needs { std.sys.Fs } fails { std.sys.IoError } {
     let root = "D:/shows/evening"
-    for part in ["coast/storm", "coast/night", "city/rain"] { std.sys.Fs.make_dir_all("$root/$part") catch { std.sys.IoError { .. } => assert false } }
-    write("$root/drift.pattern", std.bytes.of_str(DRIFT))
-    write("$root/custom_1.pattern", std.bytes.of_str(BROKEN))
-    let shot = image.Image { w: 640, h: 400, pixels: painted(640, 400) }
-    let png = image.png_encode(shot) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { assert false; Vec.new<u8>() } }
-    for i in 0..61 { write("$root/coast/storm/IMG_${10000 + i * 37}.jpg", png) }
-    write("$root/coast/storm/surf.webm", b"\x1a\x45\xdf\xa3"[..])
-    write("$root/coast/storm/loop.gif", b"GIF89a"[..])
-    write("$root/coast/storm/words.txt", std.bytes.of_str("salt air\nthe tide goes out\n"))
+    for part in ["coast/storm", "coast/night", "city/rain"] { std.sys.Fs.make_dir_all("$root/$part")? }
+    std.sys.Fs.write_atomic("$root/drift.pattern", std.bytes.of_str(DRIFT))?
+    std.sys.Fs.write_atomic("$root/custom_1.pattern", std.bytes.of_str(BROKEN))?
+    let png = media.png_encode(640, 400, painted(640, 400))
+    for i in 0..61 { std.sys.Fs.write_atomic("$root/coast/storm/IMG_${10000 + i * 37}.jpg", png)? }
+    std.sys.Fs.write_atomic("$root/coast/storm/surf.webm", b"\x1a\x45\xdf\xa3"[..])?
+    std.sys.Fs.write_atomic("$root/coast/storm/loop.gif", b"GIF89a"[..])?
+    std.sys.Fs.write_atomic("$root/coast/storm/words.txt", std.bytes.of_str("salt air\nthe tide goes out\n"))?
 }
 
 /// Soft diagonal bands, so a preview has something to show.
@@ -78,14 +147,22 @@ priv fn painted(w: u64, h: u64) -> Vec<u8> {
     px
 }
 
-priv fn try_out() -> u8 needs { ui.WindowHost, Player, std.sys.Fs } { furnish(); run() }
+/// One question and its answer, if there is one to ask.
+priv fn converse(mut p: Menu, mut f: Fake) { if p.take() is .Some(q) { p.give(answer_of(mut f, q)) } }
+
+priv fn try_out(remote: bool) -> u8 needs { ui.WindowHost, Wall, show.Disk, std.sys.Fs } {
+    if (try furnish()) is .Err(_) { return 1 }
+    let f = sample(300)
+    let p = open(remote, true)
+    while p.turn() { converse(mut p, mut f) }
+    p.close()
+    0
+}
 
 namespace menu.demo
 
-pub fn main() -> u8 {
-    let state = std.sync.Shared.new_mutex(menu.sample(300))
-    defer std.sync.Shared.release_mutex(move state)
-    provide { ui.WindowHost, std.sys.MemFs, menu.Player.Memory(state) } {
-        menu.try_out()
-    }
+/// The menus as they are inside `trance.exe`, or with any argument, as `tist.exe`.
+pub fn main() -> u8 needs { std.sys.Env } {
+    let remote = !std.os.args().is_empty()
+    provide { ui.WindowHost, menu.Wall, std.sys.MemFs, show.Disk.Plain } { menu.try_out(remote) }
 }

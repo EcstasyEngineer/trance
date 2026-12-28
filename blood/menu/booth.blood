@@ -1,0 +1,192 @@
+/// The menus inside `trance.exe`, on a thread of their own that starts with the first F2, so that neither opening a
+/// window nor drawing one ever holds up a frame.
+///
+/// Blood lets a window belong only to a thread that the program's own C entry starts, and no Blood value may be reached
+/// from two threads. So the two sides share one block of Windows memory: a lock, an event, and two queues of letters.
+/// Letters are plain bytes in the shape of the values themselves; there is no text to write or read in between.
+namespace menu
+
+/// What arrives from the menus.
+pub enum Note {
+    Asked(Question)
+    /// The person closed them.
+    Closed
+}
+
+@derive(bind.Pack)
+priv enum FromMenus { Asked { ask: Ask }, Closed }
+
+@derive(bind.Pack)
+priv enum ToMenus { Answer { answer: Answer }, Show { on: bool }, Stop }
+
+// The block: the lock, the event, then the first and last letter of each queue. A letter is the address of the next one,
+// its length, and its bytes.
+priv const AT_EVENT: u64 = 8
+priv const TO_MENUS: u64 = 16
+priv const FROM_MENUS: u64 = 32
+priv const BLOCK: u64 = 48
+
+priv fn load_word(at: u64) -> u64 needs { Wall } {
+    let b: [u8; 8] = [0; 8]
+    Wall.load(mut b, at, 8)
+    let v: u64 = 0
+    for i in 0..8u64 { v |= b[i].to_u64() << (i * 8) }
+    v
+}
+
+priv fn store_word(at: u64, v: u64) needs { Wall } {
+    let b: [u8; 8] = [0; 8]
+    for i in 0..8u64 { b[i] = (v >> (i * 8)).to_u8() }
+    Wall.store(at, b, 8)
+}
+
+priv fn post(block: u64, queue: u64, bytes: [u8]) needs { Wall } {
+    let letter = Wall.allocate(Wall.heap(), 0, bytes.len() + 16)
+    // Without memory the letter is lost, and the menus ask again later.
+    if letter == 0 { return }
+    store_word(letter, 0)
+    store_word(letter + 8, bytes.len())
+    Wall.store(letter + 16, bytes, bytes.len())
+    Wall.lock(block)
+    let last = load_word(block + queue + 8)
+    store_word(if last == 0 { block + queue } else { last }, letter)
+    store_word(block + queue + 8, letter)
+    Wall.unlock(block)
+    if queue == TO_MENUS { let _ = Wall.set_event(load_word(block + AT_EVENT)) }
+}
+
+/// Takes the oldest letter.
+priv fn collect(block: u64, queue: u64) -> Option<Vec<u8>> needs { Wall } {
+    Wall.lock(block)
+    let letter = load_word(block + queue)
+    if letter != 0 {
+        let next = load_word(letter)
+        store_word(block + queue, next)
+        if next == 0 { store_word(block + queue + 8, 0) }
+    }
+    Wall.unlock(block)
+    if letter == 0 { return .None }
+    let n = load_word(letter + 8)
+    let bytes = Vec.zeroed_u8(n)
+    if n > 0 { Wall.load(mut bytes, letter + 16, n) }
+    let _ = Wall.free(Wall.heap(), 0, letter)
+    .Some(move bytes)
+}
+
+priv fn tell_menus(block: u64, letter: ToMenus) needs { Wall } {
+    let out: Vec<u8> = []
+    letter.pack(mut out.items)
+    post(block, TO_MENUS, out)
+}
+
+priv fn tell_player(block: u64, letter: FromMenus) needs { Wall } {
+    let out: Vec<u8> = []
+    letter.pack(mut out.items)
+    post(block, FROM_MENUS, out)
+}
+
+/// The player's end. It must be closed. All of it belongs to the thread that answers questions about the show, not to the
+/// one that draws.
+pub linear struct Booth { priv block: u64, priv thread: u64, priv up: bool, priv visible: bool }
+
+/// Nothing is started yet, and nothing is until `show`.
+pub fn Booth.new() -> Booth { Booth { block: 0, thread: 0, up: false, visible: true } }
+
+/// For tests: the same with a window that never appears.
+pub fn Booth.unseen() -> Booth { Booth { block: 0, thread: 0, up: false, visible: false } }
+
+/// Opens or closes the menus. Returns at once; false when Windows gives no thread for them.
+pub fn Booth.show(mut b: Booth, on: bool) -> bool needs { Wall } {
+    if !on && b.thread == 0 { return true }
+    if b.thread == 0 {
+        // 8 asks for zeroes: an unlocked lock and two empty queues.
+        b.block = Wall.allocate(Wall.heap(), 8, BLOCK)
+        if b.block == 0 { return false }
+        store_word(b.block + AT_EVENT, Wall.create_event(0, 0, 0, 0))
+        b.thread = Wall.create_thread(0, 0, Wall.thread_address(), b.block | (if b.visible { 0 } else { 1 }), 0, 0)
+        if b.thread == 0 { free_block(b.block); b.block = 0; return false }
+        // When there is more work than processors, the pictures come first.
+        let _ = Wall.set_priority(b.thread, 0 - 1)
+    }
+    b.up = on
+    tell_menus(b.block, .Show { on })
+    true
+}
+
+pub fn Booth.is_up(b: Booth) -> bool { b.up }
+
+/// The next thing from the menus, or nothing. Never waits, and costs nothing before the first `show`.
+pub fn Booth.next(mut b: Booth) -> Option<Note> needs { Wall } {
+    if b.block == 0 { return .None }
+    let bytes = collect(b.block, FROM_MENUS)?
+    let .Ok(r) = try bind.reader(bytes) else { return .None }
+    match (try FromMenus.unpack(bytes, mut r)).ok()? {
+        .Asked { ask } => .Some(.Asked(question_of(ask)))
+        .Closed => { b.up = false; .Some(.Closed) }
+    }
+}
+
+/// Answers the last question. It may come later; the menus stay usable meanwhile.
+pub fn Booth.answer(b: Booth, move answer: Answer) needs { Wall } { if b.block != 0 { tell_menus(b.block, .Answer { answer }) } }
+
+/// Tells the menus that something about the show is different. Cheap when they are closed.
+pub fn Booth.changed(b: Booth) needs { Wall } { if b.up { tell_menus(b.block, .Answer { answer: .Changed }) } }
+
+/// Closes the window and waits for the thread to end.
+pub fn Booth.close(move b: Booth) needs { Wall } {
+    let Booth { block, thread, .. } = move b
+    if thread == 0 { return }
+    tell_menus(block, .Stop)
+    let _ = Wall.wait(thread, std.u32.MAX)
+    let _ = Wall.close_handle(thread)
+    free_block(block)
+}
+
+priv fn free_block(block: u64) needs { Wall } {
+    while collect(block, TO_MENUS) is .Some(_) {}
+    while collect(block, FROM_MENUS) is .Some(_) {}
+    let _ = Wall.close_handle(load_word(block + AT_EVENT))
+    let _ = Wall.free(Wall.heap(), 0, block)
+}
+
+@c_fn("trance_menu_thread")
+fn menu_thread(param: u64) -> u32 {
+    provide { Wall, ui.WindowHost, show.Native } { stay(param & ~1, param & 1 == 0) }
+    0
+}
+
+/// The thread's whole life: it sleeps until the menus are wanted, and closes the window completely when they are not, so
+/// closed menus cost no drawing, no graphics memory and no messages. Which page they were on is remembered.
+priv fn stay(block: u64, visible: bool) needs { Wall, ui.WindowHost, show.Disk } {
+    let m = Model {}
+    loop {
+        let wanted = false
+        while !wanted {
+            let _ = Wall.wait(load_word(block + AT_EVENT), std.u32.MAX)
+            while next_letter(block) is .Some(letter) {
+                match letter { .Show { on } => wanted = on, .Stop => return, .Answer { .. } => {} }
+            }
+        }
+        let p = open_with(move m, visible)
+        // Whatever was asked before the window closed has no answer coming that anyone waits for.
+        p.m.sent = .None
+        let stop = false
+        while !stop && wanted {
+            if !p.turn() { tell_player(block, .Closed); break }
+            while next_letter(block) is .Some(letter) {
+                match move letter { .Answer { answer } => p.give(move answer), .Show { on } => wanted = on, .Stop => stop = true }
+            }
+            if take_ask(mut p) is .Some(ask) { tell_player(block, .Asked { ask }) }
+        }
+        p.close()
+        if stop { return }
+        let Menu { m: kept, .. } = move p
+        m = move kept
+    }
+}
+
+priv fn next_letter(block: u64) -> Option<ToMenus> needs { Wall } {
+    let bytes = collect(block, TO_MENUS)?
+    let .Ok(r) = try bind.reader(bytes) else { return .None }
+    (try ToMenus.unpack(bytes, mut r)).ok()
+}

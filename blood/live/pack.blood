@@ -1,0 +1,17 @@
+/// The answers as bytes, for handing them between two threads of one program: a Blood value has one owner and cannot be
+/// reached from both. Between programs they travel as JSON.
+namespace live
+
+@derive impl bind.Pack for Theme;
+@derive impl bind.Pack for Pattern;
+@derive impl bind.Pack for Spiral;
+@derive impl bind.Pack for Words;
+@derive impl bind.Pack for Tone;
+@derive impl bind.Pack for Sound;
+@derive impl bind.Pack for Screen;
+@derive impl bind.Pack for Show;
+@derive impl bind.Pack for Bounds;
+@derive impl bind.Pack for Input;
+@derive impl bind.Pack for Note;
+@derive impl bind.Pack for Now;
+@derive impl bind.Pack for Reply;

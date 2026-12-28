@@ -8,13 +8,16 @@ priv const MIN_H: f32 = 480.0
 priv const SIDE: f32 = 184.0
 
 priv fn page_key(s: Section) -> str {
-    match s { .Now => "now", .Patterns => "patterns", .Themes => "themes", .Look => "look", .Sound => "sound", .Screen => "screen", .Show => "show" }
+    match s { .Now => "now", .Patterns => "patterns", .Themes => "themes", .Look => "look", .Sound => "sound", .Screen => "screen", .Show => "show", .Remote => "remote" }
 }
 
 /// An open row gets the page to itself, under its own key, so it starts at the top and the list keeps its place.
 priv fn scroll_key(m: Model) -> str {
-    if !m.gone.is_empty() { "gone" } else if m.section == .Themes && !m.theme.is_empty() { "theme" } else { page_key(m.section) }
+    if choosing(m) { "seats" } else if !m.gone.is_empty() { "gone" } else if m.section == .Themes && !m.theme.is_empty() { "theme" } else { page_key(m.section) }
 }
+
+/// `tist.exe` before it has a player.
+priv fn choosing(m: Model) -> bool { m.remote && m.joined.is_empty() }
 
 priv fn page_id(m: Model) -> ui.Id { ui.key("root").child("body").child(scroll_key(m)) }
 
@@ -32,6 +35,7 @@ priv fn draw(m: Model, mut v: ui.View<Act>) {
                 return
             } }
             v.scroll(scroll_key(m), ui.Box { w: .Fill, h: .Fill, gap: 16.0, style: pad }) { mut v =>
+                if choosing(m) { seats_page(mut v, m); return }
                 if !m.gone.is_empty() { gone_page(mut v, m); return }
                 match m.section {
                     .Now => now_page(mut v, m)
@@ -41,6 +45,7 @@ priv fn draw(m: Model, mut v: ui.View<Act>) {
                     .Sound => sound_page(mut v, m)
                     .Screen => screen_page(mut v, m)
                     .Show => show_page(mut v, m)
+                    .Remote => remote_page(mut v, m)
                 }
             }
         }
@@ -49,9 +54,12 @@ priv fn draw(m: Model, mut v: ui.View<Act>) {
 }
 
 priv fn shortcuts(mut v: ui.View<Act>, m: Model) {
-    for i in 0..SECTIONS.len() { v.key(.Char { ch: '1' + i.to_u32() }, ui.Mods { cmd: true }, .Go { to: SECTIONS[i] }) }
-    v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, .Save)
     v.key(.Escape, ui.Mods {}, .Back)
+    if choosing(m) { return }
+    // The key that opened them closes them.
+    if !m.remote { v.key(.F { n: 2 }, ui.Mods {}, .Shut) }
+    for i in 0..sections(m) { v.key(.Char { ch: '1' + i.to_u32() }, ui.Mods { cmd: true }, .Go { to: SECTIONS[i] }) }
+    v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, .Save)
     // Tab only reaches what is on screen, so the keyboard needs its own way to scroll.
     v.key(.PageDown, ui.Mods {}, .Scroll { pt: 400.0 })
     v.key(.PageUp, ui.Mods {}, .Scroll { pt: -400.0 })
@@ -67,8 +75,8 @@ priv fn sidebar(mut v: ui.View<Act>, m: Model) {
     let st = v.style(ui.Style { bg: .Some(k.side), corners: .Sharp, pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 12.0 } })
     v.col("side", ui.Box { w: .Fixed(SIDE), h: .Fill, gap: 2.0, style: st }) { mut v =>
         let name = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(k.text), pad: ui.Insets.xy(10.0, 12.0) })
-        v.text_box("name", "trance", .Fill, .Fixed(48.0), name)
-        for i in 0..SECTIONS.len() {
+        v.text_box("name", if m.remote { "tist" } else { "trance" }, .Fill, .Fixed(48.0), name)
+        for i in 0..(if choosing(m) { 0 } else { sections(m) }) {
             let s = SECTIONS[i]
             let here = s == m.section
             let item = v.style(ui.Style {
@@ -85,7 +93,14 @@ priv fn sidebar(mut v: ui.View<Act>, m: Model) {
             let warn = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(k.warn), radius: 7.0, pad: ui.Insets.xy(10.0, 5.0), hover_bg: .Some(k.card), bg: .Some(k.clear) })
             v.button_box("notes", if n == 1 { "1 problem" } else { "$n problems" }, .Fill, .Fixed(28.0), warn, .Go { to: .Show })
         }
-        let word = if !m.gone.is_empty() { "Not connected" } else if m.show.paused { "Paused" } else if m.show.screen is .Hidden { "Hidden" } else if m.show.sound.mute { "Playing, muted" } else { "Playing" }
+        if choosing(m) { return }
+        if m.remote {
+            let quiet = ink(mut v, 12.0, ui.FACE_REGULAR, k.faint)
+            v.row("seat", ui.Box { pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("name", tail(m.joined, 22), quiet) }
+            let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(k.muted), radius: 7.0, pad: ui.Insets.xy(10.0, 5.0), hover_bg: .Some(k.card), bg: .Some(k.clear) })
+            v.button_box("leave", "Another player", .Fill, .Fixed(28.0), st, .Leave)
+        }
+        let word = if !m.gone.is_empty() { "Not connected" } else if m.slow { "Waiting for an answer" } else if m.show.paused { "Paused" } else if m.show.screen is .Hidden { "Hidden" } else if m.show.sound.mute { "Playing, muted" } else { "Playing" }
         let status = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(if word == "Playing" { k.faint } else { k.warn }), pad: ui.Insets.xy(10.0, 0.0) })
         v.text("status", word, status)
     }
@@ -96,7 +111,7 @@ priv fn unsaved(mut v: ui.View<Act>, m: Model) {
     let k = m.look
     v.row("top", ui.Box { h: .Fixed(52.0), align: .Center, gap: 8.0, pad: ui.Insets { left: 28.0, top: 0.0, right: 28.0, bottom: 0.0 } }) { mut v =>
         v.rect("gap", ui.Box { w: .Fill, h: .Fixed(1.0) })
-        if !m.gone.is_empty() { return }
+        if !m.gone.is_empty() || choosing(m) { return }
         if !m.now.changed {
             let st = ink(mut v, 12.0, ui.FACE_REGULAR, k.faint)
             v.text("saved", "Saved", st)
@@ -122,11 +137,57 @@ priv fn unsaved(mut v: ui.View<Act>, m: Model) {
 
 priv fn gone_page(mut v: ui.View<Act>, m: Model) {
     let k = m.look
-    heading(mut v, k, "trance is not running", "The menus steer a player that is already on. Start trance with a show's folder; this page goes away by itself.")
-    card(mut v, k, "why") { mut v => setting(mut v, k, "row", "What happened", m.gone) { mut _v => {} } }
+    if m.remote {
+        heading(mut v, k, "Lost ${m.joined}", "It is tried again every few seconds, and this page goes away by itself. What plays there goes on meanwhile.")
+        card(mut v, k, "why") { mut v => setting(mut v, k, "row", "What happened", m.gone) { mut _v => {} } }
+        v.row("other", ui.Box {}) { mut v => button(mut v, k, "button", "Choose another player", .Plain, true, .Leave) }
+    } else { heading(mut v, k, "One moment", "The player has not answered yet.") }
     if m.draft is .Some(d) { if dirty(d) {
         banner(mut v, k, "draft", .Warn, "The pattern you were editing is still here, and is not saved. It comes back with the player.")
     } }
+}
+
+/// Where `tist.exe` starts: every player it knows of, one press away, and room for another.
+priv fn seats_page(mut v: ui.View<Act>, m: Model) {
+    let k = m.look
+    heading(mut v, k, "Which player?", "This steers a trance that is running, here or on another computer.")
+    if !m.gone.is_empty() { banner(mut v, k, "gone", .Bad, m.gone) }
+    if !m.calling.is_empty() { banner(mut v, k, "calling", .Good, "Connecting to ${m.calling}…") }
+    card(mut v, k, "found") { mut v =>
+        if m.seats.is_empty() {
+            v.row("none", ui.Box { pad: ui.Insets.xy(0.0, 10.0) }) { mut v => para(mut v, "words", if m.finding { "Looking around…" } else { "None found. One on another computer shows up here only if it allows remote control and is on this network." }, 13.0, k.muted) }
+        }
+        for i in 0..m.seats.len() {
+            let seat = m.seats[i]
+            v.col_ix(i, ui.Box {}) { mut v =>
+                if i > 0 { hairline(mut v, k, i) }
+                v.row("row", ui.Box { align: .Center, gap: 16.0, pad: ui.Insets.xy(0.0, 9.0) }) { mut v =>
+                    v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                        let st = ink(mut v, 14.0, ui.FACE_MEDIUM, k.text)
+                        v.text_box("name", tail(seat.name, 48), .Fill, .Hug, st)
+                        para(mut v, "about", if seat.far && seat.code.is_empty() { "${seat.place}, needs its pairing code" } else if seat.far { seat.place } else { tail(seat.about, 60) }, 12.0, k.muted)
+                    }
+                    let ready = m.calling.is_empty()
+                    if seat.far && seat.code.is_empty() { button(mut v, k, "go", "Enter its code", .Plain, ready, .Type { slot: .Place, text: seat.place.clone() }) }
+                    else { button(mut v, k, "go", "Connect", .Strong, ready, .Call { place: seat.place.clone(), code: seat.code.clone() }) }
+                }
+            }
+        }
+    }
+    v.row("again", ui.Box {}) { mut v => button(mut v, k, "button", if m.finding { "Looking…" } else { "Look again" }, .Plain, !m.finding, .FindPlayers) }
+    eyebrow(mut v, k, "other-title", "Another computer")
+    card(mut v, k, "other") { mut v =>
+        v.row("place", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 8.0 } }) { mut v =>
+            entry(mut v, m, "place", "Its name or address", .Place, m.place, .Fill)
+            v.on_key(.Enter, ui.Mods {}, .Enter { slot: .Place })
+            entry(mut v, m, "code", "Pairing code", .Code, m.code, .Fixed(210.0))
+            v.on_key(.Enter, ui.Mods {}, .Enter { slot: .Code })
+            button(mut v, k, "go", "Connect", .Strong, m.calling.is_empty() && !m.place.trim().is_empty() && !m.code.trim().is_empty(), .Call { place: m.place.clone(), code: m.code.clone() })
+        }
+        v.row("how", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 10.0 } }) { mut v =>
+            para(mut v, "words", "The code is in trance there, under Remote control. It is kept on this computer, so it is typed once.", 12.0, k.muted)
+        }
+    }
 }
 
 priv fn refused(mut v: ui.View<Act>, m: Model) {
@@ -138,105 +199,159 @@ priv fn now_page(mut v: ui.View<Act>, m: Model) {
     let s = m.show
     refused(mut v, m)
     let alone = onlys(s, .Pattern)
-    v.col("playing", ui.Box { gap: 4.0 }) { mut v =>
-        eyebrow(mut v, k, "eyebrow", if s.paused { "Paused" } else { "Now playing" })
-        v.row("name", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+    v.row("top", ui.Box { gap: 20.0, align: .Center }) { mut v =>
+        v.col("playing", ui.Box { gap: 4.0 }) { mut v =>
+            eyebrow(mut v, k, "eyebrow", if s.paused { "Paused" } else if m.now.held { "Playing what was asked for" } else { "Now playing" })
             let big = ink(mut v, 34.0, ui.FACE_SEMIBOLD, k.text)
-            v.text_box("pattern", if m.now.pattern.is_empty() { "Nothing yet" } else { tail(m.now.pattern, 32) }, .Fill, .Hug, big)
+            v.text_box("pattern", if m.now.pattern.is_empty() { "Nothing yet" } else { tail(m.now.pattern, if m.remote { 20 } else { 32 }) }, .Fill, .Hug, big)
             v.describe_heading()
-            if !alone.is_empty() { button(mut v, k, "release", "Back to shuffle", .Plain, true, .Set { edit: .Alone { kind: .Pattern, name: .None, was: alone.clone() }, done: true }) }
+            let with = if m.now.themes.is_empty() { "No theme is showing." } else { "With ${std.text.join(m.now.themes, " and ")}" }
+            para(mut v, "themes", with, 13.0, k.muted)
         }
-        let with = if m.now.themes.is_empty() { "No theme is showing." } else { "With ${std.text.join(m.now.themes, " and ")}" }
-        para(mut v, "themes", with, 13.0, k.muted)
+        // The person at the player sees the screen itself.
+        if m.remote { screen_box(mut v, m) }
     }
-    v.row("controls", ui.Box { gap: 12.0 }) { mut v =>
+    v.row("controls", ui.Box { gap: 10.0 }) { mut v =>
         let over = s.screen is .Overlay
-        tile(mut v, k, "pause", if s.paused { "Resume" } else { "Pause" }, "P", s.paused, .Paused { on: !s.paused })
-        tile(mut v, k, "mute", if s.sound.mute { "Unmute" } else { "Mute" }, "M", s.sound.mute, .Mute { on: !s.sound.mute })
-        tile(mut v, k, "overlay", if over { "Stop overlay" } else { "Overlay" }, "Lay it over the desktop", over, .Screen { to: if over { .Full } else { .Overlay } })
+        let hidden = s.screen is .Hidden
+        tile(mut v, k, "pause", "Paused", "P", s.paused, .Paused { on: !s.paused })
+        tile(mut v, k, "mute", "Muted", "M", s.sound.mute, .Mute { on: !s.sound.mute })
+        tile(mut v, k, "overlay", "Overlay", "On top", over, .Screen { to: if over { m.solid.clone() } else { .Overlay } })
+        tile(mut v, k, "hidden", "Hidden", "And silent", hidden, .Screen { to: if hidden { m.seen.clone() } else { .Hidden } })
     }
-    if !m.now.inputs.is_empty() {
-        eyebrow(mut v, k, "inputs-title", "Steer it")
-        card(mut v, k, "inputs") { mut v => for i in 0..m.now.inputs.len() { input_row(mut v, m, i) } }
+    card(mut v, k, "inputs") { mut v =>
+        for i in 0..m.now.inputs.len() { input_row(mut v, m, i) }
+        if !m.now.inputs.is_empty() { hairline(mut v, k, 0) }
+        sized_dial(mut v, k, "volume", "Volume", "${fixed(s.sound.volume * 100.0, 0)}%", s.sound.volume, Range {}, BIG_THUMB) { x, done => .Set { edit: .Volume { x }, done } }
     }
-    eyebrow(mut v, k, "pick", "Play only")
+    say_now(mut v, m)
+    v.row("pick-title", ui.Box { align: .Center, h: .Fixed(30.0) }) { mut v =>
+        eyebrow(mut v, k, "pick", "Play only")
+        v.rect("gap", ui.Box { w: .Fill, h: .Fixed(1.0) })
+        if !alone.is_empty() { button(mut v, k, "release", "Back to shuffle", .Plain, true, .Set { edit: .Alone { kind: .Pattern, name: .None, was: alone.clone() }, done: true }) }
+    }
     let all = m.now.found_patterns
-    let shown = if all.len() < 12 { all.len() } else { 12 }
+    let shown = std.num.min(all.len(), 12)
     if shown == 0 { para(mut v, "none", "No patterns were found.", 13.0, k.muted) }
-    v.col("picks", ui.Box { gap: 8.0 }) { mut v =>
-        for row in 0..(shown + 3) / 4 {
-            v.row_ix(row, ui.Box { gap: 8.0 }) { mut v =>
-                for i in row * 4..row * 4 + 4 {
-                    if i >= shown { v.spacer("none$i", .Fill, .Fixed(1.0)); continue }
-                    pick(mut v, k, i, all[i], m.now.pattern == all[i], alone)
-                }
+    v.col("picks", ui.Box { gap: 8.0 }) { mut v => picks(mut v, shown) { mut v, i =>
+        pick(mut v, k, i, all[i], m.now.pattern == all[i], .Alone { kind: .Pattern, name: .Some(all[i].clone()), was: alone.clone() })
+    } }
+    if all.len() > shown { para(mut v, "more", "The other ${all.len() - shown} are on the Patterns page.", 12.0, k.faint) }
+    let some = onlys(s, .Theme)
+    v.row("themes-title", ui.Box { align: .Center, h: .Fixed(30.0) }) { mut v =>
+        eyebrow(mut v, k, "pick", "Only these themes")
+        v.rect("gap", ui.Box { w: .Fill, h: .Fixed(1.0) })
+        if !some.is_empty() { button(mut v, k, "release", "All of them again", .Plain, true, .Set { edit: .Alone { kind: .Theme, name: .None, was: some.clone() }, done: true }) }
+    }
+    let themes = m.now.found_themes
+    let first = std.num.min(themes.len(), 12)
+    if first == 0 { para(mut v, "no-themes", "No themes were found.", 13.0, k.muted) }
+    // In the order of the list, never by what plays: a button must not move under the hand.
+    v.col("theme-picks", ui.Box { gap: 8.0 }) { mut v => picks(mut v, first) { mut v, i =>
+        let r = row_of(s, .Theme, themes[i])
+        let edit: Edit = if r.only || r.on { .Row { kind: .Theme, name: themes[i].clone(), to: .Only { on: !r.only } } } else { .Alone { kind: .Theme, name: .Some(themes[i].clone()), was: [] } }
+        pick(mut v, k, i, theme_label(themes[i]), r.only, move edit)
+    } }
+    if themes.len() > first { para(mut v, "more-themes", "The other ${themes.len() - first} are on the Themes page.", 12.0, k.faint) }
+}
+
+/// `n` buttons, four to a row, all of one width.
+@inline
+priv fn picks(mut v: ui.View<Act>, n: u64, one: |mut ui.View<Act>, u64| -> ()) {
+    for row in 0..(n + 3) / 4 {
+        v.row_ix(row, ui.Box { gap: 8.0 }) { mut v =>
+            for i in row * 4..row * 4 + 4 { if i < n { one(mut v, i) } else { v.spacer("none$i", .Fill, .Fixed(1.0)) } }
+        }
+    }
+}
+
+/// What is on the player's screen, a moment ago.
+priv fn screen_box(mut v: ui.View<Act>, m: Model) {
+    let k = m.look
+    let st = v.style(ui.Style { bg: .Some(k.side), radius: 8.0, clip_children: true })
+    v.row("screen", ui.Box { w: .Fixed(SCREEN_W), h: .Fixed(SCREEN_H), align: .Center, justify: .Center, style: st }) { mut v =>
+        let (w, h) = (m.shot_w, m.shot_h)
+        if w == 0 || h == 0 || m.show.screen is .Hidden {
+            let faint = ink(mut v, 12.0, ui.FACE_REGULAR, k.faint)
+            v.text("none", if m.show.screen is .Hidden { "Hidden" } else { "No picture yet" }, faint)
+            return
+        }
+        let scale = std.num.min(SCREEN_W / w.to_f32(), SCREEN_H / h.to_f32())
+        v.image("image", ui.Size { w: w.to_f32() * scale, h: h.to_f32() * scale }, m.shot_image)
+        v.describe_image("What is on the screen of ${m.joined}")
+    }
+}
+
+priv const SCREEN_W: f32 = 240.0
+priv const SCREEN_H: f32 = 135.0
+
+/// Words typed here are shown at once, in place of the themes' own.
+priv fn say_now(mut v: ui.View<Act>, m: Model) {
+    let k = m.look
+    let say = m.show.words.say
+    card(mut v, k, "say") { mut v =>
+        v.row("row", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(0.0, 7.0) }) { mut v =>
+            entry(mut v, m, "text", "Say something now", .SayNow, "", .Fill)
+            v.on_key(.Enter, ui.Mods {}, .Enter { slot: .SayNow })
+            button(mut v, k, "go", "Say it", .Strong, m.slot == .SayNow && !m.typed.trim().is_empty(), .Enter { slot: .SayNow })
+        }
+        if !say.is_empty() {
+            v.row("saying", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 7.0 } }) { mut v =>
+                para(mut v, "words", "Only saying: ${tail(std.text.join(say, ", "), 60)}", 12.5, k.good)
+                button(mut v, k, "stop", "Back to the themes' words", .Plain, true, .Set { edit: .Say { lines: [] }, done: true })
             }
         }
     }
-    if all.len() > shown { para(mut v, "more", "The other ${all.len() - shown} are on the Patterns page.", 12.0, k.faint) }
 }
 
-/// Shown for an input that has no value here and no range that can be read, so the pattern is using its own.
-priv const UNSET: str = "not set"
-
-/// The range a slider covers for a number whose limits nobody has said: 0 to 1, or 2, 5, 10, 20 and so on for a
-/// value that is already further out.
-priv fn input_range(x: f32) -> Range {
-    let size = std.f32.abs(x)
-    let reach: f32 = 1.0
-    let step: u64 = 0
-    while reach < size && reach < 1.0e9 {
-        reach *= if step % 3 == 1 { 2.5 } else { 2.0 }
-        step += 1
-    }
-    Range { lo: if x < 0.0 { 0.0 - reach } else { 0.0 }, hi: reach, step: reach / 100.0 }
-}
-
+/// The slider stands where the input is heading, because that is what a hand on it sets; the pattern glides there.
 priv fn input_row(mut v: ui.View<Act>, m: Model, i: u64) {
     let k = m.look
-    let name = m.now.inputs[i]
-    let has = m.show.inputs.get_cloned_str(name)
-    let x = has ?? 0.0
-    let r = input_range(x)
-    let known = has is .Some(_)
-    for l in m.limits {
-        if l.name != name { continue }
-        // A value outside the range counts as its nearest end, which is where the slider puts it.
-        x = has ?? l.start
-        r = Range { lo: l.lo, hi: l.hi, step: (l.hi - l.lo) / 100.0 }
-        known = true
-    }
+    let name = m.now.inputs[i].name
+    let at = m.now.inputs[i].at
+    let set = m.show.inputs.get_cloned_str(name)
+    let x = std.num.clamp(set ?? at.start, at.low, at.high)
+    let r = Range { lo: at.low, hi: at.high, step: if at.high > at.low { (at.high - at.low) / 100.0 } else { 1.0 } }
     v.row_ix(i, ui.Box { align: .Center, gap: 14.0, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
-        let st = ink(mut v, 13.0, ui.FACE_REGULAR, k.text)
+        let st = ink(mut v, 14.0, ui.FACE_MEDIUM, k.text)
         v.text_box("name", tail(name, 34), .Fill, .Hug, st)
-        slider(mut v, k, "slider", name, if known { plain(x) } else { UNSET }, x, r, dial_width(mut v), has is .Some(_)) { x, done => .Set { edit: .Input { name: name.clone(), x }, done } }
-        entry(mut v, m, "value", "$name, as a number", .Input { index: i }, if known { plain(x) } else { UNSET }, .Fixed(84.0))
+        slider(mut v, k, "slider", name, plain(x), x, r, dial_width(mut v), set is .Some(_), BIG_THUMB) { x, done => .Set { edit: .Input { name: name.clone(), x }, done } }
+        entry(mut v, m, "value", "$name, as a number", .Input { index: i }, plain(x), .Fixed(84.0))
     }
 }
 
-/// The names of patterns, as buttons of one width.
-priv fn pick(mut v: ui.View<Act>, k: Look, i: u64, name: str, playing: bool, alone: Vec<str>) {
-    let bg = if playing { ui.Color.over_srgb(k.card, k.accent, 0.22) } else { k.card }
+priv fn theme_label(name: str) -> str { if top(name) { "(top folder)" } else { name.clone() } }
+
+/// One of several names to press.
+priv fn pick(mut v: ui.View<Act>, k: Look, i: u64, name: str, lit: bool, move edit: Edit) {
+    let bg = if lit { ui.Color.over_srgb(k.card, k.accent, 0.22) } else { k.card }
     let st = v.style(ui.Style {
-        bg: .Some(bg), color: .Some(if playing { k.accent } else { k.text }), radius: 8.0
-        font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center), pad: ui.Insets.xy(8.0, 8.0)
+        bg: .Some(bg), color: .Some(if lit { k.accent } else { k.text }), radius: 8.0
+        font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center), pad: ui.Insets.xy(8.0, 11.0)
         hover_bg: .Some(ui.Color.over_srgb(bg, k.text, 0.08))
     })
     let w = ((v.width() - SIDE - 104.0) / 4.0 / 7.6).to_u64()
-    v.button_box("pick$i", tail(name, w), .Fill, .Fixed(36.0), st, .Set { edit: .Alone { kind: .Pattern, name: .Some(name.clone()), was: alone.clone() }, done: true })
-    v.describe(if playing { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    v.button_box("pick$i", tail(name, w), .Fill, .Fixed(42.0), st, .Set { edit: move edit, done: true })
+    v.describe(if lit { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
 }
 
-/// A large live control. The label says what a press does; the fill says whether it is on.
+/// A large live control: a name that stays the same, and a tick when it is so.
 priv fn tile(mut v: ui.View<Act>, k: Look, key: str, label: str, hint: str, on: bool, move edit: Edit) {
-    let bg = if on { k.accent } else { k.card }
-    let st = v.style(ui.Style { bg: .Some(bg), radius: 10.0, pad: ui.Insets.xy(16.0, 12.0), hover_bg: .Some(ui.Color.over_srgb(bg, k.text, 0.08)) })
-    v.col(key, ui.Box { h: .Fixed(68.0), gap: 2.0, style: st }) { mut v =>
+    let bg = if on { ui.Color.over_srgb(k.card, k.accent, 0.22) } else { k.card }
+    let st = v.style(ui.Style { bg: .Some(bg), radius: 10.0, pad: ui.Insets.xy(14.0, 12.0), hover_bg: .Some(ui.Color.over_srgb(bg, k.text, 0.08)) })
+    v.row(key, ui.Box { h: .Fixed(68.0), gap: 10.0, align: .Center, style: st }) { mut v =>
         v.on_click(.Set { edit: move edit, done: true })
-        let big = ink(mut v, 16.0, ui.FACE_SEMIBOLD, if on { k.on_accent } else { k.text })
-        v.text("label", label, big)
-        let small = ink(mut v, 12.0, ui.FACE_REGULAR, if on { k.on_accent } else { k.faint })
-        v.text("hint", hint, small)
+        v.describe_switch(on)
+        let square = v.style(ui.Style { bg: .Some(if on { k.accent } else { k.clear }), border_w: 1.5, border: .Some(if on { k.accent } else { k.faint }), radius: 5.0 })
+        v.row("box", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: square }) { mut v =>
+            if on { let tick = ink(mut v, 13.0, ui.FACE_SEMIBOLD, k.on_accent); v.text("tick", "✓", tick) }
+        }
+        v.col("words", ui.Box { gap: 1.0 }) { mut v =>
+            let big = ink(mut v, 15.0, ui.FACE_SEMIBOLD, if on { k.accent } else { k.text })
+            v.text("label", label, big)
+            let small = ink(mut v, 12.0, ui.FACE_REGULAR, k.faint)
+            v.text("hint", hint, small)
+        }
     }
 }
 
@@ -257,23 +372,28 @@ priv fn list_row(mut v: ui.View<Act>, m: Model, kind: Kind, name: str, pool: Poo
     let share = share_of(pool, r)
     let lit = if share is .Some(p) { p > 0.0 } else { false }
     let (bar_w, letters) = row_fit(mut v)
-    let shown = if name.is_empty() || name == "." || name == "/" { "(top folder)" } else { name.clone() }
+    let shown = theme_label(name)
     v.row("row", ui.Box { align: .Center, gap: 12.0, h: .Fixed(44.0) }) { mut v =>
         switch(mut v, k, "on", shown, r.on, .Set { edit: .Row { kind, name: name.clone(), to: .On { on: !r.on } }, done: true })
         let clip = v.style(ui.Style { clip_children: true })
         v.row("name", ui.Box { align: .Center, gap: 8.0, style: clip }) { mut v =>
             let st = ink(mut v, 13.5, ui.FACE_MEDIUM, if lit { k.text } else { k.muted })
-            v.text("text", tail(shown, if tagged.is_empty() { letters } else { if letters > 14 { letters - 6 } else { 8 } }), st)
+            let from = if kind == .Theme && !open { heirloom(m, name) } else { "" }
+            let room = letters
+            if !tagged.is_empty() { room -= std.num.min(room, 6) }
+            if !from.is_empty() { room -= std.num.min(room, std.num.min(from.len(), 12) + 3) }
+            v.text("text", tail(shown, std.num.max(room, 8)), st)
+            if !from.is_empty() { let faint = ink(mut v, 12.0, ui.FACE_REGULAR, k.faint); v.text("from", "+ ${tail(from, 12)}", faint) }
             if !tagged.is_empty() { tag(mut v, k, "tag", tagged, if tagged == "Broken" { k.bad } else { k.good }) }
         }
         let w = r.weight.to_f32()
-        slider(mut v, k, "weight", "$shown, how often", "${r.weight}", w, Range { lo: 0.0, hi: if w > 20.0 { 100.0 } else { 20.0 }, step: 1.0 }, bar_w, lit) { x, done =>
+        slider(mut v, k, "weight", "$shown, how often", "${r.weight}", w, Range { lo: 0.0, hi: if w > 20.0 { 100.0 } else { 20.0 }, step: 1.0 }, bar_w, lit, THUMB) { x, done =>
             .Set { edit: .Row { kind, name: name.clone(), to: .Weight { weight: x.to_u32() } }, done }
         }
         let st = v.style(ui.Style { font: ui.Font.aligned(12.5, ui.FACE_REGULAR, .Right), color: .Some(if lit { k.text } else { k.faint }) })
         v.text_box("share", share_text(share), .Fixed(50.0), .Hug, st)
         chip(mut v, k, "only", "Only", "Only $shown", 42.0, r.only, true, .Set { edit: .Row { kind, name: name.clone(), to: .Only { on: !r.only } }, done: true })
-        if !open { link(mut v, k, "open", if kind == .Theme { "Files" } else { "Edit" }, if kind == .Theme { "Files of $shown" } else { "Edit $shown" }, 46.0, .Open { kind, name: name.clone() }) }
+        if !open { link(mut v, k, "open", if kind == .Theme { if m.far { "More" } else { "Files" } } else { "Edit" }, if kind == .Theme { if m.far { "More about $shown" } else { "Files of $shown" } } else { "Edit $shown" }, 46.0, .Open { kind, name: name.clone() }) }
     }
 }
 
@@ -368,7 +488,43 @@ priv fn weight_entry(mut v: ui.View<Act>, m: Model, weight: u32) {
     entry(mut v, m, "weight", "Weight, 0 to 1000", .Weight, "$weight", .Fixed(64.0))
 }
 
-priv fn media_word(x: Media) -> str { match x { .Picture => "picture", .Clip => "clip", .Sound => "sound", .Font => "font", .Words => "words" } }
+priv fn media_word(x: show.Kind) -> str { match x { .Picture => "picture", .Clip => "clip", .Sound => "sound", .Font => "font", _ => "words" } }
+
+/// What a theme gets from above: its nearest ancestor that is a theme, and on up for as long as each of those inherits too.
+priv fn ancestors(m: Model, name: str) -> Vec<str> {
+    let all: Vec<str> = []
+    let here = name.clone()
+    while !top(here) {
+        let up = ""
+        loop {
+            let cut = here.len()
+            while cut > 0 && here.byte(cut - 1) != '/' { cut -= 1 }
+            here = if cut > 1 { here[..cut - 1].clone() } else { "/" }
+            up = if m.now.found_themes.contains(here) { here.clone() } else { "" }
+            if !up.is_empty() || here == "/" { break }
+        }
+        if up.is_empty() { break }
+        all.push(up.clone())
+        if !(if m.show.themes.get_view_str(up) is .Some(t) { t.inherit } else { false }) { break }
+    }
+    all
+}
+
+priv fn top(name: str) -> bool { name.is_empty() || name == "." || name == "/" }
+
+/// The nearest folder a theme takes from now, or nothing.
+priv fn heirloom(m: Model, name: str) -> str {
+    let on = if m.show.themes.get_view_str(name) is .Some(t) { t.inherit } else { false }
+    if !on { return "" }
+    let from = ancestors(m, name)
+    if from.is_empty() { "" } else { theme_label(from[0]) }
+}
+
+priv fn heritage(m: Model, name: str) -> str {
+    let from = [theme_label(n) for n in ancestors(m, name)]
+    if from.is_empty() { return "No folder above it holds anything." }
+    "From ${std.text.join(from, ", and from there ")}. Each folder is drawn by its own weight, however many files it has."
+}
 
 priv fn theme_page(mut v: ui.View<Act>, m: Model) {
     let k = m.look
@@ -380,15 +536,19 @@ priv fn theme_page(mut v: ui.View<Act>, m: Model) {
     card(mut v, k, "card") { mut v =>
         list_row(mut v, m, .Theme, name, pool_of(m.show, .Theme, m.now.found_themes), if m.now.themes.contains(name) { "Playing" } else { "" }, true)
         v.row("where", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
-            para(mut v, "folder", "Folder: ${tail(folder_of(m.now.folder, name), 64)}", 12.5, k.muted)
+            para(mut v, "folder", if m.far { "On ${m.joined}." } else { "Folder: ${tail(folder_of(m.now.folder, name), 64)}" }, 12.5, k.muted)
             weight_entry(mut v, m, row_of(m.show, .Theme, name).weight)
         }
-        if !name.is_empty() && name != "." && name != "/" {
+        if !top(name) {
             hairline(mut v, k, 0)
-            setting(mut v, k, "inherit", "Also use what its parent folder holds", if name.contains("/") { "The folder it is in." } else { "The show's own folder." }) { mut v =>
+            setting(mut v, k, "inherit", "Also use what its parent folder holds", heritage(m, name)) { mut v =>
                 switch(mut v, k, "switch", "Also use what its parent folder holds", inherit, .Set { edit: .Inherit { theme: name.clone(), on: !inherit }, done: true })
             }
         }
+    }
+    if m.far {
+        para(mut v, "elsewhere", "Its files are on the other computer and are not listed here.", 12.5, k.muted)
+        return
     }
     preview_box(mut v, m)
     let out: u64 = 0
@@ -432,7 +592,7 @@ priv fn file_row(mut v: ui.View<Act>, m: Model, n: u64, f: File, skip: Vec<str>)
         v.text_box("name", tail(f.name, room), .Fill, .Hug, st)
         let faint = ink(mut v, 12.0, ui.FACE_REGULAR, k.faint)
         if by is .Some(e) { if kind_out { v.text("by", "by $e", faint) } }
-        v.text("kind", media_word(f.media), faint)
+        v.text("kind", media_word(f.kind), faint)
         link(mut v, k, "look", "Look", "Look at ${f.name}", 46.0, .Peek { file: f.name.clone() })
     }
 }
@@ -453,7 +613,6 @@ priv fn preview_box(mut v: ui.View<Act>, m: Model) {
         }
         v.col("words", ui.Box { gap: 4.0 }) { mut v =>
             para(mut v, "name", tail(p.name, 60), 12.5, k.text)
-            if p.full_w > 0 { para(mut v, "size", "${p.full_w} x ${p.full_h}", 12.0, k.muted) }
             if !p.note.is_empty() { para(mut v, "note", p.note, 12.0, k.muted) }
             if !p.lines.is_empty() { para(mut v, "lines", p.lines, 12.5, k.muted) }
         }
@@ -473,7 +632,7 @@ priv fn editor(mut v: ui.View<Act>, m: Model, d: Draft) {
         if changed || d.fresh { tag(mut v, k, "state", "Not saved", k.warn) }
         v.rect("gap", ui.Box { w: .Fill, h: .Fixed(1.0) })
         button(mut v, k, "try", if d.trying { "Stop trying it" } else { "Try it" }, .Plain, d.readable, .Try { on: !d.trying })
-        button(mut v, k, "save", "Save pattern", .Strong, d.readable && (changed || d.fresh), .SavePattern)
+        if !m.far { button(mut v, k, "save", "Save pattern", .Strong, d.readable && (changed || d.fresh), .SavePattern) }
     }
     if d.leaving { v.row("leaving", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
         banner(mut v, k, "words", .Warn, "This pattern is not saved. What should happen to it?")
@@ -481,6 +640,7 @@ priv fn editor(mut v: ui.View<Act>, m: Model, d: Draft) {
         button(mut v, k, "drop", "Throw it away", .Danger, true, .DropPattern)
     } }
     if !d.trouble.is_empty() { banner(mut v, k, "trouble", .Bad, d.trouble) }
+    if d.builtin && changed { banner(mut v, k, "builtin", .Good, "${d.name} came with trance. Saving puts your version in the show's folder, and it plays instead of the original. Delete the file to have the original back.") }
     if d.moved { banner(mut v, k, "moved", .Warn, "Something else changed this file since you opened it. Save again to replace it with yours.") }
     let fault = fault_shown(m, d)
     if d.readable {
@@ -491,6 +651,7 @@ priv fn editor(mut v: ui.View<Act>, m: Model, d: Draft) {
     let (words, c) = if fault.line > 0 { ("Line ${fault.line}: ${fault.text}", k.bad) }
         else if !fault.text.is_empty() { (fault.text.clone(), k.bad) }
         else if d.trying { ("Playing what you see. It follows as you type.", k.good) }
+        else if m.far { ("Try it plays the text as it is, there and now. It can only be saved on that computer.", k.faint) }
         else { ("Try it plays the text as it is, without saving. Saving puts it in the show.", k.faint) }
     let st = ink(mut v, 12.5, ui.FACE_REGULAR, c)
     v.text_box("verdict", words, .Fill, .Fixed(18.0), st)
@@ -501,7 +662,7 @@ priv fn editor(mut v: ui.View<Act>, m: Model, d: Draft) {
 priv fn fault_shown(m: Model, d: Draft) -> Fault {
     if d.fault is .Some(f) { return f.clone() }
     if d.trying || dirty(d) || d.fresh { return Fault {} }
-    if note_about(m, "${d.name}.pattern") is .Some(n) { fault_of(n) } else { Fault {} }
+    if note_about(m, "${d.name}.pattern") is .Some(n) { fault_from(n) } else { Fault {} }
 }
 
 priv fn look_page(mut v: ui.View<Act>, m: Model) {
@@ -584,7 +745,7 @@ priv fn sound_page(mut v: ui.View<Act>, m: Model) {
         hairline(mut v, k, 0)
         dial(mut v, k, "volume", "Volume", "${fixed(s.volume * 100.0, 0)}%", s.volume, Range {}) { x, done => .Set { edit: .Volume { x }, done } }
     }
-    eyebrow(mut v, k, "tones-title", "Steady tones underneath")
+    eyebrow(mut v, k, "tones-title", "The drone: tones under the show")
     card(mut v, k, "tones") { mut v =>
         if s.bed.is_empty() {
             v.row("none", ui.Box { pad: ui.Insets.xy(0.0, 10.0) }) { mut v => para(mut v, "words", "None. Patterns that follow the beat take it from a tone's pulse.", 13.0, k.muted) }
@@ -601,7 +762,7 @@ priv fn sound_page(mut v: ui.View<Act>, m: Model) {
         let more = s.bed.clone()
         more.push(NEW_TONE)
         button(mut v, k, "button", "Add a tone", .Plain, true, .Set { edit: .Bed { tones: move more }, done: true })
-        para(mut v, "about", "Balance sets tones against each other. A left/right beat needs headphones.", 12.0, k.muted)
+        para(mut v, "about", "The ear difference is heard as a beat on headphones; the pulse is heard on speakers too.", 12.0, k.muted)
     }
 }
 
@@ -617,18 +778,18 @@ priv fn tone_row(mut v: ui.View<Act>, k: Look, i: u64, bed: Vec<live.Tone>, open
     let t = bed[i]
     v.row("row", ui.Box { align: .Center, gap: 12.0, h: .Fixed(48.0) }) { mut v =>
         let st = ink(mut v, 13.5, ui.FACE_MEDIUM, k.text)
-        v.text("name", "${fixed(t.hz, 0)} Hz", st)
-        let beat = if t.binaural > 0.0 { "${fixed(t.binaural, 2)} Hz left/right beat" } else { "no left/right beat" }
-        let pulse = if t.pulse > 0.0 { "${fixed(t.pulse, 2)} Hz pulse" } else { "continuous" }
-        para(mut v, "sum", "$beat, $pulse", 12.5, k.muted)
+        v.text("name", "${plain(t.hz)} Hz", st)
+        let ears = if t.binaural > 0.0 { "${plain(t.binaural)} Hz between the ears" } else { "same in both ears" }
+        let pulse = if t.pulse > 0.0 { "pulsing ${plain(t.pulse)} times a second" } else { "steady" }
+        para(mut v, "sum", "$ears, $pulse, ${plain(t.db)} dB", 12.5, k.muted)
         link(mut v, k, "open", if open { "Close" } else { "Change" }, "Change tone ${i + 1}", 60.0, .ShowTone { index: i })
     }
     if !open { return }
     v.col("pane", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 12.0 } }) { mut v =>
         dial(mut v, k, "pitch", "Pitch", "${fixed(t.hz, 0)} Hz", t.hz, Range { lo: 20.0, hi: 1000.0, step: 1.0, log: true }) { x, done => tone_to(bed, i, live.Tone { hz: x, ..t }, done) }
-        dial(mut v, k, "beat", "Left/right beat", hz(t.binaural, "off"), t.binaural, Range { lo: 0.0, hi: 40.0, step: 0.05 }) { x, done => tone_to(bed, i, live.Tone { binaural: x, ..t }, done) }
-        dial(mut v, k, "pulse", "Pulse", hz(t.pulse, "continuous"), t.pulse, Range { lo: 0.0, hi: 40.0, step: 0.05 }) { x, done => tone_to(bed, i, live.Tone { pulse: x, ..t }, done) }
-        dial(mut v, k, "level", "Balance", "${fixed(t.db, 1)} dB", t.db, Range { lo: -24.0, hi: 0.0, step: 0.5 }) { x, done => tone_to(bed, i, live.Tone { db: x, ..t }, done) }
+        dial(mut v, k, "beat", "Ear difference", hz(t.binaural, "none"), t.binaural, Range { lo: 0.0, hi: 40.0, step: 0.05 }) { x, done => tone_to(bed, i, live.Tone { binaural: x, ..t }, done) }
+        dial(mut v, k, "pulse", "Pulse", hz(t.pulse, "steady"), t.pulse, Range { lo: 0.0, hi: 40.0, step: 0.05 }) { x, done => tone_to(bed, i, live.Tone { pulse: x, ..t }, done) }
+        dial(mut v, k, "level", "Level", "${fixed(t.db, 1)} dB", t.db, Range { lo: -24.0, hi: 0.0, step: 0.5 }) { x, done => tone_to(bed, i, live.Tone { db: x, ..t }, done) }
         let rest: Vec<live.Tone> = []
         for j in 0..bed.len() { if j != i { rest.push(bed[j]) } }
         button(mut v, k, "remove", "Remove this tone", .Plain, true, .Set { edit: .Bed { tones: move rest }, done: true })
@@ -645,7 +806,7 @@ priv fn screen_page(mut v: ui.View<Act>, m: Model) {
             (.Full, "Full screen", "Covers the display.")
             (.Window, "Window", "An ordinary window that can be moved and resized.")
             (.Overlay, "Overlay", "Lies over the desktop. Clicks pass straight through to whatever is underneath.")
-            (.Hidden, "Hidden", "Nothing is shown. Sound goes on unless it is muted.")
+            (.Hidden, "Hidden", "Nothing is seen or heard until it is shown again.")
         ]
         for i in 0..ways.len() {
             if i > 0 { hairline(mut v, k, i) }
@@ -656,7 +817,7 @@ priv fn screen_page(mut v: ui.View<Act>, m: Model) {
         hairline(mut v, k, 9)
         dial(mut v, k, "opacity", "How solid the overlay is", "${fixed(s.opacity * 100.0, 0)}%", s.opacity, Range { lo: 0.05, hi: 1.0, step: 0.01 }) { x, done => .Set { edit: .Opacity { x }, done } }
     }
-    para(mut v, "stay", "These menus are a window of their own, so they stay usable whatever is chosen here.", 12.5, k.muted)
+    if !m.remote { para(mut v, "stay", "These menus are a window of their own, so they stay usable whatever is chosen here.", 12.5, k.muted) }
 }
 
 priv fn way(mut v: ui.View<Act>, k: Look, i: u64, name: str, what: str) {
@@ -677,28 +838,63 @@ priv fn show_page(mut v: ui.View<Act>, m: Model) {
         v.col("notes", ui.Box { gap: 6.0 }) { mut v =>
             for i in 0..notes.len() {
                 if i == 20 { para(mut v, "rest", "and ${notes.len() - 20} more", 12.0, k.faint); break }
-                banner(mut v, k, "note$i", .Warn, notes[i])
+                banner(mut v, k, "note$i", .Warn, note_line(notes[i]))
             }
         }
     }
     eyebrow(mut v, k, "folder-title", "Folder")
-    card(mut v, k, "folder") { mut v =>
+    if m.far { para(mut v, "there", "${m.now.folder}, on ${m.joined}. Another folder can only be opened on that computer.", 13.0, k.muted) }
+    else { card(mut v, k, "folder") { mut v =>
         v.row("row", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
             entry(mut v, m, "path", "Folder of the show", .Folder, m.now.folder, .Fill)
             v.on_key(.Enter, ui.Mods {}, .Enter { slot: .Folder })
             button(mut v, k, "go", "Switch to it", .Plain, m.slot == .Folder && !m.typed.trim().is_empty() && m.typed != m.now.folder, .Enter { slot: .Folder })
         }
-    }
+    } }
     eyebrow(mut v, k, "keys-title", "Keys in these menus")
     card(mut v, k, "keys") { mut v =>
         way(mut v, k, 0, "P  and  M", "Pause and mute, unless you are typing.")
         way(mut v, k, 1, "Ctrl+S", "Save the show, or the pattern while you are editing one.")
-        way(mut v, k, 2, "Ctrl+1 to 7", "Open a page.")
+        way(mut v, k, 2, "Ctrl+1 to ${sections(m)}", "Open a page.")
         way(mut v, k, 3, "Tab, arrows", "Move between controls, nudge a slider, or scroll. Page Up and Page Down go further.")
-        way(mut v, k, 4, "Escape", "Leave what is open.")
+        way(mut v, k, 4, "Escape", if m.remote { "Leave what is open." } else { "Leave what is open, or close the menus. So does F2." })
     }
+    if m.far { return }
     v.row("quit", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
         button(mut v, k, "button", "Quit trance", .Danger, true, .QuitPlayer)
         para(mut v, "about", "Closing this window leaves it playing.", 12.0, k.muted)
     }
+}
+
+/// Only inside the player: whether others may steer it.
+priv fn remote_page(mut v: ui.View<Act>, m: Model) {
+    let k = m.look
+    heading(mut v, k, "Remote control", "Someone on another computer can steer this show with tist.exe. It is off unless you turn it on, it belongs to this computer and not to a show, and no remote can change it.")
+    let .Some(s) = m.sharing else { para(mut v, "wait", "One moment.", 13.0, k.muted); return }
+    let r = s.rules
+    if !s.trouble.is_empty() { banner(mut v, k, "trouble", .Bad, s.trouble) }
+    card(mut v, k, "allow") { mut v =>
+        setting(mut v, k, "allow", "Allow remote control", if !r.allow { "Nothing listens on the network." } else if s.remotes == 0 { "Waiting for a remote." } else if s.remotes == 1 { "One remote is connected." } else { "${s.remotes} remotes are connected." }) { mut v =>
+            switch(mut v, k, "switch", "Allow remote control", r.allow, .Share { rules: wire.Rules { allow: !r.allow, ..r.clone() } })
+        }
+        hairline(mut v, k, 0)
+        setting(mut v, k, "save", "Remotes may save", "Without this their changes last until trance ends or you undo them.") { mut v =>
+            switch(mut v, k, "switch", "Remotes may save", r.save, .Share { rules: wire.Rules { save: !r.save, ..r.clone() } })
+        }
+    }
+    if !r.allow { return }
+    eyebrow(mut v, k, "code-title", "Pairing code")
+    card(mut v, k, "code") { mut v =>
+        v.row("row", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
+            let st = v.style(ui.Style { font: ui.Font.sized(24.0, ui.FACE_MONO), color: .Some(k.text) })
+            v.text_box("code", r.code, .Fill, .Hug, st)
+            button(mut v, k, "copy", "Copy", .Plain, true, .CopyCode)
+            button(mut v, k, "new", "New code", .Plain, true, .Share { rules: wire.Rules { code: "", ..r.clone() } })
+        }
+        hairline(mut v, k, 0)
+        v.row("where", ui.Box { pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+            para(mut v, "words", if s.addresses.is_empty() { "This computer has no network address now." } else { "This computer is ${std.text.join(s.addresses, " or ")}." }, 13.0, k.muted)
+        }
+    }
+    para(mut v, "about", "Whoever has the code can steer and see this show, but not open other folders, reach your files or quit. A new code disconnects every remote. Use it on a home network you trust: the encryption has not been checked by outside experts. Across the internet, use a VPN such as Tailscale or WireGuard.", 12.5, k.muted)
 }

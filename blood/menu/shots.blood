@@ -2,15 +2,40 @@
 /// directory. Looking at the result is how layout faults were found; nothing appears on the desktop.
 namespace menu
 
-/// Does what the window's loop does with one action, with no window.
-priv fn perform(mut m: Model, move a: Act) needs { Player, std.sys.Fs } {
+/// The menus with a made-up player and no window.
+priv struct Bench { m: Model, f: Fake, now: u64 = 10_000 }
+
+priv fn bench(remote: bool, extra: u64) -> Bench needs { show.Disk } {
+    let m = Model { remote, gone: "" }
+    let b = Bench { m: move m, f: sample(extra) }
+    if remote { b.m.asks.push(.Find); b.m.finding = true }
+    settle(mut b)
+    b
+}
+
+/// Goes on until there is nothing left to ask or to do.
+priv fn settle(mut b: Bench) needs { show.Disk } {
+    for _ in 0..12 {
+        let busy = do_chores(mut b.m)
+        b.now += LOOK_SOON
+        while next_ask(mut b.m, b.now) is .Some(ask) {
+            busy = true
+            let _ = got(mut b.m, answer_of(mut b.f, question_of(ask)))
+        }
+        if !busy { return }
+    }
+}
+
+/// Does what the window's loop does with one action.
+priv fn perform(mut b: Bench, move a: Act) needs { show.Disk } {
     let cmds = ui.Cmds.new<Act>()
-    on(mut m, move a, mut cmds)
-    let _ = serve(mut m)
+    on(mut b.m, move a, mut cmds)
+    settle(mut b)
 }
 
 priv fn save(mut m: Model, name: str) -> bool needs { ui.WindowHost } {
     let ok = true
+    let shot = m.shot.rgba.clone()
     for wide in [false, true] {
         let (w, h): (f32, f32) = if wide { (1360.0, 860.0) } else { (MIN_W, MIN_H + 40.0) }
         let sh = ui.Window.open(w, h, "shot", .Dark, .Headless { scale: .Scale1x })
@@ -18,7 +43,9 @@ priv fn save(mut m: Model, name: str) -> bool needs { ui.WindowHost } {
         if !sh.is_open() { return false }
         m.image = ui.ImageId.none()
         m.image_name = ""
-        if picture_waiting(m) { upload(mut m, mut sh) }
+        m.shot_image = ui.ImageId.none()
+        m.shot.rgba = shot.clone()
+        upload(mut m, mut sh)
         let scene = ui.Scene.open<Act>(1024, w, h)
         scene.prefer(.Instant)
         let kind = scene.step_host_with(m, mut sh) { s, mut v => draw(s, mut v) }
@@ -28,38 +55,34 @@ priv fn save(mut m: Model, name: str) -> bool needs { ui.WindowHost } {
     ok
 }
 
-priv fn fresh_model() -> Model needs { Player, std.sys.Fs } {
-    let m = Model {}
-    let _ = refresh(mut m)
-    let _ = read_limits(mut m)
-    m
-}
-
-priv fn library() -> Fake { sample(300) }
-
-priv fn shoot_all() -> bool needs { ui.WindowHost, Player, std.sys.Fs } {
-    furnish()
+priv fn shoot_all() -> bool needs { ui.WindowHost, Wall, show.Disk, std.sys.Fs } {
+    let _ = Wall.set_environment(c"BLOOD_UI_PREFER_WARP", c"1")
+    if (try furnish()) is .Err(_) { return false }
     let ok = true
     for s in SECTIONS {
-        let m = fresh_model()
-        perform(mut m, .Go { to: s })
+        let b = bench(false, 300)
+        perform(mut b, .Go { to: s })
         match s {
-            .Look => perform(mut m, .ShowColour { of: .SpiralA })
-            .Sound => perform(mut m, .ShowTone { index: 1 })
+            .Look => perform(mut b, .ShowColour { of: .SpiralA })
+            .Sound => perform(mut b, .ShowTone { index: 0 })
             _ => {}
         }
-        ok = save(mut m, page_key(s)) && ok
+        ok = save(mut b.m, page_key(s)) && ok
     }
-    let t = fresh_model()
+    let off = bench(false, 0)
+    off.f.sharing = wire.Sharing { rules: wire.Rules {}, remotes: 0, addresses: [], trouble: "" }
+    perform(mut off, .Go { to: .Remote })
+    ok = save(mut off.m, "remote-off") && ok
+    let t = bench(false, 300)
     perform(mut t, .Go { to: .Themes })
     perform(mut t, .Open { kind: .Theme, name: "coast/storm" })
     perform(mut t, .Peek { file: "IMG_10037.jpg" })
     perform(mut t, .Set { edit: .Row { kind: .Theme, name: "coast/storm", to: .Weight { weight: 9 } }, done: true })
-    ok = save(mut t, "theme-open") && ok
-    let e = fresh_model()
+    ok = save(mut t.m, "theme-open") && ok
+    let e = bench(false, 0)
     perform(mut e, .Go { to: .Patterns })
     perform(mut e, .Open { kind: .Pattern, name: "custom_1" })
-    ok = save(mut e, "pattern-error") && ok
+    ok = save(mut e.m, "pattern-error") && ok
     perform(mut e, .DropPattern)
     perform(mut e, .Open { kind: .Pattern, name: "drift" })
     perform(mut e, .Try { on: true })
@@ -70,9 +93,17 @@ priv fn shoot_all() -> bool needs { ui.WindowHost, Player, std.sys.Fs } {
     perform(mut e, .Sheet { touch: .Press { line: 3, cell: 2, clicks: 1, extend: false }, grid: Grid {} })
     perform(mut e, .Sheet { touch: .Drag { line: 4, cell: 14 }, grid: Grid {} })
     perform(mut e, .Back)
-    ok = save(mut e, "pattern-edit") && ok
-    let g = Model { gone: "nobody is listening on the pipe" }
-    ok = save(mut g, "gone") && ok
+    ok = save(mut e.m, "pattern-edit") && ok
+    let far = bench(true, 300)
+    ok = save(mut far.m, "tist-seats") && ok
+    perform(mut far, .Call { place: "living-room", code: "K7QD-M2XP-9RTW-4HJC" })
+    ok = save(mut far.m, "tist-now") && ok
+    perform(mut far, .Go { to: .Show })
+    ok = save(mut far.m, "tist-show") && ok
+    far.f.gone = true
+    far.now += 5000
+    settle(mut far)
+    ok = save(mut far.m, "tist-lost") && ok
     ok
 }
 
@@ -80,9 +111,5 @@ namespace menu.shots
 
 /// 0 when every page was written.
 pub fn main() -> u8 {
-    let state = std.sync.Shared.new_mutex(menu.library())
-    defer std.sync.Shared.release_mutex(move state)
-    provide { ui.WindowHost, std.sys.MemFs, menu.Player.Memory(state) } {
-        if menu.shoot_all() { 0 } else { 1 }
-    }
+    provide { ui.WindowHost, menu.Wall, std.sys.MemFs, show.Disk.Plain } { if menu.shoot_all() { 0 } else { 1 } }
 }

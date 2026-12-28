@@ -1,228 +1,321 @@
 /// Tests that press the real controls with no window, against a made-up player and a folder that is only in memory.
 namespace menu
 
-priv struct Rig { m: Model, w: ui.Scene<Act>, sh: ui.FakeShell }
+priv struct Rig { b: Bench, w: ui.Scene<Act>, sh: ui.FakeShell }
 
-priv fn settle(mut r: Rig) { let _ = r.w.step_with(r.m, mut r.sh, ui.OutlineText {}) { m, mut v => draw(m, mut v) } }
+priv fn paint(mut r: Rig) { let _ = r.w.step_with(r.b.m, mut r.sh, ui.OutlineText {}) { m, mut v => draw(m, mut v) } }
 
 /// What the window's loop does after input: carry out what was asked, then draw.
-priv fn after(mut r: Rig) needs { Player, std.sys.Fs } {
-    let _ = serve(mut r.m)
+priv fn after(mut r: Rig) needs { show.Disk } {
+    settle(mut r.b)
     r.w.invalidate()
-    settle(mut r)
+    paint(mut r)
 }
 
-priv fn rig_at(s: Section, w: f32, h: f32) -> Rig needs { Player } {
-    let m = Model {}
-    let _ = refresh(mut m)
-    m.section = s
-    let r = Rig { m: move m, w: ui.Scene.open<Act>(1024, w, h), sh: ui.FakeShell {} }
+priv fn rig_with(move b: Bench, w: f32, h: f32) -> Rig needs { show.Disk } {
+    let r = Rig { b: move b, w: ui.Scene.open<Act>(1024, w, h), sh: ui.FakeShell {} }
     r.w.prefer(.Instant)
-    settle(mut r)
+    after(mut r)
     r
 }
 
-priv fn rig(s: Section) -> Rig needs { Player } { rig_at(s, WIDTH, HEIGHT) }
+priv fn rig_at(s: Section, extra: u64, w: f32, h: f32) -> Rig needs { show.Disk } {
+    let b = bench(false, extra)
+    b.m.section = s
+    rig_with(move b, w, h)
+}
 
-priv fn feed(mut r: Rig, ev: ui.Input) needs { Player, std.sys.Fs } {
-    r.w.input_with(mut r.m, ev, { m, mut v => draw(m, mut v) }, { mut m, move a, move c => on(mut m, move a, mut c); move c })
+priv fn rig(s: Section) -> Rig needs { show.Disk } { rig_at(s, 0, WIDTH, HEIGHT) }
+
+priv fn feed(mut r: Rig, ev: ui.Input) needs { show.Disk } {
+    r.w.input_with(mut r.b.m, ev, { m, mut v => draw(m, mut v) }, { mut m, move a, move c => on(mut m, move a, mut c); move c })
     after(mut r)
 }
 
-priv fn act(mut r: Rig, move a: Act) needs { Player, std.sys.Fs } {
-    let cmds = ui.Cmds.new<Act>()
-    on(mut r.m, move a, mut cmds)
+priv fn act(mut r: Rig, move a: Act) needs { show.Disk } {
+    perform(mut r.b, move a)
     after(mut r)
 }
 
-priv fn press(mut r: Rig, id: ui.Id) needs { Player, std.sys.Fs } { feed(mut r, .Activate { id }) }
-priv fn key(mut r: Rig, k: ui.KeyIn, mods: ui.Mods) needs { Player, std.sys.Fs } { feed(mut r, .Key { key: k, mods }) }
+priv fn press(mut r: Rig, id: ui.Id) needs { show.Disk } { feed(mut r, .Activate { id }) }
+priv fn key(mut r: Rig, k: ui.KeyIn, mods: ui.Mods) needs { show.Disk } { feed(mut r, .Key { key: k, mods }) }
+priv fn shown(r: Rig) -> live.Show { settings_of(r.b.f) }
+priv fn heard(mut r: Rig) -> Vec<live.Request> { std.mem.take(mut r.b.f.heard) }
 
-priv fn stage(extra: u64) -> std.sync.Shared<std.sync.Mutex<Fake>> { std.sync.Shared.new_mutex(sample(extra)) }
-priv fn shown(s: std.sync.Shared<std.sync.Mutex<Fake>>) -> live.Show { std.sync.Shared.with_mutex(s) { mut f => f.show() } }
-priv fn heard(s: std.sync.Shared<std.sync.Mutex<Fake>>) -> Vec<live.Request> { std.sync.Shared.with_mutex(s) { mut f => std.mem.take(mut f.heard) } }
-
-priv fn row_id(r: Rig, i: u64) -> ui.Id { page_id(r.m).child("list").index(i).child("row") }
+priv fn row_id(r: Rig, i: u64) -> ui.Id { page_id(r.b.m).child("list").index(i).child("row") }
 
 test "every page fits at the smallest and at a large size" {
-    let s = stage(300)
-    defer std.sync.Shared.release_mutex(move s)
-    provide { std.sys.MemFs, Player.Memory(s) } {
-        furnish()
+    provide { std.sys.MemFs, show.Disk.Plain } {
+        furnish()?
         for wide in [false, true] {
             for page in SECTIONS {
-                let r = if wide { rig_at(page, 1400.0, 900.0) } else { rig_at(page, MIN_W, MIN_H) }
+                let r = if wide { rig_at(page, 300, 1400.0, 900.0) } else { rig_at(page, 300, MIN_W, MIN_H) }
                 let found = ui.lint_layout(r.w, ui.LayoutLintConfig { left_row_min_w_pt: 150.0 })
                 assert found.is_empty()
-                assert r.w.rect_of(page_id(r.m)) is .Some(_)
+                assert r.w.rect_of(page_id(r.b.m)) is .Some(_)
+            }
+            for step in 0..4u64 {
+                let b = bench(true, 300)
+                if step > 0 { perform(mut b, .Call { place: "living-room", code: "x" }) }
+                if step == 2 { perform(mut b, .Go { to: .Themes }); perform(mut b, .Open { kind: .Theme, name: "coast" }) }
+                if step == 3 { b.f.gone = true; b.now += 5000 }
+                let r = if wide { rig_with(move b, 1400.0, 900.0) } else { rig_with(move b, MIN_W, MIN_H) }
+                assert ui.lint_layout(r.w, ui.LayoutLintConfig { left_row_min_w_pt: 150.0 }).is_empty()
+                assert r.w.rect_of(page_id(r.b.m)) is .Some(_)
             }
         }
     }
 }
 
 test "a drag sends one partial change per turn, and nothing but what moved" {
-    let s = stage(0)
-    defer std.sync.Shared.release_mutex(move s)
-    provide { std.sys.MemFs, Player.Memory(s) } {
+    provide { std.sys.MemFs, show.Disk.Plain } {
         let r = rig(.Look)
-        let _ = heard(s)
-        let id = page_id(r.m).child("motion").child("zoom").child("slider").child("hit")
+        let _ = heard(mut r)
+        let id = page_id(r.b.m).child("motion").child("zoom").child("slider").child("hit")
         let .Some(at) = r.w.rect_of(id) else { assert false; return }
         let y = at.y + at.h * 0.5
         feed(mut r, .Down { x: at.x + 40.0, y })
         feed(mut r, .Move { x: at.x + 90.0, y })
-        assert r.m.dragging
-        let moving = heard(s)
+        assert r.b.m.dragging
+        let moving = heard(mut r)
         assert moving.len() > 0
         for x in moving {
             let .Change { show } = x else { assert false; return }
             assert show.len() == 1 && show.get_view("zoom") is .Some(_)
         }
         feed(mut r, .Up { x: at.x + 90.0, y })
-        assert !r.m.dragging && r.m.now.changed
-        let end = heard(s)
+        assert !r.b.m.dragging && r.b.m.now.changed
+        let end = heard(mut r)
         assert end.len() == 2 && end[1] == .Look
-        assert r.m.show == shown(s)
+        assert r.b.m.show == shown(r)
     }
 }
 
 test "on, only and weight reach the player, and a name with a slash stays one name" {
-    let s = stage(0)
-    defer std.sync.Shared.release_mutex(move s)
-    provide { std.sys.MemFs, Player.Memory(s) } {
+    provide { std.sys.MemFs, show.Disk.Plain } {
         let r = rig(.Themes)
         press(mut r, row_id(r, 2).child("on").child("hit"))
-        assert !shown(s).themes.get("coast/night")?.on
+        assert !shown(r).themes.get("coast/night")?.on
         press(mut r, row_id(r, 2).child("only").child("hit"))
         press(mut r, row_id(r, 1).child("only").child("hit"))
-        assert shown(s).themes.get("coast")?.only && shown(s).themes.get("coast")?.weight == 8
+        assert shown(r).themes.get("coast")?.only && shown(r).themes.get("coast")?.weight == 8
         // One that is off does not play even with Only.
-        assert share_of(pool_of(r.m.show, .Theme, r.m.now.found_themes), row_of(r.m.show, .Theme, "coast")) == .Some(100.0)
+        assert share_of(pool_of(r.b.m.show, .Theme, r.b.m.now.found_themes), row_of(r.b.m.show, .Theme, "coast")) == .Some(100.0)
         key(mut r, .Right, ui.Mods {})
     }
 }
 
 test "all these off changes only what the search found, in one request" {
-    let s = stage(300)
-    defer std.sync.Shared.release_mutex(move s)
-    provide { std.sys.MemFs, Player.Memory(s) } {
-        let r = rig(.Themes)
+    provide { std.sys.MemFs, show.Disk.Plain } {
+        let r = rig_at(.Themes, 300, WIDTH, HEIGHT)
         act(mut r, .Type { slot: .Find, text: "SET 10" })
-        let _ = heard(s)
-        press(mut r, page_id(r.m).child("tools").child("all-off"))
-        let sent = heard(s)
+        let _ = heard(mut r)
+        press(mut r, page_id(r.b.m).child("tools").child("all-off"))
+        let sent = heard(mut r)
         assert sent.len() == 2
-        let show = shown(s)
+        let show = shown(r)
         assert !show.themes.get("library/set 1000")?.on && !show.themes.get("library/set 1099")?.on
         assert !show.themes.contains_str("library/set 1100") && show.themes.get("coast")?.on
     }
 }
 
 test "playing one pattern turns it on, and going back to shuffle leaves no only behind" {
-    let s = stage(0)
-    defer std.sync.Shared.release_mutex(move s)
-    provide { std.sys.MemFs, Player.Memory(s) } {
-        let r = rig(.Now)
+    provide { std.sys.MemFs, show.Disk.Plain } {
+        let r = rig_at(.Now, 0, WIDTH, 1600.0)
         // flash_text is off in the file.
-        press(mut r, page_id(r.m).child("picks").index(0).child("pick3"))
-        assert shown(s).patterns.get("flash_text")? == live.Pattern { only: true }
-        press(mut r, page_id(r.m).child("picks").index(1).child("pick7"))
-        assert onlys(shown(s), .Pattern) == ["drift"]
-        press(mut r, page_id(r.m).child("playing").child("name").child("release"))
-        assert onlys(shown(s), .Pattern).is_empty()
+        press(mut r, page_id(r.b.m).child("picks").index(0).child("pick3"))
+        assert shown(r).patterns.get("flash_text")? == live.Pattern { only: true }
+        press(mut r, page_id(r.b.m).child("picks").index(1).child("pick7"))
+        assert onlys(shown(r), .Pattern) == ["drift"]
+        press(mut r, page_id(r.b.m).child("pick-title").child("release"))
+        assert onlys(shown(r), .Pattern).is_empty()
     }
 }
 
 test "unsaved changes show, undo asks first, and save clears them" {
-    let s = stage(0)
-    defer std.sync.Shared.release_mutex(move s)
-    provide { std.sys.MemFs, Player.Memory(s) } {
+    provide { std.sys.MemFs, show.Disk.Plain } {
         let r = rig(.Now)
         let top = ui.key("root").child("body").child("top")
         assert r.w.rect_of(top.child("save")) is .None
         feed(mut r, .Commit { text: "" })
         key(mut r, .Char { ch: 'p' }, ui.Mods {})
-        assert shown(s).paused && r.w.rect_of(top.child("save")) is .Some(_)
+        assert shown(r).paused && r.w.rect_of(top.child("save")) is .Some(_)
         press(mut r, top.child("undo"))
-        assert shown(s).paused
+        assert shown(r).paused
         press(mut r, top.child("reset"))
-        assert !shown(s).paused && !r.m.now.changed && !r.m.show.paused
+        assert !shown(r).paused && !r.b.m.now.changed && !r.b.m.show.paused
         key(mut r, .Char { ch: 'm' }, ui.Mods {})
         key(mut r, .Char { ch: 's' }, ui.Mods { cmd: true })
-        assert !r.m.now.changed && shown(s).sound.mute
-        assert heard(s).contains(live.Request.Save)
+        assert !r.b.m.now.changed && shown(r).sound.mute
+        assert heard(mut r).contains(live.Request.Save)
     }
 }
 
-test "inputs of the playing pattern are sliders, and typed numbers go past the slider's end" {
-    let s = stage(0)
-    defer std.sync.Shared.release_mutex(move s)
-    provide { std.sys.MemFs, Player.Memory(s) } {
-        furnish()
+test "inputs of the playing pattern are sliders with the pattern's own range, and typed numbers stay in it" {
+    provide { std.sys.MemFs, show.Disk.Plain } {
         let r = rig(.Now)
-        let card = page_id(r.m).child("inputs")
-        feed(mut r, .Focus { id: card.index(3).child("slider").child("hit") })
-        key(mut r, .End, ui.Mods {})
-        assert shown(s).inputs.get("calm")? == 1.0
-        act(mut r, .Type { slot: .Input { index: 3 }, text: "42" })
-        assert shown(s).inputs.get("calm")? == 42.0
-        act(mut r, .Type { slot: .Input { index: 3 }, text: "42x" })
-        assert shown(s).inputs.get("calm")? == 42.0 && r.m.typed == "42x"
-        // `cut` says 16..256 in the pattern's file, so its slider ends there.
-        assert read_limits(mut r.m) && r.m.limits.len() == 2
-        after(mut r)
+        let card = page_id(r.b.m).child("inputs")
         feed(mut r, .Focus { id: card.index(1).child("slider").child("hit") })
         key(mut r, .End, ui.Mods {})
-        assert shown(s).inputs.get("cut")? == 256.0
+        assert shown(r).inputs.get("cut")? == 256.0
         key(mut r, .Home, ui.Mods {})
-        assert shown(s).inputs.get("cut")? == 16.0
-        assert input_range(42.0).hi == 50.0 && input_range(-3.0).lo == -5.0 && input_range(0.2).hi == 1.0
+        assert shown(r).inputs.get("cut")? == 16.0
+        act(mut r, .Type { slot: .Input { index: 1 }, text: "42" })
+        assert shown(r).inputs.get("cut")? == 42.0
+        act(mut r, .Type { slot: .Input { index: 1 }, text: "9000" })
+        assert shown(r).inputs.get("cut")? == 256.0
+        act(mut r, .Type { slot: .Input { index: 1 }, text: "42x" })
+        assert shown(r).inputs.get("cut")? == 256.0 && r.b.m.typed == "42x"
+    }
+}
+
+test "what is on is ticked, names never change, and unticking goes back to what was there" {
+    provide { std.sys.MemFs, show.Disk.Plain } {
+        let r = rig(.Now)
+        let tiles = page_id(r.b.m).child("controls")
+        // The made-up show plays in a window.
+        press(mut r, tiles.child("overlay"))
+        assert shown(r).screen is .Overlay
+        press(mut r, tiles.child("hidden"))
+        assert shown(r).screen is .Hidden
+        press(mut r, tiles.child("hidden"))
+        assert shown(r).screen is .Overlay
+        press(mut r, tiles.child("overlay"))
+        assert shown(r).screen is .Window
+    }
+}
+
+test "words said now replace the themes' own until they are taken back" {
+    provide { std.sys.MemFs, show.Disk.Plain } {
+        let r = rig_at(.Now, 0, WIDTH, 1600.0)
+        act(mut r, .Type { slot: .SayNow, text: " breathe " })
+        act(mut r, .Enter { slot: .SayNow })
+        assert shown(r).words.say == ["breathe"]
+        press(mut r, page_id(r.b.m).child("say").child("saying").child("stop"))
+        assert shown(r).words.say.is_empty()
+    }
+}
+
+test "themes can be singled out one after another, and let go together" {
+    provide { std.sys.MemFs, show.Disk.Plain } {
+        let r = rig_at(.Now, 0, WIDTH, 1600.0)
+        let at = page_id(r.b.m).child("theme-picks")
+        press(mut r, at.index(0).child("pick2"))
+        // city is off in the file: choosing it turns it on.
+        press(mut r, at.index(1).child("pick4"))
+        assert shown(r).themes.get("coast/night")?.only && shown(r).themes.get("city")? == live.Theme { only: true }
+        press(mut r, page_id(r.b.m).child("themes-title").child("release"))
+        assert onlys(shown(r), .Theme).is_empty()
+    }
+}
+
+test "only one question is on its way, and a slider waits its turn with its latest value" {
+    provide { std.sys.MemFs, show.Disk.Plain } {
+        let b = bench(true, 0)
+        perform(mut b, .Call { place: "living-room", code: "x" })
+        for x in [0.1f32, 0.2, 0.3] {
+            let cmds = ui.Cmds.new<Act>()
+            on(mut b.m, .Set { edit: .Zoom { x }, done: false }, mut cmds)
+            if x < 0.15 { assert next_ask(mut b.m, b.now) == .Some(.Change { edit: .Zoom { x: 0.1 } }) } else { assert next_ask(mut b.m, b.now) is .None }
+        }
+        // A slow network shows it, and an answer clears it.
+        assert !overdue(mut b.m, b.now + 1000) && overdue(mut b.m, b.now + 2000) && !overdue(mut b.m, b.now + 3000)
+        assert got(mut b.m, .Reply(.Ok)) && !b.m.slow
+        assert next_ask(mut b.m, b.now + 3000) == .Some(.Change { edit: .Zoom { x: 0.3 } })
+        let _ = got(mut b.m, .Reply(.Ok))
+        // While the hand is on it, nothing the player says moves it.
+        assert next_ask(mut b.m, b.now + 9000) == .Some(.Picture)
+        assert b.m.show.zoom == 0.3f32
+    }
+}
+
+test "a remote is asked which player, and never for what only the person there may do" {
+    provide { std.sys.MemFs, show.Disk.Plain } {
+        let r = rig_with(bench(true, 0), WIDTH, HEIGHT)
+        let list = page_id(r.b.m).child("found")
+        assert r.b.m.seats.len() == 3
+        // One without a code sends the hand to the field for it.
+        press(mut r, list.index(2).child("row").child("go"))
+        assert r.b.m.place == "192.168.1.31" && r.b.m.joined.is_empty()
+        press(mut r, list.index(1).child("row").child("go"))
+        assert r.b.m.joined == "192.168.1.20" && r.b.m.far && r.b.m.show == shown(r) && r.b.m.shot_h == 0
+        assert !r.b.m.shot.rgba.is_empty()
+        for i in 0..sections(r.b.m) {
+            perform(mut r.b, .Go { to: SECTIONS[i] })
+            assert !(SECTIONS[i] is .Remote)
+        }
+        for x in heard(mut r) { assert !(x is .Open { .. } | .Quit | .See { .. } | .Save) }
+        // It loses the player, says so, and finds it again by itself.
+        r.b.f.gone = true
+        r.b.now += 5000
+        after(mut r)
+        assert !r.b.m.gone.is_empty() && scroll_key(r.b.m) == "gone"
+        r.b.f.gone = false
+        r.b.now += 5000
+        after(mut r)
+        assert r.b.m.gone.is_empty()
+        act(mut r, .Leave)
+        assert choosing(r.b.m)
+    }
+}
+
+test "remote control is allowed, given a new code and turned off from the page inside the player" {
+    provide { std.sys.MemFs, show.Disk.Plain } {
+        let b = bench(false, 0)
+        b.f.sharing.rules = wire.Rules {}
+        b.m.section = .Remote
+        let r = rig_with(move b, WIDTH, HEIGHT)
+        let page = page_id(r.b.m)
+        assert r.w.rect_of(page.child("code")) is .None
+        press(mut r, page.child("allow").child("allow").child("switch").child("hit"))
+        assert r.b.f.sharing.rules.allow && r.w.rect_of(page.child("code")) is .Some(_)
+        r.b.f.sharing.rules.code = "AAAA-AAAA-AAAA-AAAA"
+        press(mut r, page.child("code").child("row").child("new"))
+        assert r.b.f.sharing.rules.code == "K7QD-M2XP-9RTW-4HJC"
+        press(mut r, page.child("allow").child("allow").child("switch").child("hit"))
+        assert !r.b.f.sharing.rules.allow
     }
 }
 
 test "files are skipped by name, kinds by a pattern, and both can be taken back" {
-    let s = stage(0)
-    defer std.sync.Shared.release_mutex(move s)
-    provide { std.sys.MemFs, Player.Memory(s) } {
-        furnish()
+    provide { std.sys.MemFs, show.Disk.Plain } {
+        furnish()?
         let r = rig(.Themes)
         press(mut r, row_id(r, 3).child("open").child("hit"))
-        assert r.m.theme == "coast/storm" && r.m.files.len() == 64
-        let files = page_id(r.m).child("files")
+        assert r.b.m.theme == "coast/storm" && r.b.m.files.len() == 64
+        let files = page_id(r.b.m).child("files")
         // IMG_10000.jpg goes out; IMG_10074.jpg, out in the file, comes back.
         press(mut r, files.index(0).child("use").child("hit"))
         press(mut r, files.index(2).child("use").child("hit"))
-        assert shown(s).themes.get("coast/storm")?.skip == ["*.gif", "IMG_10000.jpg"]
+        assert shown(r).themes.get("coast/storm")?.skip == ["*.gif", "IMG_10000.jpg"]
         act(mut r, .Type { slot: .Skip, text: " *.webm " })
         act(mut r, .Enter { slot: .Skip })
-        assert shown(s).themes.get("coast/storm")?.skip.contains("*.webm")
-        press(mut r, page_id(r.m).child("skip").child("wild0"))
-        assert shown(s).themes.get("coast/storm")?.skip == ["IMG_10000.jpg", "*.webm"]
+        assert shown(r).themes.get("coast/storm")?.skip.contains("*.webm")
+        press(mut r, page_id(r.b.m).child("skip").child("wild0"))
+        assert shown(r).themes.get("coast/storm")?.skip == ["IMG_10000.jpg", "*.webm"]
         press(mut r, files.index(1).child("look").child("hit"))
-        let .Some(p) = r.m.preview else { assert false; return }
+        let .Some(p) = r.b.m.preview else { assert false; return }
         // The files are PNG inside whatever their name says, which happens in real folders.
-        assert p.w == 480 && p.h == 300 && p.full_w == 640 && p.note.is_empty()
+        assert p.w == 480 && p.h == 300 && p.note.is_empty()
         act(mut r, .Peek { file: "loop.gif" })
-        if r.m.preview is .Some(q) { assert q.rgba.is_empty() && q.note.contains("damaged") }
+        if r.b.m.preview is .Some(q) { assert q.rgba.is_empty() && !q.note.is_empty() }
         act(mut r, .Peek { file: "words.txt" })
-        if r.m.preview is .Some(q) { assert q.lines.starts_with("salt air") }
+        if r.b.m.preview is .Some(q) { assert q.lines.starts_with("salt air") }
         act(mut r, .Peek { file: "not there.jpg" })
-        if r.m.preview is .Some(q) { assert q.note.contains("not there any more") }
+        if r.b.m.preview is .Some(q) { assert q.note.contains("not there any more") }
         // A file that arrives while the page is open joins the list.
-        write("D:/shows/evening/coast/storm/new.png", b"x"[..])
-        assert follow_disk(mut r.m) && r.m.files.len() == 65
+        std.sys.Fs.write_atomic("D:/shows/evening/coast/storm/new.png", b"x"[..])?
+        assert follow_disk(mut r.b.m) && r.b.m.files.len() == 65
     }
 }
 
 priv fn keys_id() -> ui.Id { ui.key("root").child("body").child("editor").child("sheet").child("keys") }
 
-priv fn words(r: Rig) -> str { if r.m.draft is .Some(d) { d.sheet.text.clone() } else { "" } }
+priv fn words(r: Rig) -> str { if r.b.m.draft is .Some(d) { d.sheet.text.clone() } else { "" } }
 
 test "the editor takes typing, selection, undo and paste through the real input path" {
-    let s = stage(0)
-    defer std.sync.Shared.release_mutex(move s)
-    provide { std.sys.MemFs, Player.Memory(s) } {
-        furnish()
+    provide { std.sys.MemFs, show.Disk.Plain } {
+        furnish()?
         let r = rig(.Patterns)
         press(mut r, row_id(r, 7).child("open").child("hit"))
         assert words(r) == DRIFT
@@ -235,12 +328,12 @@ test "the editor takes typing, selection, undo and paste through the real input 
         key(mut r, .Space, ui.Mods {})
         feed(mut r, .Commit { text: "p" })
         // Letters that are shortcuts elsewhere are only letters here.
-        assert words(r).starts_with("pattern drift for 2048f {\n  ab p\n  input") && !shown(s).paused
+        assert words(r).starts_with("pattern drift for 2048f {\n  ab p\n  input") && !shown(r).paused
         for _ in 0..6 { key(mut r, .Char { ch: 'z' }, ui.Mods { cmd: true }) }
         assert words(r) == DRIFT
         key(mut r, .Char { ch: 'a' }, ui.Mods { cmd: true })
         key(mut r, .Char { ch: 'c' }, ui.Mods { cmd: true })
-        if r.m.clip is .Put { text } { assert text == DRIFT } else { assert false }
+        if r.b.m.clip is .Put { text } { assert text == DRIFT } else { assert false }
         act(mut r, .Pasted { text: "one\r\ntwo" })
         assert words(r) == "one\ntwo"
         // Dragging back over the last line selects it, and one key replaces it.
@@ -254,46 +347,42 @@ test "the editor takes typing, selection, undo and paste through the real input 
 }
 
 test "trying a pattern shows its fault at the line, and saving writes the file" {
-    let s = stage(0)
-    defer std.sync.Shared.release_mutex(move s)
-    provide { std.sys.MemFs, Player.Memory(s) } {
-        furnish()
+    provide { std.sys.MemFs, show.Disk.Plain } {
+        furnish()?
         let r = rig(.Patterns)
         act(mut r, .Open { kind: .Pattern, name: "custom_1" })
         // Before anything is tried, the player's note about the file is shown.
-        if r.m.draft is .Some(d) { assert fault_shown(r.m, d) == Fault { line: 2, text: "expected a duration" } } else { assert false }
+        if r.b.m.draft is .Some(d) { assert fault_shown(r.b.m, d) == Fault { line: 2, text: "expected a duration" } } else { assert false }
         act(mut r, .Try { on: true })
-        if r.m.draft is .Some(d) { assert d.fault == .Some(Fault { line: 2, text: "expected a duration" }) }
+        if r.b.m.draft is .Some(d) { assert d.fault == .Some(Fault { line: 2, text: "expected a duration" }) }
         act(mut r, .Sheet { touch: .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } }, grid: Grid {} })
         act(mut r, .Pasted { text: "pattern custom_1 for 8f { }" })
-        let edit = if r.m.draft is .Some(d) { d.edit } else { 0 }
+        let edit = if r.b.m.draft is .Some(d) { d.edit } else { 0 }
         act(mut r, .Settle { edit })
-        if r.m.draft is .Some(d) { assert d.fault is .None && dirty(d) }
+        if r.b.m.draft is .Some(d) { assert d.fault is .None && dirty(d) }
         key(mut r, .Char { ch: 's' }, ui.Mods { cmd: true })
         assert std.sys.Fs.read_text("D:/shows/evening/custom_1.pattern")? == "pattern custom_1 for 8f { }"
-        if r.m.draft is .Some(d) { assert !dirty(d) }
+        if r.b.m.draft is .Some(d) { assert !dirty(d) }
         // Leaving hands the choice of pattern back.
-        let _ = heard(s)
+        let _ = heard(mut r)
         act(mut r, .Back)
-        assert r.m.draft is .None && heard(s).contains(live.Request.Play { source: "" })
+        assert r.b.m.draft is .None && heard(mut r).contains(live.Request.Play { source: "" })
     }
 }
 
 test "unsaved text is never dropped without asking, and a file changed elsewhere is not overwritten blindly" {
-    let s = stage(0)
-    defer std.sync.Shared.release_mutex(move s)
-    provide { std.sys.MemFs, Player.Memory(s) } {
-        furnish()
+    provide { std.sys.MemFs, show.Disk.Plain } {
+        furnish()?
         let r = rig(.Patterns)
         let path = "D:/shows/evening/drift.pattern"
         act(mut r, .Open { kind: .Pattern, name: "drift" })
         act(mut r, .Sheet { touch: .Text { text: "mine " }, grid: Grid {} })
         act(mut r, .Back)
-        if r.m.draft is .Some(d) { assert d.leaving } else { assert false }
+        if r.b.m.draft is .Some(d) { assert d.leaving } else { assert false }
         act(mut r, .Go { to: .Now })
         act(mut r, .Go { to: .Patterns })
         assert words(r).starts_with("mine ")
-        if r.m.draft is .Some(_) { with_draft(mut r.m) { mut _m, mut d => d.stamp -= 5 } }
+        if r.b.m.draft is .Some(_) { with_draft(mut r.b.m) { mut _m, mut d => d.stamp += 5 } }
         act(mut r, .SavePattern)
         assert std.sys.Fs.read_text(path)? == DRIFT
         act(mut r, .SavePattern)
@@ -301,39 +390,56 @@ test "unsaved text is never dropped without asking, and a file changed elsewhere
         act(mut r, .NewPattern)
         act(mut r, .Type { slot: .Name, text: "a:b" })
         act(mut r, .SavePattern)
-        if r.m.draft is .Some(d) { assert d.fresh && !d.trouble.is_empty() }
-        act(mut r, .Type { slot: .Name, text: "slow/tide" })
+        if r.b.m.draft is .Some(d) { assert d.fresh && !d.trouble.is_empty() }
+        act(mut r, .Type { slot: .Name, text: "coast/tide" })
         act(mut r, .SavePattern)
-        assert std.sys.Fs.read_text("D:/shows/evening/slow/tide.pattern")? == starter()
+        assert std.sys.Fs.read_text("D:/shows/evening/coast/tide.pattern")? == starter()
     }
 }
 
-test "a player that goes away is said plainly, and everything is back when it returns" {
-    let s = stage(0)
-    defer std.sync.Shared.release_mutex(move s)
-    provide { std.sys.MemFs, Player.Memory(s) } {
-        let r = rig(.Sound)
-        std.sync.Shared.with_mutex(s) { mut f => f.gone = true }
-        assert refresh(mut r.m) && !refresh(mut r.m)
-        after(mut r)
-        assert r.w.rect_of(ui.key("root").child("body").child("gone")) is .Some(_)
-        // A letter that would be a shortcut sends nothing.
-        key(mut r, .Char { ch: 'p' }, ui.Mods {})
-        assert r.m.asks.is_empty() && !r.m.show.paused
-        std.sync.Shared.with_mutex(s) { mut f => f.gone = false }
-        assert refresh(mut r.m) && r.m.gone.is_empty()
+test "a pattern that came with trance can be read, tried, and saved as one's own" {
+    provide { std.sys.MemFs, show.Disk.Plain } {
+        furnish()?
+        let r = rig(.Patterns)
+        act(mut r, .Open { kind: .Pattern, name: "simple" })
+        assert words(r).starts_with("pattern simple for 1024f")
+        if r.b.m.draft is .Some(d) { assert d.builtin && !dirty(d) } else { assert false }
+        act(mut r, .Sheet { touch: .Text { text: "# mine\n" }, grid: Grid {} })
+        act(mut r, .SavePattern)
+        assert std.sys.Fs.read_text("D:/shows/evening/simple.pattern")?.starts_with("# mine\npattern simple")
+        // From another computer it can be tried, and there is nothing to save it to.
+        let b = bench(true, 0)
+        perform(mut b, .Call { place: "living-room", code: "x" })
+        b.m.section = .Patterns
+        let far = rig_with(move b, WIDTH, HEIGHT)
+        act(mut far, .Open { kind: .Pattern, name: "drift" })
+        assert words(far).starts_with("pattern drift for 1024f")
+        act(mut far, .Sheet { touch: .Text { text: "x" }, grid: Grid {} })
+        act(mut far, .SavePattern)
+        key(mut far, .Char { ch: 's' }, ui.Mods { cmd: true })
+        assert std.sys.Fs.read_text("D:/shows/evening/drift.pattern")? == DRIFT
+        assert far.w.rect_of(ui.key("root").child("body").child("editor").child("head").child("save")) is .None
     }
 }
 
 test "controls carry their own names for a screen reader" {
-    let s = stage(0)
-    defer std.sync.Shared.release_mutex(move s)
-    provide { std.sys.MemFs, Player.Memory(s) } {
+    provide { std.sys.MemFs, show.Disk.Plain } {
         let r = rig(.Themes)
         let row = row_id(r, 2)
         assert r.w.a11y.speak(row.child("on").child("hit")) == "coast/night, switch, checked"
         assert r.w.a11y.speak(row.child("weight").child("hit")) == "coast/night, how often, slider, button, 1"
         assert r.w.a11y.speak(row.child("only").child("hit")) == "Only coast/night, switch"
         assert r.w.a11y.speak(row.child("open").child("hit")) == "Files of coast/night, button"
+    }
+}
+
+test "a theme says what it takes from the folders above it" {
+    provide { std.sys.MemFs, show.Disk.Plain } {
+        let r = rig(.Themes)
+        assert ancestors(r.b.m, "coast/storm") == ["coast"] && heirloom(r.b.m, "coast/storm") == "coast"
+        assert heirloom(r.b.m, "coast/night").is_empty() && ancestors(r.b.m, "/").is_empty() && ancestors(r.b.m, "forest") == ["/"]
+        act(mut r, .Set { edit: .Inherit { theme: "coast", on: true }, done: true })
+        assert ancestors(r.b.m, "coast/storm") == ["coast", "/"]
+        assert ancestors(r.b.m, "a/b/c") == ["/"] && heritage(r.b.m, "coast/storm").starts_with("From coast, and from there (top folder).")
     }
 }

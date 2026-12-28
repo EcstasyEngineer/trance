@@ -2,17 +2,17 @@
 /// slider does not wait for the player; a test holds the two together.
 namespace menu
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, bind.Pack)
 priv enum Paint { Words, Shadow, SpiralA, SpiralB }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, bind.Pack)
 priv enum Kind { Theme, Pattern }
 
 /// What themes and patterns have in common.
-@derive(Copy, Eq)
+@derive(Copy, Eq, bind.Pack)
 priv enum Switch { On { on: bool }, Only { on: bool }, Weight { weight: u32 } }
 
-@derive(Eq)
+@derive(Eq, bind.Pack)
 priv enum Edit {
     Screen { to: live.Screen }
     Paused { on: bool }

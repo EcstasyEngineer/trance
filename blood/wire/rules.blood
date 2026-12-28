@@ -2,7 +2,7 @@
 /// user: a show cannot carry it, and nothing a remote or `tist` can ask for changes it.
 namespace wire
 
-@derive(std.Json, Eq)
+@derive(std.Json, Eq, bind.Pack)
 @std.Json(deny_unknown_fields)
 pub struct Rules {
     pub allow: bool = false
@@ -13,7 +13,7 @@ pub struct Rules {
 }
 
 /// What the menus show about it.
-@derive(Eq)
+@derive(Eq, bind.Pack)
 pub struct Sharing {
     pub rules: Rules
     /// Remotes connected now.

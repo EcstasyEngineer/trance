@@ -1,0 +1,91 @@
+/// What the menus and the player say to each other. The menus ask one thing at a time and never wait for the answer, so
+/// a player that is busy or far away cannot freeze their window. Whoever owns the player carries it: inside `trance.exe`
+/// the `Booth`, in `tist.exe` its connection.
+namespace menu
+
+@derive(Eq)
+pub enum Question {
+    Do(live.Request)
+    /// A small picture of the screen. Only a remote asks: at the player the screen is right there.
+    Picture { side: u32 }
+    /// Whether other computers may steer this player, and setting that. Only asked inside `trance.exe`, so a remote has
+    /// no way to change it.
+    Sharing
+    Share(wire.Rules)
+    /// Only asked by `tist.exe`: which players there are, connecting to one, and leaving it.
+    Find
+    Call { place: str, code: str }
+    Leave
+}
+
+@derive(Eq, bind.Pack)
+pub enum Answer {
+    Reply(live.Reply)
+    /// As a PNG.
+    Picture(Vec<u8>)
+    Sharing(wire.Sharing)
+    Found(Vec<Seat>)
+    /// Connected, and whether to another computer.
+    Joined { name: str, far: bool }
+    /// There is nobody to ask, and why.
+    Gone { why: str }
+    /// Not an answer: something about the show is different.
+    Changed
+}
+
+/// A player to connect to.
+@derive(Eq, bind.Pack)
+pub struct Seat {
+    pub name: str
+    /// What `Call` takes.
+    pub place: str
+    /// More about it, such as its folder.
+    pub about: str = ""
+    /// The code kept from last time, or empty.
+    pub code: str = ""
+    /// On another computer, so it needs a code.
+    pub far: bool = false
+}
+
+/// What one of the menus' own steps needs from the player. `question_of` says it in public words. It is made of plain
+/// values, so that it can go to another thread as it is.
+@derive(Eq, bind.Pack)
+priv enum Ask {
+    Look
+    Change { edit: Edit }
+    Save
+    Reset
+    Play { source: str }
+    Read { pattern: str }
+    Folder { path: str }
+    Quit
+    Picture
+    Sharing
+    Share { rules: wire.Rules }
+    Find
+    Call { place: str, code: str }
+    Leave
+}
+
+/// The side of the small live picture. At this size it costs the player about two milliseconds on a thread that does not
+/// draw, and a remote gets at most two a second.
+pub const PICTURE_SIDE: u32 = 384
+
+priv fn question_of(move ask: Ask) -> Question {
+    match move ask {
+        .Look => .Do(.Look)
+        .Change { edit } => .Do(.Change { show: patch(edit) })
+        .Save => .Do(.Save)
+        .Reset => .Do(.Reset)
+        .Play { source } => .Do(.Play { source })
+        .Read { pattern } => .Do(.Read { pattern })
+        .Folder { path } => .Do(.Open { folder: path })
+        .Quit => .Do(.Quit)
+        .Picture => .Picture { side: PICTURE_SIDE }
+        .Sharing => .Sharing
+        .Share { rules } => .Share(rules)
+        .Find => .Find
+        .Call { place, code } => .Call { place, code }
+        .Leave => .Leave
+    }
+}
