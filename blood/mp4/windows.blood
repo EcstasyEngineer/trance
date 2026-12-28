@@ -1,0 +1,222 @@
+/// Media Foundation, called straight from Blood through vtable slots.
+namespace mp4
+
+@repr(C) @derive(Copy)
+priv struct Guid { a: u32, b: u16, c: u16, d: [u8; 8] }
+
+pub shareable extern service Win {
+    priv fn peek(mut to: u64, from: u64, bytes: u64) = "RtlMoveMemory"
+    priv fn put_bytes(to: u64, @ptr from: [u8], bytes: u64) = "RtlMoveMemory"
+    priv fn put_shorts(to: u64, @ptr from: [i16], bytes: u64) = "RtlMoveMemory"
+    /// Keeps COM alive for the process, unlike `CoInitializeEx`, which is tied to the calling thread.
+    priv fn mta_acquire(mut cookie: u64) -> i32 = "CoIncrementMTAUsage"
+    priv fn mta_release(cookie: u64) -> i32 = "CoDecrementMTAUsage"
+    priv fn mf_startup(version: u32, flags: u32) -> i32 = "MFStartup"
+    priv fn mf_shutdown() -> i32 = "MFShutdown"
+    priv fn mf_file(access: u32, how: u32, flags: u32, @ptr path: [u16], mut out: u64) -> i32 = "MFCreateFile"
+    priv fn mf_attributes(mut out: u64, room: u32) -> i32 = "MFCreateAttributes"
+    priv fn mf_type(mut out: u64) -> i32 = "MFCreateMediaType"
+    priv fn mf_writer(url: u64, stream: u64, attributes: u64, mut out: u64) -> i32 = "MFCreateSinkWriterFromURL"
+    priv fn mf_buffer(bytes: u32, mut out: u64) -> i32 = "MFCreateMemoryBuffer"
+    priv fn mf_sample(mut out: u64) -> i32 = "MFCreateSample"
+    priv fn file_open(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    priv fn file_write(file: u64, @ptr from: [u8], count: u32, mut done: u32, overlapped: u64) -> i32 = "WriteFile"
+    priv fn close_handle(handle: u64) -> i32 = "CloseHandle"
+    priv fn file_move(@ptr from: [u16], @ptr to: [u16], flags: u32) -> i32 = "MoveFileExW"
+    priv fn file_delete(@ptr path: [u16]) -> i32 = "DeleteFileW"
+    priv fn last_error() -> u32 = "GetLastError"
+    priv fn timer(security: u64, name: u64, flags: u32, access: u32) -> u64 = "CreateWaitableTimerExW"
+    priv fn timer_set(timer: u64, mut due: i64, period: i32, routine: u64, argument: u64, resume: i32) -> i32 = "SetWaitableTimer"
+    priv fn wait(handle: u64, ms: u32) -> u32 = "WaitForSingleObject"
+
+    @indirect priv fn call(fp: u64, this: u64) -> i32
+    @indirect priv fn set_u32(fp: u64, this: u64, key: Guid, value: u32) -> i32
+    @indirect priv fn set_u64(fp: u64, this: u64, key: Guid, value: u64) -> i32
+    @indirect priv fn set_guid(fp: u64, this: u64, key: Guid, value: Guid) -> i32
+    @indirect priv fn add_stream(fp: u64, this: u64, kind: u64, mut index: u32) -> i32
+    @indirect priv fn set_input(fp: u64, this: u64, index: u32, kind: u64, settings: u64) -> i32
+    @indirect priv fn write_sample(fp: u64, this: u64, index: u32, sample: u64) -> i32
+    @indirect priv fn give(fp: u64, this: u64, value: u64) -> i32
+    @indirect priv fn give_u32(fp: u64, this: u64, value: u32) -> i32
+    @indirect priv fn lock(fp: u64, this: u64, mut data: u64, capacity: u64, used: u64) -> i32
+}
+
+/// The end of every media type that is a four-letter code or a wave format number.
+priv const TAIL: [u8; 8] = [0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71]
+priv fn media(a: u32) -> Guid { Guid { a, b: 0, c: 0x10, d: TAIL } }
+priv const VIDEO: u32 = 0x7364_6976
+priv const AUDIO: u32 = 0x7364_7561
+priv const NV12: u32 = 0x3231_564E
+priv const H264: u32 = 0x3436_3248
+priv const HEVC: u32 = 0x4356_4548
+priv const AAC: u32 = 0x1610
+priv const PCM: u32 = 1
+
+priv const MAJOR_TYPE: Guid = Guid { a: 0x48EB_A18E, b: 0xF8C9, c: 0x4687, d: [0xBF, 0x11, 0x0A, 0x74, 0xC9, 0xF9, 0x6A, 0x8F] }
+priv const SUBTYPE: Guid = Guid { a: 0xF7E3_4C9A, b: 0x42E8, c: 0x4714, d: [0xB7, 0x4B, 0xCB, 0x29, 0xD7, 0x2C, 0x35, 0xE5] }
+priv const BITRATE: Guid = Guid { a: 0x2033_2624, b: 0xFB0D, c: 0x4D9E, d: [0xBD, 0x0D, 0xCB, 0xF6, 0x78, 0x6C, 0x10, 0x2E] }
+priv const INTERLACE: Guid = Guid { a: 0xE272_4BB8, b: 0xE676, c: 0x4806, d: [0xB4, 0xB2, 0xA8, 0xD6, 0xEF, 0xB4, 0x4C, 0xCD] }
+priv const FRAME_SIZE: Guid = Guid { a: 0x1652_C33D, b: 0xD6B2, c: 0x4012, d: [0xB8, 0x34, 0x72, 0x03, 0x08, 0x49, 0xA3, 0x7D] }
+priv const FRAME_RATE: Guid = Guid { a: 0xC459_A2E8, b: 0x3D2C, c: 0x4E44, d: [0xB1, 0x32, 0xFE, 0xE5, 0x15, 0x6C, 0x7B, 0xB0] }
+priv const PIXEL_SHAPE: Guid = Guid { a: 0xC637_6A1E, b: 0x8D0A, c: 0x4027, d: [0xBE, 0x45, 0x6D, 0x9A, 0x0A, 0xD3, 0x9B, 0xB6] }
+priv const PROFILE: Guid = Guid { a: 0xAD76_A80B, b: 0x2D5C, c: 0x4E0B, d: [0xB3, 0x75, 0x64, 0xE5, 0x20, 0x13, 0x70, 0x36] }
+priv const PRIMARIES: Guid = Guid { a: 0xDBFB_E4D7, b: 0x0740, c: 0x4EE0, d: [0x81, 0x92, 0x85, 0x0A, 0xB0, 0xE2, 0x19, 0x35] }
+priv const TRANSFER: Guid = Guid { a: 0x5FB0_FCE9, b: 0xBE5C, c: 0x4935, d: [0xA8, 0x11, 0xEC, 0x83, 0x8F, 0x8E, 0xED, 0x93] }
+priv const MATRIX: Guid = Guid { a: 0x3E23_D450, b: 0x2C75, c: 0x4D25, d: [0xA0, 0x0E, 0xB9, 0x16, 0x70, 0xD1, 0x23, 0x27] }
+priv const RANGE: Guid = Guid { a: 0xC21B_8EE5, b: 0xB956, c: 0x4071, d: [0x8D, 0xAF, 0x32, 0x5E, 0xDF, 0x5C, 0xAB, 0x11] }
+priv const SITING: Guid = Guid { a: 0x65DF_2370, b: 0xC773, c: 0x4C33, d: [0xAA, 0x64, 0x84, 0x3E, 0x06, 0x8E, 0xFB, 0x0C] }
+priv const CHANNELS: Guid = Guid { a: 0x37E4_8BF5, b: 0x645E, c: 0x4C5B, d: [0x89, 0xDE, 0xAD, 0xA9, 0xE2, 0x9B, 0x69, 0x6A] }
+priv const SAMPLE_RATE: Guid = Guid { a: 0x5FAE_EAE7, b: 0x0290, c: 0x4C31, d: [0x9E, 0x8A, 0xC5, 0x34, 0xF6, 0x8D, 0x9D, 0xBA] }
+priv const SAMPLE_BITS: Guid = Guid { a: 0xF2DE_B57F, b: 0x40FA, c: 0x4764, d: [0xAA, 0x33, 0xED, 0x4F, 0x2D, 0x1F, 0xF6, 0x69] }
+priv const BLOCK_BYTES: Guid = Guid { a: 0x322D_E230, b: 0x9EEB, c: 0x43BD, d: [0xAB, 0x7A, 0xFF, 0x41, 0x22, 0x51, 0x54, 0x1D] }
+priv const BYTES_A_SECOND: Guid = Guid { a: 0x1AAB_75C8, b: 0xCFEF, c: 0x451C, d: [0xAB, 0x95, 0xAC, 0x03, 0x4B, 0x8E, 0x17, 0x31] }
+
+priv const USE_HARDWARE: Guid = Guid { a: 0xA634_A91C, b: 0x822B, c: 0x41B9, d: [0xA4, 0x94, 0x4D, 0xE4, 0x64, 0x36, 0x12, 0xB0] }
+priv const NO_HOLDING_BACK: Guid = Guid { a: 0x08B8_45D8, b: 0x2B74, c: 0x4AFE, d: [0x9D, 0x53, 0xBE, 0x16, 0xD2, 0xD5, 0xAE, 0x4F] }
+priv const CONTAINER: Guid = Guid { a: 0x150F_F23F, b: 0x4ABC, c: 0x478B, d: [0xAC, 0x4F, 0xE1, 0x91, 0x6F, 0xBA, 0x1C, 0xCA] }
+priv const MPEG4: Guid = Guid { a: 0xDC6C_D05D, b: 0xB9D0, c: 0x40EF, d: [0xBD, 0x35, 0xFA, 0x62, 0x2C, 0x1A, 0xB2, 0x8A] }
+
+priv const RATE_CONTROL: Guid = Guid { a: 0x1C06_08E9, b: 0x370C, c: 0x4710, d: [0x8A, 0x58, 0xCB, 0x61, 0x81, 0xC4, 0x24, 0x23] }
+priv const QUALITY: Guid = Guid { a: 0xFCBF_57A3, b: 0x7EA5, c: 0x4B0C, d: [0x96, 0x44, 0x69, 0xB4, 0x0C, 0x39, 0xC3, 0x91] }
+priv const B_PICTURES: Guid = Guid { a: 0x8D39_0AAC, b: 0xDC5C, c: 0x4200, d: [0xB5, 0x7F, 0x81, 0x4D, 0x04, 0xBA, 0xBA, 0xB2] }
+
+
+priv const MF_VERSION: u32 = 0x0002_0070
+/// Without its network parts.
+priv const MF_LITE: u32 = 1
+priv const READ_WRITE: u32 = 3
+priv const REPLACE_FILE: u32 = 4
+priv const HIGH: u32 = 100
+priv const MAIN: u32 = 1
+priv const BY_BITRATE: u32 = 2
+priv const BY_QUALITY: u32 = 3
+/// 192 kbit/s, the most the encoder has.
+priv const AAC_BYTES: u32 = 24000
+
+priv const FILE_WRITE: u32 = 0x4000_0000
+priv const FILE_DELETE: u32 = 0x0001_0000
+priv const CREATE_ALWAYS: u32 = 2
+priv const OPEN_EXISTING: u32 = 3
+priv const NO_FILE: u64 = 0xffff_ffff_ffff_ffff
+priv const REPLACE: u32 = 1
+priv const FILE_NOT_FOUND: u32 = 2
+priv const HANDLE_DISK_FULL: u32 = 39
+priv const DISK_FULL: u32 = 112
+priv const PRECISE_TIMER: u32 = 2
+priv const TIMER_ALL: u32 = 0x1F_0003
+
+/// Vtable slots.
+priv const ADD_REF: u64 = 1
+priv const RELEASE: u64 = 2
+priv const SET_U32: u64 = 21
+priv const SET_U64: u64 = 22
+priv const SET_GUID: u64 = 24
+priv const SAMPLE_SET_TIME: u64 = 36
+priv const SAMPLE_SET_LENGTH: u64 = 38
+priv const SAMPLE_ADD_BUFFER: u64 = 42
+priv const BUFFER_LOCK: u64 = 3
+priv const BUFFER_UNLOCK: u64 = 4
+priv const BUFFER_SET_USED: u64 = 6
+priv const WRITER_ADD_STREAM: u64 = 3
+priv const WRITER_SET_INPUT: u64 = 4
+priv const WRITER_BEGIN: u64 = 5
+priv const WRITER_WRITE: u64 = 6
+priv const WRITER_FINALIZE: u64 = 11
+
+/// The address of method `slot` of the COM object at `this`.
+priv fn method(this: u64, slot: u64) -> u64 needs { Win } {
+    let table: u64 = 0
+    Win.peek(mut table, this, 8)
+    let fp: u64 = 0
+    Win.peek(mut fp, table + slot * 8, 8)
+    fp
+}
+
+priv fn release(this: u64) needs { Win } { if this != 0 { let _ = Win.call(method(this, RELEASE), this) } }
+
+priv fn check(hr: i32) fails { Error } {
+    if hr >= 0 { return }
+    let code = plain(hr.to_u32())
+    if code == DISK_FULL || code == HANDLE_DISK_FULL { fail .DiskFull }
+    fail .Failed { code }
+}
+
+/// Windows' own error number where the result merely wraps one.
+priv fn plain(hresult: u32) -> u32 { if hresult >> 16 == 0x8007 { hresult & 0xFFFF } else { hresult } }
+
+/// Keeps COM and Media Foundation loaded until `stop_media` gets the answer back.
+priv fn start_media() -> u64 needs { Win } fails { Error } {
+    let cookie: u64 = 0
+    check(Win.mta_acquire(mut cookie))?
+    errdefer { let _ = Win.mta_release(cookie) }
+    check(Win.mf_startup(MF_VERSION, MF_LITE))?
+    cookie
+}
+
+priv fn stop_media(cookie: u64) needs { Win } {
+    let _ = Win.mf_shutdown()
+    let _ = Win.mta_release(cookie)
+}
+
+priv fn set(this: u64, key: Guid, value: u32) needs { Win } fails { Error } {
+    check(Win.set_u32(method(this, SET_U32), this, key, value))?
+}
+
+/// Two numbers in one, as sizes and ratios are kept.
+priv fn set_pair(this: u64, key: Guid, high: u32, low: u32) needs { Win } fails { Error } {
+    check(Win.set_u64(method(this, SET_U64), this, key, high.to_u64() << 32 | low.to_u64()))?
+}
+
+priv fn set_guid(this: u64, key: Guid, value: Guid) needs { Win } fails { Error } {
+    check(Win.set_guid(method(this, SET_GUID), this, key, value))?
+}
+
+/// An empty set of attributes, which the caller releases.
+priv fn attributes() -> u64 needs { Win } fails { Error } {
+    let a: u64 = 0
+    check(Win.mf_attributes(mut a, 4))?
+    a
+}
+
+priv fn media_type(major: u32, sub: u32) -> u64 needs { Win } fails { Error } {
+    let t: u64 = 0
+    check(Win.mf_type(mut t))?
+    errdefer release(t)
+    set_guid(t, MAJOR_TYPE, media(major))?
+    set_guid(t, SUBTYPE, media(sub))?
+    t
+}
+
+/// A buffer of `bytes`, whose address is `data` while it is locked.
+@derive(Copy)
+priv struct Buffer { this: u64, data: u64, bytes: u32 }
+
+/// Whether the encoder has let go of `b`: every holder counts one, and ours is the only one left.
+priv fn idle(b: Buffer) -> bool needs { Win } {
+    let _ = Win.call(method(b.this, ADD_REF), b.this)
+    Win.call(method(b.this, RELEASE), b.this) == 1
+}
+
+priv fn buffer(bytes: u32) -> Buffer needs { Win } fails { Error } {
+    let this: u64 = 0
+    check(Win.mf_buffer(bytes, mut this))?
+    errdefer release(this)
+    Buffer { this, data: 0, bytes }
+}
+
+priv fn lock(mut b: Buffer) needs { Win } fails { Error } {
+    check(Win.lock(method(b.this, BUFFER_LOCK), b.this, mut b.data, 0, 0))?
+}
+
+/// Hands the filled buffer to the writer as one sample lasting from `from` to `to`, in units of 100 ns.
+priv fn send(writer: u64, stream: u32, b: Buffer, from: u64, to: u64) needs { Win } fails { Error } {
+    check(Win.call(method(b.this, BUFFER_UNLOCK), b.this))?
+    check(Win.give_u32(method(b.this, BUFFER_SET_USED), b.this, b.bytes))?
+    let sample: u64 = 0
+    check(Win.mf_sample(mut sample))?
+    defer release(sample)
+    check(Win.give(method(sample, SAMPLE_ADD_BUFFER), sample, b.this))?
+    check(Win.give(method(sample, SAMPLE_SET_TIME), sample, from))?
+    check(Win.give(method(sample, SAMPLE_SET_LENGTH), sample, to - from))?
+    check(Win.write_sample(method(writer, WRITER_WRITE), writer, stream, sample))?
+}

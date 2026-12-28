@@ -1,0 +1,145 @@
+/// Writes a short film with sound and reads it back through Windows' own decoder: `probe film.mp4 [name=number ..]`.
+/// Every picture is another flat colour with fine stripes at its foot, and a click falls on every half second.
+/// `n=0` only reads. `check=0` only writes, for timing. Exits 1 if anything is wrong.
+namespace mp4
+
+priv const COLOURS: [[u8; 3]; 8] = [
+    [255, 0, 0], [255, 255, 255], [0, 255, 0], [0, 0, 0], [0, 0, 255], [200, 30, 120], [128, 128, 128], [255, 220, 40],
+]
+/// Samples in a click: ten waves of 2 kHz at 48 kHz.
+priv const CLICK: u64 = 240
+
+priv fn draw(o: Options, n: u64) -> Vec<u8> {
+    let w = o.width.to_u64()
+    let h = o.height.to_u64()
+    let c = COLOURS[n % 8]
+    let px: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for y in 0..h {
+        for x in 0..w {
+            let dark = y > h - h / 4 && (x + n) / 2 % 2 == 0
+            for i in 0..3u64 { px.push(if dark { 0 } else { c[i] }) }
+            px.push(0)
+        }
+    }
+    px
+}
+
+priv fn click(t: u64, rate: u64) -> f32 {
+    let k = t % (rate / 2)
+    if k < CLICK { ((k.to_f64() * 0.2617993877991494).sin() * 0.7).to_f32() } else { 0.0 }
+}
+
+/// The right ear hears only every other click.
+priv fn heard(t: u64, rate: u64, ear: u64) -> f32 { if ear == 1 && t % rate >= rate / 2 { 0.0 } else { click(t, rate) } }
+
+priv fn write(path: str, o: Options, n: u64) -> u64 needs { Win } fails { Error } {
+    let m = open(path, o)?
+    let start = std.perf.now_ns()
+    let r = try { fill(mut m, o, n)? }
+    if r is .Err(e) { cancel(move m); fail e }
+    finish(move m)?
+    std.perf.now_ns() - start
+}
+
+priv fn fill(mut m: Movie, o: Options, n: u64) needs { Win } fails { Error } {
+    let pictures: Vec<Vec<u8>> = []
+    for i in 0..std.num.min(n, 8) { pictures.push(draw(o, i)) }
+    let rate = o.sample_rate.to_u64()
+    let some: Vec<f32> = []
+    let t: u64 = 0
+    for i in 0..n {
+        m.picture(pictures[i % 8])?
+        some.clear()
+        while t * o.fps.to_u64() < (i + 1) * o.per.to_u64() * rate {
+            some.push(heard(t, rate, 0))
+            some.push(heard(t, rate, 1))
+            t += 1
+        }
+        if rate != 0 { m.sound(some)? }
+    }
+}
+
+/// What is wrong with the film at `path`, if it should hold what `write` put there.
+priv fn faults(path: str, o: Options, n: u64) -> Vec<str> needs { Win, Back } fails { Error } {
+    let bad: Vec<str> = []
+    let count: u64 = 0
+    let off: f64 = 0.0
+    let late: u64 = 0
+    let size = (0u64, 0u64)
+    let (sound, rate) = read(path, o.sample_rate != 0) { p =>
+        size = (p.width, p.height)
+        let c = COLOURS[count % 8]
+        let r = c[0].to_f64() / 255.0
+        let b = c[2].to_f64() / 255.0
+        let y = 0.2126 * r + 0.7152 * (c[1].to_f64() / 255.0) + 0.0722 * b
+        off = std.num.max(off, (p.y - (16.0 + 219.0 * y)).abs())
+        off = std.num.max(off, (p.u - (128.0 + 224.0 * (b - y) / 1.8556)).abs())
+        off = std.num.max(off, (p.v - (128.0 + 224.0 * (r - y) / 1.5748)).abs())
+        let due = count * o.per.to_u64() * 10_000_000 / o.fps.to_u64()
+        late = std.num.max(late, if p.time > due { p.time - due } else { due - p.time })
+        count += 1
+    }?
+    if count != n { bad.push("$count pictures instead of $n") }
+    // For HEVC the reader gives the size in whole blocks and keeps the real one elsewhere.
+    if count > 0 && !(o.codec is .Hevc) && size != ((o.width.to_u64() + 1) / 2 * 2, (o.height.to_u64() + 1) / 2 * 2) { bad.push("the size is ${size.0} by ${size.1}") }
+    if off > 1.5 { bad.push("a colour is off by ${(off * 100.0).to_u64()} hundredths of a level") }
+    if late > 500 { bad.push("a picture is ${late / 10} us out of place") }
+    if o.sample_rate == 0 { return bad }
+    if rate != o.sample_rate.to_u64() { bad.push("the sound's rate is $rate"); return bad }
+    let whole = n * o.per.to_u64() * rate / o.fps.to_u64()
+    if sound.len() / 2 < whole || sound.len() / 2 > whole + 2048 { bad.push("${sound.len() / 2} samples instead of $whole") }
+    for ear in 0..2u64 {
+        let at = rate / 2
+        while at + rate / 2 < whole {
+            let best: u64 = 0
+            let most: f32 = -1.0
+            for shift in 0..201u64 {
+                let sum: f32 = 0.0
+                for k in 0..CLICK { sum += sound[(at + k + shift - 100) * 2 + ear] * click(k, rate) }
+                if sum > most { most = sum; best = shift }
+            }
+            // A click sums to 0.7 squared times half its length.
+            let there = most > 40.0
+            if there != (ear == 0 || at % rate == 0) { bad.push("ear $ear is wrong at sample $at") }
+            if there && best != 100 { bad.push("ear $ear is ${best.to_i64() - 100} samples late at sample $at") }
+            at += rate / 2
+        }
+    }
+    bad
+}
+
+priv fn value(args: [str], key: str, other: u32) -> u32 {
+    for a in args {
+        if a.starts_with(key) && a.len() > key.len() && a.byte(key.len()) == '=' {
+            return (std.num.parse_u64(a[key.len() + 1..]) ?? 0).to_u32()
+        }
+    }
+    other
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() == 0 { std.sys.Stdio.eprintln("probe film.mp4 [w= h= fps= per= n= quality= bitrate= rate= hevc= hardware= check=]"); return 1 }
+    let n = value(args, "n", 180).to_u64()
+    let o = Options {
+        width: value(args, "w", 1280), height: value(args, "h", 720), fps: value(args, "fps", 60), per: value(args, "per", 1)
+        quality: value(args, "quality", 80), bitrate: value(args, "bitrate", 0), sample_rate: value(args, "rate", 48000)
+        codec: if value(args, "hevc", 0) == 1 { .Hevc } else { .H264 }, hardware: value(args, "hardware", 1) == 1
+    }
+    provide { std.Unsafe } { provide { Win, Back } {
+        let r = try {
+            if n > 0 {
+                let ns = write(args[0], o, n)?
+                std.sys.Stdio.eprintln("wrote $n pictures, ${ns / n / 1000} us each")
+            }
+            if value(args, "check", 1) == 1 { faults(args[0], o, n)? } else { [] }
+        }
+        match r {
+            .Err(e) => { std.sys.Stdio.eprintln(Error.text(e)); 1 }
+            .Ok(bad) => {
+                for b in bad { std.sys.Stdio.eprintln(b) }
+                if bad.is_empty() { 0 } else { 1 }
+            }
+        }
+    } }
+}

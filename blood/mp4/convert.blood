@@ -1,0 +1,142 @@
+/// RGBA to NV12: BT.709, limited range, chroma sited on the left as players expect.
+namespace mp4.convert
+
+// Weights of red, green and blue times 32768. Each row of chroma weights sums to nothing, so greys stay grey.
+priv const Y_R: i32 = 5983
+priv const Y_G: i32 = 20127
+priv const Y_B: i32 = 2032
+priv const U_R: i32 = -3298
+priv const U_G: i32 = -11094
+priv const U_B: i32 = 14392
+priv const V_R: i32 = 14392
+priv const V_G: i32 = -13072
+priv const V_B: i32 = -1320
+/// The offset of 16 and one half, for rounding.
+priv const Y_BASE: i32 = 540672
+/// The offset of 128 and one half. Chroma adds up eight weights, so it is shifted three further.
+priv const UV_BASE: i32 = 33685504
+
+/// Two 16-bit weights as one lane, for `madd`.
+priv fn pair(low: i32, high: i32) -> simd<i16, 16> {
+    let l = low.to_i16()
+    let h = high.to_i16()
+    std.simd.i16x16.from_array([l, h, l, h, l, h, l, h, l, h, l, h, l, h, l, h])
+}
+
+/// Red and blue of eight pixels, and green.
+@inline(always)
+priv fn red_blue(px: [u8], at: u64) -> simd<i16, 16> { std.simd.i16x16.load(px, at) & std.simd.i16x16.splat(255) }
+
+@inline(always) @overflow(wrap)
+priv fn green(px: [u8], at: u64) -> simd<i16, 16> {
+    std.simd.i16x16.load(px, at) >> std.simd.i16x16.splat(8) & pair(255, 0)
+}
+
+@inline(always) @overflow(wrap)
+priv fn luma8(px: [u8], at: u64) -> simd<i32, 8> {
+    let rb = std.simd.i16x16.madd(red_blue(px, at), pair(Y_R, Y_B))
+    let g = std.simd.i16x16.madd(green(px, at), pair(Y_G, 0))
+    rb + g + std.simd.i32x8.splat(Y_BASE) >> std.simd.i32x8.splat(15)
+}
+
+/// Within each half, bytes 0 4 8 12, then 2 6 10 14, 1 5 9 13 and 3 7 11 15.
+priv const GATHER: [u8; 32] = [
+    0, 4, 8, 12, 2, 6, 10, 14, 1, 5, 9, 13, 3, 7, 11, 15, 0, 4, 8, 12, 2, 6, 10, 14, 1, 5, 9, 13, 3, 7, 11, 15,
+]
+
+/// Brings the two halves of each run of eight together.
+@inline(always)
+priv fn join(v: simd<i32, 8>) -> simd<i32, 8> {
+    let a = std.simd.i32x8.to_array(v)
+    std.simd.i32x8.from_array([a[0], a[4], a[1], a[5], a[2], a[6], a[3], a[7]])
+}
+
+/// The luma of one row.
+@inline(never) @overflow(wrap)
+pub fn luma(px: [u8], mut out: [u8]) {
+    let w = out.len()
+    let gather = std.simd.u8x32.from_array(GATHER)
+    let x: u64 = 0
+    while x + 32 <= w {
+        let at = x * 4
+        let a = luma8(px, at) | luma8(px, at + 64) << std.simd.i32x8.splat(8)
+        let b = luma8(px, at + 32) | luma8(px, at + 96) << std.simd.i32x8.splat(8)
+        std.simd.i32x8.store(a | b << std.simd.i32x8.splat(16), mut out, x)
+        std.simd.u8x32.store(std.simd.u8x32.swizzle(std.simd.u8x32.load(out, x), gather), mut out, x)
+        std.simd.i32x8.store(join(std.simd.i32x8.load(out, x)), mut out, x)
+        x += 32
+    }
+    while x < w {
+        let p = px[x * 4..x * 4 + 4]
+        out[x] = (Y_R * p[0].to_i32() + Y_G * p[1].to_i32() + Y_B * p[2].to_i32() + Y_BASE >> 15).to_u8()
+        x += 1
+    }
+}
+
+/// Red and blue of eight pixels from two rows, each the sum of eight weights: twice itself and once each neighbour.
+@inline(always) @overflow(wrap)
+priv fn blur_red_blue(top: [u8], low: [u8], at: u64) -> simd<i16, 16> {
+    let side = red_blue(top, at - 4) + red_blue(low, at - 4) + red_blue(top, at + 4) + red_blue(low, at + 4)
+    let mid = red_blue(top, at) + red_blue(low, at)
+    side + mid + mid
+}
+
+@inline(always) @overflow(wrap)
+priv fn blur_green(top: [u8], low: [u8], at: u64) -> simd<i16, 16> {
+    let side = green(top, at - 4) + green(low, at - 4) + green(top, at + 4) + green(low, at + 4)
+    let mid = green(top, at) + green(low, at)
+    side + mid + mid
+}
+
+/// Eight chroma pairs from sixteen pixels, each in the low half of a lane, in the order 0 4 1 5 2 6 3 7. Starting the
+/// later eight pixels one early puts the wanted ones in the lanes the first eight leave free.
+@inline(always) @overflow(wrap)
+priv fn chroma8(top: [u8], low: [u8], at: u64) -> simd<i32, 8> {
+    let first = std.simd.i16x16.from_array([-1, -1, 0, 0, -1, -1, 0, 0, -1, -1, 0, 0, -1, -1, 0, 0])
+    let rb = blur_red_blue(top, low, at) & first | blur_red_blue(top, low, at + 28) & ~first
+    let g = blur_green(top, low, at) & first | blur_green(top, low, at + 28) & ~first
+    let base = std.simd.i32x8.splat(UV_BASE)
+    let u = std.simd.i16x16.madd(rb, pair(U_R, U_B)) + std.simd.i16x16.madd(g, pair(U_G, 0)) + base
+    let v = std.simd.i16x16.madd(rb, pair(V_R, V_B)) + std.simd.i16x16.madd(g, pair(V_G, 0)) + base
+    u >> std.simd.i32x8.splat(18) | v >> std.simd.i32x8.splat(18) << std.simd.i32x8.splat(8)
+}
+
+/// Within each half, 16-bit words 0 4 2 6 1 5 3 7.
+priv const WEAVE: [u8; 32] = [
+    0, 1, 8, 9, 4, 5, 12, 13, 2, 3, 10, 11, 6, 7, 14, 15, 0, 1, 8, 9, 4, 5, 12, 13, 2, 3, 10, 11, 6, 7, 14, 15,
+]
+
+/// One pair, for the pixel at `x` and its neighbours, or itself where there is none.
+@overflow(wrap)
+priv fn chroma1(top: [u8], low: [u8], mut out: [u8], x: u64) {
+    let left = (if x == 0 { 0 } else { x - 1 }) * 4
+    let right = std.num.min(x * 4 + 4, top.len() - 4)
+    let sum: [i32; 3] = [0; 3]
+    for c in 0..3u64 {
+        let side = top[left + c].to_i32() + low[left + c].to_i32() + top[right + c].to_i32() + low[right + c].to_i32()
+        sum[c] = side + 2 * (top[x * 4 + c].to_i32() + low[x * 4 + c].to_i32())
+    }
+    out[x] = (U_R * sum[0] + U_G * sum[1] + U_B * sum[2] + UV_BASE >> 18).to_u8()
+    out[x + 1] = (V_R * sum[0] + V_G * sum[1] + V_B * sum[2] + UV_BASE >> 18).to_u8()
+}
+
+/// The chroma of two rows. `out` holds a pair for every two pixels, the last of which may lack its second.
+@inline(never) @overflow(wrap)
+pub fn chroma(top: [u8], low: [u8], mut out: [u8]) {
+    let w = top.len() / 4
+    let weave = std.simd.u8x32.from_array(WEAVE)
+    chroma1(top, low, mut out, 0)
+    let x: u64 = 2
+    while x + 32 <= w {
+        let at = x * 4
+        let both = chroma8(top, low, at) | chroma8(top, low, at + 64) << std.simd.i32x8.splat(16)
+        std.simd.i32x8.store(both, mut out, x)
+        std.simd.u8x32.store(std.simd.u8x32.swizzle(std.simd.u8x32.load(out, x), weave), mut out, x)
+        std.simd.i32x8.store(join(std.simd.i32x8.load(out, x)), mut out, x)
+        x += 32
+    }
+    while x < w {
+        chroma1(top, low, mut out, x)
+        x += 2
+    }
+}
