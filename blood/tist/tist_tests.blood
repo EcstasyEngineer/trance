@@ -376,7 +376,7 @@ test "check finds what is wrong with a show and where" {
         put("$root/coast/none.jpg", "")?
         put("$root/bad.pattern", "pattern bad for 64f {\n  every 8 { image primary }\n}")?
         put("$root/beat.pattern", "pattern beat for beats 4 { every beats 1 { image primary } }")?
-        put("$root/show.json", "{\"themes\":{\"cost\":{}},\"inputs\":{\"depth\":7,\"dpeth\":1,\"words\":0.5}}")?
+        put("$root/show.json", "{\"sound\":{\"bed\":[]},\"themes\":{\"cost\":{}},\"inputs\":{\"depth\":7,\"dpeth\":1,\"words\":0.5}}")?
         let found = [note_text(n) for n in check(root)?]
         let expected: Vec<str> = [
             "bad.pattern:2:", "there is no theme \"cost\"", "beat.pattern:1:", "inputs.depth is 7, but it goes from 0 to ", "inputs.dpeth: no pattern reads it; did you mean depth?",
@@ -385,7 +385,7 @@ test "check finds what is wrong with a show and where" {
         for e in expected { assert found.any({ f => f.contains(e) }) }
         assert found.len() == expected.len()
 
-        // A beat makes the pattern that needs one right.
+        // A pattern that follows the beat is right as soon as there is one, as there is unless a show says otherwise.
         put("$root/show.json", "{\"sound\":{\"bed\":[{\"hz\":200,\"pulse\":5}]}}")?
         assert !check(root)?.any({ n => n.file.starts_with("beat") })
         assert check("$root/bad.pattern")?.len() == 1 && check("$root/drift.pattern")?.is_empty()

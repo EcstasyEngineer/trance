@@ -195,6 +195,17 @@ priv const MAX_DEPTH: u32 = 64
 /// no limit and runs out of memory instead.
 priv const MAX_SEGMENTS: u64 = 16_384
 
+/// Most statements a pattern may hold once its ramps are unrolled. Segments alone do not bound it: a pattern can come
+/// from a remote, and 30 KB of text in the body of a long ramp would take all the memory there is.
+priv const MAX_STATEMENTS: u64 = 16_384
+
+/// Most text a ramp's repeats may come to together, names included. The largest built-in ramp comes to 28 KB.
+priv const MAX_UNROLLED: u64 = 524_288
+
+/// Most statements that draw, not counting a ramp's repeats, of which one is on at a time. So no frame can have more
+/// layers than this.
+priv const MAX_LAYERS: u64 = 64
+
 /// A named clock (pattern, cadence, burst or branch) or register scope (pattern or ramp segment). `len` is its span in
 /// frames, 0 when unknown; `open` marks one whose end nobody can know, so nothing may normalise against it; `seq` marks a
 /// pattern that runs its children in turn.
@@ -210,6 +221,11 @@ priv struct Parser {
     next_id: u32 = 0
     depth: u32 = 0
     segments: u64 = 0
+    statements: u64 = 0
+    unrolled: u64 = 0
+    layers: u64 = 0
+    /// Inside a ramp's second segment or a later one.
+    again: u32 = 0
     /// What `this` and `over NAME` search, innermost last.
     clocks: Vec<Scope>
     /// What bare and qualified register names search, innermost last.
@@ -750,6 +766,15 @@ priv fn Parser.env_segment(mut p: Parser, what: str) -> f32 fails { Fault } {
 priv fn parse_statement(mut p: Parser, span: u32, mut effects: Vec<core.Effect>, mut children: Vec<core.Node>, mut warnings: Vec<str>) fails { Fault } {
     let at = p.c.at
     let word = p.c.peek_word()
+    p.statements += 1
+    if p.statements > MAX_STATEMENTS { fail fault("a pattern can hold at most $MAX_STATEMENTS statements, counting each step of a ramp", at) }
+    if p.again == 0 {
+        match word {
+            "spiral" | "draw" | "image" | "word" | "line" | "caption" | "subtext" => p.layers += 1
+            _ => {}
+        }
+        if p.layers > MAX_LAYERS { fail fault("a pattern can draw at most $MAX_LAYERS things", at) }
+    }
     match word {
         "pattern" | "every" | "burst" => {
             if p.depth == MAX_DEPTH { fail fault("patterns, cadences and bursts nest more than $MAX_DEPTH deep", at) }
@@ -1134,6 +1159,8 @@ priv fn parse_ramp(mut p: Parser, span: u32, mut warnings: Vec<str>) -> core.Nod
     let open = p.c.at
     p.c.skip_body()?
     let close = p.c.at - 1
+    p.unrolled += (close - open + name.len()) * lengths.len()
+    if p.unrolled > MAX_UNROLLED { fail fault("a ramp repeats its body for each step, and this comes to more than $MAX_UNROLLED characters", at) }
     let segments: Vec<core.Node> = Vec.with_capacity(lengths.len())
     for i in 0..lengths.len() {
         let len = lengths[i]
@@ -1142,6 +1169,7 @@ priv fn parse_ramp(mut p: Parser, span: u32, mut warnings: Vec<str>) -> core.Nod
         p.clocks.push(Scope { name: segment.clone(), id: id.clone(), len })
         p.regs.push(Scope { name: segment, id: id.clone(), len })
         p.c.at = open
+        if i > 0 { p.again += 1 }
         let effects: Vec<core.Effect> = []
         let children: Vec<core.Node> = []
         loop {
@@ -1149,6 +1177,7 @@ priv fn parse_ramp(mut p: Parser, span: u32, mut warnings: Vec<str>) -> core.Nod
             if p.c.at >= close { break }
             parse_statement(mut p, len, mut effects, mut children, mut warnings)?
         }
+        if i > 0 { p.again -= 1 }
         p.clocks.truncate(p.clocks.len() - 1)
         p.regs.truncate(p.regs.len() - 1)
         segments.push(occurrence(move id, len, move effects, move children))

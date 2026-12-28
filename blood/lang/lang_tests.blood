@@ -339,3 +339,17 @@ test "deep and endless expressions are refused, not a stack overflow" {
     let long = std.text.join(Vec.filled<str>(1001, "-"), "")
     assert refusal("pattern p for 64f { image primary zoom [${long}1] }").ends_with("an expression can have at most 1000 characters")
 }
+
+test "what a pattern unrolls into is bounded, however it is written" {
+    let body = ""
+    for _ in 0..60 { body.push("anim x ") }
+    assert refusal("pattern p for 40000f { every ramp 2f -> 1f steps 600 { ${body.replace("x", "primary")} } }").ends_with("a pattern can hold at most 16384 statements, counting each step of a ramp")
+    let long = ""
+    for _ in 0..300 { long.push("0.5 + ") }
+    assert refusal("pattern p for 40000f { every ramp 2f -> 1f steps 1000 { image primary zoom [${long[..900]} 0.5] } }").contains("more than 524288 characters")
+    let many = ""
+    for _ in 0..65 { many.push("word primary ") }
+    assert refusal("pattern p for 400f { $many }").ends_with("a pattern can draw at most 64 things")
+    // Each of a ramp's steps draws the same things in turn, so they count once.
+    assert refusal("pattern p for 4000f { every ramp 9f -> 1f steps 200 { image primary } }").is_empty()
+}
