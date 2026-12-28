@@ -222,21 +222,21 @@ priv fn row_of(s: live.Show, kind: Kind, name: str) -> Row {
     }
 }
 
-/// The lottery that picks what plays next. `only` narrows it, and off beats both.
+/// The lottery that picks what plays next. `only` narrows it, also when what has it is off or gone, and off beats both.
 @derive(Copy, Eq)
-priv struct Pool { onlys: u64 = 0, total: u64 = 0 }
+priv struct Pool { narrowed: bool = false, onlys: u64 = 0, total: u64 = 0 }
+
+/// The same rule as `show.weight_of`, by which the player goes; a test holds the two together.
+@budget(max_heap_allocs: 0)
+priv fn counts_for(p: Pool, r: Row) -> u32 { if !r.on || (p.narrowed && !r.only) { 0 } else if r.only { std.num.max(r.weight, 1) } else { r.weight } }
 
 priv fn pool_of(s: live.Show, kind: Kind, found: Vec<str>) -> Pool {
-    let p = Pool {}
-    let all: u64 = 0
-    let some: u64 = 0
+    let p = Pool { narrowed: !onlys(s, kind).is_empty() }
     for n in found {
         let r = row_of(s, kind, n)
-        if !r.on { continue }
-        all += r.weight.to_u64()
-        if r.only { p.onlys += 1; some += r.weight.to_u64() }
+        p.total += counts_for(p, r).to_u64()
+        if r.on && r.only { p.onlys += 1 }
     }
-    p.total = if p.onlys > 0 { some } else { all }
     p
 }
 
@@ -244,8 +244,7 @@ priv fn pool_of(s: live.Show, kind: Kind, found: Vec<str>) -> Pool {
 @budget(max_heap_allocs: 0)
 priv fn share_of(p: Pool, r: Row) -> Option<f32> {
     if p.total == 0 { return .None }
-    if !r.on || (p.onlys > 0 && !r.only) { return .Some(0.0) }
-    .Some(r.weight.to_f32() * 100.0 / p.total.to_f32())
+    .Some(counts_for(p, r).to_f32() * 100.0 / p.total.to_f32())
 }
 
 /// Every name that has `only` set, found or not, since a leftover one still narrows the rest.

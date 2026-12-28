@@ -145,7 +145,25 @@ priv fn gone_page(mut v: ui.View<Act>, m: Model) {
     } else { heading(mut v, k, "One moment", "The player has not answered yet.") }
     if m.draft is .Some(d) { if dirty(d) {
         banner(mut v, k, "draft", .Warn, "The pattern you were editing is still here, and is not saved. It comes back with the player.")
+        leaving(mut v, k, d)
     } }
+}
+
+/// What to do with an open pattern that stands in the way.
+priv fn leaving(mut v: ui.View<Act>, k: Look, d: Draft) {
+    if d.leaving is .None { return }
+    question(mut v, k, "leaving", "This pattern is not saved. What should happen to it?", ("keep", "Keep editing", .KeepPattern), ("drop", "Throw it away", .DropPattern))
+}
+
+/// Something is about to be lost: whether to keep it, and the way on.
+priv fn question(mut v: ui.View<Act>, k: Look, key: str, words: str, move keep: (str, str, Act), move lose: (str, str, Act)) {
+    v.row(key, ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        banner(mut v, k, "words", .Warn, words)
+        let (name, label, act) = move keep
+        button(mut v, k, name, label, .Plain, true, move act)
+        let (name, label, act) = move lose
+        button(mut v, k, name, label, .Danger, true, move act)
+    }
 }
 
 /// Where `tist.exe` starts: every player it knows of, one press away, and room for another.
@@ -380,7 +398,8 @@ priv fn row_fit(mut v: ui.View<Act>) -> (f32, u64) {
 priv fn list_row(mut v: ui.View<Act>, m: Model, kind: Kind, name: str, pool: Pool, tagged: str, open: bool) {
     let k = m.look
     let r = row_of(m.show, kind, name)
-    let share = share_of(pool, r)
+    // One that is broken and never played is not in the draw.
+    let share: Option<f32> = if kind == .Pattern && !m.now.found_patterns.contains(name) { .Some(0.0) } else { share_of(pool, r) }
     let lit = if share is .Some(p) { p > 0.0 } else { false }
     let (bar_w, letters) = row_fit(mut v)
     let shown = theme_label(name)
@@ -470,9 +489,14 @@ priv fn pager(mut v: ui.View<Act>, k: Look, page: u64, count: u64, turn: |u64| -
 /// What both lists share: the rows that match, a page at a time.
 priv fn rows(mut v: ui.View<Act>, m: Model, kind: Kind, found: Vec<str>) {
     let k = m.look
-    let pool = pool_of(m.show, kind, found)
-    if pool.total == 0 && !found.is_empty() { banner(mut v, k, "nothing", .Warn, "Nothing here can play. Turn one on, or clear Only.") }
-    else if pool.onlys > 0 { banner(mut v, k, "only", .Good, if pool.onlys == 1 { "Only one is playing. Press its Only again to let the rest back in." } else { "Only ${pool.onlys} are playing. Clear their Only to let the rest back in." }) }
+    let pool = pool_of(m.show, kind, if kind == .Pattern { m.now.found_patterns } else { found })
+    if pool.narrowed {
+        v.row("only", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            if pool.onlys == 0 { banner(mut v, k, "words", .Warn, "Only is set for something that is off or gone, so nothing here can play.") }
+            else { banner(mut v, k, "words", .Good, if pool.onlys == 1 { "Only one is playing." } else { "Only ${pool.onlys} are playing." }) }
+            button(mut v, k, "clear", "Clear Only", .Plain, true, .Set { edit: .Alone { kind, name: .None, was: onlys(m.show, kind) }, done: true })
+        }
+    } else if pool.total == 0 && !found.is_empty() { banner(mut v, k, "nothing", .Warn, "Nothing here can play. Turn one on, or give it more weight.") }
     let hits: u64 = 0
     let first = m.page * PAGE
     card(mut v, k, "list") { mut v =>
@@ -502,12 +526,12 @@ priv fn rows(mut v: ui.View<Act>, m: Model, kind: Kind, found: Vec<str>) {
 priv fn patterns_page(mut v: ui.View<Act>, m: Model) {
     let k = m.look
     v.row("head", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
-        heading(mut v, k, "Patterns", "Patterns take turns. A longer bar comes up more often; the percentage is its real chance.")
+        heading(mut v, k, "Patterns", "Patterns take turns. A longer bar comes up more often; the percentage is its share of the draw.")
         button(mut v, k, "new", "New pattern", .Plain, true, .NewPattern)
     }
     refused(mut v, m)
     tools(mut v, m, .Pattern, m.now.found_patterns)
-    rows(mut v, m, .Pattern, m.now.found_patterns)
+    rows(mut v, m, .Pattern, patterns_of(m))
 }
 
 priv fn themes_page(mut v: ui.View<Act>, m: Model) {
@@ -670,14 +694,11 @@ priv fn editor(mut v: ui.View<Act>, m: Model, d: Draft) {
         button(mut v, k, "try", if d.trying { "Stop trying it" } else { "Try it" }, .Plain, d.readable, .Try { on: !d.trying })
         if !m.far { button(mut v, k, "save", "Save pattern", .Strong, d.readable && (changed || d.fresh), .SavePattern) }
     }
-    if d.leaving { v.row("leaving", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-        banner(mut v, k, "words", .Warn, "This pattern is not saved. What should happen to it?")
-        button(mut v, k, "keep", "Keep editing", .Plain, true, .KeepPattern)
-        button(mut v, k, "drop", "Throw it away", .Danger, true, .DropPattern)
-    } }
+    leaving(mut v, k, d)
+    if !m.far && d.home != m.now.folder { banner(mut v, k, "home", .Good, "This pattern belongs to ${tail(d.home, 60)}, and is saved there.") }
     if !d.trouble.is_empty() { banner(mut v, k, "trouble", .Bad, d.trouble) }
     if d.builtin && changed { banner(mut v, k, "builtin", .Good, "${d.name} came with trance. Saving puts your version in the show's folder, and it plays instead of the original. Delete the file to have the original back.") }
-    if d.moved { banner(mut v, k, "moved", .Warn, "Something else changed this file since you opened it. Save again to replace it with yours.") }
+    if d.moved { banner(mut v, k, "moved", .Warn, if d.fresh || d.builtin { "There is a file with this name already. Save again to replace it with yours." } else { "Something else changed this file since you opened it. Save again to replace it with yours." }) }
     let fault = fault_shown(m, d)
     if d.readable {
         let used: f32 = 52.0 + 30.0 + 12.0 + 28.0 + 30.0
@@ -870,8 +891,13 @@ priv fn way(mut v: ui.View<Act>, k: Look, i: u64, name: str, what: str) {
 
 priv fn show_page(mut v: ui.View<Act>, m: Model) {
     let k = m.look
-    heading(mut v, k, "Show", "A show is a folder: pictures, clips, words and patterns. Settings are in show.json, and only when you save.")
+    heading(mut v, k, "Show", "A show is a folder: pictures, clips, words and patterns. Settings go into its settings file, usually show.json, and only when you save.")
     refused(mut v, m)
+    let lost = losses(m)
+    if !lost.is_empty() {
+        let label = if m.losing is .Some(.Quit) { "Quit anyway" } else { "Switch anyway" }
+        question(mut v, k, "losing", lost, ("keep", "Not now", .KeepAll), ("lose", label, .Lose))
+    }
     let notes = m.now.notes
     if !notes.is_empty() {
         eyebrow(mut v, k, "notes-title", if notes.len() == 1 { "1 problem" } else { "${notes.len()} problems" })
@@ -936,5 +962,5 @@ priv fn remote_page(mut v: ui.View<Act>, m: Model) {
             para(mut v, "words", if s.addresses.is_empty() { "This computer has no network address now." } else { "This computer is ${std.text.join(s.addresses, " or ")}." }, 13.0, k.muted)
         }
     }
-    para(mut v, "about", "Whoever has the code can steer and see this show, but not open other folders, reach your files or quit. A new code disconnects every remote. Use it on a home network you trust: the encryption has not been checked by outside experts. Across the internet, use a VPN such as Tailscale or WireGuard.", 12.5, k.muted)
+    para(mut v, "about", "Whoever has the code can steer this show and see it, also while it is hidden here, but not open other folders, reach your files or quit. A new code disconnects every remote. Use it on a home network you trust: the encryption has not been checked by outside experts. Across the internet, use a VPN such as Tailscale or WireGuard.", 12.5, k.muted)
 }

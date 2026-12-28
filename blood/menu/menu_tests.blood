@@ -393,13 +393,14 @@ test "unsaved text is never dropped without asking, and a file changed elsewhere
         act(mut r, .Open { kind: .Pattern, name: "drift" })
         act(mut r, .Sheet { touch: .Text { text: "mine " }, grid: Grid {} })
         act(mut r, .Back)
-        if r.b.m.draft is .Some(d) { assert d.leaving } else { assert false }
+        if r.b.m.draft is .Some(d) { assert d.leaving is .Some(_) } else { assert false }
         act(mut r, .Go { to: .Now })
         act(mut r, .Go { to: .Patterns })
         assert words(r).starts_with("mine ")
-        if r.b.m.draft is .Some(_) { with_draft(mut r.b.m) { mut _m, mut d => d.stamp += 5 } }
+        let theirs = "$DRIFT# theirs\n"
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(theirs))?
         act(mut r, .SavePattern)
-        assert std.sys.Fs.read_text(path)? == DRIFT
+        assert std.sys.Fs.read_text(path)? == theirs
         act(mut r, .SavePattern)
         assert std.sys.Fs.read_text(path)?.starts_with("mine ")
         act(mut r, .NewPattern)
@@ -409,6 +410,175 @@ test "unsaved text is never dropped without asking, and a file changed elsewhere
         act(mut r, .Type { slot: .Name, text: "coast/tide" })
         act(mut r, .SavePattern)
         assert std.sys.Fs.read_text("D:/shows/evening/coast/tide.pattern")? == starter()
+    }
+}
+
+test "an open pattern stays with the show it came from" {
+    provide { std.sys.MemFs, show.Disk.Plain } {
+        furnish()?
+        std.sys.Fs.make_dir_all("D:/shows/other")?
+        let r = rig(.Patterns)
+        act(mut r, .Open { kind: .Pattern, name: "drift" })
+        act(mut r, .Sheet { touch: .Text { text: "mine " }, grid: Grid {} })
+        act(mut r, .Go { to: .Show })
+        r.b.f.now.folder = "D:/shows/other"
+        r.b.m.fresh = true
+        act(mut r, .Go { to: .Patterns })
+        assert r.b.m.now.folder == "D:/shows/other" && r.w.rect_of(ui.key("root").child("body").child("editor").child("home")) is .Some(_)
+        act(mut r, .SavePattern)
+        assert !std.sys.Fs.exists("D:/shows/other/drift.pattern")? && std.sys.Fs.read_text("D:/shows/evening/drift.pattern")?.starts_with("mine ")
+    }
+}
+
+test "leaving a player asks about an unsaved pattern first, and takes back what was tried" {
+    provide { std.sys.MemFs, show.Disk.Plain } {
+        let r = rig_with(bench(true, 0), WIDTH, HEIGHT)
+        act(mut r, .Call { place: "living-room", code: "x" })
+        act(mut r, .Go { to: .Patterns })
+        act(mut r, .Open { kind: .Pattern, name: "drift" })
+        act(mut r, .Sheet { touch: .Text { text: "# mine\n" }, grid: Grid {} })
+        act(mut r, .Try { on: true })
+        act(mut r, .Go { to: .Now })
+        let _ = heard(mut r)
+        act(mut r, .Leave)
+        act(mut r, .Leave)
+        assert r.b.m.joined == "living-room" && words(r).starts_with("# mine") && r.b.m.section == .Patterns
+        act(mut r, .KeepPattern)
+        // It asks as well while the player is lost.
+        r.b.f.gone = true
+        r.b.now += 5000
+        act(mut r, .Leave)
+        assert r.b.m.joined == "living-room" && r.w.rect_of(page_id(r.b.m).child("leaving")) is .Some(_)
+        r.b.f.gone = false
+        r.b.now += 5000
+        after(mut r)
+        let _ = heard(mut r)
+        act(mut r, .DropPattern)
+        assert choosing(r.b.m) && r.b.m.draft is .None && heard(mut r) == [live.Request.Play { source: "" }]
+    }
+}
+
+test "quitting and switching ask first when something would be lost" {
+    provide { std.sys.MemFs, show.Disk.Plain } {
+        furnish()?
+        let r = rig(.Show)
+        let page = page_id(r.b.m)
+        act(mut r, .QuitPlayer)
+        assert heard(mut r).contains(live.Request.Quit)
+        act(mut r, .Set { edit: .Mute { on: true }, done: true })
+        act(mut r, .QuitPlayer)
+        act(mut r, .QuitPlayer)
+        assert !heard(mut r).contains(live.Request.Quit)
+        press(mut r, page.child("losing").child("keep"))
+        assert r.w.rect_of(page.child("losing")) is .None
+        act(mut r, .Type { slot: .Folder, text: "D:/shows/other" })
+        act(mut r, .Enter { slot: .Folder })
+        assert !heard(mut r).any({ x => x is .Open { .. } }) && r.w.rect_of(page.child("losing")) is .Some(_)
+        // Saved in the meantime, there is nothing to lose and nothing to ask.
+        act(mut r, .SaveShow)
+        assert r.w.rect_of(page.child("losing")) is .None
+        act(mut r, .Set { edit: .Mute { on: false }, done: true })
+        assert r.w.rect_of(page.child("losing")) is .None
+        act(mut r, .Type { slot: .Folder, text: "D:/shows/other" })
+        act(mut r, .Enter { slot: .Folder })
+        press(mut r, page.child("losing").child("lose"))
+        assert heard(mut r).contains(live.Request.Open { folder: "D:/shows/other" })
+        act(mut r, .Reset)
+        // A pattern half written counts too.
+        act(mut r, .Go { to: .Patterns })
+        act(mut r, .NewPattern)
+        act(mut r, .Go { to: .Show })
+        act(mut r, .QuitPlayer)
+        assert !heard(mut r).contains(live.Request.Quit)
+        press(mut r, page.child("losing").child("lose"))
+        assert heard(mut r).contains(live.Request.Quit)
+    }
+}
+
+test "a pattern file is known by the name it really has, and one too long to read again is not written" {
+    provide { std.sys.MemFs, show.Disk.Plain } {
+        furnish()?
+        let path = "D:/shows/evening/Loud.PATTERN"
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(DRIFT))?
+        let r = rig(.Patterns)
+        act(mut r, .Open { kind: .Pattern, name: "Loud" })
+        assert words(r) == DRIFT
+        std.sys.Fs.write_atomic(path, std.bytes.of_str("$DRIFT# theirs\n"))?
+        std.sys.Fs.set_times(path, .Omit, .Now)?
+        assert follow_disk(mut r.b.m) && words(r).ends_with("# theirs\n")
+        act(mut r, .Sheet { touch: .Text { text: "mine " }, grid: Grid {} })
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(DRIFT))?
+        act(mut r, .SavePattern)
+        assert std.sys.Fs.read_text(path)? == DRIFT
+        act(mut r, .SavePattern)
+        assert std.sys.Fs.read_text(path)?.starts_with("mine ") && !std.sys.Fs.exists("D:/shows/evening/Loud.pattern")?
+        let before = std.sys.Fs.read_text(path)?
+        with_draft(mut r.b.m) { mut _m, mut d => d.sheet.text = "#".repeat(MAX_PATTERN + 1) }
+        act(mut r, .SavePattern)
+        act(mut r, .SavePattern)
+        assert std.sys.Fs.read_text(path)? == before
+        if r.b.m.draft is .Some(d) { assert d.trouble.contains("1 MB") } else { assert false }
+    }
+}
+
+test "an answer for a pattern that is no longer open changes nothing" {
+    provide { std.sys.MemFs, show.Disk.Plain } {
+        furnish()?
+        let b = bench(false, 0)
+        perform(mut b, .Open { kind: .Pattern, name: "drift" })
+        b.m.sent = .Some(.Read { pattern: "parallel" })
+        let _ = got(mut b.m, .Reply(.Source { text: "something else" }))
+        if b.m.draft is .Some(d) { assert d.sheet.text == DRIFT && !d.builtin } else { assert false }
+    }
+}
+
+test "a new pattern that is broken is on the list, to be put right" {
+    provide { std.sys.MemFs, show.Disk.Plain } {
+        furnish()?
+        let b = bench(false, 0)
+        // The player has nothing of it to play, only its note.
+        b.f.now.found_patterns = ["drift", "tide"]
+        b.m.fresh = true
+        b.m.section = .Patterns
+        let r = rig_with(move b, WIDTH, HEIGHT)
+        press(mut r, row_id(r, 2).child("open").child("hit"))
+        assert words(r) == BROKEN
+    }
+}
+
+test "the lists say what can play, as the show's folder decides it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, show.Disk.Plain } {
+        for name in ["a", "b", "c"] {
+            std.sys.Fs.make_dir_all("/s/$name")?
+            std.sys.Fs.write_atomic("/s/$name/x.png", b"1"[..])?
+        }
+        let found: Vec<str> = ["a", "b", "c"]
+        for text in [
+            "{}", "{\"a\":{\"on\":false},\"b\":{\"weight\":3}}", "{\"a\":{\"only\":true,\"weight\":0}}", "{\"a\":{\"only\":true,\"on\":false}}"
+            "{\"gone\":{\"only\":true}}", "{\"a\":{\"only\":true,\"weight\":0},\"b\":{\"only\":true,\"weight\":3}}", "{\"a\":{\"weight\":0},\"b\":{\"weight\":0},\"c\":{\"weight\":0}}"
+        ] {
+            std.sys.Fs.write_atomic("/s/show.json", std.bytes.of_str("{\"themes\":$text}"))?
+            let f = show.open("/s", show.Options { check: { _ => .None } })?
+            for _ in 0..50 { let _ = f.poll() }
+            let pool = pool_of(f.show(), .Theme, found)
+            let total: u64 = 0
+            for t in f.catalog().themes { total += t.weight.to_u64() }
+            let same = pool.total == total && f.catalog().themes.len() == 3
+            for t in f.catalog().themes {
+                let share = share_of(pool, row_of(f.show(), .Theme, t.name))
+                if share != (if total == 0 { .None } else { .Some(t.weight.to_f32() * 100.0 / total.to_f32()) }) { same = false }
+            }
+            f.close()
+            assert same
+        }
+        // An Only that keeps everything out can be cleared where that is said.
+        let b = bench(false, 0)
+        b.f.layer = std.json.decode<std.json.Value>("{\"themes\":{\"gone\":{\"only\":true}}}")?
+        b.m.fresh = true
+        b.m.section = .Themes
+        let r = rig_with(move b, WIDTH, HEIGHT)
+        press(mut r, page_id(r.b.m).child("only").child("clear"))
+        assert onlys(shown(r), .Theme).is_empty() && r.w.rect_of(page_id(r.b.m).child("only")) is .None
     }
 }
 
