@@ -44,13 +44,12 @@ pub enum Eye { Desktop, Left, Right }
 @derive(Copy, Eq)
 pub struct Target { pub framebuffer: u32 = 0, pub width: u32, pub height: u32, pub eye: Eye = .Desktop, pub eye_multiplier: f32 = 1.0 }
 
-/// Glyph pictures for `Run.atlas`: top row first, one byte per texel for `alpha` and RGBA8 otherwise. Only rows
-/// `first..first + rows` are sent, unless the size has changed.
+/// Letters for atlas `id`, which is `size` texels square: a block `w` by `h` with its corner at `x`, `y`.
 @derive(Copy)
-pub struct Atlas { pub id: u64, pub width: u32, pub height: u32, pub alpha: bool, pub first: u32 = 0, pub rows: u32 }
+pub struct Atlas { pub id: u64, pub size: u32, pub x: u32 = 0, pub y: u32 = 0, pub w: u32, pub h: u32 }
 
 @derive(Copy)
-struct AtlasTexture { id: u64, name: u32, width: u32, height: u32, alpha: bool }
+struct AtlasTexture { id: u64, name: u32, size: u32 }
 
 @derive(Copy)
 struct ImageProgram { id: u32, place: i32, tiles: i32, alpha: i32, warp: i32 }
@@ -184,31 +183,31 @@ pub fn Renderer.trade(mut r: Renderer, porter: Porter) needs { stage.Gl11, stage
     r.pictures.trade(r.gl, porter, dock)
 }
 
-pub fn Renderer.set_atlas(mut r: Renderer, a: Atlas, bytes: [u8]) needs { stage.Gl11, stage.GlCall } fails { BadUpload } {
-    let row = a.width.to_u64() * (if a.alpha { 1u64 } else { 4 })
-    if row == 0 || a.height == 0 || bytes.len() != row * a.height.to_u64() || a.first > a.height || a.rows > a.height - a.first {
-        fail BadUpload { id: a.id }
-    }
-    let first = a.first
-    let rows = a.rows
-    let name = match r.atlas(a.id) {
-        .Some(t) if t.width == a.width && t.height == a.height && t.alpha == a.alpha => t.name
-        old => {
-            if old is .Some(t) { r.gl.drop_texture(t.name) }
-            first = 0
-            rows = a.height
-            let name = r.gl.texture(a.width, a.height, a.alpha)
-            r.atlases.retain { t => t.id != a.id }
-            r.atlases.push(AtlasTexture { id: a.id, name, width: a.width, height: a.height, alpha: a.alpha })
-            name
+/// Puts a block of letters into an atlas, one byte of alpha each, top row first. An atlas is made when first written to,
+/// and one that has grown is copied over by the GPU, so only what is new is ever sent. Text laid out before stays right.
+/// May be called in the middle of a pass.
+pub fn Renderer.set_atlas(mut r: Renderer, p: Atlas, alpha: [u8]) needs { stage.Gl11, stage.GlCall } fails { BadUpload } {
+    let Atlas { id, size, .. } = p
+    if p.w == 0 || p.h == 0 || alpha.len() != p.w.to_u64() * p.h.to_u64() || p.x > size || p.y > size || p.w > size - p.x || p.h > size - p.y { fail BadUpload { id } }
+    let old = r.atlas(id)
+    let name: u32 = 0
+    if old is .Some(t) && t.size >= size { name = t.name } else {
+        name = r.gl.texture(size, size, true)
+        if old is .Some(t) {
+            if r.gl.framebuffer(t.name) is .Some(from) {
+                r.gl.bind_texture(name)
+                r.gl.copy_into(from, t.size, t.size)
+                r.gl.drop_framebuffer(from)
+            }
+            r.gl.use_framebuffer(r.target.framebuffer)
+            r.gl.drop_texture(t.name)
         }
+        r.atlases.retain { t => t.id != id }
+        r.atlases.push(AtlasTexture { id, name, size })
     }
-    if rows == 0 { return }
     r.gl.bind_texture(name)
-    // Unknown to the state cache, and this may be called in the middle of a pass.
     r.texture = 0
-    let format = if a.alpha { stage.RED } else { stage.RGBA }
-    r.gl.write_rows(r.pictures.staging, first, a.width, rows, format, bytes[first.to_u64() * row..(first + rows).to_u64() * row])
+    r.gl.write_block(r.pictures.staging, p.x, p.y, p.w, p.h, stage.RED, alpha)
 }
 
 fn Renderer.atlas(r: Renderer, id: u64) -> Option<AtlasTexture> {
@@ -459,7 +458,7 @@ fn Renderer.draw_corners(
     r.use_program(u.id, m.mesh.array)
     r.use_texture(a.name)
     r.gl.put4(u.place, p.sx, p.sy, p.x, p.y)
-    r.gl.put2(u.texel, 1.0 / a.width.to_f32(), 1.0 / a.height.to_f32())
+    r.gl.put2(u.texel, 1.0 / a.size.to_f32(), 1.0 / a.size.to_f32())
     r.gl.put4(u.colour, colour.r, colour.g, colour.b, colour.a)
     stage.Gl11.draw_arrays(stage.QUADS, first.to_i32(), count.to_i32())
 }

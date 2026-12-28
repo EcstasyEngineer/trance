@@ -40,7 +40,7 @@ fn play(seconds: u64, arrivals: std.sync.Channel<Vec<u8>>, porter: render.Porter
     r.style = render.scene.style()
     let .Some(canvas) = r.canvas(3840, 2160) else { fail .Context }
     let t = render.Target { framebuffer: canvas.framebuffer, width: 3840, height: 2160 }
-    r.set_atlas(render.Atlas { id: 1, width: 256, height: 256, alpha: true, rows: 256 }, render.scene.atlas())?
+    r.set_atlas(render.Atlas { id: 1, size: 256, w: 256, h: 256 }, render.scene.atlas())?
     let (gen, begin, end, result) = (stage.Win32.wgl_proc(c"glGenQueries"), stage.Win32.wgl_proc(c"glBeginQuery"), stage.Win32.wgl_proc(c"glEndQuery"), stage.Win32.wgl_proc(c"glGetQueryObjectui64v"))
     let queries: [u32; 8] = [0; 8]
     for i in 0..8u64 {
@@ -95,7 +95,12 @@ fn play(seconds: u64, arrivals: std.sync.Channel<Vec<u8>>, porter: render.Porter
         last = now
     }
     let missed: u64 = 0
-    for g in gaps { missed += (g.to_f64() / period + 0.4).to_u64().saturating_sub(1) }
+    for i in 0..gaps.len() {
+        let lost = (gaps[i].to_f64() / period + 0.4).to_u64().saturating_sub(1)
+        // Whether it was us: another program's work shows up in the wait, not in our part of the frame.
+        if lost > 0 && missed < 40 { std.sys.Stdio.eprintln("missed $lost at ${(i.to_f64() / 59.94).to_u64()} s: ${ms(gaps[i])} ms from present to present, of which ours ${ms(cpu[i])} CPU, ${ms(gpu[std.num.min(i + 7, gpu.len() - 1)])} GPU") }
+        missed += lost
+    }
     let whole = ((last - began).to_f64() / period + 0.5).to_u64()
     say("CPU a frame", mut cpu)
     say("GPU a frame", mut gpu)

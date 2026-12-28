@@ -179,7 +179,7 @@ test "every spiral matches the C++ in every eye" {
 }
 
 fn atlas(mut s: Stage) needs { stage.Gl11, stage.GlCall } fails { render.BadUpload } {
-    s.r.set_atlas(render.Atlas { id: 1, width: 256, height: 256, alpha: true, rows: 256 }, render.scene.atlas())?
+    s.r.set_atlas(render.Atlas { id: 1, size: 256, w: 256, h: 256 }, render.scene.atlas())?
 }
 
 test "title, subtext and small text match the C++ in every eye" {
@@ -232,7 +232,7 @@ test "title, subtext and small text match the C++ in every eye" {
     } }
 }
 
-test "an alpha atlas and a white RGBA atlas draw alike, and one can grow under laid-out text" {
+test "an atlas can grow under laid-out text, and takes letters one at a time" {
     provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
         let s = open()?
         atlas(mut s)?
@@ -240,17 +240,27 @@ test "an alpha atlas and a white RGBA atlas draw alike, and one can grow under l
         s.r.begin_pass(target(s, .Desktop))
         s.r.layout_title(1, "drift", render.scene.shape)
         s.r.draw_title(0.0, 0.0, 0.0, 0.0)
-        let alpha = frame(s)
-        s.r.set_atlas(render.Atlas { id: 1, width: 256, height: 256, alpha: false, rows: 0 }, render.scene.atlas_rgba())?
+        let before = frame(s)
+        // In the middle of a pass, as the letters of a new word come.
         s.r.begin_pass(target(s, .Desktop))
+        s.r.set_atlas(render.Atlas { id: 1, size: 512, x: 300, y: 300, w: 2, h: 3 }, [1, 2, 3, 4, 5, 6])?
         s.r.draw_title(0.0, 0.0, 0.0, 0.0)
-        assert lit(alpha) && differ(alpha, frame(s)).1 == 0
-        let taller = render.scene.atlas()
-        taller.resize_u8(256 * 512, 0)
-        s.r.set_atlas(render.Atlas { id: 1, width: 256, height: 512, alpha: true, rows: 0 }, taller)?
+        assert lit(before) && differ(before, frame(s)) == (0, 0)
+        // The same atlas, a sixteenth at a time.
+        let whole = render.scene.atlas()
+        for i in 0..16u32 {
+            let part: Vec<u8> = []
+            let (x, y) = (i % 4 * 64, i / 4 * 64)
+            for row in 0..64u32 { let at = ((y + row) * 256 + x).to_u64(); part.push_bytes(whole[at..at + 64]) }
+            s.r.set_atlas(render.Atlas { id: 2, size: 256, x, y, w: 64, h: 64 }, part)?
+        }
         s.r.begin_pass(target(s, .Desktop))
+        s.r.layout_title(2, "drift") { text, mut run =>
+            render.scene.shape(text, mut run)
+            run.atlas = 2
+        }
         s.r.draw_title(0.0, 0.0, 0.0, 0.0)
-        assert differ(alpha, frame(s)).1 == 0
+        assert differ(before, frame(s)) == (0, 0) && stage.Gl11.get_error() == 0
         close(move s)
     } }
 }
@@ -368,7 +378,7 @@ test "pixels that do not match their size are refused" {
         let p = core.Picture { id: 7, width: 10, height: 10 }
         let r = try { s.r.apply(.Upload { picture: p, rgba: [1, 2, 3] })? }
         assert r is .Err(e) && e.id == 7
-        let a = try { s.r.set_atlas(render.Atlas { id: 3, width: 4, height: 4, alpha: true, first: 3, rows: 2 }, Vec.zeroed_u8(16))? }
+        let a = try { s.r.set_atlas(render.Atlas { id: 3, size: 4, y: 3, w: 4, h: 2 }, Vec.zeroed_u8(8))? }
         assert a is .Err(e) && e.id == 3
         close(move s)
     } }
