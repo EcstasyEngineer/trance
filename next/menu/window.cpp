@@ -48,7 +48,7 @@ bool set_above(HWND hwnd, bool on) {
     return is_above(hwnd) == on;
 }
 
-Window::Window(Model& m, Disk& disk, std::function<void(const Ask&)> ask) : m_(m), disk_(disk), ask_(std::move(ask)) {}
+Window::Window(Model& m, show::Disk& disk, Reads read, std::function<void(const Ask&)> ask) : m_(m), disk_(disk), read_(read), ask_(std::move(ask)) {}
 
 Window::~Window() {
     if (reader_) drop_reader(std::exchange(reader_, nullptr));
@@ -132,7 +132,7 @@ void Window::carry_out(std::vector<Act> acts) {
     for (Act& a : acts) {
         Wishes w;
         on(m_, std::move(a), w);
-        do_chores(m_, disk_);
+        do_chores(m_, disk_, read_);
         if (w.settle) {
             settle_ = w.settle;
             settle_at_ = clock_ms() + SETTLE;
@@ -166,7 +166,7 @@ void Window::event(const Event& e) {
 }
 
 void Window::take(Answer answer) {
-    if (got(m_, std::move(answer), disk_)) redraw();
+    if (got(m_, std::move(answer), read_)) redraw();
 }
 
 void Window::go(Section to) { act({.what = Act::Do::Go, .section = to}); }

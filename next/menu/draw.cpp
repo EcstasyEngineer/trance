@@ -124,6 +124,9 @@ void Texts::sweep() {
     ++turn_;
 }
 
+Painter::Painter(Texts& t) : texts(t) {}
+Painter::~Painter() = default;
+
 void Painter::target(ID2D1RenderTarget* to) {
     if (to != to_) {
         brush_.reset();

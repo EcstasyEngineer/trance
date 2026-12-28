@@ -25,7 +25,6 @@ std::optional<Rgba> colour_of(std::string_view text);
 
 std::string_view trim(std::string_view s);
 std::string join(const std::vector<std::string>& all, std::string_view between);
-bool same_letters(std::string_view a, std::string_view b);
 
 // `x` with a fixed number of decimals, so that a value does not change width while it moves.
 std::string fixed_text(float x, int places);
@@ -47,11 +46,5 @@ bool glob(std::string_view entry, std::string_view name);
 // The first `skip` entry that leaves `name` out, or none.
 const std::string* skipped_by(const std::vector<std::string>& skip, std::string_view name);
 inline bool wild(std::string_view entry) { return entry.find_first_of("*?") != std::string_view::npos; }
-
-// UTF-8, UTF-16 if it says so, and otherwise the Western Windows code page, which is what older editors wrote accents in.
-std::string text_of(std::string_view bytes);
-
-enum class Kind : std::uint8_t { Other, Picture, Clip, Font, Words, Pattern };
-Kind kind_of(std::string_view name);
 
 }  // namespace menu

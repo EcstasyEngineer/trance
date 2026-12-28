@@ -6,6 +6,8 @@
 #include <charconv>
 #include <cmath>
 
+#include "show/kinds.h"
+
 namespace menu {
 
 using std::string;
@@ -14,13 +16,6 @@ using std::string_view;
 namespace {
 
 char lower(char b) { return b >= 'A' && b <= 'Z' ? static_cast<char>(b + 32) : b; }
-
-string from_code_page(string_view bytes, UINT page) {
-    const int n = static_cast<int>(bytes.size());
-    std::wstring w(static_cast<size_t>(MultiByteToWideChar(page, 0, bytes.data(), n, nullptr, 0)), L'\0');
-    MultiByteToWideChar(page, 0, bytes.data(), n, w.data(), static_cast<int>(w.size()));
-    return narrow(w);
-}
 
 }  // namespace
 
@@ -72,10 +67,6 @@ string join(const std::vector<string>& all, string_view between) {
         s += all[i];
     }
     return s;
-}
-
-bool same_letters(string_view a, string_view b) {
-    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) { return lower(x) == lower(y); });
 }
 
 string fixed_text(float x, int places) {
@@ -142,59 +133,12 @@ std::optional<std::uint32_t> parse_weight(string_view text) {
     return static_cast<std::uint32_t>(std::min<std::uint64_t>(n, 1000));
 }
 
-bool glob(string_view entry, string_view name) {
-    size_t e = 0, n = 0, star = string_view::npos, back = 0;
-    while (n < name.size()) {
-        if (e < entry.size() && entry[e] == '*') {
-            star = e++;
-            back = n;
-        } else if (e < entry.size() && (entry[e] == '?' || lower(entry[e]) == lower(name[n]))) {
-            const bool one = entry[e++] == '?';
-            ++n;
-            // One character, however many bytes it has.
-            while (one && n < name.size() && (name[n] & 0xC0) == 0x80) ++n;
-        } else if (star != string_view::npos) {
-            e = star + 1;
-            n = ++back;
-        } else {
-            return false;
-        }
-    }
-    while (e < entry.size() && entry[e] == '*') ++e;
-    return e == entry.size();
-}
+bool glob(string_view entry, string_view name) { return show::skipped(name, {string(entry)}); }
 
 const string* skipped_by(const std::vector<string>& skip, string_view name) {
     for (const string& s : skip)
         if (glob(s, name)) return &s;
     return nullptr;
-}
-
-string text_of(string_view bytes) {
-    if (bytes.starts_with("\xFF\xFE") || bytes.starts_with("\xFE\xFF")) {
-        const size_t low = bytes[0] == '\xFF' ? 0 : 1;
-        std::wstring w;
-        for (size_t i = 2; i + 1 < bytes.size(); i += 2) {
-            const auto unit = static_cast<wchar_t>(static_cast<unsigned char>(bytes[i + low]) | static_cast<unsigned char>(bytes[i + 1 - low]) << 8);
-            if (unit != 0) w += unit;
-        }
-        return narrow(w);
-    }
-    if (bytes.starts_with("\xEF\xBB\xBF")) bytes.remove_prefix(3);
-    if (bytes.empty()) return {};
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), static_cast<int>(bytes.size()), nullptr, 0) > 0) return string(bytes);
-    return from_code_page(bytes, 1252);
-}
-
-Kind kind_of(string_view name) {
-    const size_t dot = name.rfind('.');
-    if (dot == string_view::npos) return Kind::Other;
-    const string_view ending = name.substr(dot + 1);
-    static constexpr std::pair<string_view, Kind> KINDS[] = {{"jpg", Kind::Picture}, {"jpeg", Kind::Picture}, {"jpe", Kind::Picture}, {"jfif", Kind::Picture}, {"png", Kind::Picture}, {"bmp", Kind::Picture}, {"dib", Kind::Picture}, {"webp", Kind::Picture},
-        {"gif", Kind::Clip}, {"webm", Kind::Clip}, {"ttf", Kind::Font}, {"otf", Kind::Font}, {"txt", Kind::Words}, {"pattern", Kind::Pattern}};
-    for (const auto& [e, kind] : KINDS)
-        if (same_letters(e, ending)) return kind;
-    return Kind::Other;
 }
 
 }  // namespace menu

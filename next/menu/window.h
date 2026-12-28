@@ -2,14 +2,12 @@
 #pragma once
 
 #include <Windows.h>
+#include <d2d1.h>
 
 #include <functional>
 #include <optional>
 
 #include "menu/model.h"
-
-struct ID2D1Factory;
-struct ID2D1HwndRenderTarget;
 
 namespace menu {
 
@@ -20,7 +18,7 @@ inline constexpr const wchar_t* WINDOW_CLASS = L"trance_menu";
 class Window : public ui::Clipboard {
 public:
     // `ask` takes a question to the player; `m` stays its owner's, with everything the menus remember.
-    Window(Model& m, Disk& disk, std::function<void(const Ask&)> ask);
+    Window(Model& m, show::Disk& disk, Reads read, std::function<void(const Ask&)> ask);
     ~Window();
     Window(const Window&) = delete;
     // False when Windows gives no window or nothing to draw it with.
@@ -53,7 +51,8 @@ private:
     void put(const std::string& text) override;
 
     Model& m_;
-    Disk& disk_;
+    show::Disk& disk_;
+    Reads read_;
     std::function<void(const Ask&)> ask_;
     HWND hwnd_ = nullptr;
     ui::Texts texts_;

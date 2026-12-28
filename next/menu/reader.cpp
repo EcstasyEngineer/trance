@@ -153,7 +153,7 @@ public:
                 }
                 break;
             case UIA_IsKeyboardFocusablePropertyId: flag(n->takes()); break;
-            case UIA_HasKeyboardFocusPropertyId: flag(scene().focused() == n && GetFocus() == r_->window->hwnd()); break;
+            case UIA_HasKeyboardFocusPropertyId: flag(scene().focused() == n && ::GetFocus() == r_->window->hwnd()); break;
             case UIA_IsEnabledPropertyId:
             case UIA_IsControlElementPropertyId:
             case UIA_IsContentElementPropertyId: flag(true); break;

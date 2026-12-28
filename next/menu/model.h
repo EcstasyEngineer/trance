@@ -9,6 +9,7 @@
 #include "menu/act.h"
 #include "menu/text.h"
 #include "menu/ui.h"
+#include "show/kinds.h"
 
 namespace menu {
 
@@ -79,7 +80,7 @@ struct Draft {
 
 struct File {
     std::string name;
-    Kind kind;
+    show::Kind kind;
     bool operator==(const File&) const = default;
 };
 
@@ -115,7 +116,7 @@ struct Model {
     bool remote = false;
     // The player tist.exe is connected to, and whether it runs on another computer.
     std::string joined;
-    bool far = false;
+    bool away = false;
     std::vector<Seat> seats;
     bool finding = false;
     // The place being connected to, and what is typed for it.
@@ -195,18 +196,18 @@ std::optional<Ask> next_ask(Model& m, std::uint64_t now);
 // How long until there may be one, or `UINT64_MAX`.
 std::uint64_t next_ask_at(const Model& m);
 // Takes in one answer. True when something on screen is different.
-bool got(Model& m, Answer answer, Disk& disk);
+bool got(Model& m, Answer answer, Reads read);
 // Notices a player that takes its time. True when that is news.
 bool overdue(Model& m, std::uint64_t now);
 
 // --- disk.cpp ---
 
 std::string folder_of(const std::string& show, std::string_view theme);
-Preview preview_of(Disk& disk, const std::string& folder, const std::string& name);
+Preview preview_of(show::Disk& disk, Reads read, const std::string& folder, const std::string& name);
 // Carries out what `on` could only ask of the disk. True when there was anything.
-bool do_chores(Model& m, Disk& disk);
+bool do_chores(Model& m, show::Disk& disk, Reads read);
 // Follows the folder while something from it is open, so that files that come and go are seen here too.
-bool follow_disk(Model& m, Disk& disk);
+bool follow_disk(Model& m, show::Disk& disk);
 
 // --- view.cpp ---
 

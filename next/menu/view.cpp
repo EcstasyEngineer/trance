@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 
 #include "menu/model.h"
 
@@ -256,11 +257,11 @@ void seats_page(View& v, const Model& m) {
             auto col = v.col(i);
             if (i > 0) hairline(v);
             auto row = v.row("row", {.gap = 16, .align = Align::Center, .pad = Pad::xy(0, 9)});
-            const bool locked = seat.far && seat.code.empty(), ready = m.calling.empty();
+            const bool locked = seat.away && seat.code.empty(), ready = m.calling.empty();
             {
                 auto words = v.col("words", {.gap = 2});
                 v.text("name", tail(seat.name, 48), {14, Face::Medium}, LOOK.text, FILL);
-                para(v, "about", locked ? seat.place + ", needs its pairing code" : seat.far ? seat.place : tail(seat.about, 60), 12, LOOK.muted);
+                para(v, "about", locked ? seat.place + ", needs its pairing code" : seat.away ? seat.place : tail(seat.about, 60), 12, LOOK.muted);
             }
             if (locked) button(v, "go", "Enter its code", Tone::Plain, ready, {.what = Do::Type, .slot = {SK::Place}, .text = seat.place});
             else button(v, "go", "Connect", Tone::Strong, ready, {.what = Do::Call, .text = seat.place, .code = seat.code});
@@ -467,7 +468,7 @@ void list_row(View& v, const Model& m, Group group, const string& name, const Po
     if (open) return;
     const Act opens{.what = Do::Open, .group = group, .text = name};
     if (group == Group::Pattern) link(v, "open", "Edit", "Edit " + shown, 46, opens);
-    else if (m.far) link(v, "open", "More", "More about " + shown, 46, opens);
+    else if (m.away) link(v, "open", "More", "More about " + shown, 46, opens);
     else link(v, "open", "Files", "Files of " + shown, 46, opens);
 }
 
@@ -577,7 +578,7 @@ void themes_page(View& v, const Model& m) {
 
 // --- One theme ---
 
-string_view media_word(Kind k) { return k == Kind::Picture ? "picture" : k == Kind::Clip ? "clip" : k == Kind::Font ? "font" : "words"; }
+string_view media_word(show::Kind k) { return k == show::Kind::Picture ? "picture" : k == show::Kind::Clip ? "clip" : k == show::Kind::Font ? "font" : "words"; }
 
 // Names in real libraries are hashes and dates, so each row can show its picture.
 void file_row(View& v, const Model& m, size_t n, const File& f, const std::vector<string>& skip) {
@@ -623,7 +624,7 @@ void theme_page(View& v, const Model& m) {
         list_row(v, m, Group::Theme, name, pool_of(m.show, Group::Theme, m.now.found_themes), has(m.now.themes, name) ? "Playing" : "", true);
         {
             auto where = v.row("where", {.gap = 8, .align = Align::Center, .pad = Pad::xy(0, 6)});
-            para(v, "folder", m.far ? "On " + m.joined + "." : "Folder: " + tail(folder_of(m.now.folder, name), 64), 12.5f, LOOK.muted);
+            para(v, "folder", m.away ? "On " + m.joined + "." : "Folder: " + tail(folder_of(m.now.folder, name), 64), 12.5f, LOOK.muted);
             v.text("weight-label", "Weight", {12.5f}, LOOK.muted);
             entry(v, m, "weight", "Weight, 0 to 1000", {SK::Weight}, count(row_of(m.show, Group::Theme, name).weight), fixed(64));
         }
@@ -634,7 +635,7 @@ void theme_page(View& v, const Model& m) {
             v.toggle("switch", TITLE, inherit, false, set({.kind = EK::Inherit, .on = !inherit, .name = name}));
         }
     }
-    if (m.far) {
+    if (m.away) {
         para(v, "elsewhere", "Its files are on the other computer and are not listed here.", 12.5f, LOOK.muted);
         return;
     }
@@ -673,11 +674,11 @@ void editor(View& v, const Model& m, const Draft& d) {
         if (changed || d.fresh) tag(v, "state", "Not saved", LOOK.warn);
         gap(v);
         button(v, "try", d.trying ? "Stop trying it" : "Try it", Tone::Plain, d.readable, {.what = Do::Try, .on = !d.trying});
-        if (!m.far) button(v, "save", "Save pattern", Tone::Strong, d.readable && (changed || d.fresh), plain_act(Do::SavePattern));
+        if (!m.away) button(v, "save", "Save pattern", Tone::Strong, d.readable && (changed || d.fresh), plain_act(Do::SavePattern));
     }
     refused(v, m);
     leaving(v, d);
-    if (!m.far && d.home != m.now.folder) banner(v, "home", LOOK.good, "This pattern belongs to " + tail(d.home, 60) + ", and is saved there.");
+    if (!m.away && d.home != m.now.folder) banner(v, "home", LOOK.good, "This pattern belongs to " + tail(d.home, 60) + ", and is saved there.");
     if (!d.trouble.empty()) banner(v, "trouble", LOOK.bad, d.trouble);
     if (d.builtin && changed) banner(v, "builtin", LOOK.good, d.name + " came with trance. Saving puts your version in the show's folder, and it plays instead of the original. Delete the file to have the original back.");
     if (d.moved) banner(v, "moved", LOOK.warn, d.fresh || d.builtin ? "There is a file with this name already. Save again to replace it with yours." : "Something else changed this file since you opened it. Save again to replace it with yours.");
@@ -687,7 +688,7 @@ void editor(View& v, const Model& m, const Draft& d) {
     const string words = fault.line > 0 ? "Line " + count(static_cast<size_t>(fault.line)) + ": " + fault.text
                          : bad          ? fault.text
                          : d.trying     ? "Playing what you see. It follows as you type."
-                         : m.far        ? "Try it plays the text as it is, there and now. It can only be saved on that computer."
+                         : m.away        ? "Try it plays the text as it is, there and now. It can only be saved on that computer."
                                         : "Try it plays the text as it is, without saving. Saving puts it in the show.";
     v.text("verdict", words, {12.5f}, bad ? LOOK.bad : d.trying ? LOOK.good : LOOK.faint, FILL, fixed(18), {}, Role::Live);
 }
@@ -866,7 +867,8 @@ void screen_page(View& v, const Model& m) {
 void losing(View& v, const Model& m, string_view label) { question(v, "losing", losses(m), "keep", "Not now", Do::KeepAll, "lose", label, Do::Lose); }
 
 void show_page(View& v, const Model& m) {
-    heading(v, "Show", "A show is a folder: pictures, clips, words and patterns. Settings go into its settings file, usually show.json, and only when you save.");
+    // A player that is older does not say what the file is called.
+    heading(v, "Show", "A show is a folder: pictures, clips, words and patterns. Settings go into " + (m.now.file.empty() ? "its settings file, usually show.json," : m.now.file) + " and only when you save.");
     refused(v, m);
     const std::vector<core::Note>& notes = m.now.notes;
     if (!notes.empty()) {
@@ -876,7 +878,7 @@ void show_page(View& v, const Model& m) {
         if (notes.size() > 20) para(v, "rest", "and " + count(notes.size() - 20) + " more", 12, LOOK.faint);
     }
     eyebrow(v, "folder-title", "Folder");
-    if (m.far) {
+    if (m.away) {
         para(v, "there", m.now.folder + ", on " + m.joined + ". Another folder can only be opened on that computer.", 13, LOOK.muted);
     } else {
         const Slot slot{SK::Folder};
@@ -900,7 +902,7 @@ void show_page(View& v, const Model& m) {
         way(3, "Tab, arrows", "Move between controls, nudge a slider, or scroll. Page Up and Page Down go further.");
         way(4, "Escape", m.remote ? "Leave what is open." : "Leave what is open, or close the menus. So does F2.");
     }
-    if (m.far) return;
+    if (m.away) return;
     // In place of the button, so that it is seen where the hand is.
     if (m.losing == Exit::Quit) {
         losing(v, m, "Quit anyway");

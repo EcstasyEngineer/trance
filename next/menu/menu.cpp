@@ -66,9 +66,7 @@ struct Booth::Shared {
 // The thread's whole life: it sleeps until the menus are wanted, and closes the window completely when they are not, so that closed
 // menus cost no drawing, no graphics memory and no messages. Which page they were on is remembered.
 void Booth::Shared::live() {
-    std::unique_ptr<Disk> real;
-    if (!options.disk) real = real_disk();
-    Disk& disk = options.disk ? *options.disk : *real;
+    show::Disk& disk = options.disk ? *options.disk : show::windows();
     Model m;
     m.remote = options.remote;
     if (m.remote) {
@@ -104,7 +102,7 @@ void Booth::Shared::live() {
             WaitForSingleObject(told, 60);
         }
         {
-            Window window(m, disk, ask);
+            Window window(m, disk, options.read, ask);
             bool stop = false;
             // What has come, until there is no more.
             const auto read = [&] {
@@ -114,7 +112,7 @@ void Booth::Shared::live() {
                             // One that answers nothing we ask now is too late.
                             if (l->id != 0 && (l->id != id || !m.sent)) break;
                             if (window.hwnd()) window.take(std::move(l->answer));
-                            else got(m, std::move(l->answer), disk);
+                            else got(m, std::move(l->answer), options.read);
                             break;
                         case Letter::Kind::Show:
                             wanted = l->on;

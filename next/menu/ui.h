@@ -212,7 +212,9 @@ struct Picture {
 
 class Painter {
 public:
-    Painter(Texts& texts) : texts(texts) {}
+    explicit Painter(Texts& texts);
+    ~Painter();
+    Painter(const Painter&) = delete;
     void target(ID2D1RenderTarget* to);
     void fill(const Rect& r, float radius, Color c);
     void stroke(const Rect& r, float radius, float w, Color c);

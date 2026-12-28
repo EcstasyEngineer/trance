@@ -259,12 +259,11 @@ bool replied(Model& m, const Ask& ask, core::Reply reply) {
             m.fresh = true;
             return false;
         }
-        const auto same_note = [](const core::Note& a, const core::Note& b) { return a.file == b.file && a.line == b.line && a.col == b.col && a.text == b.text; };
         const auto same_dial = [](const core::Dial& a, const core::Dial& b) { return a.name == b.name && a.low == b.low && a.high == b.high && a.start == b.start && a.time == b.time; };
         const core::Now &a = m.now, &b = look->now;
         const bool same = m.show == look->show && a.folder == b.folder && a.pattern == b.pattern && a.held == b.held && a.themes == b.themes && a.loading == b.loading && a.headset == b.headset &&
                           a.found_themes == b.found_themes && a.found_patterns == b.found_patterns && a.changed == b.changed && std::equal(a.inputs.begin(), a.inputs.end(), b.inputs.begin(), b.inputs.end(), same_dial) &&
-                          std::equal(a.notes.begin(), a.notes.end(), b.notes.begin(), b.notes.end(), same_note);
+                          a.notes == b.notes && a.file == b.file;
         if (same) return false;
         if (a.folder != b.folder) close_theme(m);
         m.show = std::move(look->show);
@@ -277,7 +276,7 @@ bool replied(Model& m, const Ask& ask, core::Reply reply) {
         if (!awaits(m.draft, ask.text)) return false;
         Draft& d = *m.draft;
         d.readable = true;
-        d.builtin = !m.far;
+        d.builtin = !m.away;
         d.sheet = sheet_of(source->text);
         d.saved = d.sheet.text;
         d.fault = fault_in(d.saved);
@@ -329,7 +328,7 @@ void on(Model& m, Act act, Wishes& w) {
         case Do::Save:
             // In the editor Ctrl+S means the text in front of you.
             if (m.section != Section::Patterns || !m.draft) push(m, A::Save);
-            else if (!m.far) m.chores.push_back({Chore::Kind::WritePattern});
+            else if (!m.away) m.chores.push_back({Chore::Kind::WritePattern});
             break;
         case Do::SaveShow: push(m, A::Save); break;
         case Do::AskReset: m.ask_reset = !m.ask_reset; break;
@@ -458,25 +457,25 @@ string name_problem(string_view name, const std::vector<string>& taken) {
         at = cut + 1;
     }
     for (const string& t : taken)
-        if (same_letters(t, name)) return "There is already a pattern with that name.";
+        if (show::same_name(t, name)) return "There is already a pattern with that name.";
     return {};
 }
 
 std::vector<string> patterns_of(const Model& m) {
     std::vector<string> all = m.now.found_patterns;
     // Its text is only in its file, and that is not here.
-    if (m.far) return all;
+    if (m.away) return all;
     for (const core::Note& n : m.now.notes) {
-        if (kind_of(n.file) != Kind::Pattern) continue;
+        if (show::kind_of(n.file) != show::Kind::Pattern) continue;
         const string name = n.file.substr(0, n.file.size() - 8);
-        if (std::none_of(all.begin(), all.end(), [&](const string& x) { return same_letters(x, name); })) all.push_back(name);
+        if (std::none_of(all.begin(), all.end(), [&](const string& x) { return show::same_name(x, name); })) all.push_back(name);
     }
     return all;
 }
 
 const core::Note* note_about(const Model& m, string_view file) {
     for (const core::Note& n : m.now.notes)
-        if (same_letters(n.file, file)) return &n;
+        if (show::same_name(n.file, file)) return &n;
     return nullptr;
 }
 
@@ -510,7 +509,7 @@ Question question_of(const Ask& a) {
 }
 
 namespace {
-std::uint64_t look_at(const Model& m) { return m.looked + (m.fresh && m.gone.empty() ? LOOK_SOON : m.far ? LOOK_LATE_FAR : LOOK_LATE); }
+std::uint64_t look_at(const Model& m) { return m.looked + (m.fresh && m.gone.empty() ? LOOK_SOON : m.away ? LOOK_LATE_FAR : LOOK_LATE); }
 }  // namespace
 
 std::uint64_t next_ask_at(const Model& m) {
@@ -549,7 +548,7 @@ std::optional<Ask> next_ask(Model& m, std::uint64_t now) {
     return ask;
 }
 
-bool got(Model& m, Answer answer, Disk& disk) {
+bool got(Model& m, Answer answer, Reads read) {
     if (std::holds_alternative<Changed>(answer)) {
         m.fresh = true;
         return false;
@@ -579,7 +578,7 @@ bool got(Model& m, Answer answer, Disk& disk) {
     bool changed = false;
     if (auto* reply = std::get_if<core::Reply>(&answer)) {
         if (auto* picture = std::get_if<core::reply::Picture>(reply)) {
-            Still still = disk.still(picture->png, PICTURE_SIDE);
+            Still still = read(picture->png, PICTURE_SIDE);
             if (!still.rgba.empty()) {
                 m.shot = {.name = "screen", .still = std::move(still), .rev = ++m.revs};
                 changed = true;
@@ -598,7 +597,7 @@ bool got(Model& m, Answer answer, Disk& disk) {
     } else if (auto* joined = std::get_if<Joined>(&answer)) {
         m.joined = std::move(joined->name);
         m.refused = std::move(joined->trouble);
-        m.far = joined->far;
+        m.away = joined->away;
         m.calling.clear();
         m.gone.clear();
         m.fresh = true;

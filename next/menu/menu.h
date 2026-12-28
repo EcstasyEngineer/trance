@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "core/message.h"
+#include "show/disk.h"
 
 namespace menu {
 
@@ -44,7 +45,7 @@ struct Sharing {
 // A player to connect to. `place` is what `Call` takes; one on this computer begins with `#`. `code` is the one kept from last time.
 struct Seat {
     std::string name, place, about, code;
-    bool far = false;
+    bool away = false;
     bool operator==(const Seat&) const = default;
 };
 
@@ -69,7 +70,7 @@ struct Found {
 // Connected. `trouble` is said although it stops nothing.
 struct Joined {
     std::string name;
-    bool far = false;
+    bool away = false;
     std::string trouble;
 };
 // There is nobody to ask, and why.
@@ -86,31 +87,18 @@ struct Still {
     std::vector<std::uint8_t> rgba;
     std::string why;
 };
-
-// The show's folder, as far as the menus read and write it themselves. The default is the real disk; tests have one in memory.
-enum class DiskError : std::uint8_t { None, NotFound, Denied, TooLarge, Other };
-struct Disk {
-    struct Entry {
-        std::string name;
-        bool folder = false;
-        std::uint64_t time = 0;
-    };
-    virtual ~Disk() = default;
-    virtual DiskError list(const std::string& folder, std::vector<Entry>& out) = 0;
-    virtual DiskError read(const std::string& path, std::uint64_t most, std::string& out) = 0;
-    // Puts a whole new file in place of an old one, or leaves the old one as it was.
-    virtual DiskError replace(const std::string& path, std::string_view bytes) = 0;
-    // No longer than `side` either way. The default decodes with Windows; the player has better decoders of its own.
-    virtual Still still(std::span<const std::uint8_t> bytes, std::uint32_t side);
-};
-std::unique_ptr<Disk> real_disk();
+// Reads one, no longer than `side` either way. Called on the menus' thread.
+using Reads = Still (*)(std::span<const std::uint8_t> bytes, std::uint32_t side);
+// By Windows' own decoders. The part `media` knows more kinds.
+Still read_still(std::span<const std::uint8_t> bytes, std::uint32_t side);
 
 struct Options {
     bool remote = false;
     // For tests: a window that never appears.
     bool unseen = false;
-    // Used from the menus' thread only, and has to outlive the booth. None: the real disk.
-    Disk* disk = nullptr;
+    Reads read = read_still;
+    // The show's folder, as far as the menus read and write it themselves. None: the disk of this computer.
+    show::Disk* disk = nullptr;
 };
 
 struct Note {

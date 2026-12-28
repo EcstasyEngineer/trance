@@ -1,8 +1,9 @@
 #include "menu/edit.h"
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
+
+#include "json/json.h"
 
 namespace menu {
 
@@ -31,17 +32,11 @@ bool same_place(const Edit& a, const Edit& b) {
 
 namespace {
 
-Json text(string_view s) { return {.kind = Json::Kind::Text, .text = string(s)}; }
-Json flag(bool on) { return {.kind = on ? Json::Kind::True : Json::Kind::False}; }
+using json::text;
+Json flag(bool on) { return json::boolean(on); }
 
-// Four decimals: enough for every control, and the file says 0.35 instead of 0.3499999940395355.
-Json number(double x) {
-    char out[32];
-    double y = std::round(x * 10000.0) / 10000.0;
-    if (y == 0) y = 0;
-    const auto end = std::to_chars(out, out + sizeof out, y).ptr;
-    return {.kind = Json::Kind::Number, .text = string(out, end)};
-}
+// Four decimals: enough for every control, and the file says 0.35 instead of 0.34999999.
+Json number(float x) { return json::number(static_cast<float>(std::round(static_cast<double>(x) * 10000) / 10000)); }
 
 Json texts(const std::vector<string>& lines) {
     Json list{.kind = Json::Kind::List};
@@ -49,9 +44,9 @@ Json texts(const std::vector<string>& lines) {
     return list;
 }
 
-Json object() { return {.kind = Json::Kind::Object}; }
+using json::object;
 Json object(string_view key, Json value) {
-    Json o = object();
+    Json o = json::object();
     o.members.emplace_back(string(key), std::move(value));
     return o;
 }
