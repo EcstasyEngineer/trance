@@ -5,6 +5,7 @@
 
 #include "json/check.h"
 #include "json/json.h"
+#include "show/convert.h"
 #include "show/folder.h"
 
 using namespace show;
@@ -657,6 +658,114 @@ TEST("paths longer than Windows used to take") {
     CHECK(r.f && r.until([&] { return r.count() == 1; }));
     core::Misread why;
     CHECK(!r.f->change(*core::read_json("{\"fps\":43}", why)) && !r.f->save());
+}
+
+// ---- Sessions of the old version ----
+
+constexpr string_view BUILTINS[] = {"accelerate", "slow_flash", "sub_text", "flash_text", "simple", "super_parallel", "animation", "super_fast"};
+
+// What the old version wrote for a folder it had just been given.
+constexpr string_view FRESH = R"##({
+  "first_playlist_item": "default", "format": "trance-session", "format_version": 1,
+  "playlist": { "default": { "standard": { "program": "default" } } },
+  "program_map": { "default": {
+    "enabled_theme": [ { "random_weight": 1, "theme_name": "/root/" } ],
+    "entrainment": { "layer": [
+      { "binaural_hz": 3.0, "center_hz": 312.0, "pulse_hz": 5.0 },
+      { "amplitude_db": -6.0, "binaural_hz": 3.0, "center_hz": 60.0, "pulse_hz": 3.25 } ], "master_db": -28.0 },
+    "global_fps": 120, "main_text_colour": "#FF96C8E0", "shadow_text_colour": "#000000C0",
+    "spiral_colour_a": "#FF96C832", "spiral_colour_b": "#00000032",
+    "visual_type": [ { "random_weight": 1, "type": "accelerate" }, { "random_weight": 1, "type": "slow_flash" },
+      { "random_weight": 1, "type": "sub_text" }, { "random_weight": 1, "type": "flash_text" }, { "random_weight": 1, "type": "parallel" },
+      { "random_weight": 1, "type": "super_parallel" }, { "random_weight": 1, "type": "animation" }, { "random_weight": 1, "type": "super_fast" } ],
+    "zoom_intensity": 0.5 } },
+  "theme_map": { "/root/": { "scan": "." } }, "theme_scan_root": "." })##";
+
+constexpr string_view FULL = R"##({ "format": "trance-session", "format_version": 1, "first_playlist_item": "start", "_note": "mine",
+      "playlist": { "start": { "subroutine": ["one", "two"] },
+        "one": { "standard": { "program": "Calm: slow" }, "audio_event": [ { "type": "play", "path": "music\\a.mp3" } ] },
+        "two": { "standard": { "program": "main" }, "next_item": [ { "playlist_item_name": "one", "random_weight": 1 } ] } },
+      "variable_map": { "mood": { "value": ["a"] } },
+      "theme_scan_root": { "dir": "media", "auto_rescan": false },
+      "theme_map": {
+        "coast": { "scan": { "dir": "./media\\coast/", "inherit": true, "exclude": ["media/coast/x.png", "other/y.png"] } },
+        "/root/": { "scan": "media" },
+        "picked": { "image_path": ["pics\\1.png", "pics/2.png"], "text_line": ["LET\nGO", "CAFÉ"], "audio_path": ["music/hum.ogg"] },
+        "scattered": { "image_path": ["a/1.png", "b/2.png"] },
+        "outside": { "scan": "../elsewhere" } },
+      "program_map": {
+        "main": { "global_fps": 500, "zoom_intensity": 7, "enabled_theme": [ { "theme_name": "picked", "random_weight": 3 } ],
+          "visual_type": [ { "type": "parallel", "random_weight": 2 }, { "type": "animation", "random_weight": 1, "pinned": true } ],
+          "custom_visual_pattern": [ { "name": "Mine", "file": "patterns/mine.pattern", "random_weight": 4, "enabled": true }, { "name": "T", "file": "t.txt" } ] },
+        "Calm: slow": { "global_fps": 60, "reverse_spiral_direction": true, "enabled_theme": [ { "theme_name": "coast", "pinned": true } ], "colour": 1 } } })##";
+
+core::Show shown(const Made& m) {
+    core::Misread why;
+    const auto s = core::read_show(m.text, why);
+    CHECK(s.has_value());
+    return s.value_or(core::Show{});
+}
+template <class T>
+const T* called(const core::Named<T>& all, string_view name) {
+    for (const auto& [n, v] : all) {
+        if (n == name) return &v;
+    }
+    return nullptr;
+}
+
+TEST("a plain session loses nothing") {
+    string why;
+    const auto c = convert(FRESH, BUILTINS, why);
+    CHECK(c && c->lost.empty() && c->files.size() == 1 && c->files[0].path == "show.json");
+    // All of it is as a show is anyway.
+    CHECK(shown(c->files[0]) == core::Show{});
+}
+
+TEST("a full session says what became of everything") {
+    string why;
+    const auto c = convert(FULL, BUILTINS, why);
+    CHECK(c && c->files.size() == 3 && c->files[0].path == "show.json" && c->files[1].path == "main.json" && c->files[2].path == "pics/words from the session.txt");
+    CHECK(c->files[2].text == "LET GO\nCAF\xC3\x89\n");
+    const core::Show calm = shown(c->files[0]), main = shown(c->files[1]);
+    CHECK(calm.fps == 60 && calm.spiral.reverse && calm.zoom == 0 && calm.themes.size() == 3);
+    CHECK(*called(calm.themes, "media/coast") == core::Theme{.only = true, .inherit = true, .skip = {"x.png"}});
+    CHECK(!called(calm.themes, "pics")->on && !called(calm.themes, "media")->on);
+    // Nothing was chosen among the patterns, so all play, but not the other program's own.
+    CHECK(calm.patterns.size() == 1 && !called(calm.patterns, "patterns/mine")->on);
+    CHECK(main.fps == 240 && main.zoom == 1 && called(main.themes, "pics")->weight == 3);
+    CHECK(called(main.patterns, "simple")->weight == 2 && called(main.patterns, "animation")->only && !called(main.patterns, "super_fast")->on);
+    CHECK(*called(main.patterns, "patterns/mine") == core::PatternChoice{.weight = 4});
+    string all;
+    for (const string& l : c->lost) all += l + "\n";
+    for (const char* word : {"playlist (start, one, two)", "music\\a.mp3. Trance plays no sound files: its only sound is the drone.", "mood", "\"media\" used to be", "folders added later",
+                             "other/y.png", "2 folders (a, b)", "outside the session's own", "called \"colour\"", "ends in .pattern", "plays alone", "whole folder",
+                             "words from the session.txt", "sounds of the theme \"picked\" are not"}) {
+        CHECK(all.find(word) != string::npos);
+    }
+    CHECK(all.find("_note") == string::npos);
+}
+
+TEST("what is not a session is refused, and a hollow one breaks nothing") {
+    string why;
+    for (const char* bad : {"", "{", "[]", "7", R"({"format":"trance-system"})", R"({"format":"trance-session","format_version":9})"}) CHECK(!convert(bad, BUILTINS, why) && !why.empty());
+    for (const char* hollow : {R"({"format":"trance-session"})", R"({"format":"trance-session","playlist":[],"program_map":7,"theme_map":{"a":3},"theme_scan_root":[]})"}) {
+        CHECK(convert(hollow, BUILTINS, why)->files.empty());
+    }
+    const auto wrong = convert(
+        R"({"format":"trance-session","first_playlist_item":"a","playlist":{"a":{"subroutine":["a"]}},"program_map":{"../../x":{"global_fps":"no","enabled_theme":{},"entrainment":{"layer":[1]},"spiral_colour_a":"red","visual_type":[[]]}, "CON":{}}})",
+        BUILTINS, why);
+    CHECK(wrong && wrong->files.size() == 2 && wrong->files[0].path == "show.json" && wrong->files[1].path == "program CON.json");
+    for (const Made& m : wrong->files) shown(m);
+}
+
+TEST("tones an old program had out of range come across as near as a show allows") {
+    string why;
+    const auto c = convert(
+        R"({"format":"trance-session","first_playlist_item":"a","playlist":{"a":{"standard":{"program":"p"}}},"program_map":{"p":{"entrainment":{"master_db":3,"layer":[{"center_hz":1500,"binaural_hz":-2,"pulse_hz":99,"amplitude_db":6},{"center_hz":4}]}}}})",
+        BUILTINS, why);
+    const core::Show s = shown(c->files[0]);
+    CHECK(c->lost.size() == 1 && c->lost[0].find("too low to hear") != string::npos);
+    CHECK(s.sound.bed_db == -6 && s.sound.bed == std::vector<core::Tone>{{1000, 0, 40, 0}});
 }
 
 }  // namespace
