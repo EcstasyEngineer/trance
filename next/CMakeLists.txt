@@ -20,28 +20,23 @@ target_compile_options(next_options INTERFACE /W4 /WX /MP /permissive- /utf-8 /Z
 target_link_options(next_options INTERFACE
   $<$<CONFIG:Release>:/LTCG /OPT:REF /OPT:ICF /INCREMENTAL:NO /MAP /MAPINFO:EXPORTS>)
 
-# next_part(NAME [HOT] SOURCES.. [USES other parts and Windows libraries..])
+# In the CMakeLists.txt of a part: next_part(NAME [HOT] SOURCES.. [USES other parts and Windows libraries..])
 # HOT is for what runs for every frame, pixel or sample.
 function(next_part name)
   cmake_parse_arguments(P "HOT" "" "USES" ${ARGN})
   add_library(next_${name} STATIC ${P_UNPARSED_ARGUMENTS})
   target_link_libraries(next_${name} PUBLIC next_options ${P_USES})
+  set_property(GLOBAL APPEND PROPERTY next_parts next_${name})
   target_compile_options(next_${name} PRIVATE $<$<CONFIG:Release>:$<IF:$<BOOL:${P_HOT}>,/O2,/O1>>)
 endfunction()
 
-next_part(sched HOT sched/sched.cpp)
-
-set(patterns accelerate slow_flash sub_text flash_text parallel super_parallel animation super_fast)
-foreach(pattern ${patterns})
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS lang/patterns/${pattern}.pattern)
-  file(READ lang/patterns/${pattern}.pattern ${pattern})
+# Each folder says itself what it is made of, so that packages can grow without touching this file.
+file(GLOB parts CONFIGURE_DEPENDS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} */CMakeLists.txt)
+foreach(part ${parts})
+  get_filename_component(folder ${part} DIRECTORY)
+  add_subdirectory(${folder})
 endforeach()
-configure_file(lang/builtins.cpp.in builtins.cpp @ONLY)
-next_part(lang lang/lang.cpp lang/parser.cpp ${CMAKE_CURRENT_BINARY_DIR}/builtins.cpp)
-
-next_part(show show/schema.cpp)
-
-next_part(visual HOT visual/visual.cpp USES next_sched next_lang)
+get_property(next_parts GLOBAL PROPERTY next_parts)
 
 # The hello versions: they show what the runtime, OpenGL, WASAPI and libvpx cost. The real programs take their place.
 add_executable(next_trance WIN32 trance/hello.cpp)
@@ -59,9 +54,12 @@ endforeach()
 
 add_test(NAME size COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:next_trance> -DMOST=5000000 -P ${CMAKE_CURRENT_SOURCE_DIR}/checks/size.cmake CONFIGURATIONS Release)
 
-# What Blood does, to the bit: see golden/README.txt.
-add_executable(next_golden checks/golden.cpp)
-target_link_libraries(next_golden PRIVATE next_options next_visual next_show)
-foreach(part random lang lang_fuzz patterns schema)
-  add_test(NAME golden_${part} COMMAND next_golden ${CMAKE_CURRENT_SOURCE_DIR}/golden ${part})
+# What Blood does, to the bit: see golden/README.txt. checks/golden_NAME.cpp is the test golden_NAME.
+file(GLOB goldens CONFIGURE_DEPENDS checks/golden_*.cpp)
+add_executable(next_golden checks/golden.cpp ${goldens})
+target_link_libraries(next_golden PRIVATE next_options ${next_parts})
+foreach(file ${goldens})
+  get_filename_component(name ${file} NAME_WE)
+  string(REPLACE golden_ "" part ${name})
+  add_test(NAME ${name} COMMAND next_golden ${CMAKE_CURRENT_SOURCE_DIR}/golden ${part})
 endforeach()
