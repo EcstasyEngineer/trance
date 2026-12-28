@@ -64,6 +64,7 @@ pub fn Decoder.new() -> Decoder {
     let state: Vec<State> = [State {}]
     fill_taps(mut state[0].filters.taps)
     fill_orders(mut state[0].filters.orders)
+    fill_tables(mut state[0].tables)
     Decoder {
         state, frames, slots: [255; 8], shown: .None, wants_key: true, last_size: (0, 0)
         last_shown: false, last_intra: false, last_key: false
@@ -189,8 +190,8 @@ priv fn decode_into(
     s.lasting = lasting
     let header = h
     if h.intra || h.resilient {
-        s.probs = Probs {}
-        for i in 0..4u32 { if h.key || h.resilient || h.reset == 3 || (h.reset == 2 && i == h.context) { s.saved[i] = Probs {} } }
+        s.probs = first_probs()
+        for i in 0..4u32 { if h.key || h.resilient || h.reset == 3 || (h.reset == 2 && i == h.context) { s.saved[i] = first_probs() } }
         header.context = 0
     }
     s.h = header

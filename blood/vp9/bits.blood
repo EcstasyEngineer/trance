@@ -41,7 +41,8 @@ priv const PADDING: i32 = 0x4000_0000
 struct Arith {
     /// The next `have` bits, from the top. The bits under them may already be filled in.
     value: u64 = 0
-    range: u32 = 255
+    /// 128 to 255, 24 bits up, where the steps from one bit to the next are fewest.
+    range: u32 = 0xff00_0000
     have: i32 = 0
     at: u64 = 0
     end: u64 = 0
@@ -56,44 +57,94 @@ fn Arith.start(data: [u8], at: u64, end: u64) -> Option<Arith> {
     .Some(r)
 }
 
+/// `r` with at least 56 bits, or all there are and zeros after them.
 @inline(never) @overflow(wrap)
-fn Arith.refill(mut r: Arith, data: [u8]) {
+fn refilled(r0: Arith, data: [u8]) -> Arith {
+    let r = r0
     if r.end <= data.len() && r.at + 8 <= r.end {
         r.value |= std.bytes.load_u64_be(data, r.at) >> r.have.to_u32()
         let bytes = (64 - r.have) >> 3
         r.at += bytes.to_u64()
         r.have += bytes << 3
-        return
+        return r
     }
     while r.have <= 56 {
         if r.at >= r.end || r.at >= data.len() {
             r.have += PADDING
             r.padded = true
-            return
+            return r
         }
         r.value |= data[r.at].to_u64() << (56 - r.have).to_u32()
         r.at += 1
         r.have += 8
     }
+    r
 }
 
 /// Whether more was read than there was.
 @overflow(wrap)
 fn Arith.overran(r: Arith) -> bool { r.padded && r.have < PADDING + 8 }
 
-/// One bit, 0 with a chance of `p` in 256.
-@inline(always) @overflow(wrap)
+/// The part of `Arith` that changes with every bit, for loops that keep it in registers.
+@derive(Copy)
+struct Run { value: u64, range: u32, have: i32 }
+
+/// Hands on one bit, 0 with a chance of `p` in 256. Blood expands this in place, so with an `if` on the bit right after, each
+/// way has its own path: guessing which it is lets the processor work ahead. `r` must have 8 bits. `rests` is from `Tables`: read,
+/// not worked out, because LLVM would fold the sum into one that takes a step more.
+@inline @overflow(wrap)
+fn decide(mut r: Run, rests: [u64], p: u8, then: bool -> ()) {
+    let split = (r.range.to_u64() * p.to_u64() + rests[p]) >> 32
+    let top = split << 56
+    let set = r.value >= top
+    if !set {
+        let shift = split.to_u32().leading_zeros()
+        r.range = split.to_u32() << shift
+        r.value = r.value << (shift - 24)
+        r.have -= (shift - 24).to_i32()
+    } else {
+        let rest = (r.range >> 24) - split.to_u32()
+        let shift = rest.leading_zeros()
+        r.range = rest << shift
+        r.value = (r.value - top) << (shift - 24)
+        r.have -= (shift - 24).to_i32()
+    }
+    then(set)
+}
+
+/// Tops `r` up when it has fewer than `least` bits, which the caller knows to be enough for what follows. `a` keeps what
+/// changes only then.
+@inline @overflow(wrap)
+fn at_least(mut r: Run, mut a: Arith, data: [u8], least: i32, done: () -> ()) {
+    if r.have < least {
+        if data.len() >= 8 && a.at <= data.len() - 8 {
+            r.value |= std.bytes.load_u64_le(data, a.at).swap_bytes() >> r.have.to_u32()
+            let bytes = (64 - r.have) >> 3
+            a.at += bytes.to_u64()
+            r.have += bytes << 3
+        } else {
+            let t = refilled(Arith { value: r.value, range: r.range, have: r.have, at: a.at, end: a.end, padded: a.padded }, data)
+            a.at = t.at
+            a.padded = t.padded
+            r = Run { value: t.value, range: t.range, have: t.have }
+        }
+    }
+    done()
+}
+
+/// One bit, 0 with a chance of `p` in 256, without a branch on it.
+@inline(never) @overflow(wrap)
 fn Arith.bit(mut r: Arith, data: [u8], p: u32) -> u32 {
-    if r.have < 8 { r.refill(data) }
-    let split = 1 + (((r.range - 1) * p) >> 8)
-    let top = split.to_u64() << 56
+    if r.have < 8 { r = refilled(r, data) }
+    let split = (r.range.to_u64() * p.to_u64() + ((256 - p).to_u64() << 24)) >> 32
+    let top = split << 56
     let one = r.value >= top
-    let range = if one { r.range - split } else { split }
+    let range = if one { (r.range >> 24) - split.to_u32() } else { split.to_u32() }
     let value = if one { r.value - top } else { r.value }
-    let shift = (range | 1).leading_zeros() - 24
+    let shift = range.leading_zeros()
     r.range = range << shift
-    r.value = value << shift
-    r.have -= shift.to_i32()
+    r.value = value << (shift - 24)
+    r.have -= (shift - 24).to_i32()
     if one { 1 } else { 0 }
 }
 
