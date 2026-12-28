@@ -5,6 +5,7 @@ Package {
         Dep { name: "core" }, Dep { name: "live" }, Dep { name: "media" }, Dep { name: "webm" }
         Dep { name: "show", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Stdio] }
     ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
     caps: [.Clock, .Env, .Fs, .Stdio]
     ffi: Ffi {
         symbols: [

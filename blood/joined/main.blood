@@ -72,7 +72,7 @@ fn watch(folder: str, out: std.sync.Channel<show.Update>) needs { std.sys.Fs, st
 @derive(Copy)
 struct Plan { width: u32, height: u32, seconds: u64, ram: u64, stay: f32, start: u64 }
 
-fn play(o: Plan, updates: std.sync.Channel<show.Update>, porter: render.Porter, mut r: render.Renderer, mut h: Host, mut loader: themes.Loader, mut screen: stage.Screen) needs { stage.Win32, stage.Gl11, stage.GlCall, themes.Os, Gauge, std.sys.Stdio } {
+fn play(o: Plan, updates: std.sync.Channel<show.Update>, porter: render.Porter, mut r: render.Renderer, mut h: Host, mut loader: themes.Loader, mut screen: stage.Screen) needs { stage.Win32, stage.Gl11, stage.GlCall, themes.Os, Gauge, std.sys.Clock, std.sys.Stdio } {
     let canvas = r.canvas(o.width, o.height) ?? render.Canvas { framebuffer: 0, texture: 0, width: 0, height: 0 }
     let target = render.Target { framebuffer: canvas.framebuffer, width: o.width, height: o.height }
     // No letters here: words are chosen, and nothing is laid out for them.
@@ -95,6 +95,8 @@ fn play(o: Plan, updates: std.sync.Channel<show.Update>, porter: render.Porter, 
     // When the first picture was decoded, and when it was on the graphics card.
     let steps = [0u64; 2]
     let last = std.perf.now_ns()
+    let start = last
+    let alone: u64 = 0
     for i in 0..frames {
         let a = std.perf.now_ns()
         while screen.poll() is .Some(_) {}
@@ -138,6 +140,12 @@ fn play(o: Plan, updates: std.sync.Channel<show.Update>, porter: render.Porter, 
         if steps[1] == 0 && h.bank.figures().pictures[0] + h.bank.figures().frames[0] > 0 { steps[1] = b }
         if first == 0 && !r.layers.is_empty() { first = d - o.start }
         screen.present()
+        // A display that sleeps holds nobody up. The program then keeps the time itself, or it would be over in a blink.
+        let due = start + (std.num.max(i, 3).to_f64() * period - 3.0 * period).to_u64()
+        if std.perf.now_ns() < due {
+            alone += 1
+            while std.perf.now_ns() < due { std.sys.Clock.sleep(std.time.Duration { ns: 500_000 }) }
+        }
         let e = std.perf.now_ns()
         all.push(d - a)
         bank.push(b - a)
@@ -161,6 +169,8 @@ fn play(o: Plan, updates: std.sync.Channel<show.Update>, porter: render.Porter, 
     let g = h.bank.figures()
     let (in_use, set_aside) = memory()
     std.sys.Stdio.eprintln("  ${frames} refreshes, $missed missed; first picture ${first / 1_000_000} ms (window ${(began - o.start) / 1_000_000}, decoded ${(steps[0] - o.start) / 1_000_000}, sent ${(steps[1] - o.start) / 1_000_000}); ${g.late} clip frames late; ${changes} times other themes; ${r.missing} drawn without a picture")
+    if alone > 60 { std.sys.Stdio.eprintln("  the display did not keep time for $alone of these, so the program did") }
+    std.sys.Stdio.eprintln("  took ${(std.perf.now_ns() - start) / 1_000_000} ms")
     say("frame thread", mut all)
     say("  ticks and bank", mut bank)
     say("  trade", mut trade)
@@ -187,7 +197,7 @@ fn behind(ends: Vec<u64>, period: f64) -> u64 {
 }
 
 /// Opens the window and plays in it. Everything the renderer was lent is back when this returns.
-fn perform(o: Plan, updates: std.sync.Channel<show.Update>, mut h: Host, mut loader: themes.Loader) -> bool needs { stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, themes.Os, Gauge, std.tasks.Tasks, std.sys.Stdio } {
+fn perform(o: Plan, updates: std.sync.Channel<show.Update>, mut h: Host, mut loader: themes.Loader) -> bool needs { stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, themes.Os, Gauge, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } {
     let screen = stage.Screen.open(c"trance joined", stage.Options { mode: .Windowed { width: 640, height: 360 }, unmapped: true, grab_cursor: false }) catch { _ => return false }
     defer screen.close()
     let gl = stage.load_gl() catch { _ => return false }

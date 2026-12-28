@@ -1,8 +1,9 @@
 /// Textures by picture id, filled a slice at a time so that no picture, however large, holds up a frame.
 ///
 /// A task of its own, `carry`, makes the textures and sends the pixels from where the lender has them, through an OpenGL context
-/// of its own that shares textures with the frame loop's. It waits for each slice, so the graphics card never has more than a
-/// fraction of a millisecond of this between two frames. The frame thread only draws, and lets go of textures.
+/// of its own that shares textures with the frame loop's. A few slices are on their way at a time, which the graphics card copies
+/// in about a millisecond, so a frame never waits long behind them. Waiting for each by itself sent 0.9 GB a second, because
+/// one is woken 2 ms late. The frame thread only draws, and lets go of textures.
 ///
 /// It must never ask OpenGL for an answer: the driver works on a thread of its own, and whoever asks waits until that has got
 /// past the last swap of buffers, up to a whole refresh. Making a texture asks for its name, and a mark in the GPU's work for the
@@ -15,9 +16,11 @@ namespace render
 
 /// Bytes ordered in a frame, or an eighth of all that waits if that is more: a film larger than usual gets there in time, and
 /// what comes in one go is still spread over several frames.
-const FRAME_BYTES: u64 = 8_388_608
-const SPREAD: u64 = 8
+const FRAME_BYTES: u64 = 33_554_432
+const SPREAD: u64 = 3
 const SLICE_BYTES: u64 = 2_097_152
+/// Slices on their way to the graphics card at a time.
+const AFLOAT: u64 = 6
 
 /// `name` is 0 until the first slice has been sent. `flying` slices are on their way.
 @derive(Copy)
@@ -53,33 +56,59 @@ pub fn Porter.drop(move p: Porter) {
     std.sync.Channel.close_drain(move answers) { move a => { let _ = a } }
 }
 
+/// A slice of picture `id`, there once the GPU has passed `mark`.
+@derive(Copy)
+struct Afloat { id: u64, name: u32, mark: u64 }
+
 /// What the sending thread knows. Rows of several pictures can alternate, so it remembers the unfinished ones.
-struct Carrier { at: Option<(stage.Gl, stage.Helper)> = .None, open: Vec<(u64, u32)> = [] }
+struct Carrier { at: Option<(stage.Gl, stage.Helper)> = .None, open: Vec<(u64, u32)> = [], afloat: Vec<Afloat> = [], sent: u64 = 0 }
 
 fn Carrier.obey(mut c: Carrier, order: Order, answers: std.sync.Channel<(u64, u32)>) needs { stage.Gl11, stage.GlCall } {
     match order {
         .Enter(gl, helper) => {
-            helper.enter(true)
-            c.at = .Some((gl, helper))
+            let h = helper
+            h.enter(true)
+            h.dock(SLICE_BYTES * AFLOAT)
+            c.at = .Some((gl, h))
         }
         .Send(r) => {
             let .Some((gl, helper)) = c.at else { return }
+            if c.afloat.len() == AFLOAT { c.land(answers) }
             let p = r.picture
             if r.first_row == 0 { c.open.push((p.id, gl.texture(p.width, p.height, false))) }
             let name: u32 = 0
             for o in c.open { if o.0 == p.id { name = o.1 } }
-            helper.send(name, r.first_row, p.width, r.rows, r.at)
+            let mark = helper.send(c.sent % AFLOAT * SLICE_BYTES, name, r.first_row, p.width, r.rows, r.at, r.bytes)
+            c.sent += 1
+            c.afloat.push(Afloat { id: p.id, name, mark })
             if r.first_row + r.rows == p.height { c.open.retain { o => o.0 != p.id } }
-            let _ = answers.send((p.id, name))
         }
     }
+}
+
+/// Waits for the oldest slice and answers for it.
+fn Carrier.land(mut c: Carrier, answers: std.sync.Channel<(u64, u32)>) needs { stage.Gl11, stage.GlCall } {
+    if c.afloat.is_empty() { return }
+    let a = c.afloat[0]
+    c.afloat.drop_front(1)
+    if c.at is .Some((_, helper)) { helper.wait(a.mark) }
+    let _ = answers.send((a.id, a.name))
 }
 
 /// Sends pictures for a renderer until `close`. Give it a task of its own.
 pub fn carry(orders: std.sync.Channel<Order>, answers: std.sync.Channel<(u64, u32)>) needs { stage.Gl11, stage.GlCall } {
     let c = Carrier {}
-    while (try orders.recv()).ok() is .Some(order) { c.obey(order, answers) }
-    if c.at is .Some((_, helper)) { helper.enter(false) }
+    loop {
+        if c.afloat.is_empty() {
+            let .Some(order) = (try orders.recv()).ok() else { break }
+            c.obey(order, answers)
+        } else if orders.try_recv().ok() is .Some(order) { c.obey(order, answers) } else { c.land(answers) }
+    }
+    if c.at is .Some((_, helper)) {
+        let h = helper
+        h.undock()
+        h.enter(false)
+    }
 }
 
 linear struct Pictures {

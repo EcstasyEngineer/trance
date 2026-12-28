@@ -1,0 +1,403 @@
+/// The hand-over of clips between the thread that decodes and the frame loop, tried in every order.
+///
+/// The real `Reel` and `Outbox` run here against a decoder that answers whenever it likes, and a graphics card that is as slow as
+/// it likes. After every step from every reachable setting: no frame of a clip is skipped, shown twice, shown before it is on the
+/// card, or let go while it can still be shown; what is let go is let go once, and so are its pixels; a screen that has a
+/// picture keeps one; what is held stays in bounds; and whatever was done so far, a clip that is wanted gets ready by itself, one
+/// that fits ends up whole instead of being decoded for ever, and no file stays open for nothing.
+///
+/// Not covered: clips longer than those in `CLIPS`, more room than four frames, opening another clip while the decoder is more
+/// than `BEHIND` messages behind, and the rings that carry the messages, which
+/// `loader_tests` has.
+namespace themes
+
+/// Frames in each clip, and the frame at which its file turns out to be damaged. 9 is never.
+@derive(Copy)
+priv struct Clip { frames: u8, broken: u8 = 9 }
+
+priv const CLIPS: [Clip; 7] = [
+    Clip { frames: 1 }, Clip { frames: 4 }, Clip { frames: 5 }, Clip { frames: 0 }, Clip { frames: 5, broken: 0 }, Clip { frames: 5, broken: 2 }, Clip { frames: 2 }
+]
+priv const NEVER: u8 = 9
+/// Bytes of a frame, and frames a clip may have.
+priv const BYTES: u64 = 4
+priv const ROOM: u64 = 4
+/// Messages the decoder may be behind by when another clip is opened.
+priv const BEHIND: u64 = 1
+/// A frame lasts two ticks.
+priv const TICK: f32 = 0.1
+
+/// A track without what does not matter: epochs are only ever compared, and ids are only names.
+@derive(Eq, Hash)
+priv struct Tape {
+    state: u8
+    file: u8
+    stale: bool
+    /// Which frames of the clip are here, and how many of them are on the card: they get there in order.
+    frames: Vec<u8>
+    on: u8
+    at: u8
+    asked: u8
+    begins: bool
+    complete: bool
+}
+
+@derive(Copy, Eq, Hash, std.Show)
+priv enum Step { Open { track: u32, file: u8, late: bool }, More { track: u32, count: u32, late: bool }, Again { track: u32, late: bool }, Stop { track: u32 } }
+
+/// What the decoding thread has open for a track. `late`: the track has gone on to something else.
+@derive(Copy, Eq, Hash)
+priv struct Decoder { open: bool = false, file: u8 = 0, next: u8 = 0, wanted: u8 = 0, ended: bool = false, late: bool = false }
+
+@derive(Eq, Hash)
+priv struct Scene {
+    tapes: Vec<Tape>
+    plays: u8
+    time: u8
+    passed: bool
+    ending: bool
+    todo: Vec<Step>
+    decoders: Vec<Decoder>
+    /// The rule that was broken, or "".
+    wrong: str
+}
+
+@derive(Copy, Eq, Hash, std.Show)
+priv enum Deed { Feed, Obey, Decode, Send { track: u8 }, Tick, Queue { file: u8 }, DropNext, Install { change: bool }, Edit }
+
+/// `files` are those that may be queued. `careless` goes wrong on purpose, in a way named in the test at the end.
+priv struct Booth { files: Vec<u8>, careless: str = "" }
+
+/// A reel under test: the real thing, and what the pictures in it are of. `lent` counts pixels that the decoder has not got back.
+priv struct Bench { reel: Reel, out: Outbox, tags: Vec<u8>, todo: Vec<Step>, decoders: Vec<Decoder>, lent: u64 = 0, wrong: str = "" }
+
+priv fn Bench.track(mut b: Bench, n: u32, s: Tape) -> Track {
+    let t = Track {
+        number: n, epoch: 1, theme: 7, file: s.file.to_u32(), stale: s.stale, at: s.at.to_u64(), asked: s.asked.to_u64(), begins: s.begins, complete: s.complete
+        state: match s.state { 0 => .Idle, 1 => .Running, _ => .Whole }
+    }
+    for i in 0..s.frames.len() {
+        let picture = b.out.send(1, Pixels { at: b.tags.len(), width: 1, height: 1 })
+        b.tags.push(s.frames[i])
+        b.lent += 1
+        t.shots.push(Shot { picture, delay: 2.0 * TICK, first: s.frames[i] == 0 })
+        if i < s.on.to_u64() {
+            t.shots[i].on = true
+            b.send(picture.id)
+        }
+        t.weight = BYTES
+    }
+    t
+}
+
+priv fn Bench.of(s: Scene) -> Bench {
+    let b = Bench { reel: Reel.new(0), out: Outbox { last_id: 0 }, tags: [], todo: s.todo.clone(), decoders: s.decoders.clone() }
+    for i in 0..2u64 { b.reel.tracks[i] = b.track(i.to_u32(), s.tapes[i]) }
+    b.reel.on = s.plays.to_u64()
+    b.reel.time = s.time.to_f32() * TICK
+    b.reel.passed = s.passed
+    b.reel.ending = s.ending
+    b.out.landed.clear()
+    b.gather()
+    b
+}
+
+/// The graphics card gets all of picture `id`, through the real hand-over.
+priv fn Bench.send(mut b: Bench, id: u64) {
+    let .Some(i) = b.out.uploads.find_index({ u => u.picture.id == id }) else { return }
+    let r = b.out.cut(i, 1000).end()
+    b.out.placed(r.picture.id, r.rows)
+}
+
+/// Takes the jobs from the outbox to the decoder's list. Pixels that are given back are counted at once.
+priv fn Bench.gather(mut b: Bench) {
+    let epochs = [b.reel.tracks[0].epoch, b.reel.tracks[1].epoch]
+    // A job that was waiting may be for a track that has been used again since.
+    for (_, job) in move std.mem.take(mut b.out.jobs) {
+        match move job {
+            .Open { track, epoch, path, .. } => b.todo.push(.Open { track, file: path.byte(0) - '0', late: epoch != epochs[track.to_u64()] })
+            .More { track, epoch, count, .. } => b.todo.push(.More { track, count, late: epoch != epochs[track.to_u64()] })
+            .Again { track, epoch } => b.todo.push(.Again { track, late: epoch != epochs[track.to_u64()] })
+            .Stop { track } => b.todo.push(.Stop { track })
+            .Free { .. } => { if b.lent == 0 { b.expect(false, "pixels were given back twice") } else { b.lent -= 1 } }
+            .Still { .. } => {}
+        }
+    }
+}
+
+/// Marks what is under way for track `t` as late, for it has been used again.
+priv fn Bench.outdate(mut b: Bench, t: u64) {
+    for i in 0..b.todo.len() {
+        b.todo[i] = match b.todo[i] {
+            .Open { track, file, late } => .Open { track, file, late: late || track.to_u64() == t }
+            .More { track, count, late } => .More { track, count, late: late || track.to_u64() == t }
+            .Again { track, late } => .Again { track, late: late || track.to_u64() == t }
+            .Stop { track } => .Stop { track }
+        }
+    }
+    b.decoders[t].late = true
+}
+
+priv fn Bench.tape(b: Bench, t: Track) -> Tape {
+    let on: u8 = 0
+    for s in t.shots { if s.on { on += 1 } }
+    Tape {
+        file: if t.state == .Idle { 0 } else { t.file.to_u8() }, stale: t.stale, at: t.at.to_u8(), asked: t.asked.to_u8(), begins: t.begins, complete: t.complete
+        frames: [b.tags[(x.picture.id & ~FRAME) - 1] for x in t.shots], on, state: match t.state { .Idle => 0, .Running => 1, .Whole => 2 }
+    }
+}
+
+priv fn Bench.scene(b: Bench) -> Scene {
+    Scene {
+        tapes: [b.tape(b.reel.tracks[0]), b.tape(b.reel.tracks[1])], plays: b.reel.on.to_u8(), time: (b.reel.time / TICK + 0.5).to_u8()
+        passed: b.reel.passed, ending: b.reel.ending, todo: b.todo.clone()
+        // One that is closed has nothing worth telling apart.
+        decoders: [if d.open { d } else { Decoder {} } for d in b.decoders], wrong: b.wrong.clone()
+    }
+}
+
+priv fn Bench.expect(mut b: Bench, holds: bool, rule: str) { if !holds && b.wrong.is_empty() { b.wrong = rule.clone() } }
+
+/// The thread takes its next message.
+priv fn Bench.obey(mut b: Bench) {
+    let .Some(job) = b.todo.try_remove(0) else { return }
+    match job {
+        .Open { track, file, late } => {
+            let d = Decoder { open: true, file, late }
+            // A file that cannot be opened is told of at once.
+            if CLIPS[file.to_u64()].broken == 0 {
+                d.open = false
+                let _ = b.reel.broke(track, if late { 0 } else { 1 }, mut b.out)
+            }
+            b.decoders[track.to_u64()] = d
+        }
+        .More { track, count, late } => { if b.decoders[track.to_u64()].open && b.decoders[track.to_u64()].late == late { b.decoders[track.to_u64()].wanted += count.to_u8() } }
+        .Again { track, late } => { if b.decoders[track.to_u64()].late == late { b.decoders[track.to_u64()].ended = false } }
+        .Stop { track } => { b.decoders[track.to_u64()] = Decoder {} }
+    }
+}
+
+/// A clip that the thread would decode a frame of now.
+priv fn Bench.due(b: Bench) -> Option<u64> {
+    for i in 0..2u64 { if b.decoders[i].open && b.decoders[i].wanted > 0 && !b.decoders[i].ended { return .Some(i) } }
+    .None
+}
+
+/// It decodes a frame, and the answer reaches the bank.
+priv fn Bench.decode(mut b: Bench, careless: str) {
+    let .Some(i) = b.due() else { return }
+    let d = b.decoders[i]
+    let clip = CLIPS[d.file.to_u64()]
+    let epoch: u32 = if d.late && careless != "late answers" { 0 } else { 1 }
+    let track = i.to_u32()
+    if d.next == clip.broken || clip.frames == 0 {
+        b.decoders[i] = Decoder {}
+        let _ = b.reel.broke(track, epoch, mut b.out)
+    } else if d.next == clip.frames {
+        b.decoders[i].next = 0
+        b.decoders[i].ended = true
+        b.reel.ended(track, epoch, mut b.out)
+    } else {
+        b.decoders[i].next += 1
+        b.decoders[i].wanted -= 1
+        let before = b.out.last_id
+        b.lent += 1
+        b.reel.receive(track, epoch, Pixels { at: b.tags.len(), width: 1, height: 1 }, 2.0 * TICK, 0, mut b.out)
+        if b.out.last_id != before { b.tags.push(d.next) }
+    }
+}
+
+/// The next frame of track `t` gets to the graphics card, and the bank hears of it.
+priv fn Bench.land(mut b: Bench, t: u64) {
+    for s in b.reel.tracks[t].shots {
+        if s.on { continue }
+        b.send(s.picture.id)
+        for id in std.mem.take(mut b.out.landed) { let _ = b.reel.land(id) }
+        return
+    }
+}
+
+priv fn Bench.shows(b: Bench) -> u8 {
+    let p = b.reel.frame()
+    if p.id == 0 { NEVER } else { b.tags[(p.id & ~FRAME) - 1] }
+}
+
+/// The next frame of a clip, round and round. A damaged one goes round what there is of it.
+priv fn follows(clip: Clip, frames: Vec<u8>, was: u8, now: u8) -> bool {
+    now == was || now == was + 1 || now == 0 && was + 1 == clip.frames || clip.broken != NEVER && now == frames[0]
+}
+
+/// The rules for what is held.
+priv fn Bench.look_over(mut b: Bench) {
+    b.gather()
+    let seen = Vec.filled<u8>(b.tags.len(), 0)
+    let coming: u64 = 0
+    for i in 0..2u64 {
+        let shots = b.reel.tracks[i].shots.clone()
+        b.expect(shots.len() <= ROOM + 1, "more frames are held than there is room for")
+        let frames = CLIPS[b.reel.tracks[i].file.to_u64()].frames
+        for k in 0..shots.len() {
+            seen[(shots[k].picture.id & ~FRAME) - 1] += 1
+            if !shots[k].on { coming += 1 }
+            if k == 0 { continue }
+            let was = b.tags[(shots[k - 1].picture.id & ~FRAME) - 1]
+            let now = b.tags[(shots[k].picture.id & ~FRAME) - 1]
+            b.expect(now == was + 1 || now == 0 && was + 1 == frames, "frames of a clip are missing or repeated")
+        }
+    }
+    let gone = b.out.retired.clone()
+    for r in gone { seen[(r.id & ~FRAME) - 1] += 1 }
+    b.expect(!seen.any({ n => n > 1 }), "a frame was let go twice, or while it can still be shown")
+    b.expect(b.lent == coming && b.out.waiting == coming * BYTES && b.out.uploads.len() == coming, "pixels were lost, or kept for nothing")
+    b.expect(b.out.on_card == (b.tags.len() - never_sent(b, seen) - coming) * BYTES, "the count of bytes on the card is wrong")
+    let t = b.reel.tracks[b.reel.on]
+    b.expect(t.shots.is_empty() || t.shots[t.at].on, "a frame was shown that is not on the card yet")
+}
+
+/// Frames that were let go before they were sent, so that they have no texture.
+priv fn never_sent(_b: Bench, seen: Vec<u8>) -> u64 {
+    let n: u64 = 0
+    for s in seen { if s == 0 { n += 1 } }
+    n
+}
+
+/// Goes on by itself, with nothing asked of it, until nothing happens any more. With `ticks` the clip plays meanwhile.
+priv fn Bench.go_on(mut b: Bench, ticks: bool) {
+    let last = b.scene()
+    for _ in 0..60u64 {
+        b.reel.feed(true, ROOM * BYTES, mut b.spare(), mut b.out)
+        b.gather()
+        while !b.todo.is_empty() { b.obey() }
+        b.gather()
+        while b.due() is .Some(_) { b.decode("") }
+        b.gather()
+        for t in 0..2u64 { for _ in 0..6u64 { b.land(t) } }
+        if ticks { let _ = b.reel.advance(TICK, mut b.out) }
+        b.gather()
+        let now = b.scene()
+        if now == last { return }
+        last = move now
+    }
+}
+
+priv fn Bench.spare(_b: Bench) -> u64 { 1000 }
+
+/// Whatever has happened, a good clip that is to follow gets ready.
+priv fn gets_ready(s: Scene) -> bool {
+    let t = s.tapes[1 - s.plays.to_u64()]
+    let clip = CLIPS[t.file.to_u64()]
+    if t.state == 0 || clip.frames == 0 || clip.broken != NEVER { return true }
+    let b = Bench.of(s)
+    b.go_on(false)
+    b.reel.tracks[1 - b.reel.on].ready()
+}
+
+/// A clip that plays and fits ends up whole, and its file is closed.
+priv fn finishes(s: Scene) -> bool {
+    let t = s.tapes[s.plays.to_u64()]
+    let clip = CLIPS[t.file.to_u64()]
+    if t.state != 1 || t.frames.is_empty() || clip.frames.to_u64() > ROOM || clip.broken != NEVER { return true }
+    if !t.complete { return false }
+    let b = Bench.of(s)
+    b.go_on(true)
+    b.reel.tracks[b.reel.on].state == .Whole && !b.decoders[b.reel.on].open
+}
+
+/// When there is nothing left to do, only a clip that is still being decoded has its file open.
+priv fn lets_go(s: Scene) -> bool {
+    let b = Bench.of(s)
+    b.go_on(false)
+    for i in 0..2u64 { if b.decoders[i].open && b.reel.tracks[i].state != .Running { return false } }
+    b.todo.is_empty()
+}
+
+impl verify.Model<Scene, Deed> for Booth {
+    fn init(_m: Self, mut out: Vec<Scene>) {
+        out.push(Bench { reel: Reel.new(0), out: Outbox { last_id: 0 }, tags: [], todo: [], decoders: [Decoder {}, Decoder {}] }.scene())
+    }
+    fn actions(m: Self, s: Scene, mut out: Vec<Deed>) {
+        for d in [Deed.Feed, .Obey, .Decode, .Send { track: 0 }, .Send { track: 1 }, .Tick, .Edit, .Install { change: false }, .Install { change: true }] { out.push(d) }
+        if s.tapes[1 - s.plays.to_u64()].state == 0 { if s.todo.len() <= BEHIND { for file in m.files { out.push(.Queue { file }) } } } else { out.push(.DropNext) }
+    }
+    fn step(m: Self, s: Scene, a: Deed) -> Option<Scene> {
+        if !s.wrong.is_empty() { return .None }
+        let b = Bench.of(s)
+        let was = b.shows()
+        let playing = s.tapes[s.plays.to_u64()].clone()
+        let epochs = [b.reel.tracks[0].epoch, b.reel.tracks[1].epoch]
+        let on = b.reel.on
+        match a {
+            .Feed => {
+                let spare: u64 = 1000
+                b.reel.feed(true, ROOM * BYTES, mut spare, mut b.out)
+                if m.careless == "never whole" && b.reel.tracks[on].shots.len() == ROOM { b.reel.tracks[on].complete = false }
+            }
+            .Obey => {
+                if s.todo.is_empty() { return .None }
+                b.obey()
+            }
+            .Decode => {
+                if b.due() is .None { return .None }
+                b.decode(m.careless)
+            }
+            .Send { track } => {
+                if !b.reel.tracks[track.to_u64()].shots.any({ x => !x.on }) { return .None }
+                b.land(track.to_u64())
+            }
+            .Tick => {
+                let _ = b.reel.advance(TICK, mut b.out)
+                if m.careless == "free on screen" && was != NEVER { b.out.retire(b.reel.frame()) }
+                if was != NEVER {
+                    b.expect(follows(CLIPS[playing.file.to_u64()], playing.frames, was, b.shows()), "a frame was skipped or shown out of order")
+                    if s.time < 1 && playing.frames.len() > 1 { b.expect(b.shows() == was, "a frame was not shown for its full time") }
+                }
+            }
+            .Queue { file } => b.reel.queue(7, file.to_u32(), 0, "$file", Fit { width: 1, height: 1, grow: 1.0, want: 0, cap: 0 }, mut b.out)
+            .DropNext => b.reel.drop_next(mut b.out)
+            .Install { change } => {
+                if m.careless == "start too soon" && b.reel.tracks[1 - on].shots.len() > 0 && playing.frames.is_empty() { b.reel.on = 1 - on } else { b.reel.install(7, change, mut b.out) }
+            }
+            .Edit => {
+                if playing.state == 0 || playing.stale { return .None }
+                b.reel.tracks[on].stale = true
+            }
+        }
+        b.expect(was == NEVER || b.shows() != NEVER, "the screen lost its picture")
+        // What was under way for a track that has been used again since is late.
+        for t in 0..2u64 { if b.reel.tracks[t].epoch != epochs[t] { b.outdate(t) } }
+        b.look_over()
+        for t in 0..2u64 { b.reel.tracks[t].epoch = 1 }
+        .Some(b.scene())
+    }
+    fn check(m: Self, s: Scene, mut broken: Vec<verify.FailureId>) {
+        let wrong = if !s.wrong.is_empty() { s.wrong.clone() } else if !gets_ready(s) { "a clip that was asked for never gets ready" } else if !finishes(s) { "a clip that fits is decoded for ever" } else if !lets_go(s) { "a file stays open for nothing" } else { "" }
+        if !wrong.is_empty() { broken.push(verify.FailureId.invariant(wrong, .Custom("rule"))) }
+    }
+}
+
+/// Goes through every order for these clips and gives the number of settings.
+priv fn go_through(files: Vec<u8>) -> u64 needs { std.test.Asserts } {
+    let seen = verify.spec<Booth, Scene, Deed>(Booth { files: files.clone() }).try_explore(.{ name: "reel" })
+    if seen.verdict is .Violated { detail, witness: .Trace { steps, .. }, .. } { std.test.fail_msg("$detail after $steps") }
+    seen.verdict.assert_proved()
+    seen.space.states_len()
+}
+
+test "no order of decoding, sending, playing and changing loses, repeats, leaks or waits for a frame" {
+    // One that just fits, and one that does not.
+    assert go_through([1]) > 20_000
+    assert go_through([2]) > 70_000
+}
+
+test "nor does a clip that is short, empty, damaged or cannot be opened" {
+    assert go_through([0, 3, 4]) > 2_000
+    assert go_through([5, 6]) > 30_000
+}
+
+test "going through every order notices each way of being careless" {
+    let rules = [("late answers", "missing"), ("free on screen", "let go"), ("start too soon", "not on the card"), ("never whole", "for ever")]
+    for (careless, rule) in rules {
+        let seen = verify.spec<Booth, Scene, Deed>(Booth { files: [1, 6], careless: careless.clone() }).try_explore(.{ name: careless.clone() })
+        if seen.verdict is .Violated { detail, .. } { if !detail.contains(rule) { std.test.fail_msg("$careless: $detail") } } else { std.test.fail_msg("$careless was not noticed") }
+    }
+}

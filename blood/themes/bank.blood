@@ -744,7 +744,9 @@ priv fn Bank.clip_share(b: Bank, slot: u64, i: u64) -> u64 {
     if !b.themes[i].pictures.is_empty() { return std.num.clamp(b.reels[b.reel_of[slot]].wants(), share / 2, share / 4 * 3) }
     // If the next theme has only clips too, it needs no more than the start of one.
     if slot != NEXT && b.in_slot(NEXT) is .Some(n) && b.themes[n].pictures.is_empty() {
-        share += share.saturating_sub(b.reels[b.reel_of[NEXT]].needs()) / 2
+        let taken = b.reels[b.reel_of[NEXT]].needs()
+        for r in 0..REELS { if !b.in_slots(r) { taken += b.reels[r].needs() } }
+        share += share.saturating_sub(taken) / 2
     }
     share
 }

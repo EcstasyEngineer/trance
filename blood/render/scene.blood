@@ -154,5 +154,6 @@ pub fn put(mut r: render.Renderer, porter: render.Porter, picture: core.Picture,
         r.trade(porter, mut shelf)
         // The first order of all would take this thread to the other context.
         while porter.orders.try_recv().ok() is .Some(o) { if o is .Send(_) { c.obey(o, porter.answers) } }
+        while !c.afloat.is_empty() { c.land(porter.answers) }
     }
 }

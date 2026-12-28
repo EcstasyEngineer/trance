@@ -70,6 +70,10 @@ pub shareable extern service GlCall {
     @indirect fn u64_u64(fp: u64, a: u64) -> u64
     @indirect fn u64x2_i32(fp: u64, a: u64, b: u64) -> i32
     @indirect fn sub_image_at(fp: u64, target: u32, level: i32, x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, offset: u64)
+    @indirect fn buffer_storage(fp: u64, target: u32, bytes: i64, data: u64, flags: u32)
+    @indirect fn map_range(fp: u64, target: u32, at: i64, bytes: i64, access: u32) -> u64
+    /// `memcpy`.
+    @indirect fn copy(fp: u64, to: u64, from: u64, bytes: u64) -> u64
     @indirect fn attrib_pointer(fp: u64, index: u32, size: i32, kind: u32, norm: u8, stride: i32, offset: u64)
 }
 
@@ -119,11 +123,14 @@ pub struct Gl {
 }
 
 /// A second context, for a thread that makes textures while this one draws, and what that thread calls. `fence` and the two after
-/// it are 0 where OpenGL is older than 3.2.
+/// it are 0 where OpenGL is older than 3.2, and `storage` where it is older than 4.4.
 @derive(Copy)
 pub struct Helper {
     dc: u64 = 0, rc: u64 = 0, sub_image: u64, fence: u64, wait: u64, drop_mark: u64
     create: u64, share: u64, current: u64, delete: u64, get_dc: u64, get_rc: u64
+    storage: u64, map: u64, copy: u64, gen: u64, bind: u64, drop: u64
+    /// Memory that the GPU reads by itself, `room` bytes at `base`.
+    buffer: u32 = 0, base: u64 = 0, room: u64 = 0
 }
 
 fn load(name: std.ffi.CStr) -> u64 needs { Win32 } fails { Error } {
@@ -180,6 +187,9 @@ fn load_helper() -> Helper needs { Win32 } {
         sub_image: Win32.proc_address(gl, c"glTexSubImage2D")
         create: Win32.proc_address(gl, c"wglCreateContext"), share: Win32.proc_address(gl, c"wglShareLists")
         current: Win32.proc_address(gl, c"wglMakeCurrent"), delete: Win32.proc_address(gl, c"wglDeleteContext")
+        storage: load(c"glBufferStorage") ?? 0, map: load(c"glMapBufferRange") ?? 0
+        copy: Win32.proc_address(Win32.module_handle(.Some(c"ntdll.dll")), c"memcpy")
+        gen: load(c"glGenBuffers") ?? 0, bind: load(c"glBindBuffer") ?? 0, drop: load(c"glDeleteBuffers") ?? 0
         get_dc: Win32.proc_address(gl, c"wglGetCurrentDC"), get_rc: Win32.proc_address(gl, c"wglGetCurrentContext")
         fence: load(c"glFenceSync") ?? 0, wait: load(c"glClientWaitSync") ?? 0, drop_mark: load(c"glDeleteSync") ?? 0
     }
@@ -367,16 +377,44 @@ pub fn Helper.close(h: Helper) needs { GlCall } { let _ = GlCall.u64_u64(h.delet
 /// Makes the second context current on the calling thread, or none when `on` is false.
 pub fn Helper.enter(h: Helper, on: bool) needs { GlCall } { let _ = GlCall.u64x2_i32(h.current, if on { h.dc } else { 0 }, if on { h.rc } else { 0 }) }
 
-/// Sends whole RGBA rows at address `at` to texture `name`, and waits until they are there. The caller answers for the address.
-pub fn Helper.send(h: Helper, name: u32, y: u32, w: u32, rows: u32, at: u64) needs { Gl11, GlCall } {
+/// Sets aside `bytes` of memory that the GPU reads by itself, where the driver has that; `send` is faster by it. For the thread
+/// that sends.
+pub fn Helper.dock(mut h: Helper, bytes: u64) needs { GlCall } {
+    for fp in [h.storage, h.map, h.copy, h.gen, h.bind, h.drop] { if fp == 0 { return } }
+    // Written by us, mapped for good, and seen by the GPU without a flush.
+    let how: u32 = 0x2 | 0x40 | 0x80
+    GlCall.gen(h.gen, 1, mut h.buffer)
+    GlCall.unit_u32x2(h.bind, PIXEL_UNPACK_BUFFER, h.buffer)
+    GlCall.buffer_storage(h.storage, PIXEL_UNPACK_BUFFER, bytes.to_i64(), 0, how)
+    h.base = GlCall.map_range(h.map, PIXEL_UNPACK_BUFFER, 0, bytes.to_i64(), how)
+    h.room = bytes
+    GlCall.unit_u32x2(h.bind, PIXEL_UNPACK_BUFFER, 0)
+}
+
+pub fn Helper.undock(mut h: Helper) needs { GlCall } { if h.buffer != 0 { GlCall.delete(h.drop, 1, mut h.buffer) } }
+
+/// Sends whole RGBA rows, `bytes` at address `at`, to texture `name`, by way of the dock from `slot` on. The caller answers for the
+/// address, which is free again when this returns. The rows are there once `wait` has had the mark that this gives.
+pub fn Helper.send(h: Helper, slot: u64, name: u32, y: u32, w: u32, rows: u32, at: u64, bytes: u64) -> u64 needs { Gl11, GlCall } {
     Gl11.bind_texture(TEXTURE_2D, name)
-    GlCall.sub_image_at(h.sub_image, TEXTURE_2D, 0, 0, y.to_i32(), w.to_i32(), rows.to_i32(), RGBA, UNSIGNED_BYTE, at)
-    if h.fence == 0 || h.wait == 0 || h.drop_mark == 0 {
+    let docked = h.base != 0 && slot + bytes <= h.room
+    if docked {
+        let _ = GlCall.copy(h.copy, h.base + slot, at, bytes)
+        GlCall.unit_u32x2(h.bind, PIXEL_UNPACK_BUFFER, h.buffer)
+    }
+    GlCall.sub_image_at(h.sub_image, TEXTURE_2D, 0, 0, y.to_i32(), w.to_i32(), rows.to_i32(), RGBA, UNSIGNED_BYTE, if docked { slot } else { at })
+    if docked { GlCall.unit_u32x2(h.bind, PIXEL_UNPACK_BUFFER, 0) }
+    let mark = if h.fence == 0 || h.wait == 0 || h.drop_mark == 0 { 0 } else { GlCall.fence(h.fence, 0x9117, 0) }
+    Gl11.flush()
+    mark
+}
+
+/// Waits until the GPU has passed a mark, for five seconds at most, and uses it up.
+pub fn Helper.wait(h: Helper, mark: u64) needs { Gl11, GlCall } {
+    if mark == 0 {
         Gl11.finish()
         return
     }
-    let mark = GlCall.fence(h.fence, 0x9117, 0)
-    // 1 is to flush first. Five seconds at most.
     let _ = GlCall.wait_sync(h.wait, mark, 1, 5_000_000_000)
     GlCall.unit_u64(h.drop_mark, mark)
 }
