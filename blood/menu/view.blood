@@ -68,6 +68,7 @@ priv fn shortcuts(mut v: ui.View<Act>, m: Model) {
     if !m.gone.is_empty() { return }
     v.key(.Char { ch: 'm' }, ui.Mods {}, .Set { edit: .Mute { on: !m.show.sound.mute }, done: true })
     v.key(.Char { ch: 'p' }, ui.Mods {}, .Set { edit: .Paused { on: !m.show.paused }, done: true })
+    v.key(.Char { ch: 'n' }, ui.Mods {}, .Next)
 }
 
 priv fn sidebar(mut v: ui.View<Act>, m: Model) {
@@ -205,8 +206,12 @@ priv fn now_page(mut v: ui.View<Act>, m: Model) {
             let big = ink(mut v, 34.0, ui.FACE_SEMIBOLD, k.text)
             v.text_box("pattern", if m.now.pattern.is_empty() { "Nothing yet" } else { tail(m.now.pattern, if m.remote { 20 } else { 32 }) }, .Fill, .Hug, big)
             v.describe_heading()
-            let with = if m.now.themes.is_empty() { "No theme is showing." } else { "With ${std.text.join(m.now.themes, " and ")}" }
-            para(mut v, "themes", with, 13.0, k.muted)
+            let with = if m.now.themes.is_empty() { "No theme is showing" } else { "With ${std.text.join(m.now.themes, " and ")}" }
+            v.row("themes", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                para(mut v, "words", if m.now.loading { "$with. The next theme is loading." } else { with }, 13.0, k.muted)
+                button(mut v, k, "next", "Next theme", .Plain, true, .Next)
+            }
+            if !m.now.headset.is_empty() { para(mut v, "headset", m.now.headset, 13.0, k.muted) }
         }
         // The person at the player sees the screen itself.
         if m.remote { screen_box(mut v, m) }
@@ -217,12 +222,12 @@ priv fn now_page(mut v: ui.View<Act>, m: Model) {
         tile(mut v, k, "pause", "Paused", "P", s.paused, .Paused { on: !s.paused })
         tile(mut v, k, "mute", "Muted", "M", s.sound.mute, .Mute { on: !s.sound.mute })
         tile(mut v, k, "overlay", "Overlay", "On top", over, .Screen { to: if over { m.solid.clone() } else { .Overlay } })
-        tile(mut v, k, "hidden", "Hidden", "And silent", hidden, .Screen { to: if hidden { m.seen.clone() } else { .Hidden } })
+        tile(mut v, k, "hidden", "Hidden", "And silent", hidden, if !hidden { .Screen { to: .Hidden } } else if m.seen is .Some(to) { .Screen { to: to.clone() } } else { .ScreenAsSaved })
     }
     card(mut v, k, "inputs") { mut v =>
         for i in 0..m.now.inputs.len() { input_row(mut v, m, i) }
         if !m.now.inputs.is_empty() { hairline(mut v, k, 0) }
-        sized_dial(mut v, k, "volume", "Volume", "${fixed(s.sound.volume * 100.0, 0)}%", s.sound.volume, Range {}, BIG_THUMB) { x, done => .Set { edit: .Volume { x }, done } }
+        loudness(mut v, m, BIG_THUMB)
     }
     say_now(mut v, m)
     v.row("pick-title", ui.Box { align: .Center, h: .Fixed(30.0) }) { mut v =>
@@ -238,7 +243,7 @@ priv fn now_page(mut v: ui.View<Act>, m: Model) {
     } }
     if all.len() > shown { para(mut v, "more", "The other ${all.len() - shown} are on the Patterns page.", 12.0, k.faint) }
     let some = onlys(s, .Theme)
-    v.row("themes-title", ui.Box { align: .Center, h: .Fixed(30.0) }) { mut v =>
+    v.row("themes-title", ui.Box { align: .Center, gap: 8.0, h: .Fixed(30.0) }) { mut v =>
         eyebrow(mut v, k, "pick", "Only these themes")
         v.rect("gap", ui.Box { w: .Fill, h: .Fixed(1.0) })
         if !some.is_empty() { button(mut v, k, "release", "All of them again", .Plain, true, .Set { edit: .Alone { kind: .Theme, name: .None, was: some.clone() }, done: true }) }
@@ -253,6 +258,11 @@ priv fn now_page(mut v: ui.View<Act>, m: Model) {
         pick(mut v, k, i, theme_label(themes[i]), r.only, move edit)
     } }
     if themes.len() > first { para(mut v, "more-themes", "The other ${themes.len() - first} are on the Themes page.", 12.0, k.faint) }
+}
+
+priv fn loudness(mut v: ui.View<Act>, m: Model, size: f32) {
+    let x: f32 = m.show.sound.bed_db
+    sized_dial(mut v, m.look, "loudness", "Loudness of the drone", "${fixed(x, 1)} dB", x, m.limits.loudness, size) { x, done => .Set { edit: .BedDb { x }, done } }
 }
 
 /// `n` buttons, four to a row, all of one width.
@@ -312,11 +322,12 @@ priv fn input_row(mut v: ui.View<Act>, m: Model, i: u64) {
     let set = m.show.inputs.get_cloned_str(name)
     let x = std.num.clamp(set ?? at.start, at.low, at.high)
     let r = Range { lo: at.low, hi: at.high, step: if at.high > at.low { (at.high - at.low) / 100.0 } else { 1.0 } }
+    let shown = if m.now.inputs[i].time { "${plain(x)}s" } else { plain(x) }
     v.row_ix(i, ui.Box { align: .Center, gap: 14.0, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
         let st = ink(mut v, 14.0, ui.FACE_MEDIUM, k.text)
         v.text_box("name", tail(name, 34), .Fill, .Hug, st)
-        slider(mut v, k, "slider", name, plain(x), x, r, dial_width(mut v), set is .Some(_), BIG_THUMB) { x, done => .Set { edit: .Input { name: name.clone(), x }, done } }
-        entry(mut v, m, "value", "$name, as a number", .Input { index: i }, plain(x), .Fixed(84.0))
+        slider(mut v, k, "slider", name, shown, x, r, dial_width(mut v), set is .Some(_), BIG_THUMB) { x, done => .Set { edit: .Input { name: name.clone(), x }, done } }
+        entry(mut v, m, "value", if m.now.inputs[i].time { "$name, in seconds" } else { "$name, as a number" }, .Input { index: i }, shown, .Fixed(84.0))
     }
 }
 
@@ -406,6 +417,30 @@ priv fn back(mut v: ui.View<Act>, k: Look, label: str) {
     v.row("back", ui.Box {}) { mut v => button(mut v, k, "button", "‹  $label", .Plain, true, .Back) }
 }
 
+/// What brings in another theme, and how to have one now.
+priv fn theme_changes(mut v: ui.View<Act>, m: Model) {
+    let k = m.look
+    let s = m.show
+    card(mut v, k, "changes") { mut v =>
+        let about = match s.theme_change {
+            .Time => "After ${time_words(s.theme_seconds)} of play."
+            .Chance => "Each time a pattern starts again, with a chance of ${fixed(s.theme_chance * 100.0, 0)}%."
+            .Off => "Only when you ask for it."
+        }
+        setting(mut v, k, "how", "Themes change", if m.now.loading { "$about The next one is loading." } else { about }) { mut v =>
+            for (key, label, spoken, to) in [("time", "By time", "Themes change by time", live.Turn.Time), ("chance", "By chance", "Themes change by chance", live.Turn.Chance), ("off", "Off", "Themes do not change", live.Turn.Off)] {
+                chip(mut v, k, key, label, spoken, 74.0, s.theme_change == to, true, .Set { edit: .ThemeChange { to }, done: true })
+            }
+            button(mut v, k, "next", "Next theme", .Plain, true, .Next)
+        }
+        match s.theme_change {
+            .Time => dial(mut v, k, "seconds", "Stays for", time_words(s.theme_seconds), s.theme_seconds, m.limits.seconds) { x, done => .Set { edit: .ThemeSeconds { x }, done } }
+            .Chance => dial(mut v, k, "odds", "Chance", "${fixed(s.theme_chance * 100.0, 0)}%", s.theme_chance, m.limits.chance) { x, done => .Set { edit: .ThemeChance { x }, done } }
+            .Off => {}
+        }
+    }
+}
+
 /// The search field and the switches for everything it finds.
 priv fn tools(mut v: ui.View<Act>, m: Model, kind: Kind, found: Vec<str>) {
     let k = m.look
@@ -478,6 +513,7 @@ priv fn patterns_page(mut v: ui.View<Act>, m: Model) {
 priv fn themes_page(mut v: ui.View<Act>, m: Model) {
     heading(mut v, m.look, "Themes", "Every folder of the show is a theme. New folders and files join by themselves.")
     refused(mut v, m)
+    theme_changes(mut v, m)
     tools(mut v, m, .Theme, m.now.found_themes)
     rows(mut v, m, .Theme, m.now.found_themes)
 }
@@ -488,7 +524,7 @@ priv fn weight_entry(mut v: ui.View<Act>, m: Model, weight: u32) {
     entry(mut v, m, "weight", "Weight, 0 to 1000", .Weight, "$weight", .Fixed(64.0))
 }
 
-priv fn media_word(x: show.Kind) -> str { match x { .Picture => "picture", .Clip => "clip", .Sound => "sound", .Font => "font", _ => "words" } }
+priv fn media_word(x: show.Kind) -> str { match x { .Picture => "picture", .Clip => "clip", .Font => "font", _ => "words" } }
 
 /// What a theme gets from above: its nearest ancestor that is a theme, and on up for as long as each of those inherits too.
 priv fn ancestors(m: Model, name: str) -> Vec<str> {
@@ -671,8 +707,8 @@ priv fn look_page(mut v: ui.View<Act>, m: Model) {
     heading(mut v, k, "Look", "")
     refused(mut v, m)
     card(mut v, k, "motion") { mut v =>
-        dial(mut v, k, "fps", "Speed", "${s.fps} steps/s", s.fps.to_f32(), Range { lo: 15.0, hi: 240.0, step: 1.0 }) { x, done => .Set { edit: .Fps { n: x.to_u32() }, done } }
-        dial(mut v, k, "zoom", "Zoom", "${fixed(s.zoom * 100.0, 0)}%", s.zoom, Range {}) { x, done => .Set { edit: .Zoom { x }, done } }
+        dial(mut v, k, "fps", "Speed", "${s.fps.to_u64()} steps/s", s.fps.to_f32(), m.limits.fps) { x, done => .Set { edit: .Fps { n: x.to_u32() }, done } }
+        dial(mut v, k, "zoom", "Zoom", "${fixed(s.zoom * 100.0, 0)}%", s.zoom, m.limits.zoom) { x, done => .Set { edit: .Zoom { x }, done } }
         hairline(mut v, k, 0)
         setting(mut v, k, "reverse", "Turn the spiral the other way", "") { mut v => switch(mut v, k, "switch", "Turn the spiral the other way", s.spiral.reverse, .Set { edit: .Reverse { on: !s.spiral.reverse }, done: true }) }
     }
@@ -736,33 +772,33 @@ priv fn channel(mut v: ui.View<Act>, k: Look, name: str, x: u8, send: |u8, bool|
 priv fn sound_page(mut v: ui.View<Act>, m: Model) {
     let k = m.look
     let s = m.show.sound
-    heading(mut v, k, "Sound", "")
+    heading(mut v, k, "Sound", "The drone is the only sound there is. It works on headphones and on speakers.")
     refused(mut v, m)
     card(mut v, k, "sound") { mut v =>
-        setting(mut v, k, "mute", "Mute everything", "The themes' sounds and the tones. Press M anywhere outside a text field.") { mut v =>
-            switch(mut v, k, "switch", "Mute everything", s.mute, .Set { edit: .Mute { on: !s.mute }, done: true })
+        setting(mut v, k, "mute", "Mute", "") { mut v =>
+            switch(mut v, k, "switch", "Mute", s.mute, .Set { edit: .Mute { on: !s.mute }, done: true })
         }
-        hairline(mut v, k, 0)
-        dial(mut v, k, "volume", "Volume", "${fixed(s.volume * 100.0, 0)}%", s.volume, Range {}) { x, done => .Set { edit: .Volume { x }, done } }
+        loudness(mut v, m, THUMB)
     }
-    eyebrow(mut v, k, "tones-title", "The drone: tones under the show")
+    let name = drone_name(s.bed)
+    eyebrow(mut v, k, "drone-title", "The drone: $name")
+    v.col("drones", ui.Box { gap: 8.0 }) { mut v => picks(mut v, live.DRONES.len()) { mut v, i =>
+        pick(mut v, k, i, live.DRONES[i], live.DRONES[i] == name, .Bed { tones: live.drone(live.DRONES[i]) ?? [] })
+    } }
+    eyebrow(mut v, k, "tones-title", "Its tones")
     card(mut v, k, "tones") { mut v =>
-        if s.bed.is_empty() {
-            v.row("none", ui.Box { pad: ui.Insets.xy(0.0, 10.0) }) { mut v => para(mut v, "words", "None. Patterns that follow the beat take it from a tone's pulse.", 13.0, k.muted) }
-        } else {
-            // Tops out at -6: anything hotter is unsafe under headphones.
-            dial(mut v, k, "master", "Loudness of all tones", "${fixed(s.bed_db, 1)} dB", s.bed_db, Range { lo: -60.0, hi: -6.0, step: 0.5 }) { x, done => .Set { edit: .BedDb { x }, done } }
-        }
+        if s.bed.is_empty() { v.row("none", ui.Box { pad: ui.Insets.xy(0.0, 10.0) }) { mut v => para(mut v, "words", "None, so nothing is heard.", 13.0, k.muted) } }
         for i in 0..s.bed.len() {
-            hairline(mut v, k, i + 1)
-            v.col_ix(i, ui.Box {}) { mut v => tone_row(mut v, k, i, s.bed, m.open_tone == .Some(i)) }
+            if i > 0 { hairline(mut v, k, i) }
+            v.col_ix(i, ui.Box {}) { mut v => tone_row(mut v, m, i, m.open_tone == .Some(i)) }
         }
     }
     v.row("add", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
         let more = s.bed.clone()
-        more.push(NEW_TONE)
-        button(mut v, k, "button", "Add a tone", .Plain, true, .Set { edit: .Bed { tones: move more }, done: true })
-        para(mut v, "about", "The ear difference is heard as a beat on headphones; the pulse is heard on speakers too.", 12.0, k.muted)
+        more.push(new_tone())
+        let room = s.bed.len() < live.MOST_TONES
+        button(mut v, k, "button", "Add a tone", .Plain, room, .Set { edit: .Bed { tones: move more }, done: true })
+        para(mut v, "about", if room { "The ear difference is heard as a beat on headphones; the pulse is heard on speakers too." } else { "A drone has at most ${live.MOST_TONES} tones." }, 12.0, k.muted)
     }
 }
 
@@ -774,7 +810,10 @@ priv fn tone_to(bed: Vec<live.Tone>, i: u64, to: live.Tone, done: bool) -> Act {
     .Set { edit: .Bed { tones: move all }, done }
 }
 
-priv fn tone_row(mut v: ui.View<Act>, k: Look, i: u64, bed: Vec<live.Tone>, open: bool) {
+priv fn tone_row(mut v: ui.View<Act>, m: Model, i: u64, open: bool) {
+    let k = m.look
+    let bed = m.show.sound.bed
+    let to = m.limits
     let t = bed[i]
     v.row("row", ui.Box { align: .Center, gap: 12.0, h: .Fixed(48.0) }) { mut v =>
         let st = ink(mut v, 13.5, ui.FACE_MEDIUM, k.text)
@@ -786,10 +825,10 @@ priv fn tone_row(mut v: ui.View<Act>, k: Look, i: u64, bed: Vec<live.Tone>, open
     }
     if !open { return }
     v.col("pane", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 12.0 } }) { mut v =>
-        dial(mut v, k, "pitch", "Pitch", "${fixed(t.hz, 0)} Hz", t.hz, Range { lo: 20.0, hi: 1000.0, step: 1.0, log: true }) { x, done => tone_to(bed, i, live.Tone { hz: x, ..t }, done) }
-        dial(mut v, k, "beat", "Ear difference", hz(t.binaural, "none"), t.binaural, Range { lo: 0.0, hi: 40.0, step: 0.05 }) { x, done => tone_to(bed, i, live.Tone { binaural: x, ..t }, done) }
-        dial(mut v, k, "pulse", "Pulse", hz(t.pulse, "steady"), t.pulse, Range { lo: 0.0, hi: 40.0, step: 0.05 }) { x, done => tone_to(bed, i, live.Tone { pulse: x, ..t }, done) }
-        dial(mut v, k, "level", "Level", "${fixed(t.db, 1)} dB", t.db, Range { lo: -24.0, hi: 0.0, step: 0.5 }) { x, done => tone_to(bed, i, live.Tone { db: x, ..t }, done) }
+        dial(mut v, k, "pitch", "Pitch", "${fixed(t.hz, 0)} Hz", t.hz, to.pitch) { x, done => tone_to(bed, i, live.Tone { hz: live.Pitch.check(x) ?? t.hz, ..t }, done) }
+        dial(mut v, k, "beat", "Ear difference", hz(t.binaural, "none"), t.binaural, to.ears) { x, done => tone_to(bed, i, live.Tone { binaural: live.Beat.check(x) ?? t.binaural, ..t }, done) }
+        dial(mut v, k, "pulse", "Pulse", hz(t.pulse, "steady"), t.pulse, to.pulse) { x, done => tone_to(bed, i, live.Tone { pulse: live.Beat.check(x) ?? t.pulse, ..t }, done) }
+        dial(mut v, k, "level", "Level", "${fixed(t.db, 1)} dB", t.db, to.level) { x, done => tone_to(bed, i, live.Tone { db: live.Balance.check(x) ?? t.db, ..t }, done) }
         let rest: Vec<live.Tone> = []
         for j in 0..bed.len() { if j != i { rest.push(bed[j]) } }
         button(mut v, k, "remove", "Remove this tone", .Plain, true, .Set { edit: .Bed { tones: move rest }, done: true })
@@ -815,8 +854,9 @@ priv fn screen_page(mut v: ui.View<Act>, m: Model) {
             setting(mut v, k, title, title, about) { mut v => radio(mut v, k, "switch", title, here, .Set { edit: .Screen { to: to.clone() }, done: true }) }
         }
         hairline(mut v, k, 9)
-        dial(mut v, k, "opacity", "How solid the overlay is", "${fixed(s.opacity * 100.0, 0)}%", s.opacity, Range { lo: 0.05, hi: 1.0, step: 0.01 }) { x, done => .Set { edit: .Opacity { x }, done } }
+        dial(mut v, k, "opacity", "How solid the overlay is", "${fixed(s.opacity * 100.0, 0)}%", s.opacity, m.limits.opacity) { x, done => .Set { edit: .Opacity { x }, done } }
     }
+    if !m.now.headset.is_empty() { para(mut v, "headset", m.now.headset, 13.0, k.muted) }
     if !m.remote { para(mut v, "stay", "These menus are a window of their own, so they stay usable whatever is chosen here.", 12.5, k.muted) }
 }
 
@@ -830,7 +870,7 @@ priv fn way(mut v: ui.View<Act>, k: Look, i: u64, name: str, what: str) {
 
 priv fn show_page(mut v: ui.View<Act>, m: Model) {
     let k = m.look
-    heading(mut v, k, "Show", "A show is a folder: pictures, clips, words, sounds and patterns. Settings are in show.json, and only when you save.")
+    heading(mut v, k, "Show", "A show is a folder: pictures, clips, words and patterns. Settings are in show.json, and only when you save.")
     refused(mut v, m)
     let notes = m.now.notes
     if !notes.is_empty() {
@@ -853,7 +893,7 @@ priv fn show_page(mut v: ui.View<Act>, m: Model) {
     } }
     eyebrow(mut v, k, "keys-title", "Keys in these menus")
     card(mut v, k, "keys") { mut v =>
-        way(mut v, k, 0, "P  and  M", "Pause and mute, unless you are typing.")
+        way(mut v, k, 0, "P, M, N", "Pause, mute and next theme, unless you are typing.")
         way(mut v, k, 1, "Ctrl+S", "Save the show, or the pattern while you are editing one.")
         way(mut v, k, 2, "Ctrl+1 to ${sections(m)}", "Open a page.")
         way(mut v, k, 3, "Tab, arrows", "Move between controls, nudge a slider, or scroll. Page Up and Page Down go further.")

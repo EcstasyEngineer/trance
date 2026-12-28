@@ -16,7 +16,7 @@ namespace sound
 pub linear struct Sound { priv wants: std.sync.Channel<Want>, priv line: Line }
 
 /// All there is to say to it: the newest replaces the ones before.
-priv struct Want { sound: live.Sound, paused: bool }
+priv struct Want { sound: live.Sound, paused: bool, gain: f32 = 1.0 }
 
 /// What the thread reports. Apart from `Sound`, because a linear struct cannot be lent to a `fork`.
 priv struct Line { underruns: Atomic<u64>, rate: Atomic<u32>, error: Atomic<i32> }
@@ -43,10 +43,10 @@ pub fn play<R>(body: Sound -> R from { body } fails E) -> R needs { std.tasks.Ta
     }
 }
 
-/// Plays `sound` from now on: tones, loudness, volume and mute. `paused` is for a show that stands still or is hidden.
-/// Nothing clicks, and saying the same again changes nothing.
-pub fn Sound.set(s: Sound, sound: live.Sound, paused: bool) {
-    let _ = s.wants.try_send(Want { sound: sound.clone(), paused })
+/// Plays `sound` from now on: tones, loudness and mute. `paused` is for a show that stands still or is hidden.
+/// Nothing clicks, and saying the same again changes nothing. `gain` as in `entrain.Bed.set`.
+pub fn Sound.set(s: Sound, sound: live.Sound, paused: bool, gain: f32 = 1.0) {
+    let _ = s.wants.try_send(Want { sound: sound.clone(), paused, gain })
 }
 
 pub fn Sound.stats(s: Sound) -> Stats {

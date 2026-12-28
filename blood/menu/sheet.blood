@@ -312,6 +312,11 @@ priv struct Fault { line: u64 = 0, text: str = "" }
 
 priv fn fault_from(n: live.Note) -> Fault { Fault { line: n.line, text: n.text.clone() } }
 
+/// What is wrong with a pattern, by the player's own reader.
+priv fn fault_in(source: str) -> Option<Fault> {
+    if (try lang.read(source)) is .Err(e) { .Some(Fault { line: e.line, text: e.message.clone() }) } else { .None }
+}
+
 /// The offset in lines or cells for a point, never below zero.
 @budget(max_heap_allocs: 0)
 priv fn grid_at(x: f32, size: f32, first: u64) -> u64 {
@@ -381,8 +386,7 @@ priv fn sheet_line(mut v: ui.View<Act>, k: Look, s: Sheet, fault: Fault, n: u64,
         v.row("words", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
             let number = v.style(ui.Style { font: ui.Font.aligned(11.0, ui.FACE_MONO, .Right), color: .Some(if bad { k.bad } else { k.faint }), pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 0.0 } })
             v.text_box("number", "${n + 1}", .Fixed(GUTTER), .Hug, number)
-            let ink = v.style(ui.Style { font, color: .Some(k.text), skip_text_measure: true })
-            runs(mut v, s.text, at_cell(s.text, from, left), end, cw, ink)
+            runs(mut v, k, s.text, from, at_cell(s.text, from, left), end, cw, font)
             if bad {
                 let say = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(k.bad), pad: ui.Insets.xy(20.0, 0.0) })
                 v.text("fault", fault.text, say)
@@ -404,14 +408,55 @@ priv fn bar(mut v: ui.View<Act>, key: str, x: f32, w: f32, c: ui.Color) {
     }
 }
 
-/// Plain text goes out in one piece. Anything else gets a box of its own, so that it cannot push later columns off
-/// the grid when its font is wider or narrower.
-priv fn runs(mut v: ui.View<Act>, text: str, from: u64, end: u64, cw: f32, ink: ui.StyleId) {
+/// What a stretch of a line is, by which it gets its colour.
+@derive(Copy, Eq)
+priv enum Ink { Plain, Word, Number, Comment }
+
+/// Pieces of a line that get a colour of their own. More would fill the window's list of things to draw.
+priv const PIECES: u64 = 14
+
+/// Where the stretch that starts at `at` ends, and what it is. Blanks belong to what is before them.
+priv fn piece(text: str, at: u64, end: u64) -> (u64, Ink) {
+    let b = text.byte(at)
+    if b == '#' { return (end, .Comment) }
+    let to = at
+    let digit = b >= '0' && b <= '9'
+    if digit || in_word(b) {
+        while to < end && (in_word(text.byte(to)) || digit && text.byte(to) == '.' && to + 1 < end && text.byte(to + 1) != '.' && text.byte(to - 1) != '.') { to += 1 }
+        let ink: Ink = if digit { .Number } else if lang.reserved(text[at..to]) { .Word } else { .Plain }
+        while to < end && text.byte(to) == ' ' { to += 1 }
+        return (to, ink)
+    }
+    while to < end && text.byte(to) != '#' && !in_word(text.byte(to)) { to += 1 }
+    (to, .Plain)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn in_word(b: u8) -> bool { b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
+
+/// Draws the part of a line from `from` on; `start` is where the line itself starts. Each stretch of one colour goes out in
+/// one piece. What is not plain text gets a box of its own, so that it cannot push later columns off the grid when its font
+/// is wider or narrower.
+priv fn runs(mut v: ui.View<Act>, k: Look, text: str, start: u64, from: u64, end: u64, cw: f32, font: ui.Font) {
+    let inks = [k.text, k.accent, k.good, k.faint]
     let at = from
     let ix: u64 = 0
+    let (until, kind) = (start, Ink.Plain)
     while at < end {
+        while until <= at {
+            let (to, next) = piece(text, until, end)
+            until = if ix >= PIECES && !(next is .Comment) { end } else { to }
+            kind = if ix >= PIECES { .Plain } else { next }
+            // Neighbours of one colour are one piece.
+            while until < end {
+                let (more, after) = piece(text, until, end)
+                if after != kind { break }
+                until = more
+            }
+        }
+        let ink = v.style(ui.Style { font, color: .Some(inks[match kind { .Plain => 0, .Word => 1, .Number => 2, .Comment => 3 }]), skip_text_measure: true })
         let to = at
-        while to < end && text.byte(to) < 128 && text.byte(to) != '\t' { to += 1 }
+        while to < until && text.byte(to) < 128 && text.byte(to) != '\t' { to += 1 }
         if to > at {
             let piece: view str = text[at..to]
             v.text_box("run$ix", piece, .Fixed((to - at).to_f32() * cw), .Fixed(LINE), ink)

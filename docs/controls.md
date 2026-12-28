@@ -9,16 +9,17 @@ This is about the Blood version: `trance.exe`, which plays a show, and `tist.exe
 | **F2** | Opens and closes the menus. |
 | **P** | Paused, on or off. |
 | **M** | Muted, on or off. |
+| **N** | The next theme, as soon as it is loaded. |
 | **Shift+F11** | Hidden, on or off, from any program. Hidden is unseen, silent and still. |
 
-The first two letters and F2 also work in the menus, except while you type. An overlay lets clicks and keys through to
+The letters and F2 also work in the menus, except while you type. An overlay lets clicks and keys through to
 whatever is under it, so there only Shift+F11, the tray icon and a remote reach it.
 
 ### The tray icon
 
 | Entry | |
 |---|---|
-| Hidden, Paused, Overlay | Ticked when it is so. |
+| Hidden, Paused, Overlay | Ticked when it is so. The words stay the same. |
 | Allow remote control | Ticked while other computers may steer. Ticking it opens the page with the pairing code. |
 | Menus | Opens them. A double-click on the icon does the same. |
 | Quit | Ends trance. |
@@ -32,14 +33,16 @@ Everything you change shows at once and is written nowhere. **Save show** at the
 
 | Page | What is there |
 |---|---|
-| Now playing | Paused, muted, overlay, hidden; the inputs of the playing pattern; volume; words to say now; one pattern or a few themes alone |
-| Patterns | Which play and how often, and an editor that shows a mistake on its line and can play the text as you type |
-| Themes | Which play and how often, what each takes from the folder above it, single files in or out |
+| Now playing | Next theme; paused, muted, overlay, hidden; the inputs of the playing pattern; how loud the drone is; words to say now; one pattern or a few themes alone; a line about the headset, if there is one |
+| Patterns | Which play and how often, and an editor that shows a mistake on its line, says what to type instead, and can play the text as you type. [The language](blood-pattern-language.md) |
+| Themes | When they change: after some seconds, by chance, or only when you ask. Which play and how often, what each takes from the folder above it, single files in or out |
 | Look | Speed, zoom, colours, words of your own |
-| Sound | Volume, and the drone: each tone's pitch, the difference between the ears, its pulse and its level |
+| Sound | Mute, loudness, and the drone: one of eight by name, or your own, with up to 16 tones |
 | Screen | Full screen, window, overlay or hidden |
 | Show | Problems found, the folder |
 | Remote control | Below. Only at the player. |
+
+The drone is the only sound there is. Unless a show says otherwise it is the one called bimbo-drone.
 
 Tab goes from control to control, the arrows move a slider, Ctrl+1 to 8 open a page, Ctrl+S saves, Escape leaves what is
 open.
@@ -60,7 +63,7 @@ If the connection breaks, `tist` says so and tries again every few seconds. The 
 ### What a remote can do
 
 It can see and change everything about the show that is playing: inputs, patterns, themes, words, colours, sound, screen,
-paused, hidden. It can play a pattern it sends as text.
+paused, hidden. It can bring in the next theme, and play a pattern it sends as text.
 
 It cannot open another folder, quit trance, name a file to read or write, list your files, learn where the show is on your
 disk, or change whether remote control is allowed. Its requests are of a different, smaller kind that has no words for
@@ -92,7 +95,12 @@ IPv4 is served.
 ```powershell
 tist look                                  # what plays, and what can be steered
 tist fps 90
-tist inputs.depth 0.8 over 10s
+tist inputs.depth 0.8 over 10s             # the pattern takes ten seconds; tist does not wait
+tist next                                  # the next theme
+tist theme_change chance                   # or time, or off
+tist theme_seconds 45
+tist drone warm                            # drone alone lists them
+tist sound.bed_db -30                      # how loud it is, from -60 to -6
 tist themes.coast.on false
 tist words.say let go / drift down
 tist play drift                            # hold one pattern; play alone gives the choice back
@@ -108,6 +116,11 @@ tist save
 | `tist -` | Reads commands from standard input, for scripts |
 | `tist check FOLDER` | What is wrong with a show, without playing it |
 | `tist guide` | How to write a pattern |
+
+A value out of range is refused, and the answer says what the range is.
+
+`tist open FOLDER` starts trance if it is not running. It begins **hidden and silent**, because somebody may be using the
+screen: `tist screen null` shows it the way the show says, and so does unticking Hidden in the tray.
 
 The exit status is 0 when it worked, 1 when something was refused, 2 when no player runs. `--json` in front answers in
 JSON.

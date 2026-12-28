@@ -98,7 +98,7 @@ A name stands wherever a number or a time could; a `[sum]` may use `+ - * / ( )`
 ## Mistakes
 
 A mistake is refused with its line, what was found and what to type. That includes whatever could not mean what it says:
-a number without its unit, an `every` longer than its block, parts that do not go evenly into theirs, a `show` that falls
+a number without its unit, more than 64 things on screen at once, an `every` longer than its block, parts that do not go evenly into theirs, a `show` that falls
 between two frames, an input that can leave the allowed range, one that nothing uses, and a solid picture that hides
 everything above it.
 

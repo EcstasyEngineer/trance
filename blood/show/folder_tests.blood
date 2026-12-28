@@ -114,8 +114,13 @@ test "on, only, weight, skip and inherit" {
         assert named(c, "a").weight == 1 && named(c, "/").weight == 0 && named(c, "a/b/c").weight == 0
         assert paths(named(c, "a").pictures) == "a/a.png r.png" && paths(named(c, "a/b/c").pictures) == "a/b/c/c.png a/a.png r.png"
 
-        // A theme that is told to play alone and is not there does not let the others in.
         f.reset()
+        // One that alone is to play plays, whatever weight it had among the others.
+        f.change(std.json.decode<std.json.Value>("{\"themes\":{\"a\":{\"only\":true,\"weight\":0}}}")?)?
+        let _ = all_news(mut f, mut c)
+        assert named(c, "a").weight == 1 && named(c, "/").weight == 0
+        f.reset()
+        // One that is not there does not let the others in.
         f.change(std.json.decode<std.json.Value>("{\"themes\":{\"elsewhere\":{\"only\":true}}}")?)?
         let _ = all_news(mut f, mut c)
         assert !c.themes.any({ t => t.weight > 0 })

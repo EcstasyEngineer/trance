@@ -185,8 +185,8 @@ priv fn Line.arrive(mut l: Line) -> menu.Answer needs { wire.Win } {
     if number_in(goal.place) is .Some(_) { return .Joined { name: "This computer", far: false } }
     let name = goal.place.clone()
     for s in l.seats { if s.place == goal.place { name = s.name.clone() } }
-    let _ = try keep_in(l.book, Computer { name: name.clone(), place: goal.place.clone(), code: wire.code_in(goal.code) ?? goal.code.clone() })
-    .Joined { name, far: true }
+    let kept = try keep_in(l.book, Computer { name: name.clone(), place: goal.place.clone(), code: wire.code_in(goal.code) ?? goal.code.clone() })
+    .Joined { name, far: true, trouble: if kept is .Err(e) { "The pairing code could not be saved, so it has to be typed again next time: $e." } else { "" } }
 }
 
 priv fn close_line(move l: Line) needs { wire.Win } {

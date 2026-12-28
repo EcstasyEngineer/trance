@@ -13,10 +13,10 @@ priv fn mean4(b: Block, i: u64) -> (i32, i32) {
     ((if row < 0 { row - 2 } else { row + 2 }) / 4, (if col < 0 { col - 2 } else { col + 2 }) / 4)
 }
 
-/// Predicts all of a block, in all planes. `mid` and `patch` are working space: at least 9216 and 6400 bytes.
+/// Predicts all of a block, in all planes. `patch` is working space of at least 9216 bytes.
 @overflow(wrap)
 fn predict_block(
-    links: [Link; 4], rows: i32, cols: i32, mut out: Frame, frames: [Frame], b: Block, p: Place, mut mid: [u8]
+    links: [Link; 4], rows: i32, cols: i32, mut out: Frame, frames: [Frame], b: Block, p: Place, mut f: Filters
     mut patch: [u8]
 ) {
     let count: u64 = if b.paired() { 2 } else { 1 }
@@ -32,11 +32,11 @@ fn predict_block(
                     let mv = b.mvs[q][i]
                     let x = (q & 1).to_i32() * 4
                     let y = (q >> 1).to_i32() * 4
-                    part(rows, cols, mut out, from, link, b, p, plane, (mv.row.to_i32(), mv.col.to_i32()), x, y, 4, 4, wide, high, i > 0, mut mid, mut patch)
+                    part(rows, cols, mut out, from, link, b, p, plane, (mv.row.to_i32(), mv.col.to_i32()), x, y, 4, 4, wide, high, i > 0, mut f, mut patch)
                 }
             } else {
                 let mv = if b.size < 3 { mean4(b, i) } else { (b.mvs[3][i].row.to_i32(), b.mvs[3][i].col.to_i32()) }
-                part(rows, cols, mut out, from, link, b, p, plane, mv, 0, 0, wide, high, wide, high, i > 0, mut mid, mut patch)
+                part(rows, cols, mut out, from, link, b, p, plane, mv, 0, 0, wide, high, wide, high, i > 0, mut f, mut patch)
             }
         }
     }
@@ -46,7 +46,7 @@ fn predict_block(
 @overflow(wrap)
 priv fn part(
     rows: i32, cols: i32, mut out: Frame, from: Frame, link: Link, b: Block, p: Place, plane: u64, mv: (i32, i32), x: i32, y: i32
-    w: i32, h: i32, wide: i32, high: i32, blend: bool, mut mid: [u8], mut patch: [u8]
+    w: i32, h: i32, wide: i32, high: i32, blend: bool, mut f: Filters, mut patch: [u8]
 ) {
     let sub: i32 = if plane == 0 { 0 } else { 1 }
     // In sixteenths, kept from pointing more than a little past the frame.
@@ -72,7 +72,7 @@ priv fn part(
     if link.x_step != 16 || link.y_step != 16 {
         resample(
             mut out.planes[plane], at, out.strides[plane], from.planes[plane], from.strides[plane], from_wide, from_high
-            sx, sy, link.x_step, link.y_step, w.to_u64(), h.to_u64(), b.filter.to_u64(), blend, mut mid
+            sx, sy, link.x_step, link.y_step, w.to_u64(), h.to_u64(), b.filter.to_u64(), blend, mut patch
         )
         return
     }
@@ -80,100 +80,60 @@ priv fn part(
     let m = h.to_u64()
     let fx = (sx & 15).to_u64()
     let fy = (sy & 15).to_u64()
-    // The filters reach 3 pixels back and 4 on.
-    let x0 = (sx >> 4) - 3
-    let y0 = (sy >> 4) - 3
+    // The filters reach 3 pixels back and 4 on, in the directions they are used.
+    let x0 = (sx >> 4) - (if fx != 0 { 3 } else { 0 })
+    let y0 = (sy >> 4) - (if fy != 0 { 3 } else { 0 })
     let stride = from.strides[plane]
-    if x0 >= 0 && y0 >= 0 && x0 + w + 7 <= from_wide && y0 + h + 7 <= from_high {
-        let start = (y0 + 3).to_u64() * stride + (x0 + 3).to_u64()
-        filter(mut out.planes[plane], at, out.strides[plane], from.planes[plane], start, stride, fx, fy, n, m, b.filter, blend, mut mid)
+    if x0 >= 0 && y0 >= 0 && (sx >> 4) + w + (if fx != 0 { 4 } else { 0 }) <= from_wide
+        && (sy >> 4) + h + (if fy != 0 { 4 } else { 0 }) <= from_high
+    {
+        let start = (sy >> 4).to_u64() * stride + (sx >> 4).to_u64()
+        filter(mut out.planes[plane], at, out.strides[plane], from.planes[plane], start, stride, fx, fy, n, m, b.filter, blend, mut f)
         return
     }
-    // Near the edge, from a copy with the outermost pixels repeated.
-    let source: [u8] = from.planes[plane]
-    for i in 0..m + 7 {
-        let line = clamp(y0 + i.to_i32(), 0, from_high - 1).to_u64() * stride
-        for j in 0..n + 7 { patch[i * 80 + j] = source[line + clamp(x0 + j.to_i32(), 0, from_wide - 1).to_u64()] }
+    surround(from.planes[plane], stride, from_wide, from_high, (sx >> 4) - 3, (sy >> 4) - 3, n + 7, m + 8, mut patch)
+    filter(mut out.planes[plane], at, out.strides[plane], patch, 243, 80, fx, fy, n, m, b.filter, blend, mut f)
+}
+
+/// Copies `w` by `h` pixels from `x0`, `y0`, which may lie past the edges, where the outermost pixels repeat, into rows of 80.
+/// Each row may spoil the start of the next, which is written after it.
+@inline(never) @overflow(wrap)
+priv fn surround(
+    from: [u8], stride: u64, wide: i32, high: i32, x0: i32, y0: i32, w: u64, h: u64, mut patch: [u8]
+) {
+    let before = clamp(-x0, 0, w.to_i32()).to_u64()
+    let first = clamp(x0, 0, wide - 1).to_u64()
+    // How much of a row lies left of the right edge.
+    let until = clamp(wide - x0, 0, w.to_i32()).to_u64()
+    for i in 0..h {
+        let line = clamp(y0 + i.to_i32(), 0, high - 1).to_u64() * stride
+        let to = i * 80
+        if before > 0 {
+            let v = std.simd.u8x32.splat(from[line])
+            let x: u64 = 0
+            while x < before {
+                v.store(mut patch, to + x)
+                x += 32
+            }
+        }
+        let x = before
+        while x < until {
+            std.simd.u8x32.load(from, line + first + x - before).store(mut patch, to + x)
+            x += 32
+        }
+        if until < w {
+            let v = std.simd.u8x32.splat(from[line + (wide - 1).to_u64()])
+            x = until
+            while x < w {
+                v.store(mut patch, to + x)
+                x += 32
+            }
+        }
     }
-    filter(mut out.planes[plane], at, out.strides[plane], patch, 243, 80, fx, fy, n, m, b.filter, blend, mut mid)
 }
 
 @overflow(wrap)
 priv fn scaled(v: i32, scale: i32) -> i32 { ((v.to_i64() * scale.to_i64()) >> 14).to_i32() }
-
-/// Samples `from` at `at` and `fx`, `fy` sixteenths further on, across and then down, rounding after each. `mid` holds what
-/// lies between.
-@overflow(wrap)
-priv fn filter(
-    mut out: [u8], out_at: u64, out_stride: u64, from: [u8], at: u64, stride: u64, fx: u64, fy: u64, w: u64, h: u64
-    kind: u8, blend: bool, mut mid: [u8]
-) {
-    let set = kind.to_u64() * 128
-    if fy == 0 {
-        lines(mut out, out_at, out_stride, from, at - 3, stride, 1, set + fx * 8, w, h, blend)
-    } else if fx == 0 {
-        lines(mut out, out_at, out_stride, from, at - 3 * stride, stride, stride, set + fy * 8, w, h, blend)
-    } else {
-        lines(mut mid, 0, 64, from, at - 3 * stride - 3, stride, 1, set + fx * 8, w, h + 7, false)
-        lines(mut out, out_at, out_stride, mid, 0, 64, 64, set + fy * 8, w, h, blend)
-    }
-}
-
-/// Eight taps `step` apart over `h` lines of `w` pixels, sixteen at once.
-///
-/// The sum lies between -54 * 255 and 182 * 255, a span that fits 16 bits once moved down by half of it, so wrapping on the way
-/// does no harm.
-@inline(never) @overflow(wrap)
-priv fn lines(
-    mut out: [u8], to: u64, out_stride: u64, from: [u8], at: u64, stride: u64, step: u64, taps: u64, w: u64, h: u64
-    blend: bool
-) {
-    let whole = taps & 127 == 0
-    let f0 = std.simd.i16x16.splat(FILTERS[taps & 511])
-    let f1 = std.simd.i16x16.splat(FILTERS[(taps + 1) & 511])
-    let f2 = std.simd.i16x16.splat(FILTERS[(taps + 2) & 511])
-    let f3 = std.simd.i16x16.splat(FILTERS[(taps + 3) & 511])
-    let f4 = std.simd.i16x16.splat(FILTERS[(taps + 4) & 511])
-    let f5 = std.simd.i16x16.splat(FILTERS[(taps + 5) & 511])
-    let f6 = std.simd.i16x16.splat(FILTERS[(taps + 6) & 511])
-    let f7 = std.simd.i16x16.splat(FILTERS[(taps + 7) & 511])
-    let bias = std.simd.i16x16.splat(-16320)
-    let shift = std.simd.i16x16.splat(7)
-    let back = std.simd.i16x16.splat(128)
-    for y in 0..h {
-        let x: u64 = 0
-        while x < w {
-            let a = at + y * stride + x
-            let o = to + y * out_stride + x
-            let v = std.simd.u8x16.load(from, a + 3 * step)
-            if !whole {
-                let sum = std.simd.i16x16.widen_u8(std.simd.u8x16.load(from, a)) * f0
-                    + std.simd.i16x16.widen_u8(std.simd.u8x16.load(from, a + step)) * f1
-                    + std.simd.i16x16.widen_u8(std.simd.u8x16.load(from, a + 2 * step)) * f2
-                    + std.simd.i16x16.widen_u8(v) * f3
-                    + std.simd.i16x16.widen_u8(std.simd.u8x16.load(from, a + 4 * step)) * f4
-                    + std.simd.i16x16.widen_u8(std.simd.u8x16.load(from, a + 5 * step)) * f5
-                    + std.simd.i16x16.widen_u8(std.simd.u8x16.load(from, a + 6 * step)) * f6
-                    + std.simd.i16x16.widen_u8(std.simd.u8x16.load(from, a + 7 * step)) * f7
-                v = narrow(((sum + bias) >> shift) + back)
-            }
-            if blend {
-                // The mean, halves up.
-                let old = std.simd.u8x16.load(out, o)
-                v = (v | old) - ((v ^ old) >> std.simd.u8x16.splat(1))
-            }
-            if w >= 16 {
-                std.simd.u8x16.store(v, mut out, o)
-            } else {
-                let t = [0u8; 16]
-                std.simd.u8x16.store(v, mut t, 0)
-                if w == 8 { std.bytes.store_u64_le_slice(mut out, o, std.bytes.load_u64_le(t, 0)) }
-                else { std.bytes.store_u32_le_slice(mut out, o, std.bytes.load_u32_le(t, 0)) }
-            }
-            x += 16
-        }
-    }
-}
 
 /// Clamps to 0..=255 and packs.
 @inline(always) @overflow(wrap)

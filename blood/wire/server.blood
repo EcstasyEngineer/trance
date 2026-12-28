@@ -102,9 +102,10 @@ pub enum Ask {
 @std.Json(rename_all: "lowercase", deny_unknown_fields)
 enum FromAfar {
     Look
-    Change { show: std.json.Value }
+    Change { show: std.json.Value, over: live.Seconds = live.GLIDE }
     Save
     Reset
+    Next
     Play { source: str }
     Read { pattern: str }
     Picture { side: u32 }
@@ -453,7 +454,7 @@ priv fn forbidden(mut s: Server, ask: Ask) -> str {
         .Save => if s.rules.save { "" } else { "the person at the player has not allowed remotes to save" }
         .Play { source } => if source.len() <= LONGEST_REMOTE_PATTERN { "" } else { "a pattern from a remote can be at most $LONGEST_REMOTE_PATTERN bytes" }
         .Reset => { s.asked_for = .Null; "" }
-        .Change { show } => {
+        .Change { show, .. } => {
             let all = live.overlay(s.asked_for.clone(), show)
             if all.encode().len() > MOST_REMOTE_LAYER { return "remotes have changed too many different things; reset first" }
             s.asked_for = move all
@@ -515,9 +516,10 @@ priv fn read_line(line: [u8], remote: bool) -> Line {
 priv fn plainly(move r: FromAfar) -> Ask {
     match move r {
         .Look => .Do(.Look)
-        .Change { show } => .Do(.Change { show })
+        .Change { show, over } => .Do(.Change { show, over })
         .Save => .Do(.Save)
         .Reset => .Do(.Reset)
+        .Next => .Do(.Next)
         .Play { source } => .Do(.Play { source })
         .Read { pattern } => .Do(.Read { pattern })
         .Picture { side } => .Picture { side: std.num.clamp(side, 16, LARGEST_PICTURE) }

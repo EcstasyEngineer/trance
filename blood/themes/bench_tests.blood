@@ -35,14 +35,14 @@ pub fn bench_pick_picture(mut b: std.perf.Bencher) -> u64 {
 pub fn bench_pick_phrase(mut b: std.perf.Bencher) -> u64 {
     let (k, _) = loaded(false)
     let sum: u64 = 0
-    while b.step() { sum += k.word(false).len() }
+    while b.step() { sum += say(mut k, false, .Title).len() }
     sum
 }
 
 pub fn bench_clip_frame(mut b: std.perf.Bencher) -> u64 {
     let (k, _) = loaded(true)
     let sum: u64 = 0
-    while b.step() { sum += k.frame(0).id }
+    while b.step() { sum += k.film_frame(0).id }
     sum
 }
 

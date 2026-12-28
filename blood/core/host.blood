@@ -72,3 +72,33 @@ pub trait Draw {
     /// Playback time this frame covers, in 60 Hz reference frames. 0 when paused and on later passes.
     fn mutation_frames(h: Self) -> f64
 }
+
+/// What a phrase is for: the large words, a small one anywhere, or the rows behind the pictures.
+@derive(Copy, Eq)
+pub enum Use { Title, Caption, Rows }
+
+/// What came of asking for the next themes. `Loading`: they are not ready yet. `Alone`: there is no other to change to.
+@derive(Copy, Eq)
+pub enum Turned { Changed, Loading, Alone }
+
+/// Where pictures, films, words and fonts come from: the theme bank, or a test. `second` is theme 2. No call may wait, and none
+/// allocates once things have settled.
+pub trait Bank {
+    /// The next picture; the empty one if there is nothing yet, and then what is on screen should stay.
+    fn image(mut b: Self, second: bool) -> Picture
+    /// The next film, from the next cut on. Until then the one that is on goes on, even if its theme has gone.
+    fn change_film(mut b: Self, second: bool)
+    /// What to draw now for a `picture` that `image` gave: with `moves`, the frame of that side's film, if there is one. If the
+    /// picture was itself a frame of a film, because its theme has nothing else, the frame that film is at. Or else itself.
+    fn frame(mut b: Self, picture: Picture, second: bool, moves: bool) -> Picture
+    /// Adds a phrase to `out`, or nothing if there is none. Words that the show pins come whole and in turn: a title takes the
+    /// next, and the others repeat it. A line break is where a long phrase is broken on screen.
+    fn phrase(mut b: Self, second: bool, use_: Use, mut out: str)
+    /// Adds the path of a font of theme 1, or nothing before there is a theme.
+    fn font(mut b: Self, mut out: str)
+    /// Brings in the next themes, if they are loaded. What is on screen stays: a picture as long as it is reported as held, and
+    /// a film until `change_film`.
+    fn change_themes(mut b: Self) -> Turned
+    /// A tick of content has passed.
+    fn tick(mut b: Self)
+}

@@ -19,6 +19,8 @@ struct Outbox {
     landed: Vec<u64> = []
     /// Pictures let go, whose textures go once nothing shows them.
     retired: Vec<Retired> = []
+    /// How many of those were still shown when last looked at. The others are on their way out.
+    shown: u64 = 0
     /// Bytes of textures, and of pixels waiting to be sent.
     on_card: u64 = 0
     waiting: u64 = 0
@@ -61,6 +63,9 @@ fn Outbox.retire(mut o: Outbox, p: core.Picture) {
     o.retired.push(Retired { id: p.id, bytes })
 }
 
+/// Textures are about to go.
+fn Outbox.leaving(o: Outbox) -> bool { o.retired.len() > o.shown }
+
 /// The pixels of upload `i` are done with.
 priv fn Outbox.free(mut o: Outbox, i: u64) {
     let u = o.uploads[i]
@@ -100,9 +105,12 @@ fn Outbox.placed(mut o: Outbox, id: u64, rows: u32) {
 fn Outbox.drops(mut o: Outbox, mut out: Vec<u64>, kept: u64 -> bool) {
     let left: u64 = 0
     let gone: u64 = 0
+    o.shown = 0
     for i in 0..o.retired.len() {
         let r = o.retired[i]
-        if gone == DROPS || kept(r.id) {
+        let stays = kept(r.id)
+        if stays { o.shown += 1 }
+        if gone == DROPS || stays {
             o.retired[left] = r
             left += 1
         } else {

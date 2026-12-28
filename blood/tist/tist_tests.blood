@@ -2,7 +2,7 @@ namespace tist
 
 priv fn a_show() -> Sight {
     let show = live.Show {}
-    show.fps = 90
+    show.fps = live.Fps(90)
     show.themes.insert("coast/night 2.5", live.Theme { on: false, weight: 3 })
     show.themes.insert("sea.on", live.Theme {})
     show.inputs.insert("depth", 0.5)
@@ -12,6 +12,7 @@ priv fn a_show() -> Sight {
         inputs: [
             live.Input { name: "depth", at: live.Bounds { low: 0.0, high: 0.9, start: 0.4, now: 0.25, goal: 0.5 } },
             live.Input { name: "speed", at: live.Bounds { low: 0.0, high: 8.0, start: 3.0, now: 3.0, goal: 3.0 } },
+            live.Input { name: "stay", at: live.Bounds { low: 0.1, high: 2.0, start: 0.5, now: 0.5, goal: 0.5 }, time: true },
         ]
         notes: [live.Note { file: "clash.pattern", line: 3, col: 9, text: "expected f" }],
     })
@@ -28,7 +29,7 @@ priv fn patched(line: str) -> str {
 
 test "a path finds its setting, with any name the show has" {
     assert where("fps 60") == "fps <- 60"
-    assert where("sound.volume") == "sound|volume <- "
+    assert where("sound.bed_db") == "sound|bed_db <- "
     assert where("themes.coast.on false") == "themes|coast|on <- false"
     assert where("themes.coast/night 2.5.on true") == "themes|coast/night 2.5|on <- true"
     assert where("themes.coast/night 2.5") == "themes|coast/night 2.5 <- "
@@ -46,7 +47,7 @@ test "a wrong path names the nearest right one" {
     assert where("coast.on false") == "no setting or command is called coast; did you mean themes.coast?"
     assert where("loko") == "no setting or command is called loko; did you mean look?"
     assert where("qqqqqqqq") == "no setting or command is called qqqqqqqq; help lists them all"
-    assert where("sound.volum 1") == "nothing in sound is called volum; did you mean volume?"
+    assert where("sound.bed_bd 1") == "nothing in sound is called bed_bd; did you mean bed_db?"
     assert where("themes.cost.on false") == "nothing in themes is called cost; did you mean coast?"
     assert where("themes.night 2.5.on false") == "nothing in themes is called night 2.5; did you mean coast/night 2.5?"
     assert where("patterns.zzzzzzzz.on true") == "nothing in patterns is called zzzzzzzz; there is drift, drift two"
@@ -54,7 +55,7 @@ test "a wrong path names the nearest right one" {
     assert where("fps.x 1") == "fps has nothing inside it"
     assert where("sound. 1") == "a name is missing after the dot"
     assert where("themes.\"coast.on 1") == "the quotes in \"coast.on 1 do not close"
-    assert a_show().place("inputs.depht 1")?.note == "the playing pattern does not read depht; it reads depth, speed"
+    assert a_show().place("inputs.depht 1")?.note == "the playing pattern does not read depht; it reads depth, speed, stay"
     assert a_show().place("inputs.depth 1")?.note == ""
 }
 
@@ -73,19 +74,23 @@ test "values are read by what the setting takes" {
     assert patched("words.say [let go,drift]").starts_with("words.say: that is not JSON, perhaps because the shell took its quotes")
     assert patched("sound.bed hx 200") == "sound.bed takes names and values, with \" / \" between one and the next; the names are hz, binaural, pulse, db"
     assert patched("sound.bed hz 200 puls 4") == "nothing in sound.bed is called puls; did you mean pulse?"
-    assert patched("sound.bed hz high") == "sound.bed.hz takes a number, not high"
+    assert patched("sound.bed hz high") == "sound.bed.hz takes a number from 20 to 1000, not high"
     assert patched("spiral {\"reverse\":true}") == "{\"spiral\":{\"reverse\":true}}"
     assert patched("screen Window") == "screen is one of full, window, overlay, hidden, not Window; did you mean window?"
-    assert patched("fps fast") == "fps takes a whole number from 0 to 4294967295, not fast"
-    assert patched("fps -1") == "fps takes a whole number from 0 to 4294967295, not -1"
-    assert patched("zoom nan") == "zoom takes a number, not nan"
+    assert patched("fps fast") == "fps takes a whole number from 1 to 240, not fast"
+    assert patched("fps -1") == "fps takes a whole number from 1 to 240, not -1"
+    assert patched("zoom nan") == "zoom takes a number from 0 to 1, not nan" && patched("sound.bed_db -70") == "sound.bed_db takes a number from -60 to -6, not -70"
+    assert patched("themes.coast.weight -1") == "themes.coast.weight takes a whole number from 0 up, not -1"
+    assert patched("inputs.depth much") == "inputs.depth takes a number, not much"
+    let (s, p) = (a_show(), a_show().place("inputs.stay 0.5s")?)
+    assert s.bare(p, "0.5s") == "0.5" && s.bare(s.place("inputs.speed 1s")?, "1s") == "1s" && s.bare(s.place("theme_seconds 20s")?, "20s") == "20"
     assert patched("paused maybe") == "paused is true or false, not maybe"
     assert patched("sound 3") == "sound holds several settings; name one, as in sound.mute"
 }
 
 test "a glide is split from its value" {
-    assert glide("0.7")? == ("0.7", 0) && glide("0.7 over 3s")? == ("0.7", 3000)
-    assert glide("0.7 over 500 ms")? == ("0.7", 500) && glide("1 over 2")? == ("1", 2000)
+    assert glide("0.7")?.1 is .None && glide("0.7 over 3s")?.0 == "0.7" && glide("0.7 over 3s")?.1 is .Some(x) && x == 3.0
+    assert glide("0.7 over 500 ms")?.1 is .Some(half) && half == 0.5 && glide("1 over 2")?.1 is .Some(two) && two == 2.0
     assert (try glide("1 over soon")) is .Err(_)
     assert (try glide("1 over -1s")) is .Err(_)
     assert (try glide("1 over 11000s")) is .Err(_)
@@ -107,8 +112,9 @@ priv fn checked(json: str) -> str {
 test "a change is held to the player's rules before it is sent" {
     assert checked("{\"fps\":90,\"inputs\":{\"depth\":0.9,\"speed\":null},\"themes\":{\"coast\":null}}") == ""
     assert checked("{\"inputs\":{\"depth\":3,\"speed\":-1}}") == "depth goes from 0 to 0.9 in this pattern, so it stops at 0.9|speed goes from 0 to 8 in this pattern, so it stops at 0"
-    assert checked("{\"fps\":500}") == "refused: fps must be 1 to 240"
-    assert checked("{\"sound\":{\"bed\":[{\"hz\":4}]}}") == "refused: a tone's hz must be 20 to 1000"
+    assert checked("{\"fps\":500}") == "refused: fps goes from 1 to 240"
+    assert checked("{\"inputs\":{\"stay\":9}}") == "stay goes from 0.1s to 2s in this pattern, so it stops at 2s"
+    assert checked("{\"sound\":{\"bed\":[{\"hz\":4}]}}") == "refused: hz goes from 20 to 1000"
     assert checked("{\"spiral\":{\"a\":\"red\"}}") == "refused: a colour must be #RRGGBB or #RRGGBBAA"
     assert checked("{\"fsp\":1}") == "refused: no setting or command is called fsp; did you mean fps?"
     assert checked("{\"themes\":{\"cost\":{\"on\":false}}}") == "refused: nothing in themes is called cost; did you mean coast?"
@@ -126,12 +132,12 @@ test "a note shows the line it is about" {
     assert note_in(n, "pattern a for 8f {\n  every 4 {}\n}") == "a.pattern:2:9: expected f\n    every 4 {}\n          ^"
     assert note_in(live.Note { line: 9, col: 1, text: "gone" }, "x") == "9:1: gone" && note_in(live.Note { line: 1, col: 99, text: "end" }, "é") == "1:99: end\n  é\n   ^"
     assert note_of("a b/c.pattern:3:9: no 7:1 here") == live.Note { file: "a b/c.pattern", line: 3, col: 9, text: "no 7:1 here" }
-    assert note_of("show.json: there is no theme \"x\".") == live.Note { text: "show.json: there is no theme \"x\"." } && note_of("4:2: x") == live.Note { line: 4, col: 2, text: "x" }
+    assert note_of("show.json: there is no theme \"x\".") == live.Note { text: "show.json: there is no theme \"x\"." }
 }
 
 test "what the prompt can complete" {
     let s = a_show()
-    assert complete(s, "fp") == ["fps"] && complete(s, "inp") == ["inputs."] && complete(s, "inputs.") == ["inputs.depth", "inputs.speed"]
+    assert complete(s, "fp") == ["fps"] && complete(s, "inp") == ["inputs."] && complete(s, "inputs.") == ["inputs.depth", "inputs.speed", "inputs.stay"] && complete(s, "drone d") == ["drone descent", "drone dreamy"]
     assert complete(s, "themes.co") == ["themes.coast", "themes.coast/night 2.5"]
     assert complete(s, "themes.coast/night 2.") == ["themes.coast/night 2.5"]
     assert complete(s, "themes.coast/night 2.5.w") == ["themes.coast/night 2.5.weight"]
@@ -141,7 +147,7 @@ test "what the prompt can complete" {
     assert complete(s, "paused ") == ["paused true", "paused false"]
     assert complete(s, "sa") == ["save"]
     assert complete(s, "zzz").is_empty()
-    assert complete(s, "play dr") == ["play drift", "play drift two"] && complete(s, "help sound.v") == ["help sound.volume"]
+    assert complete(s, "play dr") == ["play drift", "play drift two"] && complete(s, "help sound.m") == ["help sound.mute"]
     assert common(["themes.coast", "themes.coast/night 2.5"]) == "themes.coast"
 }
 
@@ -149,25 +155,31 @@ test "look says what a person needs" {
     let text = look_text(a_show())
     assert text.starts_with("C:\\shows\\sea\nplaying   drift, with coast\nheld ") && text.contains("\nunsaved ")
     assert text.contains("\nheld ") && text.contains("problem   clash.pattern:3:9: expected f\n")
-    assert text.contains("\nfps             90\n") && text.contains("\nsound.volume    1.0\n")
+    assert text.contains("\nfps             90\n") && text.contains("\nsound.bed_db    -28.0\n") && text.contains("\ndrone           bimbo-drone\n") && !text.contains("sound.bed ")
     assert text.contains("themes: coast, coast/night 2.5 (off, weight 3), sea, sea.on\n")
-    assert text.contains("\ninputs.depth  0.25, on its way to 0.5  (0 to 0.9; 0.4 if left alone)\ninputs.speed  3  (0 to 8)\n")
+    assert text.contains("\ninputs.depth  0.25, on its way to 0.5  (0 to 0.9; 0.4 if left alone)\ninputs.speed  3  (0 to 8)\ninputs.stay   0.5s  (0.1s to 2s)\n")
+    let hidden = a_show()
+    hidden.now.loading = true
+    hidden.now.headset = "The headset is showing it too"
+    hidden.show = live.lay(hidden.show.clone(), std.json.decode<std.json.Value>("{\"screen\":\"hidden\"}")?)
+    let said = status_text(hidden)
+    assert said.contains("\nhidden ") && said.contains("\nloading   the next theme\n") && said.contains("\nheadset   The headset")
 }
 
 test "a setting is shown the way it can be typed" {
     let s = a_show()
     assert setting_text(s, s.place("fps")?) == "fps  90\n"
     assert setting_text(s, s.place("themes.coast.weight")?) == "themes.coast.weight  1\n"
-    assert setting_text(s, s.place("spiral")?) == "spiral.a        #C81E78\nspiral.b        #000000\nspiral.reverse  false\n"
-    assert setting_text(s, s.place("inputs")?).ends_with("\ninputs.speed  3  (0 to 8)\n")
+    assert setting_text(s, s.place("spiral")?) == "spiral.a        #FF96C832\nspiral.b        #00000032\nspiral.reverse  false\n"
+    assert setting_text(s, s.place("inputs")?).ends_with("\ninputs.speed  3  (0 to 8)\ninputs.stay   0.5s  (0.1s to 2s)\n")
     assert setting_text(s, s.place("inputs.speed")?) == "inputs.speed  3  (0 to 8)\n"
 }
 
 test "help knows every setting, every request and only working examples" {
     let help = "${help_text(.None)}\n${settings_text()}"
     for key in ["screen", "fps", "sound.bed_db", "themes.NAME.weight", "patterns.NAME.on", "inputs.NAME"] { assert help.contains("\n$key ") }
-    for word in ["look", "save", "reset", "play", "see", "open", "read", "quit", "help", "import", "check", "guide", "player", "mcp"] { assert help.contains("\n$word") }
-    assert help.contains("Speed of everything, in ticks a second, 1 to 240.") && help.contains("full, window, overlay, hidden; full")
+    for word in ["look", "save", "reset", "next", "drone", "play", "see", "open", "read", "quit", "help", "import", "check", "guide", "player", "mcp"] { assert help.contains("\n$word") }
+    assert help.contains("Speed of everything, in ticks a second, 1 to 240.") && help.contains("full, window, overlay, hidden; full") && help.contains("a whole number from 1 to 240; 120") && help.contains("a number from -60 to -6; -28")
     for e in EXAMPLES {
         let p = a_show().place(e.0)?
         if !p.rest.is_empty() { let _ = p.value(glide(p.rest)?.0)? }
@@ -175,7 +187,7 @@ test "help knows every setting, every request and only working examples" {
 }
 
 /// One line at the console, and what it printed.
-priv fn typed(line: str) -> str needs { Player, Os, wire.Win, show.Native, decode.Win, std.sys.Fs, std.sys.Clock, std.sys.Threads } {
+priv fn typed(line: str) -> str needs { Player, Os, wire.Win, show.Native, std.sys.Fs, std.sys.Clock, std.sys.Threads } {
     match try obey(split_words(line), line, false) { .Ok(done) => done.text, .Err(t) => "refused: ${t.why}" }
 }
 
@@ -192,9 +204,10 @@ priv fn called(tool: str, arguments: str, pick: str) -> str needs { Os, wire.Win
 }
 
 priv const SEA: str = """
-pattern drift for 512f {
-  input depth 0..0.9 = 0.4 glide 0.1s
-  every 64f { image primary zoom (curve 0 -> depth) }
+pattern drift for 8s {
+  input depth 0..0.9 = 0.4
+  input stay 0.1s..2s = 0.5s
+  every stay { image zoom 0 -> depth }
 }
 """
 
@@ -213,7 +226,7 @@ priv fn furnish(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
 }
 
 test "a person changes a running player through the pipe" {
-    provide { std.Unsafe } { provide { wire.Win, Os, show.Native, decode.Win, std.sys.Host, std.sys.Threads.Live } {
+    provide { std.Unsafe } { provide { wire.Win, Os, show.Native, std.sys.Host, std.sys.Threads.Live } {
         let d = std.r#test.TempDir.with_prefix("tist")?
         defer std.r#test.TempDir.close_quiet(move d)
         let root = d.path().clone()
@@ -226,7 +239,7 @@ test "a person changes a running player through the pipe" {
             defer typed_quietly("quit")
             assert typed("fps") == "fps  100\n"
             assert typed("fps 60") == "fps  60\n"
-            assert typed("fps 600") == "refused: fps must be 1 to 240"
+            assert typed("fps 600") == "refused: fps takes a whole number from 1 to 240, not 600"
             assert typed("themes.coast/night 2.5.on false") == "themes.coast/night 2.5.on  false\n"
             assert typed("look").contains("unsaved") && typed("look").contains("coast/night 2.5 (off)")
             assert typed("fps null") == "fps  100\n"
@@ -237,20 +250,34 @@ test "a person changes a running player through the pipe" {
             // Steering.
             assert typed("inputs.depth") == "inputs.depth  0.4  (0 to 0.9)\n"
             let start = std.sys.Clock.now()
-            assert typed("inputs.depth 0.75 over 300ms").starts_with("inputs.depth  0.")
-            assert std.sys.Clock.now() - start >= 300000000
+            // The player takes an input there by itself; other numbers are sent step by step.
+            assert typed("inputs.depth 0.75 over 30s").contains("on its way to 0.75") && std.sys.Clock.now() - start < 1000000000
+            assert typed("fps 90 over 300ms") == "fps  90\n" && std.sys.Clock.now() - start >= 300000000
+            assert typed("inputs.stay 0.2s over 0s") == "inputs.stay  0.2s  (0.1s to 2s; 0.5s if left alone)\n"
+            assert typed("inputs.stay 9").contains("note: stay goes from 0.1s to 2s in this pattern, so it stops at 2s\n")
+            // How themes change, and the next one.
+            assert typed("theme_change chance") == "theme_change  chance\n" && typed("theme_seconds 45s") == "theme_seconds  45.0\n"
+            assert typed("theme_chance 2") == "refused: theme_chance takes a number from 0 to 1, not 2"
+            let before = typed("look")
+            assert typed("next").starts_with("the next theme") && typed("look").contains("loading   the next theme")
+            std.sys.Clock.sleep(std.time.Duration { ns: 500000000 })
+            assert typed("look").lines()[1] != before.lines()[1]
+            // The drones.
+            assert typed("drone").starts_with("drone  bimbo-drone\nthere are bimbo-drone, reactor,") && typed("drone warm") == "drone  warm\n"
+            assert typed("drone wram") == "refused: no drone is called wram; did you mean warm?" && typed("sound.bed hz 100") != "" && typed("drone").starts_with("drone  your own")
+            assert typed("sound.bed ${std.text.join(["hz 100" for _ in 0..17], " / ")}").contains("at most 16 tones")
             assert typed("inputs.depth 7").contains("note: depth goes from 0 to 0.9 in this pattern, so it stops at 0.9\n")
-            assert typed("inputs.depht 1").contains("note: the playing pattern does not read depht; it reads depth\n")
+            assert typed("inputs.depht 1").contains("note: the playing pattern does not read depht; it reads depth, stay\n")
             // Patterns: one the show has, one in a file, one with a mistake.
-            assert typed("read drift") == "$SEA\n" && typed("read simple").contains("pattern simple for")
+            assert typed("read drift") == "$SEA\n" && typed("read parallel").contains("pattern parallel for")
             assert typed("read driftt") == "refused: nothing in patterns is called driftt; did you mean drift?"
-            assert typed("play simple").contains("playing   simple") && typed("look").contains("\nheld ") && typed("look").contains("inputs.swirl")
+            assert typed("play parallel").contains("playing   parallel") && typed("look").contains("\nheld ") && typed("look").contains("inputs.swirl")
             assert typed("play") == "back to the show's own patterns\n" && !typed("look").contains("\nheld ")
-            put("$root/tries/mine.txt", "pattern mine for 64f { every 8f { image primary } }")?
+            put("$root/tries/mine.txt", "pattern mine for 1s { every 0.1s { image } }")?
             assert typed("play $root/tries/mine.txt").contains("playing   mine")
-            put("$root/tries/bad.txt", "pattern bad for 64f {\n  every 8 { image primary }\n}")?
+            put("$root/tries/bad.txt", "pattern bad for 1s {\n  every 8 { image }\n}")?
             let bad = typed("play $root/tries/bad.txt")
-            assert bad.contains("bad.txt:2:") && bad.contains("\n    every 8 { image primary }\n") && bad.ends_with("^")
+            assert bad.contains("bad.txt:2:") && bad.contains("\n    every 8 { image }\n") && bad.ends_with("^")
             assert typed("look").contains("playing   mine")
             assert typed("play nowhere.pattern").starts_with("refused: cannot read nowhere.pattern")
             // Written only when asked, and what the owner wrote stays.
@@ -262,7 +289,7 @@ test "a person changes a running player through the pipe" {
 }
 
 test "an agent looks, changes and sees through the pipe" {
-    provide { std.Unsafe } { provide { wire.Win, Os, show.Native, decode.Win, std.sys.Host, std.sys.Threads.Live } {
+    provide { std.Unsafe } { provide { wire.Win, Os, show.Native, std.sys.Host, std.sys.Threads.Live } {
         let d = std.r#test.TempDir.with_prefix("tist")?
         defer std.r#test.TempDir.close_quiet(move d)
         furnish(d.path())?
@@ -287,10 +314,16 @@ test "an agent looks, changes and sees through the pipe" {
             assert called("change", "{}", pick).starts_with("refused: nothing to change")
             assert called("change", "{\"show\":{\"themes\":{\"cost\":{\"on\":false}}}}", pick) == "refused: nothing in themes is called cost; did you mean coast?"
             assert called("change", "{\"show\":{\"inputs\":{\"depht\":1}}}", pick).starts_with("changed\nnote: the playing pattern does not read depht")
-            let tried = called("change", "{\"play\":\"pattern mine for 64f {\\n  input hue 1..5 = 2\\n  every 8f { image primary }\\n}\"}", pick)
-            assert tried.starts_with("holding the pattern\n") && tried.contains("inputs.hue 2  (1 to 5)")
-            assert called("change", "{\"play\":\"pattern bad for 64f {\\n  every 8 { image primary }\\n}\"}", pick).contains("\n    every 8 { image primary }\n")
-            assert called("change", "{\"play\":\"simple\"}", pick).contains("inputs.swirl") && called("change", "{\"play\":\"\"}", pick).starts_with("back to")
+            let tried = called("change", "{\"play\":\"pattern mine for 1s {\\n  input hue 0..5 = 2\\n  every 0.1s { image }\\n  spiral speed hue\\n}\"}", pick)
+            assert tried.starts_with("holding the pattern\n") && tried.contains("inputs.hue 2  (0 to 5)")
+            assert called("change", "{\"play\":\"pattern bad for 1s {\\n  every 8 { image }\\n}\"}", pick).contains("\n    every 8 { image }\n")
+            assert called("change", "{\"play\":\"parallel\"}", pick).contains("inputs.swirl") && called("change", "{\"play\":\"\"}", pick).starts_with("back to")
+            assert called("change", "{\"next\":true,\"drone\":\"sacred\"}", pick).starts_with("the drone is sacred, the next theme comes")
+            assert typed("drone").starts_with("drone  sacred") && called("change", "{\"drone\":\"hum\"}", pick).starts_with("refused: no drone is called hum")
+            assert called("change", "{\"show\":{\"inputs\":{\"depth\":0.1}},\"over\":600}", pick).contains("on its way to 0.1")
+            assert called("change", "{\"show\":{\"fps\":90},\"over\":600}", pick).contains("only inputs can take longer than 45 seconds")
+            assert called("change", "{\"show\":{\"fps\":900}}", pick) == "refused: fps goes from 1 to 240"
+            assert called("change", "{\"show\":{\"screen\":\"hidden\"}}", pick).contains("hidden and silent")
             assert called("see", "{}", pick).starts_with("image/jpeg of ")
             assert called("dance", "{}", pick).contains("there are look, change and see")
         }
@@ -298,7 +331,7 @@ test "an agent looks, changes and sees through the pipe" {
 }
 
 test "without a player, everything says so and nothing hangs" {
-    provide { std.Unsafe } { provide { wire.Win, Os, show.Native, decode.Win, std.sys.Host, std.sys.Threads.Live } {
+    provide { std.Unsafe } { provide { wire.Win, Os, show.Native, std.sys.Host, std.sys.Threads.Live } {
         let pick = "no such folder anywhere"
         provide { Player.To(Target { pick: move pick }) } {
             assert typed("fps").starts_with("refused: no")
@@ -307,7 +340,7 @@ test "without a player, everything says so and nothing hangs" {
     } }
 }
 
-priv fn typed_quietly(line: str) needs { Player, Os, wire.Win, show.Native, decode.Win, std.sys.Fs, std.sys.Clock, std.sys.Threads } { let _ = typed(line) }
+priv fn typed_quietly(line: str) needs { Player, Os, wire.Win, show.Native, std.sys.Fs, std.sys.Clock, std.sys.Threads } { let _ = typed(line) }
 
 test "the agent protocol" {
     let pick = "no such folder anywhere"
@@ -323,6 +356,7 @@ test "the agent protocol" {
         assert message(b"{\"id\":1,\"result\":{}}", Target { pick: pick.clone() }) == ""
         let list = message(b"{\"id\":4,\"method\":\"tools/list\"}", Target { pick: pick.clone() })
         assert !list.contains("\n") && list.contains("\"name\":\"look\"") && list.contains("\"name\":\"change\"") && list.contains("\"name\":\"see\"")
+        assert list.contains("\"maximum\":240") && list.contains("\"bimbo-drone\"") && list.contains("\"next\"") && !list.contains("volume")
     }
 }
 
@@ -331,14 +365,13 @@ priv fn examples() -> Vec<str> { let parts = GUIDE.split("```"); [parts[i * 2 + 
 
 test "every example given to people and agents is a pattern the player reads" {
     let all = examples()
-    assert all.len() >= 5 && all.any({ e => e.contains("input ") })
+    assert all.len() >= 2 && all.any({ e => e.contains("input ") })
     // The one in the description of `play` is what an agent sees first.
     let from = PLAY.find("pattern drift")?
     all.push(PLAY[from..PLAY.find("\n}\n")? + 2].clone())
     for e in all {
-        let warnings: Vec<str> = []
-        match try lang.read(e, 0, mut warnings) {
-            .Ok(p) => assert warnings.is_empty() && !p.parsed.name.is_empty()
+        match try lang.read(e) {
+            .Ok(p) => assert !p.name.is_empty()
             .Err(why) => assert "$e: $why" == ""
         }
     }
@@ -348,19 +381,19 @@ test "what the menus start a new pattern with is one the player reads" {
     assert fault_in(menu.starter()) is .None && fault_in(menu.DRIFT) is .None
 }
 
-test "every setting and input name the guide uses exists" {
-    let names: Vec<str> = []
-    for b in lang.BUILTINS {
-        let warnings: Vec<str> = []
-        let p = lang.read(lang.builtin(b.kind), 0, mut warnings)?
-        for name in ["depth", "words", "swirl"] { assert p.inputs.any({ i => i.name == name }) }
-        for i in p.inputs { if i.name == "cut" || i.name == "calm" { names.push("${b.name}.${i.name}") } }
+test "what the guide says exists, and it tells nobody how fast is too fast" {
+    let settings = live.schema()
+    for name in ["theme_change", "theme_seconds", "theme_chance", "fps", "zoom", "screen", "paused", "inputs", "themes", "patterns", "words", "sound", "spiral"] {
+        assert GUIDE.contains("`$name`") && part(part(settings, "properties") ?? .Null, name) is .Some(_)
     }
-    assert names.len() == 5 && names.contains("super_fast.calm")
+    let depths: u64 = 0
+    for b in lang.BUILTINS { if lang.read(lang.builtin(b.kind))?.inputs.any({ i => i.name == "depth" }) { depths += 1 } }
+    assert depths > lang.BUILTINS.len() / 2
+    for word in ["never ", "seizure", "at least 48", "holds cuts back", "readab"] { assert !GUIDE.contains(word) && !INSTRUCTIONS.contains(word) && !PLAY.contains(word) }
 }
 
 test "check finds what is wrong with a show and where" {
-    provide { std.Unsafe } { provide { Os, show.Native, decode.Win, std.sys.Host, std.sys.Threads.Live } {
+    provide { std.Unsafe } { provide { Os, show.Native, std.sys.Host, std.sys.Threads.Live } {
         let d = std.r#test.TempDir.with_prefix("check")?
         defer std.r#test.TempDir.close_quiet(move d)
         let root = d.path().clone()
@@ -375,23 +408,18 @@ test "check finds what is wrong with a show and where" {
         put("$root/coast/not.png", "hello")?
         put("$root/coast/not.gif", whole)?
         put("$root/coast/not.webm", "hello")?
-        put("$root/coast/not.ogg", "hello")?
         put("$root/coast/not.ttf", "hello")?
         put("$root/coast/none.jpg", "")?
-        put("$root/bad.pattern", "pattern bad for 64f {\n  every 8 { image primary }\n}")?
-        put("$root/beat.pattern", "pattern beat for beats 4 { every beats 1 { image primary } }")?
+        put("$root/bad.pattern", "pattern bad for 1s {\n  every 8 { image }\n}")?
         put("$root/show.json", "{\"sound\":{\"bed\":[]},\"themes\":{\"cost\":{}},\"inputs\":{\"depth\":7,\"dpeth\":1,\"words\":0.5}}")?
         let found = [note_text(n) for n in check(root)?]
         let expected: Vec<str> = [
-            "bad.pattern:2:", "there is no theme \"cost\"", "beat.pattern:1:", "inputs.depth is 7, but it goes from 0 to ", "inputs.dpeth: no pattern reads it; did you mean depth?",
-            "coast/none.jpg: is empty", "coast/not.gif: ", "coast/not.ogg: is not", "coast/not.png: is not", "coast/not.ttf: is not", "coast/not.webm: ", "coast/short.png: is cut short",
+            "bad.pattern:2:", "there is no theme \"cost\"", "inputs.depth is 7, but it goes from 0 to ", "inputs.dpeth: no pattern reads it; did you mean depth?",
+            "coast/none.jpg: is empty", "coast/not.gif: ", "coast/not.png: is not", "coast/not.ttf: is not", "coast/not.webm: ", "coast/short.png: is cut short",
         ]
         for e in expected { assert found.any({ f => f.contains(e) }) }
         assert found.len() == expected.len()
 
-        // A pattern that follows the beat is right as soon as there is one, as there is unless a show says otherwise.
-        put("$root/show.json", "{\"sound\":{\"bed\":[{\"hz\":200,\"pulse\":5}]}}")?
-        assert !check(root)?.any({ n => n.file.starts_with("beat") })
         assert check("$root/bad.pattern")?.len() == 1 && check("$root/drift.pattern")?.is_empty()
         assert (try check("$root/nowhere")) is .Err(_)
     } }
@@ -421,4 +449,16 @@ test "an old session becomes a show, and no file is ever replaced" {
         put("$root/odd.json", "{}")?
         assert (try import(["$root/odd.json"])) is .Err(odd) && odd.why.contains("not a session")
     }
+}
+
+test "the finishing step adds one word to the manifest and moves nothing" {
+    let head = "MZ....<?xml version=\"1.0\"?>\n<assembly a=\"b\">\n${" ".repeat(100)}<application>\n    <windowsSettings>\n      <dpiAware x=\"http://schemas.microsoft.com/SMI/2005/WindowsSettings\">true/pm</dpiAware>\n      <long>true</long>\n    </windowsSettings>\n  </application>\n</assembly>"
+    let program = [b for b in std.bytes.of_str("${head}THE REST")]
+    let was = program.len()
+    assert tist.finish.quiet(mut program) == ""
+    let text = std.text.from_utf8_lossy(program)
+    assert text.len() == was && text.ends_with("THE REST") && text.contains("detached</consoleAllocationPolicy></windowsSettings>") && !text.contains("dpiAware")
+    assert tist.finish.quiet(mut program) == "" && std.text.from_utf8_lossy(program) == text
+    let none = [b for b in std.bytes.of_str("MZ")]
+    assert tist.finish.quiet(mut none) != ""
 }

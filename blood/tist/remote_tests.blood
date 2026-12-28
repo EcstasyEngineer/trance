@@ -64,7 +64,7 @@ test "the menus' connection reaches a player over the network, steers it, and co
 }
 
 test "a command line reaches another computer too, and knows what it cannot do there" {
-    provide { std.Unsafe } { provide { wire.Win, Os, show.Native, decode.Win, std.sys.Host, std.sys.Threads.Live } {
+    provide { std.Unsafe } { provide { wire.Win, Os, show.Native, std.sys.Host, std.sys.Threads.Live } {
         let d = std.r#test.TempDir.with_prefix("tist")?
         defer std.r#test.TempDir.close_quiet(move d)
         furnish(d.path())?
@@ -79,9 +79,10 @@ test "a command line reaches another computer too, and knows what it cannot do t
         let near = Target { pick: "$id" }
         provide { Player.To(move far) } {
             assert typed("fps 66") == "fps  66\n"
-            assert typed("inputs.depth 0.75 over 200ms").starts_with("inputs.depth  ")
+            assert typed("inputs.depth 0.75 over 20s").starts_with("inputs.depth  ")
+            assert typed("next").starts_with("the next theme") && typed("drone warm") == "drone  warm\n"
             assert typed("quit").starts_with("refused: only someone at") && typed("open ${d.path()}").starts_with("refused: only someone at")
-            assert typed("play simple").contains("playing   simple") && typed("read drift") == "$SEA\n"
+            assert typed("play parallel").contains("playing   parallel") && typed("read drift") == "$SEA\n"
             assert typed("see ${d.path()}\\seen.png").contains("seen.png")
             assert std.sys.Fs.read("${d.path()}\\seen.png")?.view_of().starts_with(b"\x89PNG")
         }
@@ -130,6 +131,25 @@ test "the whole remote, window and all, reaches its player and shows what plays"
         }
         assert trouble == ""
         assert looks >= 1 && pictures >= 2
+        let _ = put_line(mut l, .Call { place: "#$id", code: "" })
+        let _ = put_line(mut l, .Do(.Quit))
+    }
+}
+
+test "a pairing code that cannot be saved is said, and the connection stands" {
+    provide { wire.Win, show.Native, std.sys.Host, std.sys.Threads.Live } {
+        let d = std.r#test.TempDir.with_prefix("tist")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        furnish(d.path())?
+        let id = wire.test_number() * 64 + 61
+        let player = tist.fake.start_shared(id, d.path(), free_port(3))?
+        defer std.sys.Thread.join(move player)
+        // A folder stands where the file should be.
+        let l = new_line("${d.path()}\\coast")
+        defer close_line(move l)
+        let place = "127.0.0.1:${free_port(3)}"
+        assert put_line(mut l, .Call { place: place.clone(), code: tist.fake.CODE }) is .Joined { trouble, .. } && trouble.starts_with("The pairing code could not be saved")
+        assert put_line(mut l, .Do(.Look)) is .Reply(.Look { .. })
         let _ = put_line(mut l, .Call { place: "#$id", code: "" })
         let _ = put_line(mut l, .Do(.Quit))
     }

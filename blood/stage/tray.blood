@@ -1,5 +1,14 @@
-/// The controls that work when the window cannot be reached: a tray icon with a menu, and the global Shift+F11
-/// hide-everything key.
+/// The controls that work when the window cannot be reached: a tray icon with a menu, and the global Shift+F11 key that
+/// hides everything.
+///
+/// Each entry of the menu is there because the window may not hear you: an overlay lets clicks through and gets no keys,
+/// and a hidden player has no window at all. What is on is ticked, and the words never change.
+///
+/// - **Hidden**: the way out when somebody walks in, and the way back.
+/// - **Paused** and **Overlay**: an overlay cannot be paused or ended any other way.
+/// - **Allow remote control**: whoever sits here sees at a glance that it is on, and can stop it at once.
+/// - **Menus**: everything else. A double-click on the icon does the same.
+/// - **Quit**.
 ///
 /// They run on a thread of their own. `TrackPopupMenu` does not return until the menu closes, so on the render
 /// thread an open menu would freeze the visuals and the headset. The thread shares nothing with Blood code: requests
@@ -8,23 +17,22 @@ namespace stage
 
 @derive(Copy, Eq, Show)
 pub enum Request {
-    /// Shift+F11: hide everything, or restore it.
+    /// Shift+F11: hide everything, or show it again.
     Safety
-    /// The menu item names an absolute action, so it asks for one: the state can flip under an open menu, and a
-    /// toggle would then do the opposite of the label.
-    Hide
-    Show
-    OverlayToggle
-    OverlayOpacityUp
-    OverlayOpacityDown
-    PauseToggle
-    ShowPanel
+    /// An entry with a tick asks for the opposite of the tick that was seen, not for a toggle: the state can change under
+    /// an open menu.
+    Hidden { on: bool }
+    Paused { on: bool }
+    Overlay { on: bool }
+    /// Whoever allows it here needs the pairing code, so open the menus on its page too.
+    Remote { on: bool }
+    Menus
     Quit
 }
 
-/// What the menu shows as ticks and as its Hide/Show label.
+/// What is ticked.
 @derive(Copy, Eq, Show)
-pub struct Status { pub overlay: bool = false, pub paused: bool = false, pub hidden: bool = false }
+pub struct Status { pub hidden: bool = false, pub paused: bool = false, pub overlay: bool = false, pub remote: bool = false }
 
 /// How the installation went, once the thread knows.
 @derive(Copy, Eq, Show)
@@ -39,34 +47,33 @@ const WM_TRAY_READY: u32 = 0x8002
 const WM_TRAY_STOP: u32 = 0x8003
 const VK_F11: u32 = 0x7A
 
-const MENU_HIDE: u32 = 1
-const MENU_OVERLAY: u32 = 2
-const MENU_PAUSE: u32 = 3
-const MENU_PANEL: u32 = 4
-const MENU_QUIT: u32 = 5
-const MENU_OPACITY_UP: u32 = 6
-const MENU_OPACITY_DOWN: u32 = 7
-const MENU_SHOW: u32 = 8
+const MENU_HIDDEN: u32 = 1
+const MENU_PAUSED: u32 = 2
+const MENU_OVERLAY: u32 = 3
+const MENU_REMOTE: u32 = 4
+const MENU_MENUS: u32 = 5
+const MENU_QUIT: u32 = 6
 /// Not on the menu: the ring's word for the hotkey.
-const PRESSED_SAFETY: u32 = 9
+const PRESSED_SAFETY: u32 = 7
+/// Added to an entry that is not ticked, and so asks to be.
+const TURN_ON: u32 = 16
 
 priv fn request_of(id: u32) -> Option<Request> {
-    match id {
-        MENU_HIDE => .Some(.Hide)
-        MENU_OVERLAY => .Some(.OverlayToggle)
-        MENU_PAUSE => .Some(.PauseToggle)
-        MENU_PANEL => .Some(.ShowPanel)
+    let on = id & TURN_ON != 0
+    match id & ~TURN_ON {
+        MENU_HIDDEN => .Some(.Hidden { on })
+        MENU_PAUSED => .Some(.Paused { on })
+        MENU_OVERLAY => .Some(.Overlay { on })
+        MENU_REMOTE => .Some(.Remote { on })
+        MENU_MENUS => .Some(.Menus)
         MENU_QUIT => .Some(.Quit)
-        MENU_OPACITY_UP => .Some(.OverlayOpacityUp)
-        MENU_OPACITY_DOWN => .Some(.OverlayOpacityDown)
-        MENU_SHOW => .Some(.Show)
         PRESSED_SAFETY => .Some(.Safety)
         _ => .None
     }
 }
 
 priv fn status_bits(s: Status) -> i64 {
-    (if s.overlay { 1 } else { 0 }) | (if s.paused { 2 } else { 0 }) | (if s.hidden { 4 } else { 0 })
+    (if s.hidden { 1 } else { 0 }) | (if s.paused { 2 } else { 0 }) | (if s.overlay { 4 } else { 0 }) | (if s.remote { 8 } else { 0 })
 }
 
 /// Installs the tray icon and the hotkey. Returns once the thread's window exists; `startup` reports the rest.
@@ -140,10 +147,12 @@ priv fn icon_data(hwnd: u64) -> NotifyIcon needs { Win32 } {
 
 priv fn add_icon(hwnd: u64) -> bool needs { Win32 } { Win32.notify_icon(0, icon_data(hwnd)) != 0 }
 
-priv fn ticked(on: i64) -> u32 { if on != 0 { 8 } else { 0 } }
-
 priv fn item(menu: u64, flags: u32, id: u32, text: std.ffi.CStr) needs { Win32 } {
     let _ = Win32.append_menu(menu, flags, id.to_u64(), .Some(text))
+}
+
+priv fn state(menu: u64, on: bool, id: u32, text: std.ffi.CStr) needs { Win32 } {
+    if on { item(menu, 8, id, text) } else { item(menu, 0, id | TURN_ON, text) }
 }
 
 priv fn separator(menu: u64) needs { Win32 } { let _ = Win32.append_menu(menu, 0x800, 0, .None) }
@@ -151,13 +160,13 @@ priv fn separator(menu: u64) needs { Win32 } { let _ = Win32.append_menu(menu, 0
 priv fn build_menu(bits: i64) -> u64 needs { Win32 } {
     let menu = Win32.create_menu()
     if menu == 0 { return 0 }
-    if bits & 4 != 0 { item(menu, 0, MENU_SHOW, c"Show\tShift+F11") } else { item(menu, 0, MENU_HIDE, c"Hide everything\tShift+F11") }
+    state(menu, bits & 1 != 0, MENU_HIDDEN, c"Hidden\tShift+F11")
+    state(menu, bits & 2 != 0, MENU_PAUSED, c"Paused")
+    state(menu, bits & 4 != 0, MENU_OVERLAY, c"Overlay")
     separator(menu)
-    item(menu, ticked(bits & 1), MENU_OVERLAY, c"Overlay")
-    item(menu, 0, MENU_OPACITY_UP, c"Overlay opacity +")
-    item(menu, 0, MENU_OPACITY_DOWN, c"Overlay opacity -")
-    item(menu, ticked(bits & 2), MENU_PAUSE, c"Paused")
-    item(menu, 0, MENU_PANEL, c"Show control panel")
+    state(menu, bits & 8 != 0, MENU_REMOTE, c"Allow remote control")
+    // MF_DEFAULT: bold, because a double-click on the icon does it.
+    item(menu, 0x1000, MENU_MENUS, c"Menus\tF2")
     separator(menu)
     item(menu, 0, MENU_QUIT, c"Quit")
     menu
@@ -183,7 +192,7 @@ fn tray_wndproc(hwnd: u64, msg: u32, w: u64, l: i64) -> i64 {
             WM_TRAY => match l & 0xFFFF {
                 // WM_RBUTTONUP, WM_CONTEXTMENU.
                 0x0205 | 0x007B => show_menu(hwnd)
-                0x0203 => push(hwnd, MENU_PANEL.to_u64())
+                0x0203 => push(hwnd, MENU_MENUS.to_u64())
                 _ => {}
             }
             WM_TRAY_STOP => { let _ = Win32.destroy_window(hwnd) }

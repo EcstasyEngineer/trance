@@ -72,11 +72,6 @@ fn watch(folder: str, out: std.sync.Channel<show.Update>) needs { std.sys.Fs, st
 @derive(Copy)
 struct Plan { width: u32, height: u32, seconds: u64, ram: u64, stay: f32, start: u64 }
 
-fn Plan.with_stay(o: Plan, move u: show.Update) -> show.Update {
-    if u.show is .Some(s) && o.stay > 0.0 { u.show = .Some(live.Show { theme_seconds: live.Seconds(o.stay), ..s.clone() }) }
-    move u
-}
-
 fn play(o: Plan, updates: std.sync.Channel<show.Update>, porter: render.Porter, mut r: render.Renderer, mut h: Host, mut loader: themes.Loader, mut screen: stage.Screen) needs { stage.Win32, stage.Gl11, stage.GlCall, themes.Os, Gauge, std.sys.Stdio } {
     let canvas = r.canvas(o.width, o.height) ?? render.Canvas { framebuffer: 0, texture: 0, width: 0, height: 0 }
     let target = render.Target { framebuffer: canvas.framebuffer, width: o.width, height: o.height }
@@ -89,6 +84,7 @@ fn play(o: Plan, updates: std.sync.Channel<show.Update>, porter: render.Porter, 
     let (all, bank, trade, draw, gaps) = (Vec.with_capacity<u64>(frames), Vec.with_capacity<u64>(frames), Vec.with_capacity<u64>(frames), Vec.with_capacity<u64>(frames), Vec.with_capacity<u64>(frames))
     let first: u64 = 0
     let owed: f64 = 0.0
+    let age: f64 = 0.0
     let turns: u64 = 0
     let changes: u64 = 0
     let names: Vec<str> = []
@@ -102,7 +98,7 @@ fn play(o: Plan, updates: std.sync.Channel<show.Update>, porter: render.Porter, 
     for i in 0..frames {
         let a = std.perf.now_ns()
         while screen.poll() is .Some(_) {}
-        while updates.try_recv().ok() is .Some(u) { h.bank.apply(o.with_stay(move u)) }
+        while updates.try_recv().ok() is .Some(u) { h.bank.apply(move u) }
         r.trade(porter, mut h.bank)
         h.bank.update(a - last)
         last = a
@@ -111,18 +107,20 @@ fn play(o: Plan, updates: std.sync.Channel<show.Update>, porter: render.Porter, 
         owed += h.seconds * TICKS
         while owed >= 1.0 {
             owed -= 1.0
-            h.bank.advance_frames()
+            // In a player `engine` sees to this.
+            age += 1.0 / TICKS
+            if o.stay > 0.0 && age >= o.stay.to_f64() && h.bank.change_themes() is .Changed { age = 0.0 }
             if playing.done() {
                 turns += 1
-                h.bank.pattern_starts()
                 if turns % 2 == 0 { playing = visual.Playing.open(sources[turns / 2 % sources.len()]) catch { _ => return } }
             }
             playing.tick(mut h)
+            h.bank.tick()
         }
         // After the ticks, so that what they asked for is under way at once.
         loader.turn(mut h.bank)
         h.commands.clear()
-        playing.render(mut h)
+        playing.render(mut h, owed)
         let b = std.perf.now_ns()
         held.clear()
         playing.held(mut held)
@@ -223,7 +221,7 @@ fn run(o: Plan, folder: str) -> u8 needs { stage.Win32, stage.WglCall, stage.Gl1
         let watcher = fork { watch(folder, updates) }
         // Opening the window takes longer than decoding a picture, so the first ones are begun before.
         for _ in 0..50u64 {
-            while updates.try_recv().ok() is .Some(u) { h.bank.apply(o.with_stay(move u)) }
+            while updates.try_recv().ok() is .Some(u) { h.bank.apply(move u) }
             h.bank.update(1_000_000)
             loader.turn(mut h.bank)
             if !h.bank.names().is_empty() { break }

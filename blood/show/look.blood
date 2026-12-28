@@ -295,7 +295,10 @@ priv fn settle_themes(mut f: Folder) {
 
 priv fn name_of(d: Dir) -> str { if d.name == "" { "/" } else { d.name.clone() } }
 
-priv fn weight_of(on: bool, only: bool, weight: u32, any_only: bool) -> u32 { if on && (only || !any_only) { weight } else { 0 } }
+/// One that alone is to play plays, whatever weight it had among the others.
+priv fn weight_of(on: bool, only: bool, weight: u32, any_only: bool) -> u32 {
+    if !on || any_only && !only { 0 } else if only { std.num.max(weight, 1) } else { weight }
+}
 
 priv fn has_media(d: Dir) -> bool { d.here && d.entries.any({ e => !(e.kind is .Pattern) }) }
 

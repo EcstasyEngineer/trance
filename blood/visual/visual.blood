@@ -116,29 +116,30 @@ priv fn odds(v: Visual, c: core.Chance) -> f64 {
 
 priv fn amount(v: Visual, x: core.Value) -> f64 { lang.value(x, v.ops, v.inputs) }
 
-priv fn Visual.motion(v: Visual, m: core.Motion, clocks: sched.Tree) -> f64 {
+priv fn Visual.motion(v: Visual, m: core.Motion, clocks: sched.Tree, ahead: f64) -> f64 {
     match m {
         .Still(x) => amount(v, x)
-        .Move { block, .. } | .Swell { block, .. } => lang.motion(m, v.ops, v.inputs, clocks.progress(block).to_f64())
+        .Move { block, .. } | .Swell { block, .. } => lang.motion(m, v.ops, v.inputs, clocks.progress(block).to_f64() + ahead / clocks.length(block).to_f64())
     }
 }
 
-priv fn faded(f: core.Fade, clocks: sched.Tree, block: u32) -> f64 {
-    let at = clocks.frame(block)
-    let end = if f.hold is .Some(hold) { f.rise + hold + f.fall } else { clocks.length(block) }
+priv fn faded(f: core.Fade, clocks: sched.Tree, block: u32, ahead: f64) -> f64 {
+    let at = clocks.frame(block).to_f64() + ahead
+    let end = (if f.hold is .Some(hold) { f.rise + hold + f.fall } else { clocks.length(block) }).to_f64()
     if at >= end { return 0.0 }
-    std.num.min(std.num.min(at.to_f64() / f.rise.to_f64(), (end - at).to_f64() / f.fall.to_f64()), 1.0)
+    std.num.min(std.num.min(at / f.rise.to_f64(), (end - at) / f.fall.to_f64()), 1.0)
 }
 
 /// Draws one pass of the current frame. Only the frame's first pass asks for missing pictures and turns the spiral; a second
-/// eye or the desktop mirror repeats the same picture.
-pub fn Visual.render<H: core.Control + core.Draw>(mut v: Visual, clocks: sched.Tree, mut host: H) {
+/// eye or the desktop mirror repeats the same picture. `ahead` is the part of a tick that has passed since the last one:
+/// movement and fades are drawn that much further on.
+pub fn Visual.render<H: core.Control + core.Draw>(mut v: Visual, clocks: sched.Tree, mut host: H, ahead: f64 = 0.0) {
     let first = host.mutations_enabled()
     for i in 0..v.lines.len() {
         let l = v.lines.get_view(i) ?? return
         if !clocks.active(l.block) { continue }
         if l.kind == .Spiral {
-            if first { host.rotate_spiral(host.mutation_frames().to_f32() * v.motion(l.speed, clocks).to_f32()) }
+            if first { host.rotate_spiral(host.mutation_frames().to_f32() * v.motion(l.speed, clocks, ahead).to_f32()) }
             host.draw_spiral()
             continue
         }
@@ -152,10 +153,10 @@ pub fn Visual.render<H: core.Control + core.Draw>(mut v: Visual, clocks: sched.T
                 // Its theme had nothing ready when the block started.
                 if first && v.picks[i].picture.id == 0 { v.picks[i].picture = host.get_image(v.picks[i].second) }
                 let p = v.picks[i]
-                let alpha = v.motion(l.opacity, clocks)
-                if l.fade is .Some(f) { alpha *= faded(f, clocks, l.block) }
-                let origin = v.motion(l.approach, clocks)
-                let zoom = origin + v.motion(l.zoom, clocks)
+                let alpha = v.motion(l.opacity, clocks, ahead)
+                if l.fade is .Some(f) { alpha *= faded(f, clocks, l.block, ahead) }
+                let origin = v.motion(l.approach, clocks, ahead)
+                let zoom = origin + v.motion(l.zoom, clocks, ahead)
                 let anim: core.Anim = if !p.moves { .None } else if p.second { .Alternate } else { .Primary }
                 host.draw_animation_or_image(anim, p.picture, alpha.to_f32(), origin.to_f32(), zoom.to_f32(), if p.second { .Secondary } else { .Primary })
             }

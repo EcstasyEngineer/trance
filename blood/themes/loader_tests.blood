@@ -60,7 +60,7 @@ test "files are read, decoded and shown, and what is wrong with the others is to
         let p = b.get_image(false)
         assert p.height > 600 && p.height < 900 && p.width == (p.height * 2 + 1) / 3
         for n in b.notes() { assert n.file == "b.png" && n.text.starts_with("is not a JPEG") || n.file == "gone.png" && n.text.starts_with("cannot be opened") }
-        assert play(mut l, mut b, { mut b => { b.change_animation(false); b.frame(0).width == 2 } })
+        assert play(mut l, mut b, { mut b => { b.change_animation(false); b.film_frame(0).width == 2 } })
         // It is all here, so the thread has let it go.
         assert play(mut l, mut b, { mut b => b.reels[b.reel_of[0]].tracks[b.reels[b.reel_of[0]].on].state == .Whole })
         l.close(move b)

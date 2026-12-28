@@ -175,6 +175,14 @@ fn Line.cut(mut l: Line, mut b: Bank) {
 
 /// What it shows now.
 fn Line.shown(l: Line, mut b: Bank) -> core.Picture {
-    let anim: core.Anim = if !l.moves { .None } else if l.alternate { .Alternate } else { .Primary }
-    b.showing(anim, l.picture, if l.alternate { .Secondary } else { .Primary })
+    b.frame(l.picture, l.alternate, l.moves)
 }
+
+fn say(mut b: Bank, second: bool, use_: core.Use) -> str {
+    let out: str = ""
+    b.phrase(second, use_, mut out)
+    out
+}
+
+/// Changes themes if they are ready.
+fn next(mut b: Bank) -> bool { b.move_on() is .Changed }

@@ -1,0 +1,77 @@
+/// How many ticks of content each frame gets.
+namespace engine
+
+/// The most time one frame makes up for. After a longer stop the show goes on from where it was, instead of racing.
+priv const MOST: f64 = 0.25
+
+/// Turns the time between frames into ticks. Over any length of time the number is exact; how they are dealt out is this:
+///
+/// - Where a whole number of ticks fits a refresh, or of refreshes a tick, every frame gets the same. Ordinary jitter would
+///   otherwise give one frame too few and the next too many, which looks like a lost frame though none was. When the two
+///   clocks have drifted a quarter of a tick apart, one frame gets one more or less.
+/// - Where they do not fit, such as 120 ticks on 144 or 90 Hz, no dealing is even. The ticks then follow a clock without the
+///   jitter, which spreads the odd frames as far apart as they go: at 144 Hz every sixth has no tick, at 90 Hz every third two.
+/// - A frame that comes late gets all that it is due at once.
+@derive(Copy)
+struct Pace {
+    /// Ticks due, by the clock.
+    due: f64 = 0.0
+    /// The same without the jitter.
+    even: f64 = 0.0
+    /// How far the frame is past its last tick, 0 to 1, where ticks do not fit the display. Movement is drawn that much further
+    /// on, so it is even though the ticks are not. 0 where they fit.
+    ahead: f64 = 0.0
+    /// What a frame usually takes, in seconds, and how many it was learned from.
+    usual: f64 = 0.0
+    seen: u32 = 0
+    /// Frames since the last tick, with this one.
+    since: u32 = 0
+}
+
+priv const LEARN: u32 = 60
+/// How far from fitting still counts as fitting, and how far the clocks may drift apart before a frame makes up for it.
+priv const NEAR: f64 = 0.03
+priv const DRIFT: f64 = 0.25
+/// How much of its distance from the real clock the even one makes up for in a frame.
+priv const PULL: f64 = 0.02
+
+/// The ticks to run now, `seconds` after the last frame. Not called for time that was paused.
+fn Pace.ticks(mut p: Pace, seconds: f64, fps: live.Fps) -> u32 {
+    let rate = fps.to_f64()
+    p.learn(seconds)
+    p.due += seconds * rate
+    p.since += 1
+    let step = p.usual * rate
+    let now = std.num.max(p.due, 0.0).floor()
+    let fits = true
+    if step > 0.0 {
+        let many = std.num.max(step.round(), 1.0)
+        let every = std.num.max((1.0 / step).round(), 1.0)
+        fits = (step * every / many - 1.0).abs() < NEAR
+        if seconds >= 1.5 * p.usual {
+            p.even = p.due
+        } else if fits {
+            let planned = if p.since.to_f64() >= every { many } else { 0.0 }
+            let left = p.due - planned
+            if left >= -DRIFT * many && left < 1.0 + DRIFT * many { now = planned }
+            p.even = p.due
+        } else {
+            p.even += step
+            p.even += (p.due - p.even) * PULL
+            if (p.due - p.even).abs() > 0.75 { p.even = p.due }
+            now = std.num.max(p.even, 0.0).floor()
+        }
+    }
+    p.due -= now
+    p.even -= now
+    p.ahead = if fits { 0.0 } else { std.num.clamp(p.even, 0.0, 0.999) }
+    if now > 0.0 { p.since = 0 }
+    now.to_u32()
+}
+
+/// A slow average, so that one late frame does not change it.
+priv fn Pace.learn(mut p: Pace, seconds: f64) {
+    let s = seconds
+    if p.seen < LEARN { p.seen += 1 } else { s = std.num.clamp(s, 0.5 * p.usual, 1.5 * p.usual) }
+    p.usual += (s - p.usual) / p.seen.to_f64()
+}

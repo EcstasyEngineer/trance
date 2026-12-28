@@ -10,11 +10,8 @@ priv fn name_of(line: str) -> u64 {
     h | 1
 }
 
-/// Any line at all. There must be one, here and in `spaced`.
-fn Words.any(w: Words, mut rng: std.rand.Rng) -> str { w.lines[rng.below(w.lines.len())].clone() }
-
-/// A line that has not been said lately, neither by this theme nor, if it can be helped, by the `other` one on screen.
-fn Words.spaced(mut w: Words, other: Recent, mut rng: std.rand.Rng) -> str {
+/// Which line comes next: one that has not been said lately, neither by this theme nor, if it can be helped, by the `other` one on screen.
+fn Words.spaced(mut w: Words, other: Recent, mut rng: std.rand.Rng) -> u64 {
     let n = w.lines.len()
     let gap = apart(n)
     let good: Option<u64> = .None
@@ -28,5 +25,5 @@ fn Words.spaced(mut w: Words, other: Recent, mut rng: std.rand.Rng) -> str {
     }
     let i = good ?? rng.below(n)
     w.said.add(name_of(w.lines[i]))
-    w.lines[i].clone()
+    i
 }

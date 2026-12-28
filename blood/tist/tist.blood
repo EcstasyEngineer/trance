@@ -1,7 +1,8 @@
 /// `tist`: the menus when nothing is asked, and otherwise one rule, `PATH VALUE`, and the handful of things that are not
 /// settings.
 ///
-///     blood build tist.main -o tist.exe
+///     blood build tist.main --opt z -o tist.exe
+///     blood run tist.finish.main -- tist.exe
 namespace tist
 
 /// Exit status: 0 when everything worked, 1 when something was refused or is wrong, 2 when no player is running.
@@ -9,11 +10,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
     let words = std.os.args()
     let json = !words.is_empty() && words[0] == "--json"
     if json { words = words[1..].to_vec() }
-    // `check` hears sounds the way the player does, and Windows decodes MP3 through addresses it hands out.
-    provide { std.Unsafe } { provide { wire.Win, Os, show.Native, decode.Win, ui.WindowHost } { begin(move words, json) } }
+    provide { wire.Win, Os, show.Native, ui.WindowHost } { begin(move words, json) }
 }
 
-priv fn begin(move words: Vec<str>, json: bool) -> u8 needs { ui.WindowHost, Os, wire.Win, show.Native, decode.Win, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Threads } {
+priv fn begin(move words: Vec<str>, json: bool) -> u8 needs { ui.WindowHost, Os, wire.Win, show.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Threads } {
     if words.is_empty() && !json {
         close_own_console()
         return show_menus(true)
@@ -48,7 +48,7 @@ priv fn take_target(mut words: Vec<str>, mut who: Target) needs { wire.Win } fai
 }
 
 /// Asks what to do until told to leave.
-priv fn converse(who: Target, json: bool) -> u8 needs { Os, wire.Win, show.Native, decode.Win, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Threads } {
+priv fn converse(who: Target, json: bool) -> u8 needs { Os, wire.Win, show.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Threads } {
     let talk = Talk { who: who.clone(), json }
     provide { Player.To(who.clone()) } {
         say(match try sight() { .Ok(s) => status_text(s), .Err(t) => "${t.why}\n" })
@@ -74,7 +74,7 @@ priv fn converse(who: Target, json: bool) -> u8 needs { Os, wire.Win, show.Nativ
 
 /// Does each line as it comes in, until the input ends, so that a script can steer for as long as it likes. Answers the
 /// worst that happened.
-priv fn follow(who: Target, json: bool) -> u8 needs { Os, wire.Win, show.Native, decode.Win, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Threads } {
+priv fn follow(who: Target, json: bool) -> u8 needs { Os, wire.Win, show.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Threads } {
     let talk = Talk { who: who.clone(), json }
     let worst: u8 = 0
     let received = std.bytes.Bytes.new()
@@ -98,7 +98,7 @@ priv fn follow(who: Target, json: bool) -> u8 needs { Os, wire.Win, show.Native,
 /// A run of lines, which may turn to another player on the way.
 priv struct Talk { who: Target, json: bool }
 
-priv fn Talk.take(mut t: Talk, line: str) -> u8 needs { Os, wire.Win, show.Native, decode.Win, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Threads } {
+priv fn Talk.take(mut t: Talk, line: str) -> u8 needs { Os, wire.Win, show.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Threads } {
     let words = split_words(line)
     let named = !words.is_empty() && (words[0] == "player" || words[0] == "at")
     if (try take_target(mut words, mut t.who)) is .Err(wrong) {
@@ -135,7 +135,7 @@ pub fn split_words(line: str) -> Vec<str> {
 priv fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(text) }
 
 /// Does one thing and says how it went. `line` is `words` as they were typed: a value may have quotes and spaces of its own.
-pub fn run(words: Vec<str>, line: str, json: bool) -> u8 needs { Player, Os, wire.Win, show.Native, decode.Win, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Threads } {
+pub fn run(words: Vec<str>, line: str, json: bool) -> u8 needs { Player, Os, wire.Win, show.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Threads } {
     match try obey(words, line, json) {
         .Ok(done) => {
             say(done.text)
@@ -153,7 +153,7 @@ pub struct Done { pub text: str, pub well: bool = true }
 
 priv fn done(text: str) -> Done { Done { text: text.clone() } }
 
-priv fn obey(words: Vec<str>, line: str, json: bool) -> Done needs { Player, Os, wire.Win, show.Native, decode.Win, std.sys.Fs, std.sys.Clock, std.sys.Threads } fails { Trouble } {
+priv fn obey(words: Vec<str>, line: str, json: bool) -> Done needs { Player, Os, wire.Win, show.Native, std.sys.Fs, std.sys.Clock, std.sys.Threads } fails { Trouble } {
     let word = if words[0] == "--help" || words[0] == "-h" || words[0] == "/?" { "help" } else { words[0].clone() }
     let rest = std.text.join(words[1..].to_vec(), " ")
     match word {
@@ -176,6 +176,7 @@ priv fn obey(words: Vec<str>, line: str, json: bool) -> Done needs { Player, Os,
             let source = source_of(sight()?, rest)?
             return done(if json { "${std.json.encode(live.Reply.Source { text: source })}\n" } else if source.ends_with("\n") { source } else { "$source\n" })
         }
+        "drone" => return done(drone(rest, json)?)
         "play" => if !rest.is_empty() { return done(play(rest, json)?) }
         _ => {}
     }
@@ -185,10 +186,10 @@ priv fn obey(words: Vec<str>, line: str, json: bool) -> Done needs { Player, Os,
     let notes: Vec<str> = []
     if !p.rest.is_empty() {
         let numeric = kind(p.schema) == "number" || kind(p.schema) == "integer"
-        let (text, ms) = if numeric { glide(p.rest)? } else { (p.rest.clone(), 0u64) }
-        let wanted = patch(p.path, p.value(text)?)
+        let (text, over): (str, Option<live.Seconds>) = if numeric { glide(p.rest)? } else { (p.rest.clone(), .None) }
+        let wanted = patch(p.path, p.value(s.bare(p, text))?)
         notes = s.check(wanted)?
-        change(s, wanted, ms)?
+        change(s, wanted, over)?
         s = sight()?
     } else if !p.note.is_empty() {
         notes.push(p.note.clone())
@@ -231,6 +232,24 @@ priv fn play(what: str, json: bool) -> str needs { Player, std.sys.Fs } fails { 
     hold(source, from)?
     if json { return "${std.json.encode(live.Reply.Ok)}\n" }
     status_text(sight()?)
+}
+
+/// Chooses a drone by name, which fills in its tones, or says which one plays.
+priv fn drone(name: str, json: bool) -> str needs { Player, std.sys.Clock } fails { Trouble } {
+    if !name.is_empty() { change(sight()?, drone_patch(name)?, .None)? }
+    let here = sight()?.drone()
+    if json { return "${std.json.encode(here)}\n" }
+    let all = [d.clone() for d in live.DRONES]
+    "drone  ${here ?? "your own, or none; sound.bed has its tones"}\n${if name.is_empty() { "there are ${std.text.join(all, ", ")}\n" } else { "" }}"
+}
+
+priv fn drone_patch(name: str) -> std.json.Value fails { Trouble } {
+    let all = [d.clone() for d in live.DRONES]
+    let .Some(tones) = live.drone(name) else {
+        let hint = if nearest(name, all) is .Some(near) { "; did you mean $near?" } else { "; there are ${std.text.join(all, ", ")}" }
+        fail trouble("no drone is called $name$hint")
+    }
+    patch(["sound", "bed"], std.json.decode<std.json.Value>(std.json.encode(tones)) ?? .Null)
 }
 
 /// Has the player play `source`. A mistake in it comes back with its line.
@@ -285,6 +304,7 @@ priv fn ask_for(request: live.Request, json: bool) -> str needs { Player, wire.W
         .Open { .. } => status_text(sight()?)
         .Play { .. } => "back to the show's own patterns\n"
         .See { path } => "$path\n"
+        .Next => "the next theme comes as soon as it is loaded\n"
         .Save => "saved\n"
         .Reset => "back to the file\n"
         .Quit => "the player quit\n"

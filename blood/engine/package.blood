@@ -1,0 +1,11 @@
+/// `engine`: a show in time. What plays now, what comes next, and what is on screen in each frame.
+Package {
+    name: "engine"
+    caps: []
+    deps: [
+        Dep { name: "core" }, Dep { name: "glyphs" }, Dep { name: "lang" }, Dep { name: "live" }, Dep { name: "visual" }
+        // For its drawing commands only, which are plain data.
+        Dep { name: "render", allow_ffi: true }
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

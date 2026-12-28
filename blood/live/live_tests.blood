@@ -29,7 +29,7 @@ test "requests read as plain JSON" {
 test "nothing out of range can be read, and it is refused by name" {
     for (text, name) in [
         ("{\"fps\":0}", "fps"), ("{\"fps\":241}", "fps"), ("{\"zoom\":2}", "zoom"), ("{\"opacity\":-0.1}", "opacity")
-        ("{\"theme_seconds\":-3}", "theme_seconds"), ("{\"sound\":{\"volume\":1.5}}", "volume")
+        ("{\"theme_seconds\":-3}", "theme_seconds"), ("{\"theme_chance\":1.5}", "theme_chance")
         ("{\"sound\":{\"bed_db\":40}}", "bed_db"), ("{\"sound\":{\"bed\":[{\"hz\":5}]}}", "hz")
         ("{\"sound\":{\"bed\":[{\"db\":60}]}}", "db"), ("{\"sound\":{\"bed\":[{\"pulse\":41}]}}", "pulse")
     ] {
@@ -63,4 +63,31 @@ test "themes change every 20 seconds unless the show says otherwise" {
     assert s.theme_change == .Time && s.theme_seconds == live.Seconds(20.0) && s.theme_chance == live.Share(0.25)
     assert live.resolve("{\"theme_change\":\"off\"}", json("{}")?)?.theme_change == .Off
     assert std.json.decode<live.Request>("\"next\"")? == .Next
+}
+
+test "a drone has at most 16 tones, and there is no volume beside its loudness" {
+    let tones = Vec.filled<live.Tone>(16, live.Tone {})
+    let sound = live.Sound { bed: tones.clone() }
+    assert std.json.decode<live.Sound>(std.json.encode(sound))? == sound
+    tones.push(live.Tone {})
+    let r = try live.resolve(std.json.encode(live.Show { sound: live.Sound { bed: tones } }), json("{}")?)
+    assert r is .Err(e) && e.format().contains("at most 16 tones")
+    assert (try std.json.decode<live.Show>("{\"sound\":{\"volume\":1}}")) is .Err(_)
+}
+
+test "a change says how long inputs take, or leaves it at a second" {
+    assert std.json.decode<live.Request>("{\"change\":{\"show\":{}}}")? is .Change { over, .. } && over == live.GLIDE
+    assert std.json.decode<live.Request>("{\"change\":{\"show\":{},\"over\":600}}")? is .Change { over, .. } && over == 600.0
+    assert (try std.json.decode<live.Request>("{\"change\":{\"show\":{},\"over\":-1}}")) is .Err(_)
+}
+
+test "ranges are asked of the types, and are in the schema" {
+    assert live.range(["fps"]) == .Some(live.Range { low: 1.0, high: 240.0 })
+    assert live.range(["sound", "bed_db"]) == .Some(live.Range { low: -60.0, high: -6.0 })
+    assert live.range(["sound", "bed", "[]", "hz"]) == .Some(live.Range { low: 20.0, high: 1000.0 })
+    assert live.range(["theme_seconds"]) == .Some(live.Range { low: 0.0, high: 3600.0 })
+    assert live.range(["inputs", "x"]) is .None && live.range(["themes", "x", "weight"]) is .None && live.range(["paused"]) is .None && live.range(["no"]) is .None
+    let text = live.schema().encode()
+    assert text.contains("\"minimum\":1,\"maximum\":240") || text.contains("\"minimum\":1.0,\"maximum\":240.0")
+    assert text.contains("\"maxItems\":16") && text.contains("\"minimum\":0,\"maximum\":4294967295")
 }

@@ -80,6 +80,9 @@ pub struct Options {
     pub seed: u64
     /// Picture ids start after this. A bank that takes another's place in the same renderer passes the old one's `last_id`.
     pub after: u64 = 0
+    /// For a program that makes a film. The bank then takes one step only when the one before is done, so that the same show and
+    /// seed give the same film however fast the computer is; see `hungry`. A player would lose time by it.
+    pub film: bool = false
 }
 
 /// Most bytes of pixels to hold: on the graphics card, and in main memory on their way there. A decoder's own workings come

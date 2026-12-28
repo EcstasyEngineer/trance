@@ -65,6 +65,7 @@ pub struct Bank {
     priv grow: f32
     priv memory: Memory
     priv system_font: str
+    priv film: bool
     /// For what is loaded and which pictures come, which depends on how fast the computer is; and for all other choices, so that
     /// a film made twice from one seed has the same themes and words.
     priv rng: std.rand.Rng
@@ -85,9 +86,6 @@ pub struct Bank {
     priv typical: u64
     // From the settings.
     priv tick: f32
-    priv turn: live.Turn
-    priv theme_seconds: f32
-    priv theme_chance: f32
     priv say: Vec<str> = []
     /// Which of them is on screen.
     priv said: Option<u64> = .None
@@ -106,21 +104,16 @@ pub struct Bank {
     priv first_seen: u64 = 0
     /// A new picture waits because the graphics card has its share already.
     priv tight: bool = false
-    /// How long the present pair has been on, in seconds of content time.
-    priv age: f64 = 0.0
-    /// Somebody asked for the next theme, and chance did.
-    priv asked: bool = false
-    priv hit: bool = false
 }
 
 pub fn Bank.new(move options: Options) -> Bank {
-    let Options { root, width, height, memory, system_font, seed, after } = move options
+    let Options { root, width, height, memory, system_font, seed, after, film } = move options
     let plain = live.Show {}
     let b = Bank {
         root, width: std.num.max(width, 1), height: std.num.max(height, 1), grow: magnification(plain.zoom), memory, system_font
         rng: std.rand.seeded(seed), lots: std.rand.seeded(seed ^ 0x9e37_79b9_7f4a_7c15), out: Outbox { last_id: after }, sides: [Side {}, Side {}]
         reels: [Reel.new(0), Reel.new(1), Reel.new(2), Reel.new(3), Reel.new(4)], tick: 1.0 / plain.fps.to_f32()
-        turn: plain.theme_change, theme_seconds: plain.theme_seconds, theme_chance: plain.theme_chance, typical: 0
+        typical: 0, film
     }
     b.typical = b.fitted()
     b
@@ -166,12 +159,6 @@ pub fn Bank.apply(mut b: Bank, move u: show.Update) {
 
 priv fn Bank.adopt(mut b: Bank, move s: live.Show) {
     b.tick = 1.0 / s.fps.to_f32()
-    if s.theme_change != b.turn { b.hit = false }
-    b.turn = s.theme_change
-    let seconds: f32 = s.theme_seconds
-    let chance: f32 = s.theme_chance
-    b.theme_seconds = seconds
-    b.theme_chance = chance
     b.grow = magnification(s.zoom)
     let live.Show { words, themes, .. } = move s
     if words.say != b.say {
@@ -443,7 +430,7 @@ priv fn Bank.leave(mut b: Bank, id: u32) {
 }
 
 /// The next theme is ready to be shown.
-pub fn Bank.can_change_themes(b: Bank) -> bool {
+fn Bank.can_change_themes(b: Bank) -> bool {
     let .Some(i) = b.in_slot(NEXT) else { return false }
     let t = b.themes[i]
     let pictures = b.settled(i) || !t.resident.is_empty() && b.is_full(i)
@@ -454,40 +441,19 @@ pub fn Bank.can_change_themes(b: Bank) -> bool {
 /// Theme `i` has all the pictures it can have, and none are on their way.
 priv fn Bank.settled(b: Bank, i: u64) -> bool { b.themes[i].spent() && b.loading_for(b.themes[i].id) == 0 }
 
-/// How long the present pair has been on, in seconds of content time.
-pub fn Bank.theme_age(b: Bank) -> f64 { b.age }
-
-/// Brings in the next theme as soon as it is loaded, whatever the settings say.
-pub fn Bank.next_theme(mut b: Bank) { b.asked = true }
-
-/// To be called each time a pattern starts, or starts again: the moment at which chance may bring another theme.
-pub fn Bank.pattern_starts(mut b: Bank) {
-    if b.turn != .Chance || b.hit { return }
-    b.hit = b.lots.below(1_000_000).to_f32() < b.theme_chance * 1_000_000.0
-}
-
-/// It is time for other themes. They come once the next one is loaded.
-fn Bank.due(b: Bank) -> bool { b.asked || b.hit || b.turn == .Time && b.age >= b.theme_seconds.to_f64() - 0.000_1 }
-
-/// Moves on: the alternate theme becomes the primary, and the next one the alternate. What is on screen stays: a picture until
-/// the pattern lets go of it, a movie until `change_animation`. False if the next is not ready.
-fn Bank.change_themes(mut b: Bank) -> bool {
-    // With a single theme there is nothing to change to.
-    let lone = b.slots[0] == b.slots[1] && b.slots[1] == b.slots[2]
-    if !lone && !b.can_change_themes() { return false }
-    b.age = 0.0
-    b.asked = false
-    b.hit = false
-    if lone { return true }
+/// Moves on: the alternate theme becomes the primary, and the next one the alternate. When to is not for the bank to say.
+fn Bank.move_on(mut b: Bank) -> core.Turned {
+    if b.usable() < 2 || b.slots[0] == NONE { return if b.more || !b.incoming.is_empty() { .Loading } else { .Alone } }
+    if b.slots[NEXT] == b.slots[1] || !b.can_change_themes() { return .Loading }
     let free = b.spare_reel(0)
     b.reel_of = [b.reel_of[1], b.reel_of[NEXT], free]
     let old = b.slots[0]
     let next = b.pick(b.slots[NEXT])
-    b.slots = [b.slots[1], b.slots[NEXT], if next == NONE { b.slots[NEXT] } else { next }]
+    b.slots = [b.slots[1], b.slots[NEXT], next]
     b.clear_reels()
     b.leave(old)
     b.unsettled = true
-    true
+    .Changed
 }
 
 // Loading
@@ -521,7 +487,23 @@ priv fn Bank.loading_for(b: Bank, theme: u32) -> u64 {
 
 priv fn Bank.is_full(b: Bank, i: u64) -> bool {
     let n = b.themes[i].resident.len()
-    n >= MOST_PICTURES || n >= 2 && b.themes[i].bytes() + b.typical > b.room(i)
+    n >= MOST_PICTURES || n >= 2 && (b.themes[i].bytes() + b.typical > b.room(i) || b.is_crowded())
+}
+
+/// Another picture would not fit on the graphics card with what is there and on its way, whatever theme it is of. Loading it all
+/// the same would only drive out another, over and over.
+priv fn Bank.is_crowded(b: Bank) -> bool {
+    let sum = b.out.on_card + b.typical
+    for u in b.out.uploads { if u.cut == 0 && u.thread == 0 { sum += weight_of(u.picture) } }
+    for l in b.loads { if l.picture.id == 0 && !l.swap { sum += b.typical } }
+    sum > b.limit()
+}
+
+/// Bytes on the graphics card from which new pictures wait: the next frames of the clips will want in as well.
+priv fn Bank.limit(b: Bank) -> u64 {
+    let frame: u64 = 0
+    for r in b.reels { for t in r.tracks { frame = std.num.max(frame, t.weight) } }
+    b.memory.graphics.saturating_sub(frame * 4)
 }
 
 priv fn Bank.is_bad(b: Bank, file: u32, rev: u32) -> bool {
@@ -535,9 +517,10 @@ priv fn Bank.fit(b: Bank, share: u64, many: u64, few: u64) -> Fit {
 
 /// Has the most needed picture loaded.
 priv fn Bank.load(mut b: Bank) {
-    if b.loads.len() >= LOADS { return }
+    if b.loads.len() >= (if b.film { 1 } else { LOADS }) { return }
     // The next frame of a clip needs the room more, unless there is nothing to look at yet.
-    if b.themes.any({ t => !t.resident.is_empty() }) && b.out.waiting + b.coming() + b.typical * (b.loads.len() + 1) > b.memory.main { return }
+    let ahead = b.out.waiting + b.coming()
+    if ahead > 0 && b.themes.any({ t => !t.resident.is_empty() }) && ahead + b.typical * (b.loads.len() + 1) > b.memory.main { return }
     // A file that has changed.
     for s in 0..3u64 {
         let .Some(i) = b.in_slot(s) else { continue }
@@ -566,8 +549,9 @@ priv fn Bank.load(mut b: Bank) {
         }
     }
     if best is .Some(i) {
-        // What is on its way will fill it.
-        if b.themes[i].resident.len() > 0 && b.themes[i].bytes() + b.typical * (b.loading_for(b.themes[i].id) + 1) > b.room(i) { return }
+        // What is on its way will fill it. Two there must be, whatever the room, as `is_full` has it.
+        let coming = b.loading_for(b.themes[i].id)
+        if b.themes[i].resident.len() + coming >= 2 && b.themes[i].bytes() + b.typical * (coming + 1) > b.room(i) { return }
         b.load_next(i, false)
         return
     }
@@ -801,6 +785,9 @@ pub fn Bank.update(mut b: Bank, elapsed_ns: u64) {
         for id in std.mem.take(mut b.out.landed) { b.land(id) }
     }
     if !b.incoming.is_empty() || !b.scrap.is_empty() || !b.scrap_words.is_empty() { b.take_in() }
+    if b.tight && !b.out.leaving() { b.make_room() }
+    b.tight = false
+    if b.film && b.is_busy() { return }
     b.retry()
     b.settle()
     b.feed()
@@ -812,9 +799,14 @@ pub fn Bank.update(mut b: Bank, elapsed_ns: u64) {
             b.unload(i, b.themes[i].resident.find_index({ x => x.seen }) ?? 0)
         }
     }
-    if b.tight && b.out.retired.is_empty() { b.make_room() }
-    b.tight = false
     b.load()
+}
+
+/// Something is being read, decoded, sent or deleted.
+priv fn Bank.is_busy(b: Bank) -> bool {
+    if !b.loads.is_empty() || !b.out.uploads.is_empty() || !b.out.landed.is_empty() || b.out.leaving() { return true }
+    for r in b.reels { if r.tracks[0].asked + r.tracks[1].asked > 0 { return true } }
+    false
 }
 
 priv fn Bank.coming(b: Bank) -> u64 {
@@ -832,10 +824,8 @@ priv fn Bank.feed(mut b: Bank) {
     for r in 0..REELS { if b.watched(r) && !b.in_slots(r) { b.reels[r].feed(true, b.share() / 2, mut spare, mut b.out) } }
 }
 
-/// One tick of content time, before the pattern's. Not called while paused.
-pub fn Bank.advance_frames(mut b: Bank) {
-    b.age += b.tick.to_f64()
-    if b.due() { let _ = b.change_themes() }
+/// One tick of content time. Not called while paused.
+fn Bank.advance_frames(mut b: Bank) {
     let moved = false
     for r in 0..REELS { if b.watched(r) && !b.quiet(r) && b.reels[r].advance(b.tick, mut b.out) { moved = true } }
     for s in 0..2u64 {
@@ -900,20 +890,20 @@ priv fn Bank.shown(mut b: Bank, file: u32) {
 }
 
 /// The frame its movie is at, or the empty picture.
-fn Bank.frame(mut b: Bank, s: u64) -> core.Picture {
+fn Bank.film_frame(mut b: Bank, s: u64) -> core.Picture {
     b.sides[s].idle = 0.0
     if b.sides[s].movie == NOWHERE { core.Picture {} } else { b.reels[b.sides[s].movie].frame() }
 }
 
 /// A new picture for a cut: one of the side's theme if it has any, else its movie. The empty one if nothing is ready; then what
 /// is on screen should stay. At the very start a side takes one of the other's rather than leave the screen black.
-pub fn Bank.get_image(mut b: Bank, alternate: bool) -> core.Picture {
+fn Bank.get_image(mut b: Bank, alternate: bool) -> core.Picture {
     let s = side(alternate)
     let picture = b.still(alternate)
     if picture.id == 0 && b.reels[b.reel_of[s]].shows(b.slots[s]) {
         // A cut asks for something new, so a theme of clips moves on to the next one.
         b.change_animation(alternate)
-        picture = b.frame(s)
+        picture = b.film_frame(s)
     }
     if picture.id != 0 { b.sides[s].begun = true } else if !b.sides[s].begun { return b.still(!alternate) }
     picture
@@ -921,7 +911,7 @@ pub fn Bank.get_image(mut b: Bank, alternate: bool) -> core.Picture {
 
 /// A cut in the side's movie. It goes over to the theme that is on that side now, and to the next clip if this one has come to
 /// its end. A clip that is not ready yet comes in at a later cut. If the theme has nothing at all, what there is stays.
-pub fn Bank.change_animation(mut b: Bank, alternate: bool) {
+fn Bank.change_animation(mut b: Bank, alternate: bool) {
     let s = side(alternate)
     let r = b.reel_of[s]
     let theme = b.slots[s]
@@ -940,52 +930,52 @@ pub fn Bank.change_animation(mut b: Bank, alternate: bool) {
     if b.reels[r].on != before && b.at(theme) is .Some(i) { b.themes[i].clips_spent = false }
 }
 
-/// What to draw this frame for a line of the pattern, as `core.Draw.draw_animation_or_image` has it: with `anim` that side's
-/// movie, or `picture` where there is none. A picture that is itself a frame of a movie, from a theme with nothing else, moves too.
-pub fn Bank.showing(mut b: Bank, anim: core.Anim, picture: core.Picture, slot: core.Slot) -> core.Picture {
-    if anim is .None && (!is_frame(picture) || slot is .None) { return picture }
-    let now = b.frame(side(if anim is .None { slot is .Secondary } else { anim is .Alternate }))
-    if now.id != 0 { now } else { picture }
+/// The next large word, while the show has words of its own: those, whole and in order from the first.
+priv fn Bank.pinned(mut b: Bank, use_: core.Use, mut out: str) {
+    if use_ is .Title { b.said = .Some(if b.said is .Some(k) { (k + 1) % b.say.len() } else { 0 }) }
+    out.push(b.say[b.said ?? 0])
 }
 
-/// The next large word, for `core.Control.change_text`. While the show has words of its own, those, whole and in order from the
-/// first. A line break is where a long phrase is broken on screen.
-pub fn Bank.word(mut b: Bank, alternate: bool) -> str {
-    let n = b.say.len()
-    if n == 0 { return b.phrase(alternate, true) }
-    let at = if b.said is .Some(k) { (k + 1) % n } else { 0 }
-    b.said = .Some(at)
-    b.say[at].clone()
+/// Adds a phrase of this side's theme. The folder comes first, by weight, then a phrase of it. Those for the rows may repeat, or
+/// one screen of them would use up every phrase; the others keep their distance from one another.
+priv fn Bank.phrase_of(mut b: Bank, s: u64, spaced: bool, mut out: str) {
+    let .Some(i) = b.in_slot(s) else { return }
+    let weights: [u64; 16] = [0; 16]
+    let kinds = std.num.min(b.themes[i].words.len(), 16)
+    for k in 0..kinds { if !b.themes[i].words[k].lines.is_empty() { weights[k] = b.mix_of(b.themes[i].words[k].home) } }
+    let .Some(k) = by_lot(kinds, mut b.lots, { k => weights[k] }) else { return }
+    let at: u64 = 0
+    if spaced {
+        let home = b.themes[i].words[k].home
+        let other = Recent {}
+        // Both sides may have inherited the same phrases.
+        if b.slots[1 - s] != b.slots[s] && b.in_slot(1 - s) is .Some(o) {
+            for w in b.themes[o].words { if w.home == home { other = w.said } }
+        }
+        at = b.themes[i].words[k].spaced(other, mut b.lots)
+    } else { at = b.lots.below(b.themes[i].words[k].lines.len()) }
+    out.push(b.themes[i].words[k].lines[at])
 }
 
-/// The next small phrase, for `change_small_subtext`. The show's own words are not used up by it: it repeats the large one.
-pub fn Bank.caption(mut b: Bank, alternate: bool) -> str { if b.say.is_empty() { b.phrase(alternate, true) } else { b.say[b.said ?? 0].clone() } }
-
-/// A phrase for the rows of small words, for `change_subtext`. These may repeat, or one screen would use up every phrase.
-pub fn Bank.subtext(mut b: Bank, alternate: bool) -> str { if b.say.is_empty() { b.phrase(alternate, false) } else { b.say[b.said ?? 0].clone() } }
-
-/// A phrase of this side's theme, or "". The folder comes first, by weight, then a phrase of it. `spaced` ones keep their
-/// distance from one another.
-priv fn Bank.phrase(mut b: Bank, alternate: bool, spaced: bool) -> str {
-    let s = side(alternate)
-    let .Some(i) = b.in_slot(s) else { return "" }
-    let weights: Vec<u64> = [if w.lines.is_empty() { 0 } else { b.mix_of(w.home) } for w in b.themes[i].words]
-    let .Some(k) = by_lot(weights.len(), mut b.lots, { k => weights[k] }) else { return "" }
-    if !spaced { return b.themes[i].words[k].any(mut b.lots) }
-    let home = b.themes[i].words[k].home
-    let other = Recent {}
-    // Both sides may have inherited the same phrases.
-    if b.slots[1 - s] != b.slots[s] && b.in_slot(1 - s) is .Some(o) {
-        for w in b.themes[o].words { if w.home == home { other = w.said } }
+/// What a pattern asks for; see `core.Bank`.
+impl core.Bank for Bank {
+    fn image(mut b: Self, second: bool) -> core.Picture { b.get_image(second) }
+    fn change_film(mut b: Self, second: bool) { b.change_animation(second) }
+    fn frame(mut b: Self, picture: core.Picture, second: bool, moves: bool) -> core.Picture {
+        if !moves && !is_frame(picture) { return picture }
+        let now = b.film_frame(side(second))
+        if now.id != 0 { now } else { picture }
     }
-    b.themes[i].words[k].spaced(other, mut b.lots)
-}
-
-/// The path of a font, or "" if there is none at all.
-pub fn Bank.get_font(mut b: Bank, alternate: bool) -> str {
-    let .Some(i) = b.in_slot(side(alternate)) else { return b.system_font.clone() }
-    let n = b.themes[i].fonts.len()
-    if n == 0 { b.system_font.clone() } else { b.themes[i].fonts[b.lots.below(n)].clone() }
+    fn phrase(mut b: Self, second: bool, use_: core.Use, mut out: str) {
+        if b.say.is_empty() { b.phrase_of(side(second), !(use_ is .Rows), mut out) } else { b.pinned(use_, mut out) }
+    }
+    fn font(mut b: Self, mut out: str) {
+        let .Some(i) = b.in_slot(0) else { return }
+        let n = b.themes[i].fonts.len()
+        if n == 0 { out.push(b.system_font) } else { out.push(b.themes[i].fonts[b.lots.below(n)]) }
+    }
+    fn change_themes(mut b: Self) -> core.Turned { b.move_on() }
+    fn tick(mut b: Self) { b.advance_frames() }
 }
 
 /// The names of the primary theme, the alternate and the next, as far as there are any.
@@ -1010,10 +1000,7 @@ impl core.Lender for Bank {
 priv fn Bank.cut(mut b: Bank, most: u64) -> Option<core.Piece> {
     let best: Option<u64> = .None
     let least = std.u32.MAX
-    // The next frames of the clips will want in as well.
-    let frame: u64 = 0
-    for r in b.reels { for t in r.tracks { frame = std.num.max(frame, t.weight) } }
-    let limit = b.memory.graphics.saturating_sub(frame * 4)
+    let limit = b.limit()
     for i in 0..b.out.uploads.len() {
         if !b.out.uploads[i].open() { continue }
         let u = b.out.uploads[i]
@@ -1033,7 +1020,7 @@ priv fn Bank.cut(mut b: Bank, most: u64) -> Option<core.Piece> {
 
 /// Something can go to make room for a new picture, or is going.
 priv fn Bank.can_make_room(b: Bank) -> bool {
-    if !b.out.retired.is_empty() { return true }
+    if b.out.leaving() { return true }
     for s in 0..3u64 { if b.in_slot(s) is .Some(i) && b.themes[i].resident.len() > 2 { return true } }
     false
 }
@@ -1079,10 +1066,12 @@ pub fn Bank.drops(mut b: Bank, held: [u64], mut out: Vec<u64>) {
 }
 
 /// Whether playing on now would show something late: a clip without its next frame, or a side with nothing where there is
-/// something to come, or themes that should have changed. A program that makes a film waits while this is true; a player does not.
+/// something to come, or themes that could not be changed yet. A program that makes a film waits while this is true; a player does not.
 pub fn Bank.hungry(b: Bank) -> bool {
-    if b.slots[0] == NONE { return b.more || !b.incoming.is_empty() }
-    if b.due() && b.usable() > 1 && !b.can_change_themes() { return true }
+    if b.more || !b.incoming.is_empty() || b.film && b.is_busy() { return true }
+    if b.slots[0] == NONE { return false }
+    // Whenever the themes are to change, the next must be there.
+    if b.usable() > 1 && (b.slots[NEXT] == b.slots[1] || !b.can_change_themes()) { return true }
     for s in b.sides { if s.movie != NOWHERE && s.idle <= FORGOTTEN && b.reels[s.movie].dry() { return true } }
     for s in 0..2u64 {
         let .Some(i) = b.in_slot(s) else { continue }

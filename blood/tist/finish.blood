@@ -1,0 +1,49 @@
+/// The last step of building `tist.exe`: tells Windows not to open a console window for it when it is started by a
+/// double-click. In a console it goes on as before.
+///
+///     blood build tist.main -o tist.exe
+///     blood run tist.finish.main -- tist.exe
+///
+/// Blood writes the program's manifest itself and offers no way to add to it, so this makes room inside it: the blanks
+/// between its elements go, and a word for Windows versions before 1703. Windows 11 from 24H2 on follows the new word;
+/// older ones show the console for a moment, as without it.
+namespace tist.finish
+
+priv const POLICY: str = "<consoleAllocationPolicy xmlns=\"http://schemas.microsoft.com/SMI/2024/WindowsSettings\">detached</consoleAllocationPolicy>"
+priv const END: str = "</windowsSettings>"
+
+/// 0 when the file is as it should be, also if it already was.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 1 { std.sys.Stdio.eprintln("which program?"); return 1 }
+    let program = std.sys.Fs.read(args[0]) catch { std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("${args[0]}: ${kind.message()}"); return 1 } }
+    let why = quiet(mut program)
+    if why.is_empty() && (try std.sys.Fs.write_atomic(args[0], program)) is .Err(e) { why = "$e" }
+    if !why.is_empty() { std.sys.Stdio.eprintln("${args[0]}: $why"); return 1 }
+    0
+}
+
+/// Changes the manifest inside `program` without moving anything after it. Answers what was wrong, or nothing.
+pub fn quiet(mut program: Vec<u8>) -> str {
+    let (from, to) = place_of(program, b"<assembly", b"</assembly>") ?? { return "it has no manifest" }
+    let old = std.text.from_utf8_lossy(program[from..to])
+    if old.contains("consoleAllocationPolicy") { return "" }
+    let new = ""
+    for line in old.lines() {
+        let line = line.trim()
+        if !line.starts_with("<dpiAware ") { new.push(if line.starts_with(END) { "$POLICY$line" } else { line }) }
+    }
+    if !new.contains(POLICY) || new.len() > to - from { return "its manifest is not the one this was written for" }
+    for i in 0..to - from { program[from + i] = if i < new.len() { new.byte(i) } else { ' ' } }
+    ""
+}
+
+priv fn place_of(d: [u8], open: [u8], close: [u8]) -> Option<(u64, u64)> {
+    let from: Option<u64> = .None
+    for i in 0..d.len() {
+        if d[i] != '<' { continue }
+        if from is .None && d[i..].starts_with(open) { from = .Some(i) }
+        if d[i..].starts_with(close) { return .Some((from?, i + close.len())) }
+    }
+    .None
+}

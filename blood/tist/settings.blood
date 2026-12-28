@@ -1,4 +1,4 @@
-/// Settings by path, such as `sound.volume` or `themes.coast/night.on`. Everything here is worked out from the schema of
+/// Settings by path, such as `sound.bed_db` or `themes.coast/night.on`. Everything here is worked out from the schema of
 /// `live.Show`, so a setting added there needs nothing here.
 namespace tist
 
@@ -32,7 +32,7 @@ pub struct Place {
 
 pub fn Sight.of(show: live.Show, move now: live.Now) -> Sight {
     let value = std.json.decode<std.json.Value>(std.json.encode(show)) ?? .Null
-    Sight { schema: std.JsonSchema.json_schema<live.Show>(), show: move value, now }
+    Sight { schema: live.schema(), show: move value, now }
 }
 
 /// Reads the setting that `line` starts with. Names from the show may hold spaces, dots and slashes: the longest name
@@ -98,21 +98,27 @@ pub fn Sight.check(s: Sight, patch: std.json.Value) -> Vec<str> fails { Trouble 
             if !note.is_empty() { notes.push(note) }
             if group != "inputs" { continue }
             let .Some(at) = s.input(name) else { continue }
-            let x = if (part(there, name) ?? .Null).as_f64() is .Some(x) { x.to_f32() } else { at.goal }
-            if x < at.low || x > at.high {
-                notes.push("$name goes from ${short(at.low)} to ${short(at.high)} in this pattern, so it stops at ${short(if x < at.low { at.low } else { at.high })}")
+            let (low, high) = (at.at.low, at.at.high)
+            let x = if (part(there, name) ?? .Null).as_f64() is .Some(x) { x.to_f32() } else { at.at.goal }
+            if x < low || x > high {
+                notes.push("$name goes from ${amount(low, at.time)} to ${amount(high, at.time)} in this pattern, so it stops at ${amount(if x < low { low } else { high }, at.time)}")
             }
         }
     }
     for key in keys_of(patch) { if part(part(s.schema, "properties") ?? .Null, key) is .None { fail unknown([], key, keys_of(s.show)) } }
     let next = std.json.decode<live.Show>(live.lay(s.show.clone(), patch).encode()) catch {
-        bad => fail trouble("${if bad.field is .Some(name) { "$name: " } else { "" }}expected ${in_words(bad.expected)}")
+        bad => fail trouble(refusal(bad))
     }
     if live.wrong_with(next) is .Some(why) { fail trouble(why) }
     notes
 }
 
-/// What the reader of numbers calls its kinds, for somebody who does not write Blood.
+/// Why a value cannot be, in words for somebody who does not write Blood.
+priv fn refusal(bad: std.json.Bad) -> str {
+    let name = bad.field ?? "that"
+    if live.range_in(bad) is .Some(r) { "$name goes from ${short(r.low)} to ${short(r.high)}" } else { "$name: expected ${in_words(bad.expected)}" }
+}
+
 priv fn in_words(expected: str) -> str {
     match expected {
         "u32" | "u64" => "a whole number"
@@ -127,6 +133,9 @@ priv fn short(x: f32) -> str {
     let s = std.json.encode((std.f64.round(x.to_f64() * 10000.0) / 10000.0).to_f32())
     if s.ends_with(".0") { s[..s.len() - 2].clone() } else { s }
 }
+
+/// The same, with its unit if it is a time.
+priv fn amount(x: f32, time: bool) -> str { if time { "${short(x)}s" } else { short(x) } }
 
 /// The names that exist under `themes`, `patterns` or `inputs`.
 pub fn Sight.names(s: Sight, group: str) -> Vec<str> {
@@ -256,12 +265,18 @@ pub fn Place.value(p: Place, text: str) -> std.json.Value fails { Trouble } {
             _ => fail trouble("$name is true or false, not $text")
         }
         "integer" => match std.num.parse_u64(text) ?? std.u64.MAX {
-            n if n <= std.u32.MAX => std.json.Value.from_u64(n)
-            _ => fail trouble("$name takes a whole number from 0 to 4294967295, not $text")
+            n if n <= std.u32.MAX => {
+                if !within(p.schema, n.to_f64()) { fail trouble("$name takes a whole number${from_to(p.schema)}, not $text") }
+                std.json.Value.from_u64(n)
+            }
+            _ => fail trouble("$name takes a whole number${from_to(p.schema)}, not $text")
         }
         "number" => match std.num.parse_f64(text) ?? std.f64.INFINITY {
-            n if n - n == 0.0 => std.json.Value.from_f64(n)
-            _ => fail trouble("$name takes a number, not $text")
+            n if n - n == 0.0 => {
+                if !within(p.schema, n) { fail trouble("$name takes a number${from_to(p.schema)}, not $text") }
+                std.json.Value.from_f64(n)
+            }
+            _ => fail trouble("$name takes a number${from_to(p.schema)}, not $text")
         }
         "string" => {
             let said = if json_of(text) is .Some(.Str { value }) { value } else { text.clone() }
@@ -310,6 +325,30 @@ priv fn spelt(name: str, schema: std.json.Value, text: str) -> std.json.Value fa
     o.finish()
 }
 
+/// The ends of a number's range, if it has one.
+priv fn ends(schema: std.json.Value) -> Option<(f64, f64)> {
+    let low = (part(schema, "minimum") ?? .Null).as_f64()?
+    let high = (part(schema, "maximum") ?? .Null).as_f64()?
+    .Some((low, high))
+}
+
+priv fn within(schema: std.json.Value, x: f64) -> bool { if ends(schema) is .Some((low, high)) { x >= low && x <= high } else { true } }
+
+/// ` from 1 to 240`. What only the size of a number in memory limits has no range worth a word.
+priv fn from_to(schema: std.json.Value) -> str {
+    match ends(schema) {
+        .Some((_, high)) if high >= 4294967295.0 => " from 0 up"
+        .Some((low, high)) => " from ${short(low.to_f32())} to ${short(high.to_f32())}"
+        .None => ""
+    }
+}
+
+/// A time as a person types it, `20s`, is the number of seconds that the setting takes.
+pub fn Sight.bare(s: Sight, p: Place, text: str) -> str {
+    let time = p.path == ["theme_seconds"] || p.path.len() == 2 && p.path[0] == "inputs" && s.input(p.path[1]) is .Some(i) && i.time
+    if time && text.ends_with("s") { text[..text.len() - 1].trim().clone() } else { text.clone() }
+}
+
 priv fn about(schema: std.json.Value) -> str { if part(schema, "description") is .Some(.Str { value }) { value } else { "" } }
 
 priv fn json_of(text: str) -> Option<std.json.Value> { (try std.json.decode<std.json.Value>(text)).ok() }
@@ -343,8 +382,8 @@ pub fn defaults(schema: std.json.Value) -> std.json.Value {
 }
 
 /// The input of the playing pattern with this name.
-pub fn Sight.input(s: Sight, name: str) -> Option<live.Bounds> {
-    for i in s.now.inputs { if i.name == name { return .Some(i.at) } }
+pub fn Sight.input(s: Sight, name: str) -> Option<live.Input> {
+    for i in s.now.inputs { if i.name == name { return .Some(i.clone()) } }
     .None
 }
 
@@ -381,19 +420,17 @@ pub fn patch(path: Vec<str>, move value: std.json.Value) -> std.json.Value {
     whole
 }
 
-/// Splits `0.7 over 3s` into the value and the milliseconds. Only numbers glide.
-pub fn glide(text: str) -> (str, u64) fails { Trouble } {
-    let at = text.find(" over ") catch { std.NotFound { .. } => return (text.clone(), 0) }
+/// Splits `0.7 over 3s` into the value and the seconds, if any were given. Only numbers glide.
+pub fn glide(text: str) -> (str, Option<live.Seconds>) fails { Trouble } {
+    let at = text.find(" over ") catch { std.NotFound { .. } => return (text.clone(), .None) }
     let time = text[at + 6..].trim().clone()
-    let (digits, scale) = if time.ends_with("ms") { (time[..time.len() - 2].clone(), 1.0f64) }
-        else if time.ends_with("s") { (time[..time.len() - 1].clone(), 1000.0f64) }
-        else { (time.clone(), 1000.0f64) }
+    let (digits, scale) = if time.ends_with("ms") { (time[..time.len() - 2].clone(), 0.001f64) }
+        else if time.ends_with("s") { (time[..time.len() - 1].clone(), 1.0f64) }
+        else { (time.clone(), 1.0f64) }
     let n = std.num.parse_f64(digits.trim()) ?? -1.0
-    if !(n >= 0.0 && n * scale <= LONGEST_GLIDE) { fail trouble("$time is not a time up to ten minutes, such as 3s or 500ms") }
-    (text[..at].trim().clone(), (n * scale).to_u64())
+    let .Some(seconds) = live.Seconds.check((n * scale).to_f32()) else { fail trouble("$time is not a time up to an hour, such as 3s or 500ms") }
+    (text[..at].trim().clone(), .Some(seconds))
 }
-
-pub const LONGEST_GLIDE: f64 = 600000.0
 
 /// How a patch looks part of the way there: numbers move from where they are, anything else is there at once.
 pub fn blend(from: std.json.Value, to: std.json.Value, schema: std.json.Value, part_of: f64) -> std.json.Value {
