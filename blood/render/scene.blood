@@ -145,15 +145,14 @@ impl core.Lender for Shelf {
     }
 }
 
-/// Puts a whole picture there, copying on this thread. The renderer must have been made without docks.
+/// Puts a whole picture there, on this thread and in its context.
 pub fn put(mut r: render.Renderer, porter: render.Porter, picture: core.Picture, move rgba: Vec<u8>) needs { stage.Gl11, stage.GlCall, Where } {
     let shelf = Shelf.new()
     shelf.add(picture, move rgba)
-    let c = render.Carrier {}
-    // The first order has gone to an earlier one.
-    c.calls = .Some(r.gl.docks)
+    let c = render.Carrier { at: .Some((r.gl, r.pictures.helper)) }
     while !shelf.is_empty() {
         r.trade(porter, mut shelf)
-        while porter.orders.try_recv().ok() is .Some(o) { c.obey(o, porter.done) }
+        // The first order of all would take this thread to the other context.
+        while porter.orders.try_recv().ok() is .Some(o) { if o is .Send(_) { c.obey(o, porter.answers) } }
     }
 }

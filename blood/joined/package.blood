@@ -1,0 +1,17 @@
+/// `joined`: the theme bank and the renderer together on a real graphics card, playing the built-in patterns in a window that is
+/// never shown. It measures, and it shows a player how the two fit.
+Package {
+    name: "joined"
+    entry: "joined.main"
+    deps: [
+        Dep { name: "core" }, Dep { name: "lang" }, Dep { name: "visual" }, Dep { name: "live" }
+        Dep { name: "stage", allow_ffi: true }, Dep { name: "render", allow_ffi: true }
+        Dep { name: "themes", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Stdio] }
+        Dep { name: "show", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Stdio] }
+    ]
+    caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio]
+    ffi: Ffi {
+        symbols: ["@indirect", "K32GetProcessMemoryInfo", "GetCurrentProcess", "GetProcessTimes"]
+        windows: Link { libs: ["kernel32"] }
+    }
+}

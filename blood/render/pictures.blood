@@ -1,128 +1,100 @@
 /// Textures by picture id, filled a slice at a time so that no picture, however large, holds up a frame.
 ///
-/// A task of its own, `carry`, copies pixels from where the lender has them into memory the GPU reads from. The frame thread
-/// only tells the GPU which rows to fetch: about a quarter of a millisecond for 8 MB. Measured against the alternatives at
-/// 3840x2160 with pictures arriving all the time: copying on the frame thread takes 3 to 5 ms of every frame, and a second
-/// OpenGL context sending whole pictures takes none but made one vertical blank in ten late.
+/// A task of its own, `carry`, makes the textures and sends the pixels from where the lender has them, through an OpenGL context
+/// of its own that shares textures with the frame loop's. It waits for each slice, so the graphics card never has more than a
+/// fraction of a millisecond of this between two frames. The frame thread only draws, and lets go of textures.
 ///
-/// Pixels outlive their copy by the types, not by care. The renderer holds every `core.Piece` that is still being copied, and
+/// It must never ask OpenGL for an answer: the driver works on a thread of its own, and whoever asks waits until that has got
+/// past the last swap of buffers, up to a whole refresh. Making a texture asks for its name, and a mark in the GPU's work for the
+/// mark. Measured at 1920x1080 with photographs arriving: 17 ms in one frame of a hundred, against 0.1 ms this way.
+///
+/// Pixels outlive their use by the types, not by care. The renderer holds every `core.Piece` that is still being sent, and
 /// neither can be forgotten; `Renderer.close` hands back the last of them, and takes the `Porter`, which it cannot have while
 /// `carry` runs, for that borrows it. Until then the lender cannot be closed. Dropping a picture meanwhile does not touch the pixels.
 namespace render
 
-/// Bytes sent in a frame, or an eighth of all that waits if that is more: a film larger than usual gets there in time, and
+/// Bytes ordered in a frame, or an eighth of all that waits if that is more: a film larger than usual gets there in time, and
 /// what comes in one go is still spread over several frames.
 const FRAME_BYTES: u64 = 8_388_608
 const SPREAD: u64 = 8
-const BAY_BYTES: u64 = 2_097_152
-/// Dropped textures kept for the next picture of the same size, which is what an animation needs every frame.
-const SPARE_BYTES: u64 = 134_217_728
+const SLICE_BYTES: u64 = 2_097_152
 
+/// `name` is 0 until the first slice has been sent. `flying` slices are on their way.
 @derive(Copy)
-struct Texture { id: u64, name: u32, width: u32, height: u32, rows: u32 = 0 }
+struct Texture { id: u64, name: u32 = 0, width: u32, height: u32, rows: u32 = 0, flying: u32 = 0, dead: bool = false }
 
 fn Texture.bytes(t: Texture) -> u64 { t.width.to_u64() * t.height.to_u64() * 4 }
 
-/// The `turn`th mark, counted from 1, in the GPU's work.
-@derive(Copy)
-pub struct Mark { priv turn: u64 = 0, priv sync: u64 = 0 }
-
-/// Work for `carry`, done in order. Only this package makes them.
+/// Work for `carry`, done in order, one answer for each. Only this package makes them.
 @derive(Copy)
 pub enum Order {
-    /// Copy, once the GPU has passed `after`.
-    Copy { from: u64, bytes: u64, to: u64, after: Mark }
-    /// Comes first. Without a dock there is no need to wait for the GPU.
-    Enter { calls: stage.Docks, dock: Option<stage.Dock> }
-}
-
-/// Room for one slice. It has a piece from when `carry` is told to copy it until the GPU is told to fetch it.
-linear struct Bay {
-    piece: Option<core.Piece>
-    /// Without a dock each bay has a buffer of its own.
-    buffer: u32 = 0
-    /// The mark after which the GPU has read it.
-    mark: Mark = Mark {}
-}
-
-priv fn Bay.end(move b: Bay) {
-    let Bay { piece, .. } = move b
-    match move piece {
-        .Some(lent) => { let _ = lent.end() }
-        .None => {}
-    }
+    /// Comes first, and has no answer.
+    Enter(stage.Gl, stage.Helper)
+    /// These rows. A picture's first ones have its texture made.
+    Send(core.Rows)
 }
 
 /// What the frame thread and the task that runs `carry` share. Linear, so the task cannot be left without an end.
-pub linear struct Porter { priv orders: std.sync.Channel<Order>, priv done: Atomic<u64> }
+pub linear struct Porter { priv orders: std.sync.Channel<Order>, priv answers: std.sync.Channel<(u64, u32)> }
 
-pub fn Porter.new() -> Porter { Porter { orders: std.sync.Channel.unbounded(), done: Atomic.new(0) } }
+pub fn Porter.new() -> Porter { Porter { orders: std.sync.Channel.unbounded(), answers: std.sync.Channel.unbounded() } }
 
 /// The two things `carry` needs, for a `fork`, which cannot be lent a linear struct.
 pub fn Porter.orders(p: Porter) -> view std.sync.Channel<Order> { p.orders }
-pub fn Porter.done(p: Porter) -> view Atomic<u64> { p.done }
-
-/// For whoever has no renderer to close with it.
-fn Porter.end(move p: Porter) {
-    let Porter { orders, .. } = move p
-    std.sync.Channel.close_drain(move orders) { move o => { let _ = o } }
-}
+pub fn Porter.answers(p: Porter) -> view std.sync.Channel<(u64, u32)> { p.answers }
 
 /// Makes `carry` return once it has done what it was given, some milliseconds' work at most.
 pub fn Porter.close(p: Porter) { std.sync.Channel.close(p.orders) }
 
-/// What the copying thread knows: how to copy, whose context it has, and the last mark it waited for.
-struct Carrier { calls: Option<stage.Docks> = .None, dock: Option<stage.Dock> = .None, passed: u64 = 0 }
+/// For whoever has no renderer to close with it.
+pub fn Porter.drop(move p: Porter) {
+    let Porter { orders, answers } = move p
+    std.sync.Channel.close_drain(move orders) { move o => { let _ = o } }
+    std.sync.Channel.close_drain(move answers) { move a => { let _ = a } }
+}
 
-fn Carrier.obey(mut c: Carrier, order: Order, done: Atomic<u64>) needs { stage.GlCall } {
+/// What the sending thread knows. Rows of several pictures can alternate, so it remembers the unfinished ones.
+struct Carrier { at: Option<(stage.Gl, stage.Helper)> = .None, open: Vec<(u64, u32)> = [] }
+
+fn Carrier.obey(mut c: Carrier, order: Order, answers: std.sync.Channel<(u64, u32)>) needs { stage.Gl11, stage.GlCall } {
     match order {
-        .Enter { calls, dock } => {
-            if dock is .Some(d) { calls.enter(d, true) }
-            c.calls = .Some(calls)
-            c.dock = dock
+        .Enter(gl, helper) => {
+            helper.enter(true)
+            c.at = .Some((gl, helper))
         }
-        .Copy { from, bytes, to, after } => {
-            let .Some(calls) = c.calls else { return }
-            // Bays go round in order, so a mark is met once, by the first bay it covers.
-            if after.turn > c.passed {
-                calls.wait(after.sync)
-                c.passed = after.turn
-            }
-            if to != 0 { calls.transfer(to, from, bytes) }
-            let _ = done.fetch_add(1, .Release)
+        .Send(r) => {
+            let .Some((gl, helper)) = c.at else { return }
+            let p = r.picture
+            if r.first_row == 0 { c.open.push((p.id, gl.texture(p.width, p.height, false))) }
+            let name: u32 = 0
+            for o in c.open { if o.0 == p.id { name = o.1 } }
+            helper.send(name, r.first_row, p.width, r.rows, r.at)
+            if r.first_row + r.rows == p.height { c.open.retain { o => o.0 != p.id } }
+            let _ = answers.send((p.id, name))
         }
     }
 }
 
-/// Copies pixels for a renderer until `close`. Give it a task of its own.
-pub fn carry(orders: std.sync.Channel<Order>, done: Atomic<u64>) needs { stage.GlCall } {
+/// Sends pictures for a renderer until `close`. Give it a task of its own.
+pub fn carry(orders: std.sync.Channel<Order>, answers: std.sync.Channel<(u64, u32)>) needs { stage.Gl11, stage.GlCall } {
     let c = Carrier {}
-    while (try orders.recv()).ok() is .Some(order) { c.obey(order, done) }
-    if c.calls is .Some(calls) && c.dock is .Some(d) { calls.enter(d, false) }
+    while (try orders.recv()).ok() is .Some(order) { c.obey(order, answers) }
+    if c.at is .Some((_, helper)) { helper.enter(false) }
 }
 
 linear struct Pictures {
     live: Vec<Texture>
-    spare: Vec<Texture>
+    /// Lent, and being sent, in the order of the answers to come.
+    lent: Vec<core.Piece>
+    out: u64 = 0
+    helper: stage.Helper
     staging: u32
-    dock: Option<stage.Dock>
-    bays: Vec<Bay>
-    /// Copies ordered, and those whose rows the GPU has been told to fetch. Bays go round, so the `n`th copy is in bay
-    /// `n % bays`.
-    ordered: u64 = 0
-    fetched: u64 = 0
-    turns: u64 = 0
 }
 
-/// `docks` false does what a driver without them needs.
-fn Pictures.new(gl: stage.Gl, porter: Porter, bytes: u64, docks: bool) -> Pictures needs { stage.GlCall } {
-    let count = std.num.clamp(bytes / BAY_BYTES, 6, 64)
-    let p = Pictures {
-        live: [], spare: [], staging: gl.buffer(), bays: Vec.new_linear<Bay>(), dock: if docks { gl.dock(count * BAY_BYTES) } else { .None }
-    }
-    for _ in 0..count { p.bays.push_linear(Bay { piece: .None, buffer: if p.dock.is_none() { gl.buffer() } else { 0 } }) }
-    let _ = porter.orders.send(.Enter { calls: gl.docks, dock: p.dock })
-    p
+fn Pictures.new(gl: stage.Gl, porter: Porter) -> Pictures needs { stage.GlCall } fails { stage.Error } {
+    let .Some(helper) = gl.second() else { fail .Context }
+    let _ = porter.orders.send(.Enter(gl, helper))
+    Pictures { live: [], lent: Vec.new_linear<core.Piece>(), helper, staging: gl.buffer() }
 }
 
 fn Pictures.find(p: Pictures, id: u64) -> Option<u64> {
@@ -130,109 +102,71 @@ fn Pictures.find(p: Pictures, id: u64) -> Option<u64> {
     .None
 }
 
-/// A texture for `picture`, without anything in it yet.
-fn Pictures.begin(mut p: Pictures, gl: stage.Gl, picture: core.Picture) needs { stage.Gl11 } {
-    let core.Picture { id, width, height } = picture
-    for i in 0..p.spare.len() {
-        let t = p.spare[i]
-        if t.width == width && t.height == height {
-            let _ = p.spare.swap_remove(i) catch { NotFound {} => t }
-            p.live.push(Texture { id, rows: 0, ..t })
-            return
-        }
-    }
-    p.live.push(Texture { id, name: gl.texture(width, height, false), width, height })
-}
-
 fn Pictures.drop(mut p: Pictures, gl: stage.Gl, id: u64) needs { stage.Gl11 } {
     let .Some(at) = p.find(id) else { return }
-    let t = p.live[at]
-    let _ = p.live.swap_remove(at) catch { NotFound {} => t }
-    p.spare.push(t)
-    let held: u64 = 0
-    for s in p.spare { held += s.bytes() }
-    while held > SPARE_BYTES {
-        let oldest = p.spare[0]
-        held -= oldest.bytes()
-        gl.drop_texture(oldest.name)
-        p.spare.drop_front(1)
+    // Not under the hands of whoever fills it.
+    if p.live[at].flying > 0 {
+        p.live[at].dead = true
+        return
     }
+    if p.live[at].name != 0 { gl.drop_texture(p.live[at].name) }
+    p.live.retain { t => t.id != id }
 }
 
-/// Sends the GPU after what has been copied, at most about `most` bytes, and gives it back.
-fn Pictures.fetch<L: core.Lender>(mut p: Pictures, gl: stage.Gl, porter: Porter, mut lender: L, most: u64) needs { stage.Gl11, stage.GlCall } {
-    let count = p.bays.len_linear()
-    let done = porter.done.load(.Acquire)
-    let left = most
-    let first = p.fetched
-    while p.fetched < done && left > 0 {
-        let k = p.fetched % count
-        p.fetched += 1
-        match std.mem.replace(mut p.bays[k].piece, .None) {
-            .None => {}
-            .Some(piece) => {
-                let r = piece.rows()
-                let buffer = p.bays[k].buffer
-                // Without a dock the driver may have lost it. That is rare, and then this thread copies.
-                if buffer != 0 && !gl.shut_bay(buffer) { gl.fill_bay(buffer, r.at, r.bytes) }
-                // One dropped on the way has no texture to go to.
-                if p.find(r.picture.id) is .Some(i) {
-                    gl.bind_texture(p.live[i].name)
-                    if p.dock is .Some(d) { gl.unload(d.buffer, k * BAY_BYTES, r.first_row, r.picture.width, r.rows) } else { gl.unload(buffer, 0, r.first_row, r.picture.width, r.rows) }
-                    p.live[i].rows += r.rows
-                }
-                left = left.saturating_sub(r.bytes)
-                lender.placed(move piece)
-            }
+/// Gives back what has been sent.
+fn Pictures.fetch<L: core.Lender>(mut p: Pictures, gl: stage.Gl, porter: Porter, mut lender: L) needs { stage.Gl11 } {
+    let count: u64 = 0
+    while porter.answers.try_recv().ok() is .Some((id, name)) {
+        count += 1
+        if p.find(id) is .Some(i) { p.live[i].name = name }
+    }
+    if count == 0 { return }
+    // The oldest are at the front, so turn the list over.
+    let turned: Vec<core.Piece> = Vec.new_linear<core.Piece>()
+    while (try p.lent.pop_linear()).ok() is .Some(piece) { turned.push_linear(move piece) }
+    while (try turned.pop_linear()).ok() is .Some(piece) {
+        if count == 0 {
+            p.lent.push_linear(move piece)
+            continue
         }
+        count -= 1
+        let r = piece.rows()
+        if p.find(r.picture.id) is .Some(i) {
+            p.live[i].rows += r.rows
+            p.live[i].flying -= 1
+            if p.live[i].dead { p.drop(gl, r.picture.id) }
+        }
+        p.out -= r.bytes
+        lender.placed(move piece)
     }
-    if p.fetched > first && p.dock.is_some() {
-        p.turns += 1
-        let mark = Mark { turn: p.turns, sync: gl.mark() }
-        for n in first..p.fetched { p.bays[n % count].mark = mark }
-    }
+    turned.drain_with { move piece => { let _ = piece.end() } }
 }
 
-/// Orders copies while there are bays. `carry` waits for the GPU before it fills one again.
-fn Pictures.order<L: core.Lender>(mut p: Pictures, gl: stage.Gl, porter: Porter, mut lender: L) needs { stage.Gl11, stage.GlCall } {
-    let count = p.bays.len_linear()
-    while p.ordered - p.fetched < count {
-        match lender.piece(BAY_BYTES) {
+/// Orders more, until `most` bytes are on their way.
+fn Pictures.order<L: core.Lender>(mut p: Pictures, porter: Porter, mut lender: L, most: u64) {
+    while p.out < most {
+        match lender.piece(SLICE_BYTES) {
             .None => { return }
             .Some(piece) => {
                 let r = piece.rows()
-                if r.first_row == 0 { p.begin(gl, r.picture) }
-                let k = p.ordered % count
-                p.ordered += 1
-                let to = if p.dock is .Some(d) { d.base + k * BAY_BYTES } else { gl.open_bay(p.bays[k].buffer, r.bytes) }
-                let _ = porter.orders.send(.Copy { from: r.at, bytes: r.bytes, to, after: p.bays[k].mark })
-                match std.mem.replace(mut p.bays[k].piece, .Some(move piece)) {
-                    .Some(old) => lender.placed(move old)
-                    .None => {}
-                }
+                if r.first_row == 0 { p.live.push(Texture { id: r.picture.id, width: r.picture.width, height: r.picture.height }) }
+                if p.find(r.picture.id) is .Some(i) { p.live[i].flying += 1 }
+                p.out += r.bytes
+                p.lent.push_linear(move piece)
+                let _ = porter.orders.send(.Send(r))
             }
         }
     }
 }
 
-/// What has not been copied by now goes back as it is.
+/// Takes back everything, sent or not, once `carry` has returned.
 fn Pictures.close<L: core.Lender>(move p: Pictures, gl: stage.Gl, move porter: Porter, mut lender: L) needs { stage.Gl11, stage.GlCall } {
-    let Pictures { live, spare, staging, dock, bays, .. } = move p
-    while (try bays.pop_linear()).ok() is .Some(b) {
-        let Bay { piece, buffer, .. } = move b
-        match move piece {
-            .Some(lent) => {
-                if buffer != 0 { let _ = gl.shut_bay(buffer) }
-                lender.placed(move lent)
-            }
-            .None => {}
-        }
-        if buffer != 0 { gl.drop_buffer(buffer) }
-    }
-    bays.drain_with { move b => b.end() }
-    if dock is .Some(d) { gl.drop_dock(d) }
-    for t in live { gl.drop_texture(t.name) }
-    for t in spare { gl.drop_texture(t.name) }
+    p.fetch(gl, porter, mut lender)
+    let Pictures { live, lent, helper, staging, .. } = move p
+    while (try lent.pop_linear()).ok() is .Some(piece) { lender.placed(move piece) }
+    lent.drain_with { move piece => { let _ = piece.end() } }
+    for t in live { if t.name != 0 { gl.drop_texture(t.name) } }
     gl.drop_buffer(staging)
-    porter.end()
+    helper.close()
+    porter.drop()
 }

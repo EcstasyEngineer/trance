@@ -6,12 +6,12 @@ const H: u32 = 100
 
 linear struct Stage { window: stage.Window, gl: stage.Gl, r: render.Renderer, porter: render.Porter, canvas: render.Canvas }
 
-fn open(docks: bool = false) -> Stage needs { stage.Win32, stage.Gl11, stage.GlCall } fails { stage.Error } {
+fn open() -> Stage needs { stage.Win32, stage.Gl11, stage.GlCall } fails { stage.Error } {
     let window = stage.open_window(c"trance render test", 64, 64)?
     let gl = stage.load_gl()?
     let porter = render.Porter.new()
-    let r = render.renderer(gl, porter, 0, docks) catch { e => {
-        porter.end()
+    let r = render.Renderer.new(gl, porter) catch { e => {
+        porter.drop()
         fail e
     } }
     r.style = render.scene.style()
@@ -288,9 +288,9 @@ fn jostle(move s: Stage, seed: u64, careless: bool) -> u64 needs { stage.Win32, 
     let here: Vec<(core.Picture, u32)> = []
     let checked: u64 = 0
     let orders = s.porter.orders()
-    let done = s.porter.done()
+    let answers = s.porter.answers()
     scope {
-        let task = fork { render.carry(orders, done) }
+        let task = fork { render.carry(orders, answers) }
         for i in 0..60u64 {
             if rng.below(3) == 0 {
                 let sizes: [(u32, u32); 4] = [(700, 500), (320, 200), (1800, 1100), (160, 100)]
@@ -341,25 +341,24 @@ fn jostle(move s: Stage, seed: u64, careless: bool) -> u64 needs { stage.Win32, 
 
 test "whatever is dropped or closed meanwhile, what arrives is what was sent" {
     provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall, render.scene.Where, std.tasks.PoolTasks, std.sys.Host } {
-        // With docks, and as on a driver that has none.
-        for seed in 1..=6u64 { assert jostle(open(seed % 2 == 0)?, seed, false) == 0 }
+        for seed in 1..=6u64 { assert jostle(open()?, seed, false) == 0 }
     } }
 }
 
 test "pixels freed too soon are noticed" {
     provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall, render.scene.Where, std.tasks.PoolTasks, std.sys.Host } {
-        for docks in [true, false] { assert jostle(open(docks)?, 1, true) > 0 }
+        assert jostle(open()?, 1, true) > 0
     } }
 }
 
 test "a lender can be closed while the renderer goes on with another" {
     provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall, render.scene.Where, std.tasks.PoolTasks, std.sys.Host } {
-        let s = open(true)?
+        let s = open()?
         defer close(move s)
         let orders = s.porter.orders()
-        let done = s.porter.done()
+        let answers = s.porter.answers()
         scope {
-            let task = fork { render.carry(orders, done) }
+            let task = fork { render.carry(orders, answers) }
             let old = render.scene.Shelf.new()
             old.add(core.Picture { id: 1, width: 2000, height: 1500 }, render.scene.pixels(2000, 1500, 1))
             s.r.trade(s.porter, mut old)
@@ -380,27 +379,20 @@ test "a lender can be closed while the renderer goes on with another" {
     } }
 }
 
-test "a new picture reuses a dropped texture of its size without keeping its pixels" {
+test "a dropped picture is not drawn, and is counted as missing" {
     provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall, render.scene.Where } {
         let s = open()?
         defer close(move s)
-        let shown: Vec<Vec<u8>> = []
-        for id in 1..5u64 {
-            let p = core.Picture { id, width: W, height: H }
-            let rgba: Vec<u8> = Vec.filled(W.to_u64() * H.to_u64() * 4, (id * 50).to_u8())
-            for i in 0..W.to_u64() * H.to_u64() { rgba[i * 4 + 3] = 255 }
-            render.scene.put(mut s.r, s.porter, p, rgba)
-            s.r.begin_frame(0.0)
-            s.r.begin_pass(target(s, .Desktop))
-            s.r.draw_picture(p, 1.0, 0.0, 0.0)
-            shown.push(frame(s))
-            s.r.drop(id)
-        }
-        for i in 0..4u64 { assert pixel(shown[i], 50, 50).0.to_u64() == (i + 1) * 50 }
-        assert s.r.pictures.spare.len() == 1
+        let p = core.Picture { id: 1, width: W, height: H }
+        send(mut s, p, 0)
+        s.r.begin_frame(0.0)
         s.r.begin_pass(target(s, .Desktop))
-        s.r.draw_picture(core.Picture { id: 4, width: W, height: H }, 1.0, 0.0, 0.0)
-        assert s.r.missing == 1
+        s.r.draw_picture(p, 1.0, 0.0, 0.0)
+        assert lit(frame(s)) && s.r.missing == 0 && s.r.texture_bytes() == W.to_u64() * H.to_u64() * 4
+        s.r.drop(1)
+        s.r.begin_pass(target(s, .Desktop))
+        s.r.draw_picture(p, 1.0, 0.0, 0.0)
+        assert !lit(frame(s)) && s.r.missing == 1 && s.r.texture_bytes() == 0
     } }
 }
 

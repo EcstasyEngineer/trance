@@ -67,8 +67,8 @@ fn run() needs { stage.Win32, stage.Gl11, stage.GlCall, std.sys.Stdio, render.sc
     defer stage.close_window(window)
     let gl = stage.load_gl()?
     let porter = render.Porter.new()
-    let r = render.renderer(gl, porter, 0, false) catch { e => {
-        porter.end()
+    let r = render.Renderer.new(gl, porter) catch { e => {
+        porter.drop()
         fail e
     } }
     defer finish(move r, move porter)
