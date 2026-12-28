@@ -61,8 +61,11 @@ pub linear struct Decoder {
 pub fn Decoder.new() -> Decoder {
     let frames: Vec<Frame> = []
     for _i in 0..9 { frames.push(Frame {}) }
+    let state: Vec<State> = [State {}]
+    fill_taps(mut state[0].filters.taps)
+    fill_orders(mut state[0].filters.orders)
     Decoder {
-        state: [State {}], frames, slots: [255; 8], shown: .None, wants_key: true, last_size: (0, 0)
+        state, frames, slots: [255; 8], shown: .None, wants_key: true, last_size: (0, 0)
         last_shown: false, last_intra: false, last_key: false
     }
 }
@@ -166,14 +169,14 @@ priv fn decode_frame(mut d: Decoder, data: [u8]) fails { Error } {
     d.shown = if h.shown { .Some(current) } else { .None }
 }
 
-/// Room for whole superblocks, and for vector stores to run over the end.
+/// Room for whole superblocks and three lines more, and for vector loads and stores to run over the end.
 @overflow(wrap)
 priv fn resize_frame(mut f: Frame, width: u32, height: u32) {
     if f.width == width && f.height == height { return }
     f.width = width
     f.height = height
     let w = ((width.to_u64() + 63) & ~63u64) + 64
-    let h = (height.to_u64() + 63) & ~63u64
+    let h = ((height.to_u64() + 63) & ~63u64) + 6
     f.strides = [w, w / 2, w / 2]
     f.planes = [Vec.filled(w * h + 64, 0), Vec.filled(w * h / 4 + 64, 0), Vec.filled(w * h / 4 + 64, 0)]
 }
