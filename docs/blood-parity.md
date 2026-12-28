@@ -28,7 +28,7 @@ Most important first.
 
 1. **With no settings, the spiral hides every picture.** `live.Spiral` defaults to `#C81E78` and `#000000`, both solid. The
    C++ defaults are `#FF96C832` and `#00000032`: another pink, and one fifth solid. Ran, drawing over a white picture: with
-   the C++ defaults mean brightness is 219 of 255, with ours 14, the same as with no picture at all. Words are also solid
+   the C++ defaults the green part averages 219 of 255, with ours 14, the same as with no picture at all. Words are also solid
    where the C++ has `#FF96C8E0`. Four values in `blood/live/live.blood`.
 2. **No way to play a voice or music file.** People put a spoken session or music on the playlist, on numbered channels with
    loop, volume and fades. The playlist is cut and nothing replaced this: `Sound` has only the drone, and no `Request` plays
