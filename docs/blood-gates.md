@@ -13,7 +13,7 @@ reason, until it is tried again. "The C++ version" is `main`, now v4.0, not the 
 | 6 | Do edits on disk show up while it plays, and is nothing the owner wrote ever overwritten? | no: works as a part, not yet in the player |
 | 7 | Does the theme hierarchy choose as it does in the C++ version? | no: being rebuilt |
 | 8 | Is WebM decoding at most 20 percent slower than libvpx, and still exact? | no: exact, but 1.5 to 2.4 times as long |
-| 9 | Does it work in a real headset? | no: never tried on one |
+| 9 | Does it work in a real headset? | no: finds the headset software by itself now, but never tried on one. The steps are in [headset-check.md](headset-check.md) |
 | 10 | Can someone run a session from another computer with `tist.exe`, and is it off until allowed? | no: being built |
 | 11 | Does `trance-render.exe` make an MP4 that looks and sounds like the show? | no: being built |
 | 12 | Does everything it needs come with it or with Windows? | no: the menus still ask for a runtime DLL |

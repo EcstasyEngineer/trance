@@ -28,7 +28,7 @@ useful, and less than advertised.
 |---|---|---|
 | Proved for every input | The compiler worked it out | In the VP9 decoder, 1,458 places where a number or a position could go wrong cannot. Another 349 are checked as it runs, and some code was not counted |
 | Every case tried, in a small model | All orders of events, for a cut-down version | Hide, overlay, pause and open-menus, in any order: all 2,304 situations. It found one small slip that random testing had missed, now fixed. Windows itself is not in the model |
-| Every case tried, one pattern | The same | Steering and swapping one 12-frame pattern never skips or doubles a frame. Not the eight real patterns |
+| Every case tried, small patterns | The same | Every shape of up to three parts, under any steering and saving, never skips or doubles a frame. It found a real bug: saving a pattern file while it played could stop its next picture. Now fixed. The eight real patterns are larger than this |
 | Compared with something trusted | Good evidence, not proof | Video matches libvpx on 1,165 encoded frames, though 9 of 2,460 made-up broken streams differ. The eight patterns made the same drawing calls as the C++ |
 | Tried on some cases | An ordinary test | "Drawing uses no new memory" is true of the frames the test ran |
 | Not tested this way | | Sound, loading and drawing running at the same time. Blood can replay such timing, and we do not use it yet |

@@ -157,3 +157,4 @@ steady ticks. Small is under a hundred lines or so, medium a few hundred, large 
 | 13 | Say which files were left out and why, instead of taking everything unknown for a picture | `src/common/session.cpp` | Small |
 | 14 | Changes on disk take effect while it plays, with the last good version kept | `src/common/session.cpp`, `src/trance/theme_bank.cpp` | Large |
 | 15 | Patterns with inputs that can be turned while they play, and edited without a restart | `src/trance/visual/` | Large; in version 4 it is a new design |
+| 16 | **Looking for a headset can start SteamVR** when it is the active runtime, even with no headset connected. Ask only while it is already running. (From SteamVR's own log of an earlier run; the 5 second retry was read in the code.) | `src/trance/render/openxr.cpp` | Small |
