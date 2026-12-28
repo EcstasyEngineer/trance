@@ -116,13 +116,13 @@ priv fn put8(mut out: [u8], at: u64, stride: u64, p: simd<u8, 32>, narrow: bool,
 priv fn mean8(a: u64, b: u64) -> u64 { (a | b) - (((a ^ b) >> 1) & 0x7f7f_7f7f_7f7f_7f7f) }
 
 /// Orders for `swizzle`, kept in memory because LLVM breaks up `products` when it can see through what feeds it: zipping
-/// halves of 16 bytes, leaving all where they are, and the pairs of neighbours from 0, 2, 4 and 6 on.
-fn fill_orders(mut o: [u8; 128]) {
+/// halves of 16 bytes, leaving all where they are, and the pairs of neighbours from 0, 2, 4 and 6 on, each for both halves.
+fn fill_orders(mut o: [u8; 192]) {
     for i in 0..32u64 {
         o[i] = ((i & 15) / 2 + (i & 1) * 8).to_u8()
         o[32 + i] = (i & 15).to_u8()
     }
-    for i in 0..64u64 { o[64 + i] = (i / 16 * 2 + (i & 15) / 2 + (i & 1)).to_u8() }
+    for i in 0..128u64 { o[64 + i] = (i / 32 * 2 + (i & 15) / 2 + (i & 1)).to_u8() }
 }
 
 /// Taps as `sum` takes them: 64 bytes for each of 16 positions of 4 filters.
@@ -130,13 +130,59 @@ fn fill_taps(mut t: [u8; 4096]) {
     for i in 0..4096u64 { t[i] = FILTERS[(i / 64 * 8 + (i & 63) / 16 * 2 + (i & 1)) & 511].to_u8() }
 }
 
+/// A vector, and from 32 its upper half. That is taken by fours, through which LLVM does not look; see `fill_orders`.
+@inline
+priv fn halves(v: simd<u8, 32>, mut to: [u8; 48], done: () -> ()) {
+    v.store(mut to, 0)
+    let a = std.simd.i32x8.load(to, 0).to_array()
+    std.simd.i32x4.store(std.simd.i32x4.from_array([a[4], a[5], a[6], a[7]]), mut to, 32)
+    done()
+}
+
+/// Eight taps over two vectors of four stretches of eight pixels each, `m` in the first half of each result and `n` in the
+/// second. `o` picks the pairs of neighbours; see `fill_orders`.
+@inline @overflow(wrap)
+priv fn sixteen(m: simd<u8, 32>, n: simd<u8, 32>, o: [simd<u8, 32>; 4], t: [u8], then: simd<u8, 32> -> ()) {
+    let q = [0u8; 32]
+    let m0 = [0u8; 48]
+    halves(m.swizzle(o[0]), mut m0) { => () }
+    let m1 = [0u8; 48]
+    halves(m.swizzle(o[1]), mut m1) { => () }
+    let m2 = [0u8; 48]
+    halves(m.swizzle(o[2]), mut m2) { => () }
+    let m3 = [0u8; 48]
+    halves(m.swizzle(o[3]), mut m3) { => () }
+    let n0 = [0u8; 48]
+    halves(n.swizzle(o[0]), mut n0) { => () }
+    let n1 = [0u8; 48]
+    halves(n.swizzle(o[1]), mut n1) { => () }
+    let n2 = [0u8; 48]
+    halves(n.swizzle(o[2]), mut n2) { => () }
+    let n3 = [0u8; 48]
+    halves(n.swizzle(o[3]), mut n3) { => () }
+    lane(std.simd.u8x16.load(m0, 0), std.simd.u8x16.load(m1, 0), std.simd.u8x16.load(m2, 0), std.simd.u8x16.load(m3, 0), std.simd.u8x16.load(m0, 32), std.simd.u8x16.load(m1, 32), std.simd.u8x16.load(m2, 32), std.simd.u8x16.load(m3, 32), t) { p => p.store(mut q, 0) }
+    lane(std.simd.u8x16.load(n0, 0), std.simd.u8x16.load(n1, 0), std.simd.u8x16.load(n2, 0), std.simd.u8x16.load(n3, 0), std.simd.u8x16.load(n0, 32), std.simd.u8x16.load(n1, 32), std.simd.u8x16.load(n2, 32), std.simd.u8x16.load(n3, 32), t) { p => p.store(mut q, 16) }
+    let r = std.simd.i32x8.load(q, 0).to_array()
+    std.simd.i32x8.from_array([r[0], r[1], r[4], r[5], r[2], r[3], r[6], r[7]]).store(mut q, 0)
+    then(std.simd.u8x32.load(q, 0) ^ std.simd.u8x32.splat(128))
+}
+
+/// Sixteen bytes from each of two places.
+@inline
+priv fn pair16(from: [u8], a: u64, b: u64, then: simd<u8, 32> -> ()) {
+    let q = [0u8; 32]
+    std.simd.u8x16.load(from, a).store(mut q, 0)
+    std.simd.u8x16.load(from, b).store(mut q, 16)
+    then(std.simd.u8x32.load(q, 0))
+}
+
 /// Across, `w` pixels a line: 32 or 64.
 @inline(never) @overflow(wrap)
 priv fn across32(
-    mut out: [u8], to0: u64, out_stride: u64, from: [u8], at0: u64, stride: u64, t: [u8], orders: [u8; 128], w: u64, h: u64
+    mut out: [u8], to0: u64, out_stride: u64, from: [u8], at0: u64, stride: u64, t: [u8], orders: [u8; 192], w: u64, h: u64
     blend: bool
 ) {
-    let order = std.simd.u8x32.load(orders, 0)
+    let o = [std.simd.u8x32.load(orders, 64), std.simd.u8x32.load(orders, 96), std.simd.u8x32.load(orders, 128), std.simd.u8x32.load(orders, 160)]
     let x: u64 = 0
     while x < w {
         let at = at0 + x
@@ -144,10 +190,7 @@ priv fn across32(
         for _y in 0..h {
             let r = from[at..at + 40]
             let k = t[0..64]
-            let q = [0u8; 32]
-            lane(std.simd.u8x16.load(r, 0), std.simd.u8x16.load(r, 2), std.simd.u8x16.load(r, 4), std.simd.u8x16.load(r, 6), std.simd.u8x16.load(r, 1), std.simd.u8x16.load(r, 3), std.simd.u8x16.load(r, 5), std.simd.u8x16.load(r, 7), k) { p => p.store(mut q, 0) }
-            lane(std.simd.u8x16.load(r, 16), std.simd.u8x16.load(r, 18), std.simd.u8x16.load(r, 20), std.simd.u8x16.load(r, 22), std.simd.u8x16.load(r, 17), std.simd.u8x16.load(r, 19), std.simd.u8x16.load(r, 21), std.simd.u8x16.load(r, 23), k) { p => p.store(mut q, 16) }
-            put32(mut out, to, std.simd.u8x32.load(q, 0).swizzle(order) ^ std.simd.u8x32.splat(128), blend) { => () }
+            pair16(r, 0, 16) { m => pair16(r, 8, 24) { n => sixteen(m, n, o, k) { p => put32(mut out, to, p, blend) { => () } } } }
             at += stride
             to += out_stride
         }
@@ -158,19 +201,16 @@ priv fn across32(
 /// Across, 16 pixels a line, two lines at a time.
 @inline(never) @overflow(wrap)
 priv fn across16(
-    mut out: [u8], to0: u64, out_stride: u64, from: [u8], at0: u64, stride: u64, t: [u8], orders: [u8; 128], h: u64, blend: bool
+    mut out: [u8], to0: u64, out_stride: u64, from: [u8], at0: u64, stride: u64, t: [u8], orders: [u8; 192], h: u64, blend: bool
 ) {
-    let order = std.simd.u8x32.load(orders, 0)
+    let o = [std.simd.u8x32.load(orders, 64), std.simd.u8x32.load(orders, 96), std.simd.u8x32.load(orders, 128), std.simd.u8x32.load(orders, 160)]
     let at = at0
     let to = to0
     for _y in 0..(h + 1) / 2 {
-        let r = from[at..at + 24]
-        let s = from[at + stride..at + stride + 24]
         let k = t[0..64]
-        let q = [0u8; 32]
-        lane(std.simd.u8x16.load(r, 0), std.simd.u8x16.load(r, 2), std.simd.u8x16.load(r, 4), std.simd.u8x16.load(r, 6), std.simd.u8x16.load(r, 1), std.simd.u8x16.load(r, 3), std.simd.u8x16.load(r, 5), std.simd.u8x16.load(r, 7), k) { p => p.store(mut q, 0) }
-        lane(std.simd.u8x16.load(s, 0), std.simd.u8x16.load(s, 2), std.simd.u8x16.load(s, 4), std.simd.u8x16.load(s, 6), std.simd.u8x16.load(s, 1), std.simd.u8x16.load(s, 3), std.simd.u8x16.load(s, 5), std.simd.u8x16.load(s, 7), k) { p => p.store(mut q, 16) }
-        put16(mut out, to, out_stride, std.simd.u8x32.load(q, 0).swizzle(order) ^ std.simd.u8x32.splat(128), blend) { => () }
+        pair16(from, at, at + stride) { m => pair16(from, at + 8, at + stride + 8) { n =>
+            sixteen(m, n, o, k) { p => put16(mut out, to, out_stride, p, blend) { => () } }
+        } }
         at += 2 * stride
         to += 2 * out_stride
     }
@@ -179,26 +219,17 @@ priv fn across16(
 /// Across, 8 or 4 pixels a line, four lines at a time.
 @inline(never) @overflow(wrap)
 priv fn across8(
-    mut out: [u8], to0: u64, out_stride: u64, from: [u8], at0: u64, stride: u64, t: [u8], orders: [u8; 128], w: u64, h: u64
+    mut out: [u8], to0: u64, out_stride: u64, from: [u8], at0: u64, stride: u64, t: [u8], orders: [u8; 192], w: u64, h: u64
     blend: bool
 ) {
-    let order = std.simd.u8x32.load(orders, 32)
-    let o0 = std.simd.u8x16.load(orders, 64)
-    let o1 = std.simd.u8x16.load(orders, 80)
-    let o2 = std.simd.u8x16.load(orders, 96)
-    let o3 = std.simd.u8x16.load(orders, 112)
+    let o = [std.simd.u8x32.load(orders, 64), std.simd.u8x32.load(orders, 96), std.simd.u8x32.load(orders, 128), std.simd.u8x32.load(orders, 160)]
     let at = at0
     let to = to0
     for _y in 0..(h + 3) / 4 {
-        let r0 = std.simd.u8x16.load(from, at)
-        let r1 = std.simd.u8x16.load(from, at + stride)
-        let r2 = std.simd.u8x16.load(from, at + 2 * stride)
-        let r3 = std.simd.u8x16.load(from, at + 3 * stride)
         let k = t[0..64]
-        let q = [0u8; 32]
-        lane(r0.swizzle(o0), r0.swizzle(o1), r0.swizzle(o2), r0.swizzle(o3), r2.swizzle(o0), r2.swizzle(o1), r2.swizzle(o2), r2.swizzle(o3), k) { p => p.store(mut q, 0) }
-        lane(r1.swizzle(o0), r1.swizzle(o1), r1.swizzle(o2), r1.swizzle(o3), r3.swizzle(o0), r3.swizzle(o1), r3.swizzle(o2), r3.swizzle(o3), k) { p => p.store(mut q, 16) }
-        put8(mut out, to, out_stride, std.simd.u8x32.load(q, 0).swizzle(order) ^ std.simd.u8x32.splat(128), w == 4, blend) { => () }
+        pair16(from, at, at + stride) { m => pair16(from, at + 2 * stride, at + 3 * stride) { n =>
+            sixteen(m, n, o, k) { p => put8(mut out, to, out_stride, p, w == 4, blend) { => () } }
+        } }
         at += 4 * stride
         to += 4 * out_stride
     }
@@ -262,7 +293,7 @@ priv fn down32(
 /// hands a store on to a load only when one covers the other.
 @inline(never) @overflow(wrap)
 priv fn down16(
-    mut out: [u8], to0: u64, out_stride: u64, from: [u8], at0: u64, stride: u64, orders: [u8; 128], h: u64, blend: bool
+    mut out: [u8], to0: u64, out_stride: u64, from: [u8], at0: u64, stride: u64, orders: [u8; 192], h: u64, blend: bool
     mut zips: [u8; 4672]
 ) {
     let order = std.simd.u8x32.load(orders, 32)
@@ -305,7 +336,7 @@ priv fn down16(
 /// Down, 8 or 4 pixels a line, four lines at a time.
 @inline(never) @overflow(wrap)
 priv fn down8(
-    mut out: [u8], to0: u64, out_stride: u64, from: [u8], at0: u64, stride: u64, orders: [u8; 128], w: u64, h: u64
+    mut out: [u8], to0: u64, out_stride: u64, from: [u8], at0: u64, stride: u64, orders: [u8; 192], w: u64, h: u64
     blend: bool, mut zips: [u8; 4672]
 ) {
     let order = std.simd.u8x32.load(orders, 32)
@@ -369,7 +400,7 @@ priv fn whole(mut out: [u8], to0: u64, out_stride: u64, from: [u8], at0: u64, st
 /// Working space and tables.
 struct Filters {
     taps: [u8; 4096] = [0; 4096]
-    orders: [u8; 128] = [0; 128]
+    orders: [u8; 192] = [0; 192]
     zips: [u8; 4672] = [0; 4672]
     mid: [u8; 4608] = [0; 4608]
 }
@@ -400,7 +431,7 @@ fn filter(
 
 @overflow(wrap)
 priv fn across(
-    mut out: [u8], to: u64, out_stride: u64, from: [u8], at: u64, stride: u64, t: [u8], orders: [u8; 128], w: u64, h: u64, blend: bool
+    mut out: [u8], to: u64, out_stride: u64, from: [u8], at: u64, stride: u64, t: [u8], orders: [u8; 192], w: u64, h: u64, blend: bool
 ) {
     if w >= 32 { across32(mut out, to, out_stride, from, at, stride, t, orders, w, h, blend) }
     else if w == 16 { across16(mut out, to, out_stride, from, at, stride, t, orders, h, blend) }
@@ -409,7 +440,7 @@ priv fn across(
 
 @overflow(wrap)
 priv fn down(
-    mut out: [u8], to: u64, out_stride: u64, from: [u8], at: u64, stride: u64, orders: [u8; 128], w: u64, h: u64, blend: bool
+    mut out: [u8], to: u64, out_stride: u64, from: [u8], at: u64, stride: u64, orders: [u8; 192], w: u64, h: u64, blend: bool
     mut zips: [u8; 4672]
 ) {
     if w >= 32 { down32(mut out, to, out_stride, from, at, stride, w, h, blend, mut zips) }

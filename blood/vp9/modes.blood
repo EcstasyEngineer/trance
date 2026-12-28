@@ -59,7 +59,6 @@ fn read_block(mut s: State, data: [u8], mut r: Arith, p: Place) -> u32 fails { E
     }
     let number = s.now.count
     if number >= s.now.blocks.len() { fail .Damaged }
-    s.now.blocks[number] = b
     s.now.count = number + 1
     // The grid covers whole superblocks, so no block sticks out of it.
     let to = at
@@ -72,6 +71,8 @@ fn read_block(mut s: State, data: [u8], mut r: Arith, p: Place) -> u32 fails { E
         }
         to += s.pitch.to_u64()
     }
+    // Last, for `b` was only just put together from small pieces, and copying it in large ones waits for them.
+    s.now.blocks[number] = b
     number
 }
 
