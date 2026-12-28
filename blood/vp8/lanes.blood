@@ -1,0 +1,114 @@
+/// Vector steps that Blood has no names for, spelled so that LLVM finds the one instruction each stands for.
+///
+/// They hand their result to a closure because Blood splices an `@inline` function that takes one into its caller even
+/// when building for size, where `@inline(always)` is ignored. The closure has to use something of the caller's, or it becomes
+/// a plain function and nothing is spliced; that is all the `_done` flags here are for. An array handed to such a function
+/// is copied unless it is `mut`.
+namespace vp8
+
+/// Sums of neighbouring products, `a[2i] * b[2i] + a[2i + 1] * b[2i + 1]`, held to an i16: `vpmaddubsw`. LLVM finds it only
+/// while `a` and `b` are opaque to it, so neither may come from constants or from a shuffle it can see through.
+@inline @overflow(wrap)
+priv fn pairs(a: simd<u8, 32>, b: simd<i8, 32>, then: simd<i16, 16> -> ()) {
+    let x = a.to_array()
+    let y = b.to_array()
+    let even = std.simd.i32x16.from_array([
+        x[0].to_i32(), x[2].to_i32(), x[4].to_i32(), x[6].to_i32(), x[8].to_i32(), x[10].to_i32(), x[12].to_i32(), x[14].to_i32()
+        x[16].to_i32(), x[18].to_i32(), x[20].to_i32(), x[22].to_i32(), x[24].to_i32(), x[26].to_i32(), x[28].to_i32(), x[30].to_i32()
+    ]) * std.simd.i32x16.from_array([
+        y[0].to_i32(), y[2].to_i32(), y[4].to_i32(), y[6].to_i32(), y[8].to_i32(), y[10].to_i32(), y[12].to_i32(), y[14].to_i32()
+        y[16].to_i32(), y[18].to_i32(), y[20].to_i32(), y[22].to_i32(), y[24].to_i32(), y[26].to_i32(), y[28].to_i32(), y[30].to_i32()
+    ])
+    let odd = std.simd.i32x16.from_array([
+        x[1].to_i32(), x[3].to_i32(), x[5].to_i32(), x[7].to_i32(), x[9].to_i32(), x[11].to_i32(), x[13].to_i32(), x[15].to_i32()
+        x[17].to_i32(), x[19].to_i32(), x[21].to_i32(), x[23].to_i32(), x[25].to_i32(), x[27].to_i32(), x[29].to_i32(), x[31].to_i32()
+    ]) * std.simd.i32x16.from_array([
+        y[1].to_i32(), y[3].to_i32(), y[5].to_i32(), y[7].to_i32(), y[9].to_i32(), y[11].to_i32(), y[13].to_i32(), y[15].to_i32()
+        y[17].to_i32(), y[19].to_i32(), y[21].to_i32(), y[23].to_i32(), y[25].to_i32(), y[27].to_i32(), y[29].to_i32(), y[31].to_i32()
+    ])
+    let none = std.simd.i32x16.splat(-32768)
+    let most = std.simd.i32x16.splat(32767)
+    let sum = even + odd
+    let low = std.simd.i32x16.select(sum > none, sum, none)
+    halved(std.simd.i32x16.select(low < most, low, most)) { v => then(v) }
+}
+
+/// The low half of each lane.
+@inline @overflow(wrap)
+priv fn halved(v: simd<i32, 16>, then: simd<i16, 16> -> ()) {
+    let t = [0u8; 64]
+    v.store(mut t, 0)
+    let a = std.simd.i16x16.load(t, 0).to_array()
+    let b = std.simd.i16x16.load(t, 32).to_array()
+    let half = [0u8; 32]
+    std.simd.i16x8.from_array([a[0], a[2], a[4], a[6], a[8], a[10], a[12], a[14]]).store(mut half, 0)
+    std.simd.i16x8.from_array([b[0], b[2], b[4], b[6], b[8], b[10], b[12], b[14]]).store(mut half, 16)
+    then(std.simd.i16x16.load(half, 0))
+}
+
+/// `(v * by) >> 16`: `vpmulhw`.
+@inline @overflow(wrap)
+priv fn high(v: simd<i16, 16>, by: i32, then: simd<i16, 16> -> ()) {
+    let x = v.to_array()
+    let wide = std.simd.i32x16.from_array([
+        x[0].to_i32(), x[1].to_i32(), x[2].to_i32(), x[3].to_i32(), x[4].to_i32(), x[5].to_i32(), x[6].to_i32(), x[7].to_i32()
+        x[8].to_i32(), x[9].to_i32(), x[10].to_i32(), x[11].to_i32(), x[12].to_i32(), x[13].to_i32(), x[14].to_i32(), x[15].to_i32()
+    ])
+    halved((wide * std.simd.i32x16.splat(by)) >> std.simd.i32x16.splat(16)) { h => then(h) }
+}
+
+/// The low byte of each lane. For lanes known to hold a byte this is `vpackuswb`.
+@inline @overflow(wrap)
+priv fn squeeze(v: simd<i16, 16>, then: simd<u8, 16> -> ()) {
+    let t = [0u8; 32]
+    v.store(mut t, 0)
+    let low = std.simd.u8x16.from_array([0, 2, 4, 6, 8, 10, 12, 14, 128, 128, 128, 128, 128, 128, 128, 128])
+    let high = std.simd.u8x16.from_array([128, 128, 128, 128, 128, 128, 128, 128, 0, 2, 4, 6, 8, 10, 12, 14])
+    then(std.simd.u8x16.load(t, 0).swizzle(low) | std.simd.u8x16.load(t, 16).swizzle(high))
+}
+
+/// Each lane held to 0..=255.
+@inline @overflow(wrap)
+priv fn pack(v: simd<i16, 16>, then: simd<u8, 16> -> ()) {
+    let none = std.simd.i16x16.splat(0)
+    let most = std.simd.i16x16.splat(255)
+    let low = std.simd.i16x16.select(v > none, v, none)
+    squeeze(std.simd.i16x16.select(low < most, low, most)) { p => then(p) }
+}
+
+/// 16 bytes from each of two places.
+@inline @overflow(wrap)
+priv fn both(p: [u8], a: u64, b: u64, then: simd<u8, 32> -> ()) {
+    let t = [0u8; 32]
+    std.simd.u8x16.load(p, a).store(mut t, 0)
+    std.simd.u8x16.load(p, b).store(mut t, 16)
+    then(std.simd.u8x32.load(t, 0))
+}
+
+/// 8 bytes from each of two places.
+@inline @overflow(wrap)
+priv fn eights(p: [u8], a: u64, b: u64, then: simd<u8, 16> -> ()) {
+    let t = [0u8; 16]
+    std.bytes.store_u64_le_slice(mut t, 0, std.bytes.load_u64_le(p, a))
+    std.bytes.store_u64_le_slice(mut t, 8, std.bytes.load_u64_le(p, b))
+    then(std.simd.u8x16.load(t, 0))
+}
+
+/// The low halves' bytes of `a` and `b` in turn, in each 16 bytes: `vpunpcklbw`. The `|` of two swizzles keeps LLVM from
+/// merging a chain of these into something far slower, as it does with `from_array`.
+@inline @overflow(wrap)
+priv fn zip_low(a: simd<u8, 32>, b: simd<u8, 32>, then: simd<u8, 32> -> ()) {
+    then(
+        a.swizzle(std.simd.u8x32.from_array([0, 128, 1, 128, 2, 128, 3, 128, 4, 128, 5, 128, 6, 128, 7, 128, 0, 128, 1, 128, 2, 128, 3, 128, 4, 128, 5, 128, 6, 128, 7, 128]))
+            | b.swizzle(std.simd.u8x32.from_array([128, 0, 128, 1, 128, 2, 128, 3, 128, 4, 128, 5, 128, 6, 128, 7, 128, 0, 128, 1, 128, 2, 128, 3, 128, 4, 128, 5, 128, 6, 128, 7]))
+    )
+}
+
+/// The same for the high halves.
+@inline @overflow(wrap)
+priv fn zip_high(a: simd<u8, 32>, b: simd<u8, 32>, then: simd<u8, 32> -> ()) {
+    then(
+        a.swizzle(std.simd.u8x32.from_array([8, 128, 9, 128, 10, 128, 11, 128, 12, 128, 13, 128, 14, 128, 15, 128, 8, 128, 9, 128, 10, 128, 11, 128, 12, 128, 13, 128, 14, 128, 15, 128]))
+            | b.swizzle(std.simd.u8x32.from_array([128, 8, 128, 9, 128, 10, 128, 11, 128, 12, 128, 13, 128, 14, 128, 15, 128, 8, 128, 9, 128, 10, 128, 11, 128, 12, 128, 13, 128, 14, 128, 15]))
+    )
+}

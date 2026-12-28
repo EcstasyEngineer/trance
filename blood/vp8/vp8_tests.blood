@@ -171,6 +171,16 @@ test "a frame may be cut where a section starts, or within the last, as libvpx a
     assert lengths_taken(all)? == want
 }
 
+test "a section said to be empty is refused, as by libvpx" {
+    let all = frames(unpack(MIXED_A)?)
+    let d = Decoder.new()
+    defer Decoder.close(move d)
+    let _ = d.decode(all[0])?
+    // The size of the first of its two sections.
+    for i in 52..55 { all[1][i] = 0 }
+    assert (try { d.decode(all[1])? }) is .Err(.Short)
+}
+
 /// Interpolation as the format defines it, a pixel at a time over an endless plane.
 priv fn plain(from: [u8], p: Plane, stride: u64, x: i64, y: i64, fx: u64, fy: u64, taps: [i16]) -> u8 {
     let rows = [0i32; 6]
@@ -191,24 +201,34 @@ test "blocks fetched from anywhere match the definition" (seed: u64) {
     let r = std.rand.seeded(seed)
     let stride: u64 = 48
     let from: Vec<u8> = [r.below(256).to_u8() for _ in 0..stride * 32 + 32]
-    let plane = Plane { start: 0, w: 48, h: 32 }
-    let scratch: Vec<u8> = Vec.filled(SCRATCH, 0)
-    for _ in 0..300 {
-        let size = [4u64, 8, 16][r.below(3)]
-        let taps: [i16] = if r.below(2) == 0 { SIX_TAP } else { TWO_TAP }
-        let x = r.below(48 / size) * size
+    let words = motion_kit()
+    let patch = [0u8; 2048]
+    for _ in 0..400 {
+        // One plane as wide as a row, or two side by side.
+        let other = [0u64, 24][r.below(2)]
+        let l = layout(0, 0, stride, r.below(2).to_u32())
+        let plane = Plane { start: 0, w: if other == 0 { 48 } else { 24 }, h: 32 }
+        let s = l.shapes[if other == 0 { r.below(3) } else { 3 + r.below(2) }]
+        let size = s.w
+        let taps: [i16] = if l.two { TWO_TAP } else { SIX_TAP }
+        let x = r.below(plane.w.to_u64() / size) * size
         let y = r.below(32 / size) * size
-        let vx = r.below(1000).to_i32() - 500
-        let vy = r.below(1000).to_i32() - 500
+        let vx = r.below(700).to_i32() - 350
+        let vy = r.below(700).to_i32() - 350
         let out: Vec<u8> = Vec.filled(stride * 32 + 32, 7)
-        fetch(from, plane, stride, x.to_i64(), y.to_i64(), vy, vx, taps, mut scratch, mut out, y * stride + x, size, size)
+        fetch(from, l, plane, s, x.to_i64(), y.to_i64(), vy, vx, mut words, mut patch, mut out)
         for i in 0..stride * 32 {
             let col = i % stride
             let row = i / stride
+            let p = plane
+            if other != 0 && col >= other {
+                col -= other
+                p.start = other
+            }
             let hit = col >= x && col < x + size && row >= y && row < y + size
             let want = if hit {
                 plain(
-                    from, plane, stride, col.to_i64() + (vx >> 3).to_i64(), row.to_i64() + (vy >> 3).to_i64()
+                    from, p, stride, col.to_i64() + (vx >> 3).to_i64(), row.to_i64() + (vy >> 3).to_i64()
                     (vx & 7).to_u64(), (vy & 7).to_u64(), taps
                 )
             } else {
@@ -217,5 +237,5 @@ test "blocks fetched from anywhere match the definition" (seed: u64) {
             if out[i] != want { assert out[i] == want }
         }
     }
-    assert scratch.len() == SCRATCH
+    assert words.len() == 4096
 }

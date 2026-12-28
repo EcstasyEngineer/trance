@@ -1,189 +1,589 @@
 /// The loop filters, which smooth the edges between blocks.
+///
+/// Luma and both chroma planes of a macroblock are filtered together. A strip holds 20 lines of 32 pixels that run along
+/// its edges, the first 4 of them outside it: 16 of luma, then 8 of each chroma plane. For edges between rows the lines are
+/// rows. For edges between columns they are columns, and `turn` takes rows to columns and back, by way of the room at `NEAR`
+/// and `FAR`.
 namespace vp8
 
-@inline(always)
-priv fn apart(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { a.sat_sub(b) | b.sat_sub(a) }
+/// Room for 8 lines each, past the 20 of a strip: with whole rows, the first 8 lines hold rows 0 to 7 of luma from 4 columns
+/// left of the macroblock, then of the first chroma plane; the next 8 hold rows 8 to 15 and the second plane.
+priv const NEAR: u64 = 768
+priv const FAR: u64 = 1024
 
-@inline(always)
-priv fn centred(v: simd<u8, 16>) -> simd<i8, 16> {
-    let t = [0u8; 16]
-    (v ^ std.simd.u8x16.splat(128)).store(mut t, 0)
-    std.simd.i8x16.load(t, 0)
-}
-
-@inline(always)
-priv fn uncentred(v: simd<i8, 16>) -> simd<u8, 16> {
-    let t = [0u8; 16]
-    v.store(mut t, 0)
-    std.simd.u8x16.load(t, 0) ^ std.simd.u8x16.splat(128)
-}
-
-/// `(v * by + 63) >> 7`, which always fits.
-@inline @overflow(wrap)
-priv fn scaled(v: simd<i16, 16>, by: i16, then: simd<i8, 16> -> ()) {
-    squeeze((v * std.simd.i16x16.splat(by) + std.simd.i16x16.splat(63)) >> std.simd.i16x16.splat(7)) { b =>
-        then(centred(b ^ std.simd.u8x16.splat(128)))
-    }
-}
-
-/// How strongly to filter one edge.
+/// How strongly to filter one kind of edge.
 @derive(Copy)
 priv struct Force {
     /// Largest step across the edge that is still smoothed over.
-    edge: u8
+    edge: u8 = 0
     /// Largest step between neighbours beside it.
-    inner: u8
+    inner: u8 = 0
     /// A step beside the edge above this counts as detail, and is touched less.
-    detail: u8
-    simple: bool
+    detail: u8 = 0
+    simple: bool = false
 }
 
-/// Filters 16 places along an edge. `v` holds the 4 pixels before it and the 4 after; `wide` is for edges between
-/// macroblocks.
-@inline(always) @overflow(wrap)
-priv fn smooth(mut v: [simd<u8, 16>; 8], f: Force, wide: bool) -> bool {
-    let across = apart(v[3], v[4])
-    let half_outer = apart(v[2], v[5]) >> std.simd.u8x16.splat(1)
-    let ok = across.sat_add(across).sat_add(half_outer) <= std.simd.u8x16.splat(f.edge)
-    let near = std.simd.u8x16.max(apart(v[2], v[3]), apart(v[4], v[5]))
-    let detail = near > std.simd.u8x16.splat(f.detail)
-    if f.simple {
-        detail = std.simd.boolx16.splat(true)
-    } else {
-        let far = std.simd.u8x16.max(
-            std.simd.u8x16.max(apart(v[0], v[1]), apart(v[1], v[2])), std.simd.u8x16.max(apart(v[5], v[6]), apart(v[6], v[7]))
-        )
-        ok = ok & (std.simd.u8x16.max(near, far) <= std.simd.u8x16.splat(f.inner))
-    }
-    if ok.bitmask() == 0 { return false }
-    let none = std.simd.i8x16.splat(0)
-    let p1 = centred(v[2])
-    let p0 = centred(v[3])
-    let q0 = centred(v[4])
-    let q1 = centred(v[5])
-    let step = q0.sat_sub(p0)
-    let a = p1.sat_sub(q1)
-    if !wide { a = std.simd.i8x16.select(detail, a, none) }
-    a = std.simd.i8x16.select(ok, a.sat_add(step).sat_add(step).sat_add(step), none)
-    let sharp = if wide { std.simd.i8x16.select(detail, a, none) } else { a }
-    let three = std.simd.i8x16.splat(3)
-    let down = sharp.sat_add(std.simd.i8x16.splat(4)) >> three
-    q0 = q0.sat_sub(down)
-    p0 = p0.sat_add(sharp.sat_add(three) >> three)
-    if wide {
-        let rest = std.simd.i16x16.widen_i8(std.simd.i8x16.select(detail, none, a))
-        scaled(rest, 27) { by =>
-            q0 = q0.sat_sub(by)
-            p0 = p0.sat_add(by)
-        }
-        scaled(rest, 18) { by =>
-            q1 = q1.sat_sub(by)
-            p1 = p1.sat_add(by)
-        }
-        scaled(rest, 9) { by =>
-            v[1] = uncentred(centred(v[1]).sat_add(by))
-            v[6] = uncentred(centred(v[6]).sat_sub(by))
-        }
-    } else {
-        let one = std.simd.i8x16.splat(1)
-        let outer = std.simd.i8x16.select(detail, none, (down + one) >> one)
-        q1 = q1.sat_sub(outer)
-        p1 = p1.sat_add(outer)
-    }
-    v[2] = uncentred(p1)
-    v[3] = uncentred(p0)
-    v[4] = uncentred(q0)
-    v[5] = uncentred(q1)
-    true
+@inline @overflow(wrap)
+priv fn apart(a: simd<u8, 32>, b: simd<u8, 32>, then: simd<u8, 32> -> ()) { then(a.sat_sub(b) | b.sat_sub(a)) }
+
+/// Between bytes from 0 and bytes around 0.
+@inline @overflow(wrap)
+priv fn centred(v: simd<u8, 32>, then: simd<i8, 32> -> ()) {
+    let t = [0u8; 32]
+    (v ^ std.simd.u8x32.splat(128)).store(mut t, 0)
+    then(std.simd.i8x32.load(t, 0))
 }
 
-/// Turns each address `vector * 16 + lane` left by one bit. Four of these take rows of 8 to columns of 16, and three
-/// more take them back. Never inlined: LLVM would merge the steps into something several times slower.
-@inline(never)
-priv fn deal(v: [simd<u8, 16>; 8], mut out: [simd<u8, 16>; 8]) {
-    for i in 0..4 {
-        let a = v[i].to_array()
-        let b = v[i + 4].to_array()
-        out[i * 2] = std.simd.u8x16.from_array([a[0], b[0], a[1], b[1], a[2], b[2], a[3], b[3], a[4], b[4], a[5], b[5], a[6], b[6], a[7], b[7]])
-        out[i * 2 + 1] = std.simd.u8x16.from_array([a[8], b[8], a[9], b[9], a[10], b[10], a[11], b[11], a[12], b[12], a[13], b[13], a[14], b[14], a[15], b[15]])
+/// `v` moved up or down by `by`, held to a byte.
+@inline @overflow(wrap)
+priv fn shifted(v: simd<u8, 32>, by: simd<i8, 32>, up: bool, then: simd<u8, 32> -> ()) {
+    centred(v) { c =>
+        let t = [0u8; 32]
+        (if up { c.sat_add(by) } else { c.sat_sub(by) }).store(mut t, 0)
+        then(std.simd.u8x32.load(t, 0) ^ std.simd.u8x32.splat(128))
     }
 }
 
-/// Two runs of 8 pixels.
-@inline
-priv fn pair(p: [u8], a: u64, b: u64, then: simd<u8, 16> -> ()) {
+/// How far to move the pixels beside the edge in the middle of 8 lines, before it is shared out: 0 where the edge stays as
+/// it is. Hands on that, and where there is detail.
+@inline @overflow(wrap)
+priv fn pull(v: [simd<u8, 32>; 8], f: Force, wide: bool, then: (simd<i8, 32>, simd<bool, 32>) -> ()) {
+    let p1 = v[2]
+    let p0 = v[3]
+    let q0 = v[4]
+    let q1 = v[5]
+    apart(p0, q0) { across => apart(p1, q1) { outer => apart(p1, p0) { by_p => apart(q1, q0) { by_q =>
+        let ok = across.sat_add(across).sat_add(outer >> std.simd.u8x32.splat(1)) <= std.simd.u8x32.splat(f.edge)
+        let near = std.simd.u8x32.select(by_p > by_q, by_p, by_q)
+        let detail = near > std.simd.u8x32.splat(f.detail)
+        if f.simple {
+            detail = near >= std.simd.u8x32.splat(0)
+        } else {
+            let p3 = v[0]
+            let p2 = v[1]
+            let q2 = v[6]
+            let q3 = v[7]
+            apart(p3, p2) { a => apart(p2, p1) { b => apart(q3, q2) { c => apart(q2, q1) { d =>
+                let ab = std.simd.u8x32.select(a > b, a, b)
+                let cd = std.simd.u8x32.select(c > d, c, d)
+                let far = std.simd.u8x32.select(ab > cd, ab, cd)
+                ok = ok & (std.simd.u8x32.select(near > far, near, far) <= std.simd.u8x32.splat(f.inner))
+            } } } }
+        }
+        let none = std.simd.i8x32.splat(0)
+        centred(p1) { a => centred(q1) { b => centred(p0) { c => centred(q0) { d =>
+            let step = d.sat_sub(c)
+            let w = a.sat_sub(b)
+            if !wide { w = std.simd.i8x32.select(detail, w, none) }
+            then(std.simd.i8x32.select(ok, w.sat_add(step).sat_add(step).sat_add(step), none), detail)
+        } } } }
+    } } } }
+}
+
+/// Smooths an edge inside a macroblock, in the middle of 8 lines. Hands on the 4 it touches, unless nothing moves.
+@inline @overflow(wrap)
+priv fn thin(v: [simd<u8, 32>; 8], f: Force, then: [simd<u8, 32>; 4] -> ()) {
+    pull(v, f, false) { by, detail =>
+        let none = std.simd.i8x32.splat(0)
+        if (by != none).bitmask() != 0 {
+            let one = std.simd.i8x32.splat(1)
+            let three = std.simd.i8x32.splat(3)
+            let down = by.sat_add(std.simd.i8x32.splat(4)) >> three
+            let up = by.sat_add(three) >> three
+            let outer = std.simd.i8x32.select(detail, none, (down + one) >> one)
+            shifted(v[2], outer, true) { p1 => shifted(v[3], up, true) { p0 => shifted(v[4], down, false) { q0 => shifted(v[5], outer, false) { q1 =>
+                then([p1, p0, q0, q1])
+            } } } }
+        }
+    }
+}
+
+/// Lanes 0 to 7 of each half as words, then 8 to 15.
+@inline @overflow(wrap)
+priv fn widened(v: simd<i8, 32>, then: (simd<i16, 16>, simd<i16, 16>) -> ()) {
+    let t = [0u8; 32]
+    v.store(mut t, 0)
+    let b = std.simd.u8x32.load(t, 0)
+    let low = [0u8; 32]
+    let high = [0u8; 32]
+    b.swizzle(std.simd.u8x32.from_array([128, 0, 128, 1, 128, 2, 128, 3, 128, 4, 128, 5, 128, 6, 128, 7, 128, 0, 128, 1, 128, 2, 128, 3, 128, 4, 128, 5, 128, 6, 128, 7])).store(mut low, 0)
+    b.swizzle(std.simd.u8x32.from_array([128, 8, 128, 9, 128, 10, 128, 11, 128, 12, 128, 13, 128, 14, 128, 15, 128, 8, 128, 9, 128, 10, 128, 11, 128, 12, 128, 13, 128, 14, 128, 15])).store(mut high, 0)
+    let eight = std.simd.i16x16.splat(8)
+    then(std.simd.i16x16.load(low, 0) >> eight, std.simd.i16x16.load(high, 0) >> eight)
+}
+
+/// `(v + 63) >> 7`, which always fits, for the lanes of `v` as `widened` deals them.
+@inline @overflow(wrap)
+priv fn share(low: simd<i16, 16>, high: simd<i16, 16>, then: simd<i8, 32> -> ()) {
+    let half = std.simd.i16x16.splat(63)
+    let seven = std.simd.i16x16.splat(7)
+    let a = [0u8; 32]
+    let b = [0u8; 32]
+    ((low + half) >> seven).store(mut a, 0)
+    ((high + half) >> seven).store(mut b, 0)
+    let c = [0u8; 32]
+    (std.simd.u8x32.load(a, 0).swizzle(std.simd.u8x32.from_array([0, 2, 4, 6, 8, 10, 12, 14, 128, 128, 128, 128, 128, 128, 128, 128, 0, 2, 4, 6, 8, 10, 12, 14, 128, 128, 128, 128, 128, 128, 128, 128]))
+        | std.simd.u8x32.load(b, 0).swizzle(std.simd.u8x32.from_array([128, 128, 128, 128, 128, 128, 128, 128, 0, 2, 4, 6, 8, 10, 12, 14, 128, 128, 128, 128, 128, 128, 128, 128, 0, 2, 4, 6, 8, 10, 12, 14]))).store(mut c, 0)
+    then(std.simd.i8x32.load(c, 0))
+}
+
+/// Smooths an edge between macroblocks, in the middle of 8 lines. Hands on all but the outermost two, unless nothing moves.
+@inline @overflow(wrap)
+priv fn thick(v: [simd<u8, 32>; 8], f: Force, then: [simd<u8, 32>; 6] -> ()) {
+    pull(v, f, true) { by, detail =>
+        let none = std.simd.i8x32.splat(0)
+        if (by != none).bitmask() != 0 {
+            // Where there is detail only the two pixels at the edge move, elsewhere three on each side.
+            let sharp = std.simd.i8x32.select(detail, by, none)
+            let three = std.simd.i8x32.splat(3)
+            let down = sharp.sat_add(std.simd.i8x32.splat(4)) >> three
+            let up = sharp.sat_add(three) >> three
+            widened(std.simd.i8x32.select(detail, none, by)) { low, high =>
+                let nine = std.simd.i16x16.splat(9)
+                let (l, h) = (low * nine, high * nine)
+                share(l, h) { small => share(l + l, h + h) { middling => share(l + l + l, h + h + h) { big =>
+                    shifted(v[1], small, true) { p2 => shifted(v[2], middling, true) { p1 => shifted(v[3], up, true) { p => shifted(p, big, true) { p0 =>
+                        shifted(v[4], down, false) { q => shifted(q, big, false) { q0 => shifted(v[5], middling, false) { q1 => shifted(v[6], small, false) { q2 =>
+                            then([p2, p1, p0, q0, q1, q2])
+                        } } } }
+                    } } } }
+                } } }
+            }
+        }
+    }
+}
+
+/// The same for 16 lanes, which leaves chroma alone.
+@inline @overflow(wrap)
+priv fn apart_half(a: simd<u8, 16>, b: simd<u8, 16>, then: simd<u8, 16> -> ()) { then(a.sat_sub(b) | b.sat_sub(a)) }
+
+@inline @overflow(wrap)
+priv fn centred_half(v: simd<u8, 16>, then: simd<i8, 16> -> ()) {
     let t = [0u8; 16]
-    std.bytes.store_u64_le_slice(mut t, 0, std.bytes.load_u64_le(p, a))
-    std.bytes.store_u64_le_slice(mut t, 8, std.bytes.load_u64_le(p, b))
-    then(std.simd.u8x16.load(t, 0))
+    (v ^ std.simd.u8x16.splat(128)).store(mut t, 0)
+    then(std.simd.i8x16.load(t, 0))
 }
 
-/// Filters across the horizontal edge above two runs of 8 pixels, at `a` and `b`.
+@inline @overflow(wrap)
+priv fn shifted_half(v: simd<u8, 16>, by: simd<i8, 16>, up: bool, then: simd<u8, 16> -> ()) {
+    centred_half(v) { c =>
+        let t = [0u8; 16]
+        (if up { c.sat_add(by) } else { c.sat_sub(by) }).store(mut t, 0)
+        then(std.simd.u8x16.load(t, 0) ^ std.simd.u8x16.splat(128))
+    }
+}
+
+@inline @overflow(wrap)
+priv fn pull_half(v: [simd<u8, 16>; 8], f: Force, then: (simd<i8, 16>, simd<bool, 16>) -> ()) {
+    let p1 = v[2]
+    let p0 = v[3]
+    let q0 = v[4]
+    let q1 = v[5]
+    apart_half(p0, q0) { across => apart_half(p1, q1) { outer => apart_half(p1, p0) { by_p => apart_half(q1, q0) { by_q =>
+        let ok = across.sat_add(across).sat_add(outer >> std.simd.u8x16.splat(1)) <= std.simd.u8x16.splat(f.edge)
+        let near = std.simd.u8x16.select(by_p > by_q, by_p, by_q)
+        let detail = near > std.simd.u8x16.splat(f.detail)
+        if f.simple {
+            detail = near >= std.simd.u8x16.splat(0)
+        } else {
+            let p3 = v[0]
+            let p2 = v[1]
+            let q2 = v[6]
+            let q3 = v[7]
+            apart_half(p3, p2) { a => apart_half(p2, p1) { b => apart_half(q3, q2) { c => apart_half(q2, q1) { d =>
+                let ab = std.simd.u8x16.select(a > b, a, b)
+                let cd = std.simd.u8x16.select(c > d, c, d)
+                let far = std.simd.u8x16.select(ab > cd, ab, cd)
+                ok = ok & (std.simd.u8x16.select(near > far, near, far) <= std.simd.u8x16.splat(f.inner))
+            } } } }
+        }
+        let none = std.simd.i8x16.splat(0)
+        centred_half(p1) { a => centred_half(q1) { b => centred_half(p0) { c => centred_half(q0) { d =>
+            let step = d.sat_sub(c)
+            let w = a.sat_sub(b)
+            w = std.simd.i8x16.select(detail, w, none)
+            then(std.simd.i8x16.select(ok, w.sat_add(step).sat_add(step).sat_add(step), none), detail)
+        } } } }
+    } } } }
+}
+
+@inline @overflow(wrap)
+priv fn thin_half(v: [simd<u8, 16>; 8], f: Force, then: [simd<u8, 16>; 4] -> ()) {
+    pull_half(v, f) { by, detail =>
+        let none = std.simd.i8x16.splat(0)
+        if (by != none).bitmask() != 0 {
+            let one = std.simd.i8x16.splat(1)
+            let three = std.simd.i8x16.splat(3)
+            let down = by.sat_add(std.simd.i8x16.splat(4)) >> three
+            let up = by.sat_add(three) >> three
+            let outer = std.simd.i8x16.select(detail, none, (down + one) >> one)
+            shifted_half(v[2], outer, true) { p1 => shifted_half(v[3], up, true) { p0 => shifted_half(v[4], down, false) { q0 => shifted_half(v[5], outer, false) { q1 =>
+                then([p1, p0, q0, q1])
+            } } } }
+        }
+    }
+}
+
+/// `thin_half` on the 8 lines of a strip from line `at / 32`.
+@inline @overflow(wrap)
+priv fn thin_luma(mut t: [u8; 2048], at: u64, f: Force, moved: () -> ()) {
+    let v = [
+        std.simd.u8x16.load(t, at)
+        std.simd.u8x16.load(t, at + 32)
+        std.simd.u8x16.load(t, at + 64)
+        std.simd.u8x16.load(t, at + 96)
+        std.simd.u8x16.load(t, at + 128)
+        std.simd.u8x16.load(t, at + 160)
+        std.simd.u8x16.load(t, at + 192)
+        std.simd.u8x16.load(t, at + 224)
+    ]
+    thin_half(v, f) { w =>
+        w[0].store(mut t, at + 64)
+        w[1].store(mut t, at + 96)
+        w[2].store(mut t, at + 128)
+        w[3].store(mut t, at + 160)
+        moved()
+    }
+}
+
+/// `thick` on the first 8 lines of a strip. Returns whether anything moved.
+@inline @overflow(wrap)
+priv fn thick_lines(mut t: [u8; 2048], f: Force, then: bool -> ()) {
+    let moved = false
+    let v = [
+        std.simd.u8x32.load(t, 0)
+        std.simd.u8x32.load(t, 32)
+        std.simd.u8x32.load(t, 64)
+        std.simd.u8x32.load(t, 96)
+        std.simd.u8x32.load(t, 128)
+        std.simd.u8x32.load(t, 160)
+        std.simd.u8x32.load(t, 192)
+        std.simd.u8x32.load(t, 224)
+    ]
+    thick(v, f) { w =>
+        w[0].store(mut t, 32)
+        w[1].store(mut t, 64)
+        w[2].store(mut t, 96)
+        w[3].store(mut t, 128)
+        w[4].store(mut t, 160)
+        w[5].store(mut t, 192)
+        moved = true
+    }
+    then(moved)
+}
+
+/// Turns the 8 lines of a strip at `from`, which hold places 0 and 8, 1 and 9 and so on in turn, into 8 lines at `to` with
+/// all the first bytes, all the second and so on.
+@inline @overflow(wrap)
+priv fn turned(mut t: [u8; 2048], from: u64, to: u64, done: () -> ()) {
+    let a = from & 1792
+    let b = to & 1792
+    let a0 = std.simd.u8x32.load(t, a)
+    let a1 = std.simd.u8x32.load(t, a + 32)
+    let a2 = std.simd.u8x32.load(t, a + 64)
+    let a3 = std.simd.u8x32.load(t, a + 96)
+    let a4 = std.simd.u8x32.load(t, a + 128)
+    let a5 = std.simd.u8x32.load(t, a + 160)
+    let a6 = std.simd.u8x32.load(t, a + 192)
+    let a7 = std.simd.u8x32.load(t, a + 224)
+    zip_low(a0, a4) { b0 => zip_high(a0, a4) { b1 => zip_low(a1, a5) { b2 => zip_high(a1, a5) { b3 =>
+        zip_low(a2, a6) { b4 => zip_high(a2, a6) { b5 => zip_low(a3, a7) { b6 => zip_high(a3, a7) { b7 =>
+        zip_low(b0, b4) { c0 => zip_high(b0, b4) { c1 => zip_low(b1, b5) { c2 => zip_high(b1, b5) { c3 =>
+            zip_low(b2, b6) { c4 => zip_high(b2, b6) { c5 => zip_low(b3, b7) { c6 => zip_high(b3, b7) { c7 =>
+            zip_low(c0, c4) { d0 => zip_high(c0, c4) { d1 => zip_low(c1, c5) { d2 => zip_high(c1, c5) { d3 =>
+                zip_low(c2, c6) { d4 => zip_high(c2, c6) { d5 => zip_low(c3, c7) { d6 => zip_high(c3, c7) { d7 =>
+                d0.store(mut t, b)
+                d1.store(mut t, b + 32)
+                d2.store(mut t, b + 64)
+                d3.store(mut t, b + 96)
+                d4.store(mut t, b + 128)
+                d5.store(mut t, b + 160)
+                d6.store(mut t, b + 192)
+                d7.store(mut t, b + 224)
+            } } } } } } } }
+        } } } } } } } }
+    } } } } } } } }
+    done()
+}
+
 @inline(never) @overflow(wrap)
-priv fn level_edge(mut p: [u8], a: u64, b: u64, stride: u64, f: Force, wide: bool) {
-    let v = [std.simd.u8x16.splat(0); 8]
-    for i in 0..8 { pair(p, a + i * stride - 4 * stride, b + i * stride - 4 * stride) { x => v[i] = x } }
-    if !smooth(mut v, f, wide) { return }
-    for i in 1..7 {
-        let t = v[i].to_array()
-        std.bytes.store_u64_le_slice(mut p, a + i * stride - 4 * stride, std.bytes.load_u64_le(t, 0))
-        std.bytes.store_u64_le_slice(mut p, b + i * stride - 4 * stride, std.bytes.load_u64_le(t, 8))
-    }
+priv fn turn(mut t: [u8; 2048], from: u64, to: u64) {
+    let _done = false
+    turned(mut t, from, to) { _done = true }
 }
 
-/// The same for the vertical edge left of two columns of 8.
+/// The four places in a picture where a macroblock's rows start: luma rows 0 and 8, then each chroma plane.
+@derive(Copy)
+priv struct Corner { y: u64, u: u64, v: u64, stride: u64 }
+
+/// Filters the left edge of a macroblock alone.
 @inline(never) @overflow(wrap)
-priv fn upright_edge(mut p: [u8], a: u64, b: u64, stride: u64, f: Force, wide: bool) {
-    let v = [std.simd.u8x16.splat(0); 8]
-    for i in 0..8 {
-        let at = (if i < 4 { a } else { b }) + (i & 3) * 2 * stride - 4
-        pair(p, at, at + stride) { x => v[i] = x }
+priv fn filter_left(mut p: [u8], c: Corner, f: Force, mut t: [u8; 2048]) {
+    if p.len() < 16 { return }
+    let last = p.len() - 16
+    let _done = false
+    let y = c.y - 4
+    let u = c.u - 4
+    let v = c.v - 4
+    let at: u64 = 0
+    while at < 256 {
+        let b = y + 8 * c.stride
+        if y > last || b > last || u > last || v > last { return }
+        both(p, y, u) { a => both(p, b, v) { b => zip_low(a, b) { x => x.store(mut t, NEAR + at) } } }
+        y += c.stride
+        u += c.stride
+        v += c.stride
+        at += 32
     }
-    let w = v
-    deal(v, mut w)
-    deal(w, mut v)
-    deal(v, mut w)
-    deal(w, mut v)
-    if !smooth(mut v, f, wide) { return }
-    deal(v, mut w)
-    deal(w, mut v)
-    deal(v, mut w)
-    for i in 0..8 {
-        let at = (if i < 4 { a } else { b }) + (i & 3) * 2 * stride - 4
-        let t = w[i].to_array()
-        std.bytes.store_u64_le_slice(mut p, at, std.bytes.load_u64_le(t, 0))
-        std.bytes.store_u64_le_slice(mut p, at + stride, std.bytes.load_u64_le(t, 8))
+    turned(mut t, NEAR, 0) { _done = true }
+    let moved = false
+    if f.simple { moved = edges_simple(mut t, Smoothing { thick: f }, true, false) } else { thick_lines(mut t, f) { m => moved = m } }
+    if !moved { return }
+    turned(mut t, 0, NEAR) { _done = true }
+    y = c.y - 4
+    u = c.u - 4
+    at = 0
+    while at < 256 {
+        let b = y + c.stride
+        let v = u + c.stride
+        if y > last || b > last || u > last || v > last { return }
+        std.bytes.store_u64_le_slice(mut p, y, std.bytes.load_u64_le(t, NEAR + at))
+        std.bytes.store_u64_le_slice(mut p, b, std.bytes.load_u64_le(t, NEAR + at + 8))
+        std.bytes.store_u64_le_slice(mut p, u, std.bytes.load_u64_le(t, NEAR + at + 16))
+        std.bytes.store_u64_le_slice(mut p, v, std.bytes.load_u64_le(t, NEAR + at + 24))
+        y = b + c.stride
+        u = if at == 96 { c.v - 4 } else { v + c.stride }
+        at += 32
     }
 }
 
-/// Filters one macroblock: its luma at `y`, its chroma at `u` and `v`. `level` is 1 to 63; `inside` adds the edges
-/// between its own blocks.
+/// Filters the upper edge of a macroblock alone.
+@inline(never) @overflow(wrap)
+priv fn filter_top(mut p: [u8], c: Corner, f: Force, mut t: [u8; 2048]) {
+    let _done = false
+    gathered(p, c, 0, 8, mut t) { _done = true }
+    let moved = false
+    if f.simple { moved = edges_simple(mut t, Smoothing { thick: f }, true, false) } else { thick_lines(mut t, f) { m => moved = m } }
+    if moved { scattered(mut p, c, 1, 7, mut t) { _done = true } }
+}
+
+/// Reads the whole macroblock and 4 columns left of it. Lines 12 to 15 hold luma columns 8 to 11, then 12 to 15, which also
+/// go to lines 16 to 19.
+@inline(never) @overflow(wrap)
+priv fn stand(p: [u8], c: Corner, mut t: [u8; 2048]) {
+    if p.len() < 16 { return }
+    let last = p.len() - 16
+    let y = c.y
+    let u = c.u - 4
+    let v = c.v - 4
+    let to: u64 = 0
+    while to < 256 {
+        let b = y + 8 * c.stride
+        if y > last || b > last || u > last || v > last || y < 4 || b < 4 { return }
+        // 12 bytes of chroma and the last 4 columns of luma, which would not fit the 16 bytes of luma before them.
+        let q = [0u8; 64]
+        std.simd.u8x16.load(p, y - 4).store(mut q, 0)
+        std.simd.u8x16.load(p, u).store(mut q, 16)
+        std.bytes.store_u32_le_slice(mut q, 28, std.bytes.load_u32_le(p, y + 12))
+        std.simd.u8x16.load(p, b - 4).store(mut q, 32)
+        std.simd.u8x16.load(p, v).store(mut q, 48)
+        std.bytes.store_u32_le_slice(mut q, 60, std.bytes.load_u32_le(p, b + 12))
+        let a = std.simd.u8x32.load(q, 0)
+        let b = std.simd.u8x32.load(q, 32)
+        zip_low(a, b) { x => x.store(mut t, NEAR + to) }
+        zip_high(a, b) { x => x.store(mut t, FAR + to) }
+        y += c.stride
+        u += c.stride
+        v += c.stride
+        to += 32
+    }
+    turn(mut t, NEAR, 0)
+    turn(mut t, FAR, 256)
+    for i in 0..4 { std.simd.u8x16.load(t, 400 + i * 32).store(mut t, 512 + i * 32) }
+}
+
+/// Takes what `stand` read back to rows: the 4 columns left of the macroblock into the picture, if `left`, and the rest to the
+/// strip's lines from the 5th, ready for the edges between rows.
+@inline(never) @overflow(wrap)
+priv fn lie(mut p: [u8], c: Corner, left: bool, mut t: [u8; 2048]) {
+    for i in 0..4 { std.simd.u8x16.load(t, 512 + i * 32).store(mut t, 400 + i * 32) }
+    for i in 0..8 {
+        let a = std.simd.u8x32.load(t, i * 32)
+        let b = std.simd.u8x32.load(t, 256 + i * 32)
+        zip_low(a, b) { x => x.store(mut t, NEAR + i * 32) }
+        zip_high(a, b) { x => x.store(mut t, FAR + i * 32) }
+    }
+    turn(mut t, NEAR, NEAR)
+    turn(mut t, FAR, FAR)
+    let at: u64 = 0
+    while at < 256 {
+        let q = [0u8; 32]
+        std.simd.u8x16.load(t, NEAR + at + 4).store(mut q, 0)
+        std.bytes.store_u32_le_slice(mut q, 12, std.bytes.load_u32_le(t, NEAR + at + 28))
+        std.bytes.store_u64_le_slice(mut q, 16, std.bytes.load_u64_le(t, NEAR + at + 20))
+        std.bytes.store_u64_le_slice(mut q, 24, std.bytes.load_u64_le(t, FAR + at + 20))
+        std.simd.u8x32.load(q, 0).store(mut t, 128 + at)
+        let r = [0u8; 16]
+        std.simd.u8x16.load(t, FAR + at + 4).store(mut r, 0)
+        std.bytes.store_u32_le_slice(mut r, 12, std.bytes.load_u32_le(t, FAR + at + 28))
+        std.simd.u8x16.load(r, 0).store(mut t, 384 + at)
+        at += 32
+    }
+    if !left || p.len() < 16 { return }
+    let last = p.len() - 16
+    let y = c.y - 4
+    let u = c.u - 4
+    let v = c.v - 4
+    at = 0
+    while at < 256 {
+        let b = y + 8 * c.stride
+        if y > last || b > last || u > last || v > last { return }
+        std.bytes.store_u32_le_slice(mut p, y, std.bytes.load_u32_le(t, NEAR + at))
+        std.bytes.store_u32_le_slice(mut p, b, std.bytes.load_u32_le(t, FAR + at))
+        std.bytes.store_u32_le_slice(mut p, u, std.bytes.load_u32_le(t, NEAR + at + 16))
+        std.bytes.store_u32_le_slice(mut p, v, std.bytes.load_u32_le(t, FAR + at + 16))
+        y += c.stride
+        u += c.stride
+        v += c.stride
+        at += 32
+    }
+}
+
+/// Reads lines `from` up to `to` of the strip for edges between rows; line 4 is the macroblock's first row.
+@inline @overflow(wrap)
+priv fn gathered(p: [u8], c: Corner, from: u64, to: u64, mut t: [u8; 2048], done: () -> ()) {
+    if p.len() < 16 { return }
+    let last = p.len() - 16
+    let back = c.stride * 4 - from * c.stride
+    let y = c.y - back
+    let u = c.u - back
+    let v = c.v - back
+    let i = from
+    while i < to {
+        if y > last { return }
+        std.simd.u8x16.load(p, y).store(mut t, (i & 31) * 32)
+        if i < 12 {
+            if u > last || v > last { return }
+            eights(p, u, v) { x => x.store(mut t, (i & 31) * 32 + 16) }
+        }
+        y += c.stride
+        u += c.stride
+        v += c.stride
+        i += 1
+    }
+    done()
+}
+
+@inline(never) @overflow(wrap)
+priv fn gather(p: [u8], c: Corner, from: u64, to: u64, mut t: [u8; 2048]) {
+    let _done = false
+    gathered(p, c, from, to, mut t) { _done = true }
+}
+
+/// Writes lines `from` up to `to` of the strip back.
+@inline @overflow(wrap)
+priv fn scattered(mut p: [u8], c: Corner, from: u64, to: u64, mut t: [u8; 2048], done: () -> ()) {
+    if p.len() < 16 { return }
+    let last = p.len() - 16
+    let back = c.stride * 4 - from * c.stride
+    let y = c.y - back
+    let u = c.u - back
+    let v = c.v - back
+    let i = from
+    while i < to {
+        if y > last { return }
+        std.simd.u8x16.load(t, (i & 31) * 32).store(mut p, y)
+        if i < 12 {
+            if u > last || v > last { return }
+            std.bytes.store_u64_le_slice(mut p, u, std.bytes.load_u64_le(t, (i & 31) * 32 + 16))
+            std.bytes.store_u64_le_slice(mut p, v, std.bytes.load_u64_le(t, (i & 31) * 32 + 24))
+        }
+        y += c.stride
+        u += c.stride
+        v += c.stride
+        i += 1
+    }
+    done()
+}
+
+@inline(never) @overflow(wrap)
+priv fn scatter(mut p: [u8], c: Corner, from: u64, to: u64, mut t: [u8; 2048]) {
+    let _done = false
+    scattered(mut p, c, from, to, mut t) { _done = true }
+}
+
+/// How a macroblock of one level is filtered: at its outer edges, and between its own blocks.
+@derive(Copy)
+priv struct Smoothing { thick: Force = Force {}, thin: Force = Force {} }
+
+/// `level` is up to 63.
 @overflow(wrap)
-priv fn filter_block(
-    mut p: [u8], y: u64, u: u64, v: u64, stride: u64, first_col: bool, first_row: bool
-    level: u8, sharpness: u8, simple: bool, key: bool, inside: bool
-) {
+priv fn smoothing(level: u8, sharpness: u8, simple: bool, key: bool) -> Smoothing {
     let inner = level >> (if sharpness > 4 { 2u8 } else if sharpness > 0 { 1 } else { 0 })
     if sharpness > 0 && inner > 9 - sharpness { inner = 9 - sharpness }
     if inner < 1 { inner = 1 }
     let detail: u8 = if level >= 40 { 2 } else if level >= 15 { 1 } else { 0 }
     if !key && level >= 20 { detail += 1 }
-    let thin = Force { edge: level * 2 + inner, inner, detail, simple }
-    let thick = Force { edge: level * 2 + 4 + inner, inner, detail, simple }
-    if !first_col {
-        upright_edge(mut p, y, y + 8 * stride, stride, thick, !simple)
-        if !simple { upright_edge(mut p, u, v, stride, thick, true) }
+    Smoothing {
+        thick: Force { edge: level * 2 + 4 + inner, inner, detail, simple }
+        thin: Force { edge: level * 2 + inner, inner, detail, simple }
     }
-    if inside {
-        for i in [4u64, 8, 12] { upright_edge(mut p, y + i, y + i + 8 * stride, stride, thin, false) }
-        if !simple { upright_edge(mut p, u + 4, v + 4, stride, thin, false) }
+}
+
+/// Filters the 4 edges of a strip, or the 3 inner ones. Returns whether anything moved.
+@inline(never) @overflow(wrap)
+priv fn edges(mut t: [u8; 2048], s: Smoothing, outer: bool) -> bool {
+    let moved = false
+    if outer { thick_lines(mut t, s.thick) { m => moved = m } }
+    let v = [
+        std.simd.u8x32.load(t, 128)
+        std.simd.u8x32.load(t, 160)
+        std.simd.u8x32.load(t, 192)
+        std.simd.u8x32.load(t, 224)
+        std.simd.u8x32.load(t, 256)
+        std.simd.u8x32.load(t, 288)
+        std.simd.u8x32.load(t, 320)
+        std.simd.u8x32.load(t, 352)
+    ]
+    thin(v, s.thin) { w =>
+        w[0].store(mut t, 192)
+        w[1].store(mut t, 224)
+        w[2].store(mut t, 256)
+        w[3].store(mut t, 288)
+        moved = true
     }
-    if !first_row {
-        level_edge(mut p, y, y + 8, stride, thick, !simple)
-        if !simple { level_edge(mut p, u, v, stride, thick, true) }
+    thin_luma(mut t, 256, s.thin) { moved = true }
+    thin_luma(mut t, 384, s.thin) { moved = true }
+    moved
+}
+
+/// The same for the simple filter, which leaves chroma alone and treats all edges alike but for the limit.
+@inline(never) @overflow(wrap)
+priv fn edges_simple(mut t: [u8; 2048], s: Smoothing, outer: bool, inside: bool) -> bool {
+    let moved = false
+    for i in 0..4 {
+        if if i == 0 { outer } else { inside } { thin_luma(mut t, (i & 3) * 128, if i == 0 { s.thick } else { s.thin }) { moved = true } }
     }
-    if inside {
-        for i in [4u64, 8, 12] { level_edge(mut p, y + i * stride, y + i * stride + 8, stride, thin, false) }
-        if !simple { level_edge(mut p, u + 4 * stride, v + 4 * stride, stride, thin, false) }
+    moved
+}
+
+/// Filters one macroblock.
+@inline(never)
+priv fn filter_block(mut p: [u8], c: Corner, first_col: bool, first_row: bool, s: Smoothing, inside: bool, mut t: [u8; 2048]) {
+    let above: u64 = if first_row { 4 } else { 0 }
+    if !inside {
+        if !first_col { filter_left(mut p, c, s.thick, mut t) }
+        if !first_row { filter_top(mut p, c, s.thick, mut t) }
+        return
     }
+    stand(p, c, mut t)
+    let turned = if s.thin.simple { edges_simple(mut t, s, !first_col, true) } else { edges(mut t, s, !first_col) }
+    if turned {
+        lie(mut p, c, !first_col, mut t)
+        gather(p, c, above, 4, mut t)
+    } else {
+        gather(p, c, above, 20, mut t)
+    }
+    let moved = if s.thin.simple { edges_simple(mut t, s, !first_row, true) } else { edges(mut t, s, !first_row) }
+    if moved || turned { scatter(mut p, c, if first_row { 4 } else { 1 }, 20, mut t) }
 }

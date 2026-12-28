@@ -1,0 +1,220 @@
+/// The residual: what is added to a prediction.
+///
+/// `Decoder.coef` holds a macroblock's coefficients in groups of 64: 4 groups of luma, one for each row of blocks, then 2 with
+/// the upper blocks of both chroma planes and the lower ones. A group is 4 rows of 16, so that one row of all its blocks
+/// is one vector; the inverse transform leaves the residual in the same places. The luma averages follow, at `AVERAGES`,
+/// spaced like the first block of a group. All are zero between macroblocks.
+namespace vp8
+
+priv const AVERAGES: u64 = 384
+
+/// Like `zip_low` and `zip_high`, but 2, 4 or 8 bytes at a time.
+@inline @overflow(wrap)
+priv fn zip16_low(a: simd<u8, 32>, b: simd<u8, 32>, then: simd<u8, 32> -> ()) {
+    then(
+        a.swizzle(std.simd.u8x32.from_array([0, 1, 128, 128, 2, 3, 128, 128, 4, 5, 128, 128, 6, 7, 128, 128, 0, 1, 128, 128, 2, 3, 128, 128, 4, 5, 128, 128, 6, 7, 128, 128]))
+            | b.swizzle(std.simd.u8x32.from_array([128, 128, 0, 1, 128, 128, 2, 3, 128, 128, 4, 5, 128, 128, 6, 7, 128, 128, 0, 1, 128, 128, 2, 3, 128, 128, 4, 5, 128, 128, 6, 7]))
+    )
+}
+
+@inline @overflow(wrap)
+priv fn zip16_high(a: simd<u8, 32>, b: simd<u8, 32>, then: simd<u8, 32> -> ()) {
+    then(
+        a.swizzle(std.simd.u8x32.from_array([8, 9, 128, 128, 10, 11, 128, 128, 12, 13, 128, 128, 14, 15, 128, 128, 8, 9, 128, 128, 10, 11, 128, 128, 12, 13, 128, 128, 14, 15, 128, 128]))
+            | b.swizzle(std.simd.u8x32.from_array([128, 128, 8, 9, 128, 128, 10, 11, 128, 128, 12, 13, 128, 128, 14, 15, 128, 128, 8, 9, 128, 128, 10, 11, 128, 128, 12, 13, 128, 128, 14, 15]))
+    )
+}
+
+@inline @overflow(wrap)
+priv fn zip32_low(a: simd<u8, 32>, b: simd<u8, 32>, then: simd<u8, 32> -> ()) {
+    then(
+        a.swizzle(std.simd.u8x32.from_array([0, 1, 2, 3, 128, 128, 128, 128, 4, 5, 6, 7, 128, 128, 128, 128, 0, 1, 2, 3, 128, 128, 128, 128, 4, 5, 6, 7, 128, 128, 128, 128]))
+            | b.swizzle(std.simd.u8x32.from_array([128, 128, 128, 128, 0, 1, 2, 3, 128, 128, 128, 128, 4, 5, 6, 7, 128, 128, 128, 128, 0, 1, 2, 3, 128, 128, 128, 128, 4, 5, 6, 7]))
+    )
+}
+
+@inline @overflow(wrap)
+priv fn zip32_high(a: simd<u8, 32>, b: simd<u8, 32>, then: simd<u8, 32> -> ()) {
+    then(
+        a.swizzle(std.simd.u8x32.from_array([8, 9, 10, 11, 128, 128, 128, 128, 12, 13, 14, 15, 128, 128, 128, 128, 8, 9, 10, 11, 128, 128, 128, 128, 12, 13, 14, 15, 128, 128, 128, 128]))
+            | b.swizzle(std.simd.u8x32.from_array([128, 128, 128, 128, 8, 9, 10, 11, 128, 128, 128, 128, 12, 13, 14, 15, 128, 128, 128, 128, 8, 9, 10, 11, 128, 128, 128, 128, 12, 13, 14, 15]))
+    )
+}
+
+@inline @overflow(wrap)
+priv fn zip64_low(a: simd<u8, 32>, b: simd<u8, 32>, then: simd<u8, 32> -> ()) {
+    then(
+        a.swizzle(std.simd.u8x32.from_array([0, 1, 2, 3, 4, 5, 6, 7, 128, 128, 128, 128, 128, 128, 128, 128, 0, 1, 2, 3, 4, 5, 6, 7, 128, 128, 128, 128, 128, 128, 128, 128]))
+            | b.swizzle(std.simd.u8x32.from_array([128, 128, 128, 128, 128, 128, 128, 128, 0, 1, 2, 3, 4, 5, 6, 7, 128, 128, 128, 128, 128, 128, 128, 128, 0, 1, 2, 3, 4, 5, 6, 7]))
+    )
+}
+
+@inline @overflow(wrap)
+priv fn zip64_high(a: simd<u8, 32>, b: simd<u8, 32>, then: simd<u8, 32> -> ()) {
+    then(
+        a.swizzle(std.simd.u8x32.from_array([8, 9, 10, 11, 12, 13, 14, 15, 128, 128, 128, 128, 128, 128, 128, 128, 8, 9, 10, 11, 12, 13, 14, 15, 128, 128, 128, 128, 128, 128, 128, 128]))
+            | b.swizzle(std.simd.u8x32.from_array([128, 128, 128, 128, 128, 128, 128, 128, 8, 9, 10, 11, 12, 13, 14, 15, 128, 128, 128, 128, 128, 128, 128, 128, 8, 9, 10, 11, 12, 13, 14, 15]))
+    )
+}
+
+@inline @overflow(wrap)
+priv fn as_bytes(v: simd<i16, 16>, then: simd<u8, 32> -> ()) {
+    let t = [0u8; 32]
+    v.store(mut t, 0)
+    then(std.simd.u8x32.load(t, 0))
+}
+
+@inline @overflow(wrap)
+priv fn as_words(v: simd<u8, 32>, then: simd<i16, 16> -> ()) {
+    let t = [0u8; 32]
+    v.store(mut t, 0)
+    then(std.simd.i16x16.load(t, 0))
+}
+
+/// Rows to columns within each 4x4 block of a group.
+@inline @overflow(wrap)
+priv fn transpose(r: [simd<i16, 16>; 4], then: [simd<i16, 16>; 4] -> ()) {
+    as_bytes(r[0]) { a => as_bytes(r[1]) { b => as_bytes(r[2]) { c => as_bytes(r[3]) { d =>
+        zip16_low(a, b) { e => zip16_high(a, b) { f => zip16_low(c, d) { g => zip16_high(c, d) { h =>
+            zip32_low(e, g) { i => zip32_high(e, g) { k => zip32_low(f, h) { l => zip32_high(f, h) { m =>
+                zip64_low(i, l) { w => zip64_high(i, l) { x => zip64_low(k, m) { y => zip64_high(k, m) { z =>
+                    as_words(w) { n => as_words(x) { o => as_words(y) { p => as_words(z) { q => then([n, o, p, q]) } } } }
+                } } } }
+            } } } }
+        } } } }
+    } } } }
+}
+
+/// One direction of the inverse transform, in 16-bit steps that wrap as libvpx's do.
+@inline @overflow(wrap)
+priv fn half(r: [simd<i16, 16>; 4], then: [simd<i16, 16>; 4] -> ()) {
+    let a = r[0] + r[2]
+    let b = r[0] - r[2]
+    // The sine, 35468, is past an i16: take 65536 off and add the whole back.
+    high(r[1], -30068) { s1 => high(r[3], 20091) { c3 => high(r[1], 20091) { c1 => high(r[3], -30068) { s3 =>
+        let c = s1 + r[1] - r[3] - c3
+        let d = r[1] + c1 + s3 + r[3]
+        then([a + d, b + c, b - c, a - d])
+    } } } }
+}
+
+/// Transforms group `g` in place.
+@inline(never) @overflow(wrap)
+priv fn invert(mut coef: [i16; 512], g: u64) {
+    let at = (g & 7) * 64
+    let r = [
+        std.simd.i16x16.load_slice(coef, at), std.simd.i16x16.load_slice(coef, at + 16)
+        std.simd.i16x16.load_slice(coef, at + 32), std.simd.i16x16.load_slice(coef, at + 48)
+    ]
+    half(r) { h => transpose(h) { t =>
+        half([t[0] + std.simd.i16x16.splat(4), t[1], t[2], t[3]]) { w => transpose(w) { e =>
+            let three = std.simd.i16x16.splat(3)
+            (e[0] >> three).store_slice(mut coef, at)
+            (e[1] >> three).store_slice(mut coef, at + 16)
+            (e[2] >> three).store_slice(mut coef, at + 32)
+            (e[3] >> three).store_slice(mut coef, at + 48)
+        } }
+    } }
+}
+
+/// The same for a group whose blocks have at most their first coefficients.
+@inline(never) @overflow(wrap)
+priv fn invert_flat(mut coef: [i16; 512], g: u64) {
+    let at = (g & 7) * 64
+    as_bytes((std.simd.i16x16.load_slice(coef, at) + std.simd.i16x16.splat(4)) >> std.simd.i16x16.splat(3)) { b =>
+        as_words(b.swizzle(std.simd.u8x32.from_array([0, 1, 0, 1, 0, 1, 0, 1, 8, 9, 8, 9, 8, 9, 8, 9, 0, 1, 0, 1, 0, 1, 0, 1, 8, 9, 8, 9, 8, 9, 8, 9]))) { v =>
+            v.store_slice(mut coef, at)
+            v.store_slice(mut coef, at + 16)
+            v.store_slice(mut coef, at + 32)
+            v.store_slice(mut coef, at + 48)
+        }
+    }
+}
+
+/// Adds group `g`, once transformed, to 4 rows of two runs of 8 pixels from `a` and `b`, and clears it.
+@inline(never) @overflow(wrap)
+priv fn add_group(mut coef: [i16; 512], g: u64, mut out: [u8], a: u64, b: u64, stride: u64) {
+    if out.len() < 8 { return }
+    let last = out.len() - 8
+    let at = (g & 7) * 64
+    let end = at + 64
+    let x = a
+    let y = b
+    while at < end {
+        if x > last || y > last { return }
+        let i = at & 496
+        let p = std.simd.u8x16.splat(0)
+        eights(out, x, y) { v => p = v }
+        pack(std.simd.i16x16.widen_u8(p) + std.simd.i16x16.load_slice(coef, i)) { q =>
+            let t = std.simd.u8x16.to_array(q)
+            std.bytes.store_u64_le_slice(mut out, x, std.bytes.load_u64_le(t, 0))
+            std.bytes.store_u64_le_slice(mut out, y, std.bytes.load_u64_le(t, 8))
+        }
+        std.simd.i16x16.splat(0).store_slice(mut coef, i)
+        x += stride
+        y += stride
+        at += 16
+    }
+}
+
+/// Adds block `k` of luma group `g`, once transformed, to 4 by 4 pixels, and leaves it.
+@inline(never) @overflow(wrap)
+priv fn add_block(coef: [i16; 512], g: u64, k: u64, mut out: [u8], to: u64, stride: u64) {
+    if out.len() < 4 { return }
+    let last = out.len() - 4
+    let b = to + stride
+    let c = b + stride
+    let d = c + stride
+    if to > last || b > last || c > last || d > last { return }
+    let p = [0u8; 16]
+    std.bytes.store_u32_le_slice(mut p, 0, std.bytes.load_u32_le(out, to))
+    std.bytes.store_u32_le_slice(mut p, 4, std.bytes.load_u32_le(out, b))
+    std.bytes.store_u32_le_slice(mut p, 8, std.bytes.load_u32_le(out, c))
+    std.bytes.store_u32_le_slice(mut p, 12, std.bytes.load_u32_le(out, d))
+    // The first 4 words of each row, two rows to a half.
+    let at = (g & 3) * 64 + (k & 3) * 4
+    let upper = [0u8; 32]
+    let lower = [0u8; 32]
+    std.simd.i16x8.load_slice(coef, at).store(mut upper, 0)
+    std.simd.i16x8.load_slice(coef, at + 32).store(mut upper, 16)
+    std.simd.i16x8.load_slice(coef, at + 16).store(mut lower, 0)
+    std.simd.i16x8.load_slice(coef, at + 48).store(mut lower, 16)
+    let sum = std.simd.i16x16.widen_u8(std.simd.u8x16.load(p, 0))
+    zip64_low(std.simd.u8x32.load(upper, 0), std.simd.u8x32.load(lower, 0)) { r => as_words(r) { w => sum = sum + w } }
+    pack(sum) { v => put4(v, mut out, to, stride) }
+}
+
+/// Spreads the luma averages over the first coefficients of the 16 luma blocks, and clears them.
+@inline(never) @overflow(wrap)
+priv fn spread(mut coef: [i16; 512], count: u8) {
+    let v = AVERAGES
+    if count <= 1 {
+        let flat = (coef[v] + 3) >> 3
+        coef[v] = 0
+        for i in 0..4 { for k in 0..4 { coef[i * 64 + k * 4] = flat } }
+        return
+    }
+    let t = [0i16; 16]
+    for i in 0..4 {
+        let a = coef[v + i] + coef[v + 48 + i]
+        let b = coef[v + 16 + i] + coef[v + 32 + i]
+        let c = coef[v + 16 + i] - coef[v + 32 + i]
+        let d = coef[v + i] - coef[v + 48 + i]
+        t[i] = a + b
+        t[4 + i] = c + d
+        t[8 + i] = a - b
+        t[12 + i] = d - c
+    }
+    for i in 0..4 {
+        let r = i * 4
+        let a = t[r] + t[r + 3]
+        let b = t[r + 1] + t[r + 2]
+        let c = t[r + 1] - t[r + 2]
+        let d = t[r] - t[r + 3]
+        coef[r * 16] = (a + b + 3) >> 3
+        coef[r * 16 + 4] = (c + d + 3) >> 3
+        coef[r * 16 + 8] = (a - b + 3) >> 3
+        coef[r * 16 + 12] = (d - c + 3) >> 3
+        for k in 0..4 { coef[v + i * 16 + k] = 0 }
+    }
+}

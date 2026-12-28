@@ -11,7 +11,6 @@ priv struct Vector { y: i16 = 0, x: i16 = 0 }
 priv const NONE: Vector = Vector { y: 0, x: 0 }
 
 priv const INTRA: [Mode; 5] = [.Dc, .Vertical, .Horizontal, .Gradient, .Sub]
-priv const MOVES: [Mode; 5] = [.Zero, .Nearest, .Near, .New, .Split]
 
 /// One macroblock. `source` is 0 for prediction from this frame, else which reference: 1 last, 2 golden, 3 alternate.
 @derive(Copy)
@@ -22,16 +21,6 @@ priv struct Block {
     vector: Vector = Vector {}
     skip: bool = false
     segment: u8 = 0
-}
-
-/// What a macroblock leaves for the ones below and to its right.
-@derive(Copy)
-priv struct Trace {
-    block: Block = Block {}
-    vectors: [Vector; 4] = [Vector {}; 4]
-    submodes: [u8; 4] = [0; 4]
-    /// Which edge blocks had coefficients: 4 of luma, 2 each of chroma, then the block of luma averages.
-    filled: [u8; 9] = [0; 9]
 }
 
 /// What a frame header says about reading its macroblocks.
@@ -46,8 +35,6 @@ priv struct Reading {
     golden: u8 = 0
     /// For each reference, whether its vectors point the other way in time.
     flipped: [bool; 4] = [false; 4]
-    level: i32
-    version: u32
 }
 
 /// Probabilities that carry over from frame to frame.
@@ -75,20 +62,46 @@ priv fn hold(r: Reach, v: Vector) -> Vector {
     Vector { y: limit(v.y.to_i32(), r.top, r.bottom).to_i16(), x: limit(v.x.to_i32(), r.left, r.right).to_i16() }
 }
 
-@overflow(wrap)
+/// One part of a new vector.
+@inline(never) @overflow(wrap)
 priv fn component(mut b: Bits, p: [u8]) -> i16 {
+    let odds = p[..19]
+    let s = b.state
+    let data = b.data
+    let _done = false
+    let set = false
     let n: i32 = 0
-    if read(mut b, p[0]) {
-        for i in [0u8, 1, 2, 9, 8, 7, 6, 5, 4] {
-            if read(mut b, p[9 + i.to_u64()]) { n += 1i32 << i.to_i32() }
+    if s.have < 32 { refill(data, mut s) { _done = true } }
+    decide(mut s, odds[0]) { v => set = v }
+    if set {
+        // Bits 0 to 2, then 9 down to 4, then bit 3, which is sure to be 1 if no higher one is.
+        let i: u64 = 0
+        while i < 9 {
+            let bit = (0x4567_8921_0u64 >> (i * 4)) & 15
+            if s.have < 8 { refill(data, mut s) { _done = true } }
+            decide(mut s, odds[9 + bit]) { v => if v { n |= 1i32 << bit.to_i32() } }
+            i += 1
         }
-        if n & 0xfff0 == 0 || read(mut b, p[12]) { n += 8 }
+        if s.have < 16 { refill(data, mut s) { _done = true } }
+        if n & 0xfff0 == 0 { n += 8 } else { decide(mut s, odds[12]) { v => if v { n += 8 } } }
     } else {
-        n = walk(mut b, SMALL_MV_TREE, p[2..9]).to_i32()
+        // Three choices down a tree of 7.
+        let i: u64 = 1
+        while i < 8 {
+            decide(mut s, odds[SMALL_MV_AT[i & 7].to_u64()]) { v => i = i * 2 + (if v { 1 } else { 0 }) }
+        }
+        n = (i - 8).to_i32()
     }
-    if n != 0 && read(mut b, p[1]) { n = -n }
+    if n != 0 {
+        if s.have < 8 { refill(data, mut s) { _done = true } }
+        decide(mut s, odds[1]) { v => if v { n = -n } }
+    }
+    b.state = s
     (n * 2).to_i16()
 }
+
+/// Where the probability of each choice in the tree of small vectors lies, the choices numbered 1, then 2 and 3, then 4 to 7.
+priv const SMALL_MV_AT: [u8; 8] = [0, 2, 3, 6, 4, 5, 7, 8]
 
 /// `start` plus a vector read from the stream.
 @overflow(wrap)
@@ -101,43 +114,40 @@ priv fn moved(mut b: Bits, p: [u8], start: Vector) -> Vector {
 @derive(Copy)
 priv struct Guess { vectors: [Vector; 4], counts: [u8; 4] }
 
+/// Counts one neighbour into `g`, whose latest vector is at `at`, without branches, as there is no guessing them.
+@inline @overflow(wrap)
+priv fn count(mut g: Guess, mut at: u64, b: Block, weight: u8, flip: bool, flipped: [bool; 4]) {
+    let v = b.vector
+    let moves = v != NONE
+    if flipped[(b.source & 3).to_u64()] != flip { v = Vector { y: -v.y, x: -v.x } }
+    let last = g.vectors[at & 3]
+    let new = moves && v != last
+    at += if new { 1 } else { 0 }
+    g.vectors[at & 3] = if new { v } else { last }
+    g.counts[if moves { at & 3 } else { 0 }] += if b.source != 0 { weight } else { 0 }
+}
+
 /// Ranks the vectors of three neighbours: 0 is the one new vectors start from, 1 the likeliest, 2 the runner-up. The
-/// counts choose the probabilities `MOTION_TREE` is read with.
-@overflow(wrap)
-priv fn guess(near: [Block; 3], flip: bool, flipped: [bool; 4]) -> Guess {
-    let v = [Vector {}; 4]
-    let n = [0u8; 4]
+/// counts choose the probabilities the mode is read with. A neighbour predicted from this frame has no vector.
+@inline(never) @overflow(wrap)
+priv fn guess(above: Block, left: Block, corner: Block, flip: bool, flipped: [bool; 4]) -> Guess {
+    let g = Guess { vectors: [Vector {}; 4], counts: [0; 4] }
     let at: u64 = 0
-    for i in 0..3 {
-        let b = near[i]
-        if b.source == 0 { continue }
-        let weight: u8 = if i == 2 { 1 } else { 2 }
-        let found = b.vector
-        if found == NONE {
-            n[0] += weight
-            continue
-        }
-        if flipped[b.source.to_u64()] != flip { found = Vector { y: -found.y, x: -found.x } }
-        if found != v[at] {
-            at += 1
-            v[at] = found
-        }
-        n[at] += weight
+    count(mut g, mut at, above, 2, flip, flipped)
+    count(mut g, mut at, left, 2, flip, flipped)
+    count(mut g, mut at, corner, 1, flip, flipped)
+    if g.counts[3] > 0 && g.vectors[3] == g.vectors[1] { g.counts[1] += 1 }
+    g.counts[3] = (if above.mode == .Split { 2u8 } else { 0 }) + (if left.mode == .Split { 2 } else { 0 }) + (if corner.mode == .Split { 1 } else { 0 })
+    if g.counts[2] > g.counts[1] {
+        let v = g.vectors[1]
+        g.vectors[1] = g.vectors[2]
+        g.vectors[2] = v
+        let n = g.counts[1]
+        g.counts[1] = g.counts[2]
+        g.counts[2] = n
     }
-    if n[3] > 0 && v[3] == v[1] { n[1] += 1 }
-    n[3] = 0
-    for i in 0..3 {
-        if near[i].mode == .Split { n[3] += if i == 2 { 1 } else { 2 } }
-    }
-    if n[2] > n[1] {
-        let (near_v, near_n) = (v[1], n[1])
-        v[1] = v[2]
-        n[1] = n[2]
-        v[2] = near_v
-        n[2] = near_n
-    }
-    if n[1] >= n[0] { v[0] = v[1] }
-    Guess { vectors: v, counts: n }
+    if g.counts[1] >= g.counts[0] { g.vectors[0] = g.vectors[1] }
+    g
 }
 
 /// The vectors of a macroblock split into parts, each its neighbour's or new.
@@ -164,60 +174,114 @@ priv fn split(mut b: Bits, p: [u8], start: Vector, above: [Vector; 4], left: [Ve
     }
 }
 
-/// Reads one macroblock's modes. `above`, `left` and `corner` are its neighbours; `vectors` and `submodes` are filled
-/// for all 16 of its blocks. `segment` is what an earlier frame left there.
+/// Spreads the coefficient probabilities out so that those for a kind of block, a place and what came before it lie 1024,
+/// 64 and 16 apart.
+@inline(never) @overflow(wrap)
+priv fn lay_out(p: Probs, mut odds: [u8; 4096]) {
+    for kind in 0..4 {
+        for n in 0..16 {
+            for before in 0..3 {
+                let from = kind * 264 + BAND[n].to_u64() + before * 11
+                let to = kind * 1024 + n * 64 + before * 16
+                for k in 0..11 { odds[to + k] = p.coef[from + k] }
+            }
+        }
+    }
+}
+
+/// Reads one macroblock's modes. `above`, `left` and `corner` are its neighbours; `over[col]` and `beside`
+/// hold the vectors and submodes of the blocks along the edges of the first two, which count only if the neighbour is made of blocks. `vectors` is filled if this one is
+/// split, and `submodes` if it is `Sub`. `segment` is what an earlier frame left there.
+@overflow(wrap)
 priv fn modes(
     mut b: Bits, h: Reading, p: Probs, segment_tree: [u8; 3], segment: u8, reach: Reach
-    above: Trace, left: Trace, corner: Block, mut vectors: [Vector; 16], mut submodes: [u8; 16]
+    above: Block, left: Block, corner: Block, over: Vec<Edge>, col: u64, beside: Edge, mut vectors: [Vector; 16], mut submodes: [u8; 16]
 ) -> Block {
     let m = Block { segment }
+    let s = b.state
+    let data = b.data
+    let _done = false
+    let set = false
+    if s.have < 48 { refill(data, mut s) { _done = true } }
     if h.segments {
-        m.segment = if read(mut b, segment_tree[0]) {
-            if read(mut b, segment_tree[2]) { 3 } else { 2 }
-        } else if read(mut b, segment_tree[1]) {
-            1
-        } else {
-            0
-        }
+        decide(mut s, segment_tree[0]) { v => set = v }
+        m.segment = if set { 2 } else { 0 }
+        decide(mut s, segment_tree[if set { 2u64 } else { 1 }]) { v => if v { m.segment += 1 } }
     }
-    if h.skips { m.skip = read(mut b, h.skip) }
-    if !h.key && read(mut b, h.inter) {
-        m.source = if read(mut b, h.last) { if read(mut b, h.golden) { 3 } else { 2 } } else { 1 }
-        let g = guess([above.block, left.block, corner], h.flipped[m.source.to_u64()], h.flipped)
-        let odds = [0u8; 4]
-        for i in 0..4 { odds[i] = MOTION[g.counts[i].to_u64() * 4 + i] }
-        m.mode = MOVES[walk(mut b, MOTION_TREE, odds).to_u64()]
-        let start = hold(reach, g.vectors[0])
-        if m.mode == .Split {
-            split(mut b, p.mv, start, above.vectors, left.vectors, mut vectors)
-            m.vector = vectors[15]
+    if h.skips { decide(mut s, h.skip) { v => m.skip = v } }
+    set = false
+    if !h.key { decide(mut s, h.inter) { v => set = v } }
+    if set {
+        if s.have < 24 { refill(data, mut s) { _done = true } }
+        m.source = 1
+        decide(mut s, h.last) { v => set = v }
+        if set { decide(mut s, h.golden) { v => m.source = if v { 3 } else { 2 } } }
+        let g = guess(above, left, corner, h.flipped[m.source.to_u64() & 3], h.flipped)
+        if s.have < 32 { refill(data, mut s) { _done = true } }
+        // Each choice is only made if the one before says so.
+        m.mode = .Zero
+        decide(mut s, MOTION[(g.counts[0] & 7).to_u64() * 4]) { v => set = v }
+        if set {
+            m.mode = .Nearest
+            decide(mut s, MOTION[(g.counts[1] & 7).to_u64() * 4 + 1]) { v => set = v }
+            if set {
+                m.mode = .Near
+                decide(mut s, MOTION[(g.counts[2] & 7).to_u64() * 4 + 2]) { v => set = v }
+                if set {
+                    m.mode = .New
+                    decide(mut s, MOTION[(g.counts[3] & 7).to_u64() * 4 + 3]) { v => if v { m.mode = .Split } }
+                }
+            }
+        }
+        b.state = s
+        if m.mode == .Zero { return m }
+        if m.mode == .Nearest || m.mode == .Near {
+            m.vector = hold(reach, g.vectors[if m.mode == .Near { 2u64 } else { 1 }])
             return m
         }
-        m.vector = match m.mode {
-            .Nearest => hold(reach, g.vectors[1])
-            .Near => hold(reach, g.vectors[2])
-            .New => moved(mut b, p.mv, start)
-            _ => Vector {}
+        let start = hold(reach, g.vectors[0])
+        if m.mode == .New {
+            m.vector = moved(mut b, p.mv, start)
+            return m
         }
-        vectors = [m.vector; 16]
+        split(
+            mut b, p.mv, start, if above.mode == .Split { over[col].vectors } else { [above.vector; 4] }
+            if left.mode == .Split { beside.vectors } else { [left.vector; 4] }, mut vectors
+        )
+        m.vector = vectors[15]
         return m
     }
-    vectors = [Vector {}; 16]
+    b.state = s
     let leaf = if h.key { walk(mut b, KEY_MODE_TREE, KEY_MODE) } else { walk(mut b, MODE_TREE, p.mode) }
     m.mode = INTRA[leaf.to_u64()]
-    if m.mode != .Sub {
-        // As submodes the four whole modes come in the order average, gradient, vertical, horizontal.
-        submodes = [[0u8, 2, 3, 1][leaf.to_u64()]; 16]
-    } else if h.key {
-        for i in 0..16 {
-            let a = if i < 4 { above.submodes[i] } else { submodes[i - 4] }
-            let l = if i & 3 == 0 { left.submodes[i / 4] } else { submodes[i - 1] }
-            let at = a.to_u64() * 90 + l.to_u64() * 9
-            submodes[i] = walk(mut b, SUBMODE_TREE, KEY_SUBMODE[at..at + 9])
+    if m.mode == .Sub {
+        if h.key {
+            let up = if above.mode == .Sub { over[col].submodes } else { [like(above.mode); 4] }
+            let side = if left.mode == .Sub { beside.submodes } else { [like(left.mode); 4] }
+            for i in 0..16 {
+                let a = if i < 4 { up[i] } else { submodes[i - 4] }
+                let l = if i & 3 == 0 { side[i / 4] } else { submodes[i - 1] }
+                let at = a.to_u64() * 90 + l.to_u64() * 9
+                submodes[i] = walk(mut b, SUBMODE_TREE, KEY_SUBMODE[at..at + 9])
+            }
+        } else {
+            for i in 0..16 { submodes[i] = walk(mut b, SUBMODE_TREE, SUBMODE) }
         }
-    } else {
-        for i in 0..16 { submodes[i] = walk(mut b, SUBMODE_TREE, SUBMODE) }
     }
     m.chroma = INTRA[walk(mut b, CHROMA_TREE, if h.key { KEY_CHROMA } else { p.chroma }).to_u64()]
     m
+}
+
+/// What the blocks along one edge of a macroblock leave for its neighbour.
+@derive(Copy)
+priv struct Edge { vectors: [Vector; 4] = [Vector {}; 4], submodes: [u8; 4] = [0; 4] }
+
+/// The submode that stands for a whole mode.
+priv fn like(m: Mode) -> u8 {
+    match m {
+        .Gradient => 1
+        .Vertical => 2
+        .Horizontal => 3
+        _ => 0
+    }
 }
