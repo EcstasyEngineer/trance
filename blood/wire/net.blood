@@ -237,9 +237,9 @@ fn find_at(address: u32, port: u16, ms: u64) -> Vec<Nearby> needs { Win } {
     found
 }
 
-/// Anybody can answer, so what is shown is only letters.
+/// Anybody can answer, so what is shown is only letters: nothing that steers a console or turns the text around.
 priv fn printable(bytes: [u8]) -> str {
     let s = ""
-    for c in std.text.from_utf8_lossy(bytes).chars() { if c >= ' ' && c != 127 { s.push_char(c) } }
+    for c in std.text.from_utf8_lossy(bytes).chars() { if c >= ' ' && !(c >= 127 && c < 0xA0) && !(c >= 0x200B && c <= 0x200F) && !(c >= 0x2028 && c <= 0x202E) && !(c >= 0x2060 && c <= 0x2069) { s.push_char(c) } }
     s
 }

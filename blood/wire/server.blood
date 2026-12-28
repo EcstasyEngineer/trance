@@ -14,6 +14,9 @@ pub const LONGEST_REMOTE_REQUEST: u64 = 262144
 pub const LONGEST_REMOTE_PATTERN: u64 = 32768
 /// All the settings remotes have named together. Without a limit, inventing names would fill the memory.
 priv const MOST_REMOTE_LAYER: u64 = 524288
+/// And how many they are, in one request and together. Each is looked up among the rest, and whoever wants to hide the
+/// player waits meanwhile: 20000 of them took seconds.
+priv const MOST_REMOTE_NAMES: u64 = 4096
 /// The largest side of a picture a remote can ask for, and the least time between two.
 pub const LARGEST_PICTURE: u32 = 1200
 priv const PICTURE_REST_MS: u64 = 500
@@ -455,12 +458,30 @@ priv fn forbidden(mut s: Server, ask: Ask) -> str {
         .Play { source } => if source.len() <= LONGEST_REMOTE_PATTERN { "" } else { "a pattern from a remote can be at most $LONGEST_REMOTE_PATTERN bytes" }
         .Reset => { s.asked_for = .Null; "" }
         .Change { show, .. } => {
+            if names_in(show) > MOST_REMOTE_NAMES { return "a remote can change at most $MOST_REMOTE_NAMES things at once" }
             let all = live.overlay(s.asked_for.clone(), show)
-            if all.encode().len() > MOST_REMOTE_LAYER { return "remotes have changed too many different things; reset first" }
+            if names_in(all) > MOST_REMOTE_NAMES || all.encode().len() > MOST_REMOTE_LAYER { return "remotes have changed too many different things; reset first" }
             s.asked_for = move all
             ""
         }
         _ => ""
+    }
+}
+
+/// Names and list entries, at every depth.
+priv fn names_in(v: std.json.Value) -> u64 {
+    match v {
+        .Object { values, .. } => {
+            let n = values.len()
+            for i in 0..values.len() { n += names_in(values[i]) }
+            n
+        }
+        .List { items } => {
+            let n = items.len()
+            for i in 0..items.len() { n += names_in(items[i]) }
+            n
+        }
+        _ => 0
     }
 }
 

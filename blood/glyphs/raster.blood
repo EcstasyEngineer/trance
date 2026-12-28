@@ -66,13 +66,13 @@ priv fn paint(segs: Vec<Seg>, box: Box, mut cover: Vec<f32>, mut out: Vec<u8>, t
     for s in segs {
         match s {
             .Move(p) => {
-                edge(mut cells, row, at, start)
+                edge(mut cells, row, h, at, start)
                 start = P { x: p.x - ox, y: p.y - oy }
                 at = start
             },
             .Line(p) => {
                 let end = P { x: p.x - ox, y: p.y - oy }
-                edge(mut cells, row, at, end)
+                edge(mut cells, row, h, at, end)
                 at = end
             },
             .Quad(c, p) => {
@@ -88,10 +88,10 @@ priv fn paint(segs: Vec<Seg>, box: Box, mut cover: Vec<f32>, mut out: Vec<u8>, t
                         x: u * u * from.x + 2.0 * u * t * c.x + t * t * end.x,
                         y: u * u * from.y + 2.0 * u * t * c.y + t * t * end.y,
                     }
-                    edge(mut cells, row, at, next)
+                    edge(mut cells, row, h, at, next)
                     at = next
                 }
-                edge(mut cells, row, at, end)
+                edge(mut cells, row, h, at, end)
                 at = end
             },
             .Cubic(b, c, p) => {
@@ -111,15 +111,15 @@ priv fn paint(segs: Vec<Seg>, box: Box, mut cover: Vec<f32>, mut out: Vec<u8>, t
                         x: u * u * (u * from.x + 3.0 * t * b.x) + t * t * (3.0 * u * c.x + t * end.x),
                         y: u * u * (u * from.y + 3.0 * t * b.y) + t * t * (3.0 * u * c.y + t * end.y),
                     }
-                    edge(mut cells, row, at, next)
+                    edge(mut cells, row, h, at, next)
                     at = next
                 }
-                edge(mut cells, row, at, end)
+                edge(mut cells, row, h, at, end)
                 at = end
             },
         }
     }
-    edge(mut cells, row, at, start)
+    edge(mut cells, row, h, at, start)
     let pixels: [u8] = out.view_of_mut()
     for y in 0..h {
         let line = y * row
@@ -142,13 +142,14 @@ priv fn paint(segs: Vec<Seg>, box: Box, mut cover: Vec<f32>, mut out: Vec<u8>, t
 }
 
 /// Adds one straight edge. Points lie inside the bitmap, borders included; rounding is clamped back to it.
-priv fn edge(mut cells: [f32], row: u64, a: P, b: P) {
+priv fn edge(mut cells: [f32], row: u64, rows: u64, a: P, b: P) {
     if a.y == b.y { return }
     let (sign, top, end): (f32, P, P) = if a.y < b.y { (1.0, a, b) } else { (-1.0, b, a) }
     let slope = (end.x - top.x) / (end.y - top.y)
     let width = (row - 2).to_f32()
     let x = top.x
-    for y in std.f32.floor(top.y).to_u64()..std.f32.ceil(end.y).to_u64() {
+    // A point worked out along a curve can come out a hair below the last row.
+    for y in std.f32.floor(top.y).to_u64()..std.num.min(std.f32.ceil(end.y).to_u64(), rows) {
         let dy = std.f32.min((y + 1).to_f32(), end.y) - std.f32.max(y.to_f32(), top.y)
         let next = std.f32.min(std.f32.max(x + slope * dy, 0.0), width)
         let d = dy * sign

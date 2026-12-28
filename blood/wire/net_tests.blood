@@ -214,6 +214,31 @@ test "what remotes can pile up is bounded" {
     }
 }
 
+/// A request that names `n` inputs, counted from `first`.
+priv fn naming(first: u64, n: u64) -> str {
+    let line = "{\"change\":{\"show\":{\"inputs\":{"
+    for i in 0..n { line.push("${if i > 0 { "," } else { "" }}\"${first + i}\":1") }
+    "$line}}}}"
+}
+
+test "what remotes can name is counted, so that looking it up never takes long" {
+    provide { Win } {
+        let s = house(10, on())?
+        defer s.close()
+        let c = come(mut s, 10, CODE)?
+        defer c.close()
+        assert refusal(mut s, mut c, naming(100000, 20000))?.contains("at most 4096 things at once")
+        assert refusal(mut s, mut c, naming(100000, 3000))? == ""
+        // The same ones again are no more than before.
+        assert refusal(mut s, mut c, naming(100000, 3000))? == ""
+        assert refusal(mut s, mut c, naming(200000, 3000))?.contains("too many different things")
+    }
+}
+
+test "the name of a player cannot steer a console" {
+    assert printable(std.bytes.of_str("a\u{1b}[2J\u{9b}2J\u{7f}\u{202e}\u{2066}\u{200b}é b\n")) == "a[2J2Jé b"
+}
+
 test "wrong codes are counted, and after five that address has to wait" {
     provide { Win } {
         let s = house(3, on())?
