@@ -5,9 +5,10 @@ namespace xr
 @derive(Copy, Eq, Show)
 enum Fault {
     None
-    Enumerate, ZeroExtensions, ListExtensions, NoOpenGl, CreateInstance, InstanceProperties, NoHmd, GetSystem, ToString
+    Enumerate, ZeroExtensions, ListExtensions, NoOpenGl, CreateInstance, NoHmd, GetSystem
     Lookup, Requirements, CreateSession, CreateSpace, Views, Blends, Formats, CreateSwapchain, Images, Framebuffer
     Poll, BeginSession, EndSession, WaitFrame, BeginFrame, Acquire, WaitImage, Release, EndFrame, DestroySession
+    Negotiate, NoAddress, Interface, NoVersion, NextMajor
 }
 
 /// Handles are this record's address plus a small tag: 0 instance, 1 session, 2 space, 4 and 5 swapchains.
@@ -18,6 +19,8 @@ struct Fake {
     after: u32 = 0
     violations: u32 = 0
     instances: u32 = 0
+    /// Instances ever made.
+    made: u32 = 0
     sessions: u32 = 0
     spaces: u32 = 0
     swapchains: u32 = 0
@@ -36,6 +39,10 @@ struct Fake {
     waited: bool = false
     frame_open: bool = false
     unwanted: bool = false
+    /// No image ever comes free.
+    stuck: bool = false
+    /// An event that asking for the headset waits for, or 0.
+    gate: u64 = 0
     /// Per eye: 0 free, 1 acquired, 2 waited for.
     hold: [u32; 2] = [0, 0]
     released: [bool; 2] = [false, false]
@@ -71,19 +78,15 @@ fn Tap.expect(p: Tap, ok: bool) needs { std.Unsafe } {
     p.write(s)
 }
 
+const FAKE_AT: [u16; 11] = ['X', 'R', '_', 'F', 'A', 'K', 'E', '_', 'A', 'T', 0]
+
 /// GL calls, and OpenXR calls made before there is an instance, carry no handle, so the record's address travels in
 /// the environment. Tests that use the fake therefore run one after another.
-fn share(at: u64) needs { Native } {
-    provide { std.mem.Arena } {
-        let _ = Native.set_env(c"XR_FAKE_AT", std.ffi.CStr.from_str("$at") ?? c"0")
-    }
-}
+fn share(at: u64) needs { F } { let _ = F.set_env(FAKE_AT, wide("$at")) }
 
-fn shared() -> u64 needs { Native, std.Unsafe } {
-    let block = native_alloc(32)
-    let _ = Native.get_env(c"XR_FAKE_AT", block, 32)
-    let text = std.ffi.Ptr.from_raw<[u8; 32]>(block).read()
-    native_free(block)
+fn shared() -> u64 needs { Native } {
+    let text: [u16; 32] = [0; 32]
+    let _ = Native.get_env(FAKE_AT, mut text, 32)
     let n: u64 = 0
     for b in text { if b >= '0' && b <= '9' { n = n * 10 + (b - '0').to_u64() } }
     n
@@ -95,6 +98,13 @@ fn put(mut into: [u8], text: str) {
 }
 
 extern service F {
+    fn set_env(@ptr name: [u16], @ptr value: [u16]) -> i32 = "SetEnvironmentVariableW"
+    fn create_event(security: u64, manual: i32, set: i32, name: u64) -> u64 = "CreateEventW"
+    fn set_event(h: u64) -> i32 = "SetEvent"
+    fn thread_id(h: u64) -> u32 = "GetThreadId"
+    fn open_thread(access: u32, inherit: i32, id: u32) -> u64 = "OpenThread"
+    @c_symbol("xr_fake_negotiate")
+    fn negotiate() -> std.ffi.CFn<fn(LoaderInfo, mut RuntimeRequest) -> i32>
     @c_symbol("xr_fake_get_proc")
     fn get_proc() -> std.ffi.CFn<fn(u64, std.ffi.CStr, mut u64) -> i32>
     @c_symbol("xr_fake_enumerate")
@@ -103,14 +113,8 @@ extern service F {
     fn create_instance() -> std.ffi.CFn<fn(InstanceCreateInfo, mut u64) -> i32>
     @c_symbol("xr_fake_destroy_instance")
     fn destroy_instance() -> std.ffi.CFn<fn(u64) -> i32>
-    @c_symbol("xr_fake_to_string")
-    fn to_string() -> std.ffi.CFn<fn(u64, i32, u64) -> i32>
-    @c_symbol("xr_fake_instance_properties")
-    fn instance_properties() -> std.ffi.CFn<fn(u64, mut InstanceProperties) -> i32>
     @c_symbol("xr_fake_get_system")
     fn get_system() -> std.ffi.CFn<fn(u64, SystemGetInfo, mut u64) -> i32>
-    @c_symbol("xr_fake_system_properties")
-    fn system_properties() -> std.ffi.CFn<fn(u64, u64, mut SystemProperties) -> i32>
     @c_symbol("xr_fake_requirements")
     fn requirements() -> std.ffi.CFn<fn(u64, u64, mut GraphicsRequirements) -> i32>
     @c_symbol("xr_fake_poll")
@@ -164,7 +168,7 @@ extern service F {
     @c_symbol("xr_fake_gl_gen")
     fn gl_gen() -> std.ffi.CFn<fn(i32, mut u32) -> ()>
     @c_symbol("xr_fake_gl_delete")
-    fn gl_delete() -> std.ffi.CFn<fn(i32, u32) -> ()>
+    fn gl_delete() -> std.ffi.CFn<fn(i32, u64) -> ()>
     @c_symbol("xr_fake_gl_bind")
     fn gl_bind() -> std.ffi.CFn<fn(u32, u32) -> ()>
     @c_symbol("xr_fake_gl_attach")
@@ -178,10 +182,7 @@ fn fake_address(name: str) -> u64 needs { F } {
         "xrEnumerateInstanceExtensionProperties" => F.enumerate().raw()
         "xrCreateInstance" => F.create_instance().raw()
         "xrDestroyInstance" => F.destroy_instance().raw()
-        "xrResultToString" => F.to_string().raw()
-        "xrGetInstanceProperties" => F.instance_properties().raw()
         "xrGetSystem" => F.get_system().raw()
-        "xrGetSystemProperties" => F.system_properties().raw()
         "xrGetOpenGLGraphicsRequirementsKHR" => F.requirements().raw()
         "xrPollEvent" => F.poll().raw()
         "xrCreateSession" => F.create_session().raw()
@@ -212,6 +213,21 @@ fn fake_gl() -> Gl needs { F } {
         disable: F.gl_u32().raw(), clear: F.gl_u32().raw(), viewport: F.gl_viewport().raw(), gen: F.gl_gen().raw()
         bind: F.gl_bind().raw(), attach: F.gl_attach().raw(), check: F.gl_check().raw(), delete: F.gl_delete().raw()
     }
+}
+
+@c_fn("xr_fake_negotiate")
+fn fake_negotiate(us: LoaderInfo, mut them: RuntimeRequest) -> i32 {
+    provide { std.Unsafe } { provide { Native, F } {
+        let p = fake(shared())
+        p.expect(us.kind == 1 && us.version == 1 && us.size == 40 && us.min_interface == 1 && us.max_interface == 1)
+        p.expect(us.min_api == make_version(1, 0) && us.max_api == make_version(1, 0x3FF) + 0xFFF)
+        p.expect(them.kind == 3 && them.version == 1 && them.size == 40)
+        if !p.allow(.Negotiate) { return -38 }
+        them.interface = if p.allow(.Interface) { 1 } else { 2 }
+        them.api = if !p.allow(.NoVersion) { 0 } else { make_version(if p.allow(.NextMajor) { 1 } else { 2 }, 1) }
+        them.get_proc = if p.allow(.NoAddress) { F.get_proc().raw() } else { 0 }
+        0
+    } }
 }
 
 @c_fn("xr_fake_get_proc")
@@ -256,11 +272,12 @@ fn fake_create_instance(info: InstanceCreateInfo, mut out: u64) -> i32 {
         let p = fake(shared())
         if !p.allow(.CreateInstance) { return -2 }
         p.expect(info.kind == TYPE_INSTANCE_CREATE_INFO && info.next == 0 && info.api_version == API_VERSION_1_0)
-        p.expect(c_text(info.app_name) == "trance" && info.app_version == 1 && info.layer_count == 0 && info.extension_count == 1)
+        p.expect(info.app_name[0..7] == b"trance\0"[..] && info.app_version == 1 && info.layer_count == 0 && info.extension_count == 1)
         let name = std.ffi.Ptr.from_raw<[u8; 21]>(std.ffi.Ptr.from_raw<u64>(info.extensions).read()).read()
         p.expect(name == b"XR_KHR_opengl_enable\0")
         let s = p.read()
         s.instances += 1
+        s.made += 1
         p.write(s)
         out = p.raw()
         0
@@ -280,46 +297,16 @@ fn fake_destroy_instance(h: u64) -> i32 {
     } }
 }
 
-@c_fn("xr_fake_to_string")
-fn fake_to_string(h: u64, code: i32, out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Native } {
-        if !fake(h).allow(.ToString) { return -1 }
-        let text: [u8; 64] = [0; 64]
-        put(mut text, "XR_FAKE_$code")
-        std.ffi.MutPtr.from_raw<[u8; 64]>(out).write(text)
-        0
-    } }
-}
-
-@c_fn("xr_fake_instance_properties")
-fn fake_instance_properties(h: u64, mut out: InstanceProperties) -> i32 {
-    provide { std.Unsafe } { provide { Native } {
-        let p = fake(h)
-        p.expect(out.kind == TYPE_INSTANCE_PROPERTIES)
-        if !p.allow(.InstanceProperties) { return -2 }
-        out.version = make_version(1, 2) + 3
-        put(mut out.name, "Fake Runtime")
-        0
-    } }
-}
-
 @c_fn("xr_fake_get_system")
 fn fake_get_system(h: u64, info: SystemGetInfo, mut out: u64) -> i32 {
     provide { std.Unsafe } { provide { Native } {
         let p = fake(h)
         p.expect(info.kind == TYPE_SYSTEM_GET_INFO && info.form_factor == FORM_FACTOR_HMD)
+        let gate = p.read().gate
+        if gate != 0 { let _ = Native.wait_for(gate, 10_000) }
         if !p.allow(.NoHmd) { return ERROR_FORM_FACTOR_UNAVAILABLE }
         if !p.allow(.GetSystem) { return -13 }
         out = 77
-        0
-    } }
-}
-
-@c_fn("xr_fake_system_properties")
-fn fake_system_properties(h: u64, system: u64, mut out: SystemProperties) -> i32 {
-    provide { std.Unsafe } { provide { Native } {
-        fake(h).expect(out.kind == TYPE_SYSTEM_PROPERTIES && system == 77)
-        put(mut out.name, "Fake Headset")
         0
     } }
 }
@@ -563,7 +550,8 @@ fn fake_wait_image(h: u64, info: ImageWaitInfo) -> i32 {
         if !p.allow(.WaitImage) { return -17 }
         let s = p.read()
         let eye = (h & 15) - 4
-        if info.kind != TYPE_IMAGE_WAIT_INFO || info.timeout != std.i64.MAX || s.hold[eye] != 1 { s.violations += 1 }
+        if info.kind != TYPE_IMAGE_WAIT_INFO || info.timeout != IMAGE_WAIT || s.hold[eye] != 1 { s.violations += 1 }
+        if s.stuck { return TIMEOUT_EXPIRED }
         s.hold[eye] = 2
         p.write(s)
         0
@@ -596,6 +584,7 @@ fn fake_wait_frame(h: u64, info: Info, mut out: FrameState) -> i32 {
         s.frames += 1
         p.write(s)
         out.display_time = s.frames.to_i64()
+        out.period = 1
         out.should_render = if s.unwanted { 0 } else { 1 }
         0
     } }
@@ -690,12 +679,12 @@ fn fake_gl_gen(n: i32, mut id: u32) {
 }
 
 @c_fn("xr_fake_gl_delete")
-fn fake_gl_delete(n: i32, id: u32) {
+fn fake_gl_delete(n: i32, ids: u64) {
     provide { std.Unsafe } { provide { Native } {
         let p = fake(shared())
         let s = p.read()
-        if n != 1 || id == 0 { s.violations += 1 }
-        s.fbos -= 1
+        for i in 0..n.to_u64() { if std.ffi.Ptr.from_raw<u32>(ids).read_at(i) == 0 { s.violations += 1 } }
+        s.fbos -= n.to_u32()
         p.write(s)
     } }
 }

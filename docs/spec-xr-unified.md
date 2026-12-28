@@ -1,123 +1,85 @@
-# OpenXR output
+# Headset output
 
-The Windows renderer implements automatic OpenXR attachment alongside its desktop
-window. **Physical-headset acceptance is pending.** The former migration plan has
-been condensed here into current behavior, design constraints, and the remaining
-manual checks. Git history contains the original staged plan.
+What the Blood version does with an OpenXR headset, in `blood/xr`. The C++ version is in `src/trance/render/openxr.cpp`;
+where they differ, it is said below. **Nobody has tried this on a real headset yet.** [headset-check.md](headset-check.md)
+is the first try, step by step.
 
-## 1. Architecture
+## What the owner sees
 
-```text
-main loop → playback-time update
-          → ScreenRenderer (window and GL context)
-              ├─ optional XrOutput: left/right eye passes
-              └─ desktop pass: scene, F1/F2, screenshots, present
-```
-
-`ScreenRenderer` is the only renderer. OpenXR is an optional output with per-eye
-swapchains and head-locked quad layers. Each eye renders its own scene.
-The desktop uses a separate unsheared pass at its own aspect ratio, not a blit of
-an eye texture. UI stays on the desktop.
-
-The OpenGL binding is Windows-specific. The machine's active OpenXR runtime
-chooses the backend; trance does not select Oculus versus SteamVR.
-There is no renderer config key or command-line selector.
-Older system files may still contain `renderer`; loading ignores that obsolete
-selection and preserves the other settings, and the next save removes the key.
-
-## 2. Attachment and failure handling
-
-When unattached, `XrProbe` retries at five-second intervals. On Windows a registry
-precheck detects an absent runtime without loading it. Potentially blocking
-instance discovery runs in one background probe; successful results transfer to
-the render thread for GL-dependent session/swapchain construction.
-
-Unsuccessful probes destroy their instances. Keeping an instance alive after a
-no-headset result could retain the old runtime and interfere with a later runtime
-switch. At most one probe is in flight. A 30-second watchdog disables probing for
-the rest of the run if that worker does not return; the desktop stays available.
-The worker cannot be safely killed in-process.
-
-XR failures tear down that output with the GL context current, then resume
-probing. A session stopping temporarily can instead become attached-idle and
-resume. Doff behavior depends on runtime events and must be tested; it is not
-correct to promise every doff detaches.
-
-Attach/session creation still includes synchronous work on the render thread.
-A runtime can stall there; hardware timing has not been measured.
-
-State transitions produce diagnostics rather than repeating the same failure
-every probe. The process defaults `XR_LOADER_DEBUG` to `none` to silence the
-loader's duplicate console errors. An explicit environment setting is preserved;
-set it to `error` or `all` before launch when investigating the loader itself.
-Application diagnostics and background attachment retries remain enabled.
-F2 shows current XR status. The command channel reports:
+Nothing, unless there is a headset. The menus show one value, `Headset.status`:
 
 | Value | Meaning |
 |---|---|
-| `off` | Unsupported platform or probe disabled for this run. |
-| `unattached` | Probing without an output. |
-| `attached-idle` | Output exists; XR session is not running. |
-| `attached` | Running XR session. |
+| `None` | No headset, no headset software, or it is not running. Normal. |
+| `Ready` | Connected, and not being worn or not showing us. |
+| `Showing` | The show is in the headset. |
+| `Stopped { reason }` | A headset that was showing failed. Stays until one is attached again. Choosing Quit in the headset is not a failure. |
 
-## 3. Frame and resource contracts
+Nothing is ever printed. `Headset.why` says what the last look found, for somebody who asks; it is not to be shown unasked.
 
-- Running XR uses `xrWaitFrame` for pacing; desktop vsync/frame limiting are
-  disabled. Detached or attached-idle restores desktop pacing.
-- Content advances on playback time, independently of monitor/headset refresh.
-  Render-time mutations apply before the frame's passes, not once per eye.
-- While minimized on Windows, the desktop pass/present can be skipped; a pending
-  screenshot still requires a desktop pass. Occlusion and other virtual desktops
-  retain their presentation path and need hardware testing.
-- Idle frames retain XR content without advancing its schedule.
-- Pause freezes desktop content and submits no headset layers. Hide additionally
-  hides the window and pauses/mutes audio. The XR handshake continues while its
-  session runs.
-- XR cleanup must happen with the GL context current and before the window/context
-  is destroyed.
-- Desktop dimensions, eye dimensions, and font-atlas sizing are distinct.
+## Finding a headset
 
-**Known limitation:** a headset attaching after font-cache construction uses the
-existing desktop-sized atlas. `max_height()` accounts for an already attached
-headset but does not rebuild the cache on late attachment, so text may look softer.
+No `openxr_loader.dll` is needed. `runtime.blood` does what the loader does for a plain application:
 
-## 4. Status and deferred work
+1. The manifest is the file named by `XR_RUNTIME_JSON`, unless the program is elevated, or else by `ActiveRuntime` under
+   `HKEY_LOCAL_MACHINE\SOFTWARE\Khronos\OpenXR\1`. The current user's part of the registry is not read, as in the loader.
+2. The manifest must be format 1.0.0 and name a library: a full path, a path relative to the manifest, or a bare name.
+3. The library must agree on interface version 1 and any OpenXR 1.x through `xrNegotiateLoaderRuntimeInterface`.
+4. Every other function comes from the runtime's own `xrGetInstanceProcAddr`.
 
-The unification is implemented on SFML 3 and OpenGL. The former OpenVR backend
-is removed. The earlier SDL3/direct-library migration remains an unimplemented
-proposal, not a dependency of current XR support or a committed next step.
-Revisit it only against a concrete platform or maintenance need.
+The loader would also load API layers, which are other programs' hooks: overlays, recorders, foveation tools. They do not
+work with this. Trance itself uses none.
 
-The prior implementation notes record a desktop-only no-runtime soak and code
-review. They do not establish headset performance, image quality, or recovery.
-No claim below becomes verified merely because the relevant code compiles.
+A look happens every five seconds on a thread of its own. The frame thread only starts it and picks up the answer. If a
+look has not returned after 30 seconds there are no more of them until restart, since a hung thread cannot be ended.
 
-## 5. Hardware acceptance matrix
+- **An opened runtime stays open between looks** while it says "no headset", and is simply asked again. Opening and closing
+  the Oculus one each time cost up to seconds of waiting and made the program grow. Kept open, it takes about 10 MB. The
+  registry is read at every look, so choosing another runtime is noticed, and the old one is closed.
+- **SteamVR is only asked while it is running.** Asking it whether there is a headset starts it, headset or not. So start
+  SteamVR yourself, before or after trance. The C++ version asks regardless. SteamVR is also closed again after each look,
+  because it ends programs that keep it open without answering its events.
 
-Run on Windows with Quest Link/Air Link and SteamVR where indicated. The timing
-targets below are acceptance criteria, not observed performance. Record runtime,
-headset, GPU/driver, observations, and any failures for each run.
+Taking on a headset that was found happens on the frame thread, because OpenXR ties a session to the GL context current
+there. That can hold up the desktop once, at the moment a headset is connected. How long is not known.
 
-| ID | Scenario | Required observation |
-|---|---|---|
-| T1 | No VR software | Desktop starts; one concise no-runtime diagnostic rather than repeated spam. |
-| T2 | Runtime registered, service closed | Specific failure; normal desktop cadence; flat memory during 10 minutes of probes. |
-| T3 | Runtime open, headset asleep, then donned | No-HMD diagnosis transitions to attachment; target ≤10 seconds. |
-| T4 | Normal startup | Runtime/resolution log; centered head-locked stereo content; correct colors; unsheared desktop; native headset rate even with slower monitor; no black flashes at low content FPS. |
-| T5 | Minimize, fully occlude, move to another desktop for 60 seconds each | Native headset rate; restored desktop shows current content within one second. |
-| T6 | Edit F2 while headset plays | UI remains desktop-only; changes reach both outputs. |
-| T7 | Pause, hide, then ten-minute hide | Headset content disappears; runtime remains responsive; show restores requested audio/playback state. |
-| T8 | Doff for 30 seconds, re-don | Appropriate stop/resume or detach/attach behavior; desktop remains usable. |
-| T9 | Kill runtime at three playback moments | One detach diagnostic, no application crash, desktop/audio recover; reattachment after runtime restart. |
-| T10 | Launch desktop first, then start runtime | Hot attachment without restarting trance. |
-| T11 | Ten runtime kill/restart cycles | Reliable reattachment; no growing CPU/GPU memory use. |
-| T12 | Switch active runtime while unattached | Next successful attach uses the new runtime. |
-| T13 | Runtime dashboard requests app quit | XR detaches without exiting the desktop player. |
+Closing a runtime happens on the looking thread again. At the end of the program it gets two seconds at most.
 
-Also measure late-attach text quality and synchronous attach latency. Compare
-desktop pass cost with and without minimization instead of assuming it is free.
+## Drawing
 
-Implementation:
-[render.cpp](../src/trance/render/render.cpp),
-[render.h](../src/trance/render/render.h),
-[openxr.cpp](../src/trance/render/openxr.cpp).
+```text
+update -> pace_externally(paces) -> render: wait, begin, left eye, right eye, end -> desktop_due? desktop
+```
+
+- Each eye gets a picture of its own, drawn into its own swapchain, never a copy of the desktop.
+- Both eyes' pictures hang on one flat screen, 1 m ahead and 2 m wide, that follows the head. The quads are posed alike:
+  the depth is in what is drawn, by `eye_spacing_multiplier() * eye spacing`,
+  negative for the left eye and positive for the right.
+- Things that change from frame to frame change once, before the first eye, and not once per pass.
+- Swapchains are sRGB and receive the pipeline's bytes as they are. If a runtime has no sRGB format the colours will look
+  washed out.
+- The desktop is a pass of its own with its own shape. Menus are drawn only there.
+- Paused or hidden: `render(true)` or `idle(true)` empties the headset. When there is just nothing new, `idle(false)` keeps
+  the last picture up. A running session is owed a frame every time, whatever the desktop does.
+
+**The headset sets the pace.** While `paces` is true, `render` and `idle` wait for its next frame, so the window must not
+wait for the monitor (swap interval 0) or limit frames. The desktop is drawn after the headset's frame has been handed
+over. If headset frames still come late, `desktop_due` lets the desktop draw only every second, fourth or eighth time, and
+goes back once they are on time.
+
+A failed call ends the session: the GL objects go at once, on the frame thread, and the search starts again. An image that
+does not come free within a second counts as a failure. `xrWaitFrame` has no time limit in OpenXR; a runtime that hangs
+inside it holds the whole player, and that is **not handled**.
+
+`Headset.close` must run with the GL context current, before the window goes. The compiler insists on the call.
+
+## What was checked, and how
+
+- Structure layouts against the Khronos and Windows headers, with C programs. The numbers are in `abi_tests.blood`.
+- Finding and negotiating against the real Khronos loader 1.1.60, on 18 manifests, 8 misbehaving runtimes and 6 registry
+  settings: the same answer each time.
+- The installed Oculus runtime: loads, negotiates, opens an instance and answers "no headset". The installed SteamVR,
+  with starting other programs blocked: loads, negotiates, and tries to start its server as soon as an instance is asked
+  for. A running SteamVR has not been tried.
+- Sessions, against a fake runtime only: with every call failing in turn and with random events in the tests, and once as
+  a real DLL with a real OpenGL driver, where both eyes' colours arrived byte for byte.

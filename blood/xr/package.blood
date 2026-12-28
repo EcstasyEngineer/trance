@@ -1,14 +1,17 @@
-/// `xr`: OpenXR output. The loader is opened at run time, so nothing here links against OpenXR and the program
-/// starts without it.
+/// `xr`: OpenXR output. The headset maker's runtime is found and opened at run time, so nothing here links against
+/// OpenXR, nothing extra is shipped, and the program starts without it.
 Package {
     name: "xr"
-    deps: [Dep { name: "core" }]
     ffi: Ffi {
         symbols: [
             "@indirect", "xr_probe_thread", "xr_fake_*",
-            "GetModuleHandleA", "GetProcAddress", "LoadLibraryExA", "GetProcessHeap", "HeapAlloc", "HeapFree",
+            "GetModuleHandleA", "GetProcAddress", "LoadLibraryExW", "FreeLibrary", "GetFileAttributesW", "GetFullPathNameW",
+            "CreateFileW", "ReadFile", "GetProcessHeap", "HeapAlloc", "HeapFree", "SetThreadErrorMode",
             "CreateThread", "CloseHandle", "WaitForSingleObject", "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive",
-            "GetEnvironmentVariableA", "SetEnvironmentVariableA", "GetLastError", "RegGetValueA",
+            "CreateToolhelp32Snapshot", "Process32FirstW", "Process32NextW", "OpenProcessToken", "GetTokenInformation",
+            "GetEnvironmentVariableW", "GetLastError", "RegGetValueW",
+            // The tests' own.
+            "CreateEventW", "SetEvent", "GetThreadId", "OpenThread", "SetEnvironmentVariableW",
         ]
         windows: Link { libs: ["advapi32"] }
     }
