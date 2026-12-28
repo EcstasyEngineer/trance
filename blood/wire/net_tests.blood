@@ -158,7 +158,13 @@ test "a remote with the code steers and sees, and learns nothing about this comp
         defer c.close()
         let seen: Vec<str> = []
         c.send(.Change { show: std.json.decode<std.json.Value>("{\"fps\":90}")? })?
-        assert talk(mut s, mut c, mut seen)? is .Some(.Reply(.Ok)) && seen == ["{\"change\":{\"show\":{\"fps\":90}}}"]
+        assert talk(mut s, mut c, mut seen)? is .Some(.Reply(.Ok)) && seen == ["{\"change\":{\"show\":{\"fps\":90},\"over\":1.0}}"]
+        seen = []
+        c.send(.Next)?
+        assert talk(mut s, mut c, mut seen)? is .Some(.Reply(.Ok)) && seen == ["\"next\""]
+        seen = []
+        c.send(.Change { show: .Null, over: live.Seconds(600.0) })?
+        assert talk(mut s, mut c, mut seen)? is .Some(.Reply(.Ok)) && seen[0].contains("\"over\":600.0")
         c.send(.Look)?
         let looked = talk(mut s, mut c, mut seen)?
         assert looked is .Some(.Reply(.Look { now, .. })) && now.folder == "my show"
@@ -286,7 +292,7 @@ test "several remotes and a slow one do not get in each other's way" {
             b.send(.Change { show: std.json.decode<std.json.Value>("{\"fps\":${60 + k}}")? })?
             let seen: Vec<str> = []
             assert talk(mut s, mut b, mut seen)? is .Some(.Reply(.Ok))
-            assert seen.contains("{\"change\":{\"show\":{\"fps\":${60 + k}}}}")
+            assert seen.contains("{\"change\":{\"show\":{\"fps\":${60 + k}},\"over\":1.0}}")
         }
         assert near.hear()? is .Some(.Reply(.Look { now, .. })) && now.folder.starts_with("C:")
     }

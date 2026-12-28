@@ -1,10 +1,10 @@
-/// Proves the device path without a sound: plays at a volume so low that every sample comes out as 0, while the calling
+/// Proves the device path without a sound: plays with a gain so low that every sample comes out as 0, while the calling
 /// thread is busy for 50 ms at a time, as a slow frame would be. Then mutes, and sees the device closed. Exits 1 if the
 /// device ever ran dry, 2 if there was no device.
 namespace sound.probe
 
-/// The smallest number above 0. The drone is made and played as at any volume, but its peaks, below 0.16, times this are 0.
-const INAUDIBLE: live.Share = live.Share(1.0e-45)
+/// The smallest number above 0. The drone is made and played as always, but its peaks, below 0.16, times this are 0.
+const INAUDIBLE: f32 = 1.0e-45
 
 priv fn slow_frames(s: view sound.Sound, n: u64) -> u64 needs { std.sys.Clock } {
     let worst: u64 = 0
@@ -13,7 +13,7 @@ priv fn slow_frames(s: view sound.Sound, n: u64) -> u64 needs { std.sys.Clock } 
         while std.sys.Clock.now() - start < 50_000_000 {}
         let asked = std.sys.Clock.now()
         // Another drone every time.
-        s.set(live.Sound { volume: INAUDIBLE, bed: live.drone(live.DRONES[i % 8]) ?? [] }, false)
+        s.set(live.Sound { bed: live.drone(live.DRONES[i % 8]) ?? [] }, false, INAUDIBLE)
         worst = std.num.max(worst, std.sys.Clock.now() - asked)
     }
     worst

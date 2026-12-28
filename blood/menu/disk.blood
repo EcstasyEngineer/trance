@@ -78,7 +78,7 @@ priv fn files_in(folder: str) -> Vec<File> needs { show.Disk } fails { std.sys.I
     for e in show.Disk.list(folder)? {
         if e.what != .File { continue }
         let kind = show.kind_of(e.name)
-        if kind is .Picture | .Clip | .Sound | .Font | .Words { files.push(File { name: e.name.clone(), kind }) }
+        if kind is .Picture | .Clip | .Font | .Words { files.push(File { name: e.name.clone(), kind }) }
     }
     files.sort_by { a, b => a.name.cmp(b.name) }
     files
@@ -90,7 +90,6 @@ priv fn preview_of(folder: str, name: str) -> Preview needs { show.Disk } {
     match show.kind_of(name) {
         .Clip if !name.ends_with(".gif") && !name.ends_with(".GIF") => { p.note = "A film. It has no preview here; it plays in the show."; return p }
         .Picture | .Words | .Clip => {}
-        .Sound => { p.note = "A sound."; return p }
         .Font => { p.note = "A font."; return p }
         _ => return p
     }

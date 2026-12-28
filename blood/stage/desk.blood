@@ -1,4 +1,4 @@
-/// The one place that turns "what the user asked for" into window calls. Tray, hotkey, verbs and panel only edit a
+/// The one place that turns "what the user asked for" into window calls. Tray, hotkey, menus and remotes only edit a
 /// `Wanted`; `Screen.reconcile` diffs it against the window once per frame.
 namespace stage
 
@@ -14,41 +14,36 @@ pub struct Wanted {
     pub reassert: bool = false
 }
 
-/// The part of a request the window cannot satisfy by itself.
+/// The part of a request that is not about the window.
 @derive(Copy, Eq, Show)
-pub enum Ask { Nothing, OpenPanel, Quit }
+pub enum Ask {
+    Nothing
+    /// The menus are a window of their own, so whatever the show does stays as it is.
+    OpenMenus
+    AllowRemote { on: bool }
+    Quit
+}
 
 /// Records a tray or hotkey request. Requests apply in arrival order and touch only the intent.
 pub fn Wanted.ask(mut w: Wanted, r: Request) -> Ask {
     match r {
         .Safety => w.hidden = !w.hidden
-        .Hide => w.hidden = true
-        .Show => w.hidden = false
-        .OverlayToggle => {
-            w.overlay = !w.overlay
+        .Hidden { on } => w.hidden = on
+        .Paused { on } => w.paused = on
+        .Overlay { on } => {
+            w.overlay = on
             // On and off again within one frame nets to nothing, though the user saw two transitions.
             w.reassert = true
         }
-        .OverlayOpacityUp => w.opacity = std.num.clamp(w.opacity + 0.1, 0.0, 1.0)
-        .OverlayOpacityDown => w.opacity = std.num.clamp(w.opacity - 0.1, 0.0, 1.0)
-        .PauseToggle => w.paused = !w.paused
-        .ShowPanel => {
-            w.show_panel()
-            return .OpenPanel
-        }
+        .Remote { on } => return .AllowRemote { on }
+        .Menus => return .OpenMenus
         .Quit => return .Quit
     }
     .Nothing
 }
 
-/// A click-through or invisible window cannot host the panel, so opening it ends both and takes the focus.
-pub fn Wanted.show_panel(mut w: Wanted) {
-    w.overlay = false
-    w.hidden = false
-    w.focus = true
-}
-
-pub fn Wanted.status(w: Wanted) -> Status { Status { overlay: w.overlay, paused: w.paused, hidden: w.hidden } }
+/// What the tray ticks. `remote` is whether remote control is allowed, which is no business of the window.
+pub fn Wanted.status(w: Wanted, remote: bool) -> Status { Status { hidden: w.hidden, paused: w.paused, overlay: w.overlay, remote } }
 
 /// What the window has, as far as we know.
 @derive(Copy, Eq, Show)
@@ -57,11 +52,11 @@ priv struct Applied { hidden: bool = false, overlay: bool = false, opacity: f32 
 /// What changed this frame, for the parts the app owns.
 @derive(Copy, Eq, Show)
 pub struct Change {
-    /// Pause and mute everything, and close the panel.
+    /// Pause and mute everything.
     pub hid: bool = false
     /// Restore the mute, resume unless `paused`, and draw one frame even if paused.
     pub showed: bool = false
-    /// The overlay was just engaged: close the panel, which can no longer be clicked.
+    /// The overlay was just put up.
     pub engaged: bool = false
     pub focused: bool = false
     priv assert_on: bool = false

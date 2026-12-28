@@ -113,7 +113,7 @@ test "sound outlives a device that is refused, unplugged, struck dumb and replac
     }
 }
 
-test "mute, pause and volume reach a playing device without a click, and the newest wins" {
+test "mute, pause and gain reach a playing device without a click, and the newest wins" {
     provide { std.sys.Clock.Test } {
         let s = Sound.new()
         defer Sound.close(move s)
@@ -123,7 +123,7 @@ test "mute, pause and volume reach a playing device without a click, and the new
                 5 => s.set(live.Sound { mute: true }, false),
                 8 => s.set(live.Sound {}, false),
                 12 => s.set(live.Sound {}, true),
-                15 => s.set(live.Sound { volume: live.Share(0.5) }, false),
+                15 => s.set(live.Sound {}, false, 0.5),
                 20 => {
                     s.set(live.Sound { mute: true }, false)
                     s.set(live.Sound { bed: live.drone("warm") ?? [] }, false)
@@ -139,7 +139,7 @@ test "mute, pause and volume reach a playing device without a click, and the new
 
 test "with nothing to hear the device is closed after a second, and the thread sleeps until something is set" {
     provide { std.sys.Clock.Test, std.tasks.PoolTasks } {
-        for quiet in [(live.Sound { mute: true }, false), (live.Sound {}, true), (live.Sound { bed: [] }, false), (live.Sound { volume: live.Share(0.0) }, false)] {
+        for quiet in [(live.Sound { mute: true }, false), (live.Sound {}, true), (live.Sound { bed: [] }, false)] {
             let s = Sound.new()
             defer Sound.close(move s)
             s.set(live.Sound {}, false)
@@ -184,7 +184,7 @@ test "a show that starts silent opens no device" {
 test "what the probe plays on a real device is made of zeros" {
     let b = entrain.Bed.new(48000)
     for name in live.DRONES {
-        b.set(live.Sound { volume: sound.probe.INAUDIBLE, bed: live.drone(name) ?? [] }, false)
+        b.set(live.Sound { bed: live.drone(name) ?? [] }, false, sound.probe.INAUDIBLE)
         assert !b.silent()
         let out: Vec<f32> = Vec.filled(96000, 9.0)
         b.fill(mut out)
