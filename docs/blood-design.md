@@ -76,8 +76,13 @@ running pattern follows, gliding instead of jumping. Editing a pattern file swap
 | 30 MCP tools, the old line protocol, most options | Above |
 | Export to zip, `.trance` archives | A show is already a folder |
 | Legacy `.session` and `.cfg` import | The C++ version converts them to JSON; `trancectl import` turns that JSON into a show |
-| OpenXR | Not in this version. Our side is written in Blood and parked in `blood/xr`; the headset maker's runtime can only ever be linked. |
 | libvpx | A WebM decoder in Blood, checked frame by frame against libvpx |
+
+## Headset
+
+OpenXR output is part of the player. Our side is Blood; the headset maker's runtime is the only thing it links to, found
+the way the OpenXR loader finds it, so nothing extra has to be shipped. Without a headset it says nothing at all. Its
+state is one calm line in the menus, never a warning, unless a headset that was working stops.
 
 ## Size
 
