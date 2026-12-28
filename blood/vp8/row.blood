@@ -99,7 +99,7 @@ priv fn eighth(v: i32) -> i32 { (v + (if v < 0 { 3 } else { 4 })) >> 3 }
 
 @inline(never) @overflow(wrap)
 priv fn decode_row(
-    mut d: Decoder, mut b: Bits, mut tokens: Bits, h: Reading, tree: [u8; 3], steps: [Steps; 4], f: Filtering, row: u64, mut out: [u8]
+    mut d: Decoder, mut b: Bits, mut tokens: Bits, h: Reading, tree: [u8; 3], steps: [Steps; 4], filtered: bool, row: u64, mut out: [u8]
 ) {
     let cols = d.cols
     let stride = d.stride
@@ -198,10 +198,10 @@ priv fn decode_row(
         std.simd.u8x16.load(out, y + 15 * stride).store(mut d.next_edge, 1 + col * 16)
         std.bytes.store_u64_le_slice(mut d.next_edge, side + 1 + col * 8, std.bytes.load_u64_le(out, u + 7 * stride))
         std.bytes.store_u64_le_slice(mut d.next_edge, side * 2 + 1 + col * 8, std.bytes.load_u64_le(out, v + 7 * stride))
-        if f.on && col > 0 { filter_at(mut d, row, col - 1, f, mut out) }
+        if filtered && col > 0 { filter_at(mut d, row, col - 1, mut out) }
     }
 
-    if f.on { filter_at(mut d, row, cols - 1, f, mut out) }
+    if filtered { filter_at(mut d, row, cols - 1, mut out) }
     for i in 0..3 { d.next_edge[side * i] = 129 }
     for i in 0..4 { d.next_edge[1 + cols * 16 + i] = d.next_edge[cols * 16] }
     std.mem.swap(mut d.edge, mut d.next_edge)
@@ -237,19 +237,13 @@ priv fn levels_of(d: Decoder, base: i32) -> [u8; 64] {
     out
 }
 
-/// How a frame is filtered.
-@derive(Copy)
-priv struct Filtering { on: bool, simple: bool, sharpness: u8, key: bool }
-
-@overflow(wrap)
-priv fn filter_at(mut d: Decoder, row: u64, col: u64, f: Filtering, mut out: [u8]) {
-    let level = d.levels[col] & 127
-    if level == 0 { return }
+@inline(never) @overflow(wrap)
+priv fn filter_at(mut d: Decoder, row: u64, col: u64, mut out: [u8]) {
+    let level = d.levels[col].to_u64()
+    // A level of 0 filters nothing.
+    if level & 127 == 0 { return }
     let stride = d.stride
-    let y = LEAD + row * 16 * stride + col * 16
     let u = LEAD + (d.rows * 16 + row * 8) * stride + col * 8
-    filter_block(
-        mut out, Corner { y, u, v: u + stride / 2, stride }, col == 0, row == 0
-        smoothing(level, f.sharpness, f.simple, f.key, d.levels[col] >= 128), mut d.strip
-    )
+    let c = Corner { y: LEAD + row * 16 * stride + col * 16, u, v: u + stride / 2, stride }
+    filter_block(mut out, c, col == 0, row == 0, d.forces[level & 63], level >= 128, mut d.strip)
 }

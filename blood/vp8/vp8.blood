@@ -101,6 +101,8 @@ pub linear struct Decoder {
     priv words: [u8; 4096]
     /// See `fetch_edge`.
     priv patch: [u8; 2048]
+    /// By filter level.
+    priv forces: [Smoothing; 64]
     /// See filter.blood.
     priv strip: [u8; 2048]
 }
@@ -109,7 +111,7 @@ pub fn Decoder.new() -> Decoder {
     Decoder {
         ready: false, started: false, width: 0, height: 0, cols: 0, rows: 0, stride: 0, pictures: [[], [], [], []], shown: 0, references: [0; 4]
         probs: Probs {}, segments: Segments {}, nudges: Nudges {}, segment_of: [], above: [], over: [], filled: [], edge: [], next_edge: [], levels: [], level_table: [0; 64]
-        coef: [0; 512], odds: [0; 4096], words: motion_kit(), patch: [0; 2048], strip: [0; 2048]
+        coef: [0; 512], odds: [0; 4096], words: motion_kit(), patch: [0; 2048], forces: [Smoothing {}; 64], strip: [0; 2048]
     }
 }
 
@@ -295,9 +297,9 @@ priv fn frame(mut d: Decoder, data: [u8], tag: u32) fails { Error } {
     lay_out(d.probs, mut d.odds)
     d.level_table = levels_of(d, level)
     for p in mut d.edge { p = 127 }
-    let filtering = Filtering { on: level != 0, simple, sharpness, key }
+    for i in 0..64 { d.forces[i] = smoothing(i.to_u8(), sharpness, simple, key) }
     for row in 0..d.rows {
-        decode_row(mut d, mut b, mut tokens[row % sections], h, tree, steps, filtering, row, mut out)
+        decode_row(mut d, mut b, mut tokens[row % sections], h, tree, steps, level != 0, row, mut out)
     }
     d.pictures[into] = move out
     if !d.started {
