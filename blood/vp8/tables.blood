@@ -140,15 +140,17 @@ priv const MV_DEFAULT: [u8; 38] = [
     164, 128, 204, 170, 119, 235, 140, 230, 228, 128, 130, 130, 74, 148, 180, 203, 236, 254, 254,
 ]
 
-priv const ZIGZAG: [u8; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15]
-/// Where the probabilities for the coefficient at each position start; the 17th is never used to decode.
-priv const BAND: [u16; 17] = [0, 33, 66, 99, 198, 132, 165, 198, 198, 198, 198, 198, 198, 198, 198, 231, 0]
-/// Extra bits of the four large token categories, each ended by 0.
-priv const EXTRA: [u8; 48] = [
+priv const ZIGZAG: [u8; 16] = [0, 1, 16, 32, 17, 2, 3, 18, 33, 48, 49, 34, 19, 35, 50, 51]
+/// Where the probabilities for the coefficient at each position start.
+priv const BAND: [u16; 16] = [0, 33, 66, 99, 198, 132, 165, 198, 198, 198, 198, 198, 198, 198, 198, 231]
+/// The probabilities of the extra bits of the token categories, each ended by 0: at 0 for 5 and 6, at 2 for 7 to 10, then
+/// from 5, 12 apart, for the four larger ones.
+priv const EXTRA: [u8; 64] = [
+    159, 0, 165, 145, 0,
     173, 148, 140, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     176, 155, 140, 135, 0, 0, 0, 0, 0, 0, 0, 0,
     180, 157, 141, 134, 130, 0, 0, 0, 0, 0, 0, 0,
-    254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129, 0,
+    254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ]
 
 /// Trees: a positive entry is the next pair, anything else a leaf, negated.

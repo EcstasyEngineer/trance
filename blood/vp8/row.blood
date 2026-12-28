@@ -1,63 +1,16 @@
 /// One row of macroblocks at a time: read, predict, add the residual, then smooth.
 namespace vp8
 
-/// Reads the coefficients of one macroblock and returns whether there were any. `counts` gets how far each block's go.
-@overflow(wrap)
-priv fn residual(
-    mut b: Bits, probs: [u8], steps: Steps, averaged: bool, mut above: [u8; 9], mut left: [u8; 9], mut coef: [i16]
-    mut counts: [u8; 25]
-) -> bool {
-    let any: u64 = 0
-    let first: u64 = 0
-    let luma: u64 = 792
-    if averaged {
-        let n = coefficients(
-            mut b, probs, 264, (above[8] + left[8]).to_u64(), 0, steps.average[0], steps.average[1], mut coef, 384
-        )
-        above[8] = if n > 0 { 1 } else { 0 }
-        left[8] = above[8]
-        counts[24] = n.to_u8()
-        any = n
-        first = 1
-        luma = 0
-    }
-    for i in 0..24 {
-        let chroma = i >= 16
-        // Places in `above` and `left`: 0 to 3 for luma, 4 and 5 for one chroma plane, 6 and 7 for the other.
-        let x = if chroma { 4 + (i - 16) / 4 * 2 + (i & 1) } else { i & 3 }
-        let y = if chroma { 4 + (i - 16) / 4 * 2 + (i >> 1 & 1) } else { i >> 2 }
-        let q = if chroma { steps.chroma } else { steps.luma }
-        let n = coefficients(
-            mut b, probs, if chroma { 528 } else { luma }, (above[x] + left[y]).to_u64(), if chroma { 0 } else { first }
-            q[0], q[1], mut coef, i * 16
-        )
-        above[x] = if n > 0 { 1 } else { 0 }
-        left[y] = above[x]
-        counts[i] = n.to_u8()
-        any |= n
-    }
-    any != 0
-}
-
-@inline(always) @overflow(wrap)
-priv fn add(mut coef: [i16], i: u64, count: u8, mut out: [u8], to: u64, stride: u64) {
-    if count > 1 {
-        add_block(mut coef, i * 16, mut out, to, stride)
-    } else if coef[i * 16] != 0 {
-        add_flat(coef[i * 16], mut out, to, stride)
-        coef[i * 16] = 0
-    }
-}
-
 /// Predicts luma in 16 blocks from their neighbours, adding each one's residual before the next needs it. `top[t..]` is
 /// the row above.
-@overflow(wrap)
+@inline(never) @overflow(wrap)
 priv fn submodes_luma(
-    modes: [u8; 16], counts: [u8; 25], mut coef: [i16], mut out: [u8], to: u64, stride: u64, top: [u8], t: u64, first_col: bool
+    modes: [u8; 16], counts: [u8; 32], mut coef: [i16; 512], mut out: [u8], to: u64, stride: u64, top: [u8], t: u64, first_col: bool
 ) {
     for i in 0..16 {
         let x = (i & 3) * 4
         let y = i >> 2
+        if x == 0 { transform(mut coef, y, std.bytes.load_u32_le(counts, 1 + y * 4), false) }
         let at = to + y * 4 * stride + x
         let near = [129u8; 18]
         if x > 0 || !first_col {
@@ -71,7 +24,23 @@ priv fn submodes_luma(
             for k in 0..4 { near[10 + k] = if x == 12 { top[t + 16 + k] } else { out[at - stride + 4 + k] } }
         }
         submode(modes[i], mut near, mut out, at, stride)
-        add(mut coef, i, counts[i], mut out, at, stride)
+        if counts[1 + i] > 0 { add_block(coef, y, i & 3, mut out, at, stride) }
+    }
+    for i in 0..256 { coef[i] = 0 }
+}
+
+/// Transforms group `g`, whose blocks cover `counts` places, a byte each. `averages` says that first coefficients came from
+/// elsewhere. Returns whether there is anything to add.
+@inline(always) @overflow(wrap)
+priv fn transform(mut coef: [i16; 512], g: u64, counts: u32, averages: bool) -> bool {
+    if counts & 0xfefefefe != 0 {
+        invert(mut coef, g)
+        true
+    } else if counts != 0 || averages {
+        invert_flat(mut coef, g)
+        true
+    } else {
+        false
     }
 }
 
@@ -127,19 +96,21 @@ priv fn decode_row(
     let luma = LEAD + row * 16 * stride
     let chroma = LEAD + (d.rows * 16 + row * 8) * stride
     let side = lane(cols)
-    let left = Trace {}
+    let left = Block {}
     let corner = Block {}
+    let beside = Edge {}
+    let left_filled = [0u8; 16]
     let vectors = [Vector {}; 16]
     let submodes = [0u8; 16]
+    let counts = [0u8; 32]
     for col in 0..cols {
         let above = d.above[col]
         let m = modes(
             mut b, h, d.probs, tree, d.segment_of[row * cols + col], reach_at(col, row, cols, d.rows), above, left, corner
-            mut vectors, mut submodes
+            d.over[col], beside, mut vectors, mut submodes
         )
-        d.segment_of[row * cols + col] = m.segment
+        if h.segments { d.segment_of[row * cols + col] = m.segment }
         let averaged = m.mode != .Sub && m.mode != .Split
-        let counts = [0u8; 25]
         let any = false
         // A section cut short leaves the rest of its macroblocks bare, though not marked as skipped.
         let inside = !averaged
@@ -147,28 +118,27 @@ priv fn decode_row(
             if spent(tokens) {
                 inside = true
             } else {
-                any = residual(
-                    mut tokens, d.probs.coef, steps[m.segment.to_u64()], averaged, mut above.filled, mut left.filled
-                    mut d.coef, mut counts
+                any = coefficients(
+                    mut tokens, d.odds, steps[m.segment.to_u64()], averaged, mut d.filled[col], mut left_filled, mut d.coef, mut counts
                 )
                 inside = inside || any
             }
         } else {
             for i in 0..8 {
-                above.filled[i] = 0
-                left.filled[i] = 0
+                d.filled[col][i] = 0
+                left_filled[i] = 0
             }
             if averaged {
-                above.filled[8] = 0
-                left.filled[8] = 0
+                d.filled[col][8] = 0
+                left_filled[8] = 0
             }
         }
         d.levels[col] = level_of(d, h.level, m) + (if inside { 128 } else { 0 })
+        if !any { counts = [0; 32] }
 
         let y = luma + col * 16
         let u = chroma + col * 8
         let v = u + half
-        if counts[24] > 0 { spread(mut d.coef) }
         if m.source != 0 {
             inter(d.pictures[d.references[m.source.to_u64()]], m, vectors, h.version, mut d.words, mut out, col, row, cols, d.rows, stride)
         } else {
@@ -183,22 +153,37 @@ priv fn decode_row(
         }
         if any {
             if m.mode != .Sub {
-                for i in 0..16 { add(mut d.coef, i, counts[i], mut out, y + (i >> 2) * 4 * stride + (i & 3) * 4, stride) }
+                let averages = averaged && counts[0] > 0
+                if averages { spread(mut d.coef, counts[0]) }
+                for g in 0..4 {
+                    if transform(mut d.coef, g, std.bytes.load_u32_le(counts, 1 + g * 4), averages) {
+                        let at = y + g * 4 * stride
+                        add_group(mut d.coef, g, mut out, at, at + 8, stride)
+                    }
+                }
             }
-            for i in 0..8 {
-                add(mut d.coef, 16 + i, counts[16 + i], mut out, u + (i >> 2) * half + (i >> 1 & 1) * 4 * stride + (i & 1) * 4, stride)
+            for g in 0..2 {
+                let of_u = std.bytes.load_u16_le(counts, 17 + g * 2).to_u32()
+                let of_v = std.bytes.load_u16_le(counts, 21 + g * 2).to_u32()
+                if transform(mut d.coef, 4 + g, of_u | (of_v << 16), false) {
+                    add_group(mut d.coef, 4 + g, mut out, u + g * 4 * stride, v + g * 4 * stride, stride)
+                }
             }
         }
-        corner = above.block
-        above.block = m
-        left.block = m
-        for i in 0..4 {
-            above.vectors[i] = vectors[12 + i]
-            left.vectors[i] = vectors[i * 4 + 3]
-            above.submodes[i] = submodes[12 + i]
-            left.submodes[i] = submodes[i * 4 + 3]
+        corner = above
+        d.above[col] = m
+        left = m
+        if m.mode == .Split {
+            for i in 0..4 {
+                d.over[col].vectors[i] = vectors[12 + i]
+                beside.vectors[i] = vectors[i * 4 + 3]
+            }
+        } else if m.mode == .Sub {
+            for i in 0..4 {
+                d.over[col].submodes[i] = submodes[12 + i]
+                beside.submodes[i] = submodes[i * 4 + 3]
+            }
         }
-        d.above[col] = above
         // Prediction uses these pixels as they are now, before filtering, which follows one macroblock behind: near enough
         // to find everything still in the cache, far enough to leave what the next one's prediction needs.
         std.simd.u8x16.load(out, y + 15 * stride).store(mut d.next_edge, 1 + col * 16)

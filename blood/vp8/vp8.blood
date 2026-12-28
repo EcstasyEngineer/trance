@@ -80,15 +80,21 @@ pub linear struct Decoder {
     priv segments: Segments
     priv nudges: Nudges
     priv segment_of: Vec<u8>
-    priv above: Vec<Trace>
+    /// For each column the macroblock above, its lower edge if it is made of blocks, and which of its blocks along that edge had
+    /// coefficients, in the places `BLOCK_ABOVE` gives.
+    priv above: Vec<Block>
+    priv over: Vec<Edge>
+    priv filled: Vec<[u8; 16]>
     /// The unfiltered row of pixels above, for luma and both chroma planes.
     priv edge: Vec<u8>
     /// The same for the next row, as it fills.
     priv next_edge: Vec<u8>
     /// For each macroblock of the row its filter level, plus 128 if its inner edges count.
     priv levels: Vec<u8>
-    /// 16 luma blocks, 4 of each chroma plane, then the luma averages. All zero between macroblocks.
-    priv coef: Vec<i16>
+    /// See residue.blood.
+    priv coef: [i16; 512]
+    /// See `lay_out`.
+    priv odds: [u8; 4096]
     /// See `motion_kit`.
     priv words: [u8; 4096]
     /// See filter.blood.
@@ -98,8 +104,8 @@ pub linear struct Decoder {
 pub fn Decoder.new() -> Decoder {
     Decoder {
         ready: false, started: false, width: 0, height: 0, cols: 0, rows: 0, stride: 0, pictures: [[], [], [], []], shown: 0, references: [0; 4]
-        probs: Probs {}, segments: Segments {}, nudges: Nudges {}, segment_of: [], above: [], edge: [], next_edge: [], levels: []
-        coef: Vec.filled(400, 0), words: motion_kit(), strip: [0; 2048]
+        probs: Probs {}, segments: Segments {}, nudges: Nudges {}, segment_of: [], above: [], over: [], filled: [], edge: [], next_edge: [], levels: []
+        coef: [0; 512], odds: [0; 4096], words: motion_kit(), strip: [0; 2048]
     }
 }
 
@@ -142,7 +148,9 @@ priv fn resize(mut d: Decoder, data: [u8]) fails { Error } {
     d.stride = cols * 16 + GAP
     d.pictures = [[], [], [], []]
     d.segment_of = Vec.filled(cols * rows, 0)
-    d.above = Vec.filled(cols, Trace {})
+    d.above = Vec.filled(cols, Block {})
+    d.over = Vec.filled(cols, Edge {})
+    d.filled = Vec.filled(cols, [0; 16])
     d.edge = Vec.filled(lane(cols) * 3, 127)
     d.next_edge = Vec.filled(lane(cols) * 3, 127)
     d.levels = Vec.filled(cols, 0)
@@ -278,7 +286,9 @@ priv fn frame(mut d: Decoder, data: [u8], tag: u32) fails { Error } {
     let size = LEAD + d.stride * d.rows * 24 + 32
     let out = std.mem.take(mut d.pictures[into])
     if out.len() != size { out = Vec.filled(size, 0) }
-    for t in mut d.above { t = Trace {} }
+    for t in mut d.above { t = Block {} }
+    for t in mut d.filled { t = [0; 16] }
+    lay_out(d.probs, mut d.odds)
     for p in mut d.edge { p = 127 }
     let filtering = Filtering { on: level != 0, simple, sharpness, key }
     for row in 0..d.rows {

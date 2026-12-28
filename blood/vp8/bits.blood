@@ -9,45 +9,63 @@ priv struct Place {
     at: u64 = 0
     /// Unread bits, the next one topmost.
     value: u64 = 0
-    /// How many bits `value` holds beyond the 8 a read needs.
-    spare: i32 = -8
+    /// How many bits `value` surely holds. A read needs 8 and uses up to 7.
+    have: u32 = 0
     range: u32 = 255
 }
 
-/// `s` with 7 more bytes. By value, so that callers can keep theirs in registers.
-@inline(never) @overflow(wrap)
-priv fn fill(data: [u8], s: Place) -> Place {
-    let word: u64 = 0
+/// Brings `s.have` to at least 56, from less.
+@inline @overflow(wrap)
+priv fn refill(data: [u8], mut s: Place, done: () -> ()) {
     if data.len() >= 8 && s.at <= data.len() - 8 {
-        word = std.bytes.load_u64_be(data, s.at)
+        // Bits that `value` holds already are only set again.
+        s.value |= std.bytes.load_u64_be(data, s.at) >> (s.have & 63)
+        s.at += ((63 - s.have) >> 3).to_u64()
+        s.have |= 56
     } else {
-        for i in s.at..s.at + 8 { word = (word << 8) | (if i < data.len() { data[i].to_u64() } else { 0 }) }
+        s = refill_at_end(data, s)
     }
-    let more = ((word >> 8) << 8) >> (s.spare + 8).to_u32()
-    Place { at: s.at + 7, value: s.value | more, spare: s.spare + 56, range: s.range }
+    done()
 }
 
-/// Hands on one bit that is zero with probability `p / 256`. Blood splices a function that takes a closure into its
-/// caller even when building for size; `next` is the same as a call.
+@inline(never) @overflow(wrap)
+priv fn refill_at_end(data: [u8], s: Place) -> Place {
+    let word: u64 = 0
+    for i in s.at..s.at + 8 { word = (word << 8) | (if i < data.len() { data[i].to_u64() } else { 0 }) }
+    Place { at: s.at + ((63 - s.have) >> 3).to_u64(), value: s.value | (word >> (s.have & 63)), have: s.have | 56, range: s.range }
+}
+
+/// Reads one bit that is zero with probability `p / 256`. `s.have` must be 8 or more. The two outcomes stay apart, so that a
+/// well guessed branch need not wait for the arithmetic of the bits before it.
 @inline @overflow(wrap)
-priv fn decide(data: [u8], mut s: Place, p: u8, then: bool -> ()) {
-    if s.spare < 0 { s = fill(data, s) }
+priv fn decide(mut s: Place, p: u8, then: bool -> ()) {
     let split = 1 + (((s.range - 1) * p.to_u32()) >> 8)
     let edge = split.to_u64() << 56
-    let set = s.value >= edge
-    let range = if set { s.range - split } else { split }
-    if set { s.value -= edge }
-    let shift = (range.leading_zeros() - 24) & 31
-    s.range = range << shift
-    s.value <<= shift
-    s.spare -= shift.to_i32()
+    let set = false
+    if s.value >= edge {
+        set = true
+        let range = s.range - split
+        let shift = range.leading_zeros() & 7
+        s.value = (s.value - edge) << shift.to_u64()
+        s.range = range << shift
+        s.have -= shift
+    } else {
+        let shift = split.leading_zeros() & 7
+        s.value <<= shift.to_u64()
+        s.range = split << shift
+        s.have -= shift
+    }
     then(set)
 }
 
-@overflow(wrap)
-priv fn next(data: [u8], mut s: Place, p: u8) -> bool {
+@inline(never) @overflow(wrap)
+priv fn next(data: [u8], mut state: Place, p: u8) -> bool {
+    let s = state
     let set = false
-    decide(data, mut s, p) { b => set = b }
+    let filled = false
+    if s.have < 8 { refill(data, mut s) { filled = true } }
+    decide(mut s, p) { b => set = b }
+    state = s
     set
 }
 
@@ -56,7 +74,7 @@ priv fn read(mut b: Bits, p: u8) -> bool { next(b.data, mut b.state, p) }
 
 /// Whether reading has gone past the end.
 @inline @overflow(wrap)
-priv fn spent(b: Bits) -> bool { b.state.at.to_i64() * 8 - b.state.spare.to_i64() > b.data.len().to_i64() * 8 }
+priv fn spent(b: Bits) -> bool { b.state.at.to_i64() * 8 + 8 - b.state.have.to_i64() > b.data.len().to_i64() * 8 }
 
 priv fn flag(mut b: Bits) -> bool { read(mut b, 128) }
 
@@ -86,68 +104,143 @@ priv fn walk(mut b: Bits, tree: [i8], p: [u8]) -> u8 {
     (-i).to_u8()
 }
 
-/// Reads one 4x4 block's coefficients into `out[at..at + 16]`, scaled by `dc` and `ac`. `kind` is where the block kind's
-/// probabilities start and `context` how many neighbours had any coefficients. Returns how many places were covered.
+/// Where the blocks of a macroblock lie, in the order they are read: the luma averages, 16 of luma, 4 of each chroma plane.
+/// First the place of each one's first coefficient, then its places among the marks of the macroblock above and of the one to
+/// the left: 0 to 3 for luma, 4 and 5 for one chroma plane, 6 and 7 for the other, 8 for the averages.
+priv const BLOCK_AT: [u16; 32] = [
+    384, 0, 4, 8, 12, 64, 68, 72, 76, 128, 132, 136, 140, 192, 196, 200, 204, 256, 260, 320, 324, 264, 268, 328, 332, 0, 0, 0, 0, 0, 0, 0,
+]
+priv const BLOCK_ABOVE: [u8; 32] = [8, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 4, 5, 6, 7, 6, 7, 0, 0, 0, 0, 0, 0, 0]
+priv const BLOCK_LEFT: [u8; 32] = [8, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 0, 0, 0, 0, 0, 0, 0]
+
+/// Reads the coefficients of one macroblock, scaled, into `coef` in the order residue.blood wants them. `odds` is
+/// `Decoder.odds`. `counts` gets how many places each block covers, in reading order. Returns whether there were any.
 @inline(never) @overflow(wrap)
 priv fn coefficients(
-    mut bits: Bits, probs: [u8], kind: u64, context: u64, first: u64, dc: i32, ac: i32, mut out: [i16], at: u64
-) -> u64 {
+    mut bits: Bits, odds: [u8; 4096], steps: Steps, averaged: bool, mut above: [u8; 16], mut left: [u8; 16], mut coef: [i16; 512]
+    mut counts: [u8; 32]
+) -> bool {
     let s = bits.state
     let data = bits.data
-    let n = first
-    let p = kind + BAND[n].to_u64() + context * 11
-    if !next(data, mut s, probs[p]) {
-        bits.state = s
-        return 0
+    let any: u64 = 0
+    let kind: u64 = 3072
+    let first: u64 = 0
+    let dc = steps.luma[0]
+    let ac = steps.luma[1]
+    let j: u64 = 1
+    if averaged {
+        j = 0
+        kind = 1024
+        dc = steps.average[0]
+        ac = steps.average[1]
     }
-    let set = false
-    while true {
-        decide(data, mut s, probs[p + 1]) { b => set = b }
-        if !set {
-            n += 1
-            if n >= 16 { break }
-            p = kind + BAND[n].to_u64()
-            continue
+    let filled = false
+    while j < 25 {
+        if j == 1 && averaged {
+            kind = 0
+            first = 1
+            ac = steps.luma[1]
+        } else if j == 17 {
+            kind = 2048
+            first = 0
+            dc = steps.chroma[0]
+            ac = steps.chroma[1]
         }
-        let v: i32 = 1
-        let after: u64 = 11
-        decide(data, mut s, probs[p + 2]) { b => set = b }
+        let x = BLOCK_ABOVE[j & 31].to_u64() & 15
+        let y = BLOCK_LEFT[j & 31].to_u64() & 15
+        let n = first
+        let p = (kind + n * 64 + (above[x] + left[y]).to_u64() * 16) & 4080
+        let set = false
+        if s.have < 32 { refill(data, mut s) { filled = true } }
+        decide(mut s, odds[p]) { b => set = b }
         if set {
-            after = 22
-            v = large(data, mut s, probs, p)
+            let base = BLOCK_AT[j & 31].to_u64()
+            while true {
+                decide(mut s, odds[p + 1]) { b => set = b }
+                if !set {
+                    n += 1
+                    if n == 16 { break }
+                    p = (kind + n * 64) & 4080
+                    if s.have < 32 { refill(data, mut s) { filled = true } }
+                    continue
+                }
+                let v: i32 = 1
+                let after: u64 = 16
+                decide(mut s, odds[p + 2]) { b => set = b }
+                if set {
+                    after = 32
+                    large(data, mut s, odds, p) { l => v = l }
+                }
+                // The sign, as likely either way, costs less worked out than guessed. The range is never 255 here.
+                let split = (s.range + 1) >> 1
+                let edge = split.to_u64() << 56
+                let minus = s.value >= edge
+                s.value = (if minus { s.value - edge } else { s.value }) << 1
+                s.range = (if minus { s.range - split } else { split }) << 1
+                s.have -= 1
+                v *= if n == 0 { dc } else { ac }
+                coef[(base + ZIGZAG[n & 15].to_u64()) & 511] = (if minus { -v } else { v }).to_i16()
+                n += 1
+                if n == 16 { break }
+                p = (kind + n * 64 + after) & 4080
+                if s.have < 32 { refill(data, mut s) { filled = true } }
+                decide(mut s, odds[p]) { b => set = b }
+                if !set { break }
+            }
+            above[x] = 1
+            left[y] = 1
+            counts[j & 31] = n.to_u8()
+            any |= n
+        } else {
+            above[x] = 0
+            left[y] = 0
+            counts[j & 31] = 0
         }
-        decide(data, mut s, 128) { b => set = b }
-        if set { v = -v }
-        out[at + ZIGZAG[n].to_u64()] = (v * (if n == 0 { dc } else { ac })).to_i16()
-        n += 1
-        if n >= 16 { break }
-        p = kind + BAND[n].to_u64() + after
-        decide(data, mut s, probs[p]) { b => set = b }
-        if !set { break }
+        j += 1
     }
     bits.state = s
-    n
+    any != 0
 }
 
 /// A coefficient of 2 or more.
 @inline @overflow(wrap)
-priv fn large(data: [u8], mut s: Place, probs: [u8], p: u64) -> i32 {
-    if !next(data, mut s, probs[p + 3]) {
-        if !next(data, mut s, probs[p + 4]) { return 2 }
-        return if next(data, mut s, probs[p + 5]) { 4 } else { 3 }
+priv fn large(data: [u8], mut s: Place, odds: [u8; 4096], p: u64, then: i32 -> ()) {
+    let filled = false
+    let v: i32 = 2
+    let set = false
+    if s.have < 48 { refill(data, mut s) { filled = true } }
+    decide(mut s, odds[p + 3]) { b => set = b }
+    if !set {
+        decide(mut s, odds[p + 4]) { b => set = b }
+        if set {
+            decide(mut s, odds[p + 5]) { b => v = if b { 4 } else { 3 } }
+        }
+    } else {
+        // The extra bits' probabilities, up to a 0.
+        let i: u64 = 0
+        decide(mut s, odds[p + 6]) { b => set = b }
+        if !set {
+            decide(mut s, odds[p + 7]) { b => set = b }
+            v = if set { 7 } else { 5 }
+            i = if set { 2 } else { 0 }
+        } else {
+            decide(mut s, odds[p + 8]) { b => set = b }
+            let high: u64 = if set { 2 } else { 0 }
+            decide(mut s, odds[p + 9 + high / 2]) { b => set = b }
+            if set { high += 1 }
+            v = 3 + (8i32 << high.to_i32())
+            i = 5 + high * 12
+        }
+        let extra: i32 = 0
+        while true {
+            let odd = EXTRA[i & 63]
+            if odd == 0 { break }
+            if s.have < 8 { refill(data, mut s) { filled = true } }
+            decide(mut s, odd) { b => extra = extra * 2 + (if b { 1 } else { 0 }) }
+            i += 1
+        }
+        v += extra
     }
-    if !next(data, mut s, probs[p + 6]) {
-        if !next(data, mut s, probs[p + 7]) { return if next(data, mut s, 159) { 6 } else { 5 } }
-        let high: i32 = if next(data, mut s, 165) { 9 } else { 7 }
-        return high + (if next(data, mut s, 145) { 1 } else { 0 })
-    }
-    let high: u64 = if next(data, mut s, probs[p + 8]) { 2 } else { 0 }
-    let size = high + (if next(data, mut s, probs[p + 9 + high / 2]) { 1 } else { 0 })
-    let extra: i32 = 0
-    let i = size * 12
-    while EXTRA[i] != 0 {
-        extra = extra * 2 + (if next(data, mut s, EXTRA[i]) { 1 } else { 0 })
-        i += 1
-    }
-    3 + (8i32 << size.to_i32()) + extra
+    if s.have < 32 { refill(data, mut s) { filled = true } }
+    then(v)
 }
