@@ -35,8 +35,12 @@ fn Beat.new(hz: u32) -> Beat {
     Beat { said, usual: said }
 }
 
-/// The window is on another display, or a headset sets the pace now.
-fn Beat.tune(mut b: Beat, hz: u32) { b = Beat { late: b.late, ..Beat.new(hz) } }
+/// What Windows says of the display with the window. If that is something else than before, the rhythm is found anew; the time since
+/// the last frame counts all the same.
+fn Beat.tune(mut b: Beat, hz: u32) { if Beat.new(hz).said != b.said { b.start_over(hz) } }
+
+/// Finds the rhythm anew, for when a headset sets the pace from now on, or no longer.
+fn Beat.start_over(mut b: Beat, hz: u32) { b = Beat { late: b.late, last: b.last, owed: b.owed, ..Beat.new(hz) } }
 
 /// Playing was interrupted: the time until the next frame does not count.
 fn Beat.rest(mut b: Beat) { b.last = 0 }

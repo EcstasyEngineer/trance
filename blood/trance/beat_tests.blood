@@ -70,3 +70,24 @@ test "a rest is not a late frame" {
     }
     assert b.late == 0
 }
+
+test "a window that is resized or moved loses no time" {
+    // Dragging the edge has the display asked for its rate again and again; and another display may answer something else.
+    for other in [60u32, 144] {
+        let b = Beat.new(60)
+        let at: u64 = 1_000_000_000
+        let sum: u64 = 0
+        for i in 0..600u64 {
+            if i % 3 == 1 { b.tune(if i % 2 == 0 { 60 } else { other }) }
+            sum += b.step(at)
+            at += 16_666_667
+        }
+        assert sum.to_f64() / 1.0e9 > 9.8 && sum.to_f64() / 1.0e9 < 10.2
+    }
+    // The delays that were counted stay, and so does the rhythm that was found.
+    let b = Beat.new(60)
+    for i in 0..600u64 { let _ = b.step(1_000_000_000 + i * 16_683_350) }
+    let usual = b.usual
+    b.tune(60)
+    assert b.usual == usual && b.young == 0
+}

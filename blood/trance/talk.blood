@@ -18,11 +18,11 @@ enum ToStage {
     Play { source: str }
     Release
     Next
-    /// Asks for a `Seen`.
-    Look
+    /// Asks for a `Seen`, the `no`th time.
+    Look { no: u64 }
     /// The picture on screen, at most `side` pixels wide and high, for whoever asked, or into the file at `path` and as large as
-    /// it is.
-    Picture { side: u32, path: str }
+    /// it is. The answer has the same `no`: one can overtake another.
+    Picture { no: u64, side: u32, path: str }
     /// The display with the window refreshes so many times a second.
     Hertz { hz: u32 }
     /// It has been copied.
@@ -54,17 +54,18 @@ enum ToDesk {
     Mute
     Said(live.Reply)
     Folder(Facts)
-    Seen(Seen)
+    /// For every `Look` up to the `no`th.
+    Seen { no: u64, seen: Seen }
     /// A picture as a PNG, or nothing if there is none.
-    Drawn(Vec<u8>)
+    Drawn { no: u64, png: Vec<u8> }
     /// What came of writing one to a file.
-    Written(live.Reply)
+    Written { no: u64, reply: live.Reply }
     Stop
 }
 
 /// To the one for pictures.
 /// `row` pixels are between the start of one row and that of the next.
-struct Shot { pixels: Pixels, width: u32, height: u32, row: u32, path: str }
+struct Shot { no: u64, pixels: Pixels, width: u32, height: u32, row: u32, path: str }
 
 /// Bottom row first where they come straight from the graphics card.
 enum Pixels { Back(stage.ReadBack), Here(Vec<u8>), None }

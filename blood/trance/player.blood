@@ -72,15 +72,18 @@ struct Figures {
 }
 
 /// A picture that somebody asked for, on its way back. It is there once the graphics card has passed `mark`; `asked` whether it has.
-priv struct Coming { back: stage.ReadBack, width: u32, height: u32, path: str, left: u32, mark: u64, asked: bool = false }
+priv struct Coming { no: u64, back: stage.ReadBack, width: u32, height: u32, path: str, left: u32, mark: u64, asked: bool = false }
 
 /// A picture for a remote, in the canvas for such: drawn, once the graphics card has passed `mark`; on its way; or being looked at.
 @derive(Copy, Eq)
-priv enum Stage { Free, Drawn { size: (u32, u32), left: u32, mark: u64 }, Sent { size: (u32, u32) }, Lent }
+priv enum Stage { Free, Drawn { no: u64, size: (u32, u32), left: u32, mark: u64 }, Sent { no: u64, size: (u32, u32) }, Lent }
 
 /// Whose an answer from `Renderer.came_back` is. They come in turn.
 @derive(Copy, Eq)
 priv enum Asked { Small, Large }
+
+/// A picture that somebody wants, as `ToStage.Picture` has it.
+priv struct Wish { no: u64, side: u32, path: str }
 
 /// All of the show that is not on the graphics card.
 struct Play {
@@ -102,8 +105,9 @@ struct Play {
     draws: u32 = 3
     /// The sound has to be told.
     voice: bool = false
-    look: bool = false
-    shots: Vec<(u32, str)> = []
+    /// The last `Look` that has no answer yet, or 0.
+    look: u64 = 0
+    shots: Vec<Wish> = []
     took: Vec<stage.ReadBack> = []
     /// What the display does now, if that has been heard.
     hz: Option<u32> = .None
@@ -142,8 +146,8 @@ priv fn Play.take(mut p: Play, move m: ToStage, keeper: std.sync.Channel<ToKeepe
         }
         .Release => p.e.release()
         .Next => p.e.next_themes()
-        .Look => p.look = true
-        .Picture { side, path } => p.shots.push((side, path))
+        .Look { no } => p.look = no
+        .Picture { no, side, path } => p.shots.push(Wish { no, side, path })
         .Hertz { hz } => p.hz = .Some(hz)
         .Took { back } => p.took.push(move back)
         .Quit => p.quit = true
@@ -361,6 +365,12 @@ priv fn run(
                     let _ = lines.desk.send(.Hertz { window: screen.window() })
                     p.draws = 3
                 }
+                .Display => {
+                    // The window may be too large now, or partly on no display at all.
+                    if w.overlay { w.reassert = true } else { screen.cover_display() }
+                    let _ = lines.desk.send(.Hertz { window: screen.window() })
+                    p.draws = 3
+                }
                 .KeyDown { key, mods, repeat: false } => if !mods.ctrl && !mods.alt && !mods.shift {
                     match key {
                         .Escape => { let _ = lines.desk.send(.Hide) }
@@ -396,6 +406,7 @@ priv fn run(
         if headset.paces() != paced {
             paced = headset.paces()
             screen.pace_externally(paced)
+            beat.start_over(p.figures.hz)
             let _ = lines.desk.send(.Hertz { window: screen.window() })
             let (x, y) = headset.eye_size()
             if paced { p.e.scene.bank.resize(std.num.max(x, place.size.0), std.num.max(y, place.size.1)) }
@@ -434,11 +445,11 @@ priv fn run(
         for id in gone { r.drop(id) }
         if p.next is .None { r.trade(porter, mut p.e.scene.bank) }
         let d = std.perf.now_ns()
-        if draw || p.look { notice = p.notice() }
+        if draw || p.look != 0 { notice = p.notice() }
         if !notice.is_empty() && letters.waits(notice) { p.draws = std.num.max(p.draws, 1) }
-        if p.look {
-            p.look = false
-            let _ = lines.desk.send(.Seen(seen_of(p, beat.late, headset.status())))
+        if p.look != 0 {
+            let _ = lines.desk.send(.Seen { no: p.look, seen: seen_of(p, beat.late, headset.status()) })
+            p.look = 0
         }
 
         let visible = !w.hidden && !screen.minimised()
@@ -461,24 +472,25 @@ priv fn run(
             let target = if own is .Some(x) { render.Target { framebuffer: x.framebuffer, width: x.width, height: x.height } } else { render.Target { width: size.0, height: size.1 } }
             paint(target, notice, mut r, mut letters, p.e.scene)
         }
-        for (side, path) in move std.mem.take(mut p.shots) {
+        for wish in move std.mem.take(mut p.shots) {
+            let Wish { no, side, path } = move wish
             if side > 0 && small is .Some(c) && room.is_some() {
                 // One at a time.
-                if remote != .Free { p.shots.push((side, path)); continue }
+                if remote != .Free { p.shots.push(Wish { no, side, path }); continue }
                 let (x, y) = if size.0 == 0 || size.1 == 0 { (1280u32, 720u32) } else { size }
                 let fits = fitted(x, y, std.num.min(side, wire.LARGEST_PICTURE))
                 paint(render.Target { framebuffer: c.framebuffer, width: fits.0, height: fits.1 }, notice, mut r, mut letters, p.e.scene)
-                remote = .Drawn { size: fits, left: 2, mark: gl.mark() }
+                remote = .Drawn { no, size: fits, left: 2, mark: gl.mark() }
             } else {
-                develop_later(side, path, size, own, small, shown, notice, gl, mut r, mut letters, p.e.scene, lines.shots, mut coming)
+                develop_later(no, side, path, size, own, small, shown, notice, gl, mut r, mut letters, p.e.scene, lines.shots, mut coming)
             }
         }
         if small is .Some(c) && room is .Some(back) {
             match remote {
-                .Drawn { size: fits, left, mark } => remote = if left > 0 { .Drawn { size: fits, left: left - 1, mark } } else {
+                .Drawn { no, size: fits, left, mark } => remote = if left > 0 { .Drawn { no, size: fits, left: left - 1, mark } } else {
                     r.bring_back(porter, c, back, mark)
                     asked.push(.Small)
-                    .Sent { size: fits }
+                    .Sent { no, size: fits }
                 }
                 .Sent { .. } | .Free | .Lent => {}
             }
@@ -492,16 +504,16 @@ priv fn run(
         }
         while r.came_back() is .Some(good) {
             match (try asked.remove(0)).ok() {
-                .Some(.Small) => if remote is .Sent { size: fits } && small is .Some(c) && room is .Some(back) {
-                    let _ = lines.shots.send(Shot { pixels: if good { .Back(back) } else { .None }, width: fits.0, height: fits.1, row: c.width, path: "" })
+                .Some(.Small) => if remote is .Sent { no, size: fits } && small is .Some(c) && room is .Some(back) {
+                    let _ = lines.shots.send(Shot { no, pixels: if good { .Back(back) } else { .None }, width: fits.0, height: fits.1, row: c.width, path: "" })
                     remote = if good { .Lent } else { .Free }
                     if good { lent += 1 }
                 }
                 // The oldest is the first that was asked about.
                 .Some(.Large) => if (try coming.remove(0)).ok() is .Some(x) {
-                    let Coming { back, width, height, path, .. } = move x
+                    let Coming { no, back, width, height, path, .. } = move x
                     if good { lent += 1 } else { gl.drop_read(back) }
-                    let _ = lines.shots.send(Shot { pixels: if good { .Back(back) } else { .None }, width, height, row: width, path: move path })
+                    let _ = lines.shots.send(Shot { no, pixels: if good { .Back(back) } else { .None }, width, height, row: width, path: move path })
                 }
                 .None => {}
             }
@@ -581,7 +593,7 @@ priv fn run(
 
 /// Draws the frame once more for somebody who asked, and has it sent back while the show goes on.
 priv fn develop_later(
-    side: u32, path: str, size: (u32, u32), own: Option<render.Canvas>, small: Option<render.Canvas>, shown: bool, notice: str
+    no: u64, side: u32, path: str, size: (u32, u32), own: Option<render.Canvas>, small: Option<render.Canvas>, shown: bool, notice: str
     gl: stage.Gl, mut r: render.Renderer, mut letters: Letters, scene: engine.Scene<themes.Bank>, shots: std.sync.Channel<Shot>, mut coming: Vec<Coming>
 ) needs { stage.Gl11, stage.GlCall } {
     let whole = if size.0 == 0 || size.1 == 0 { (1280u32, 720u32) } else { size }
@@ -596,7 +608,7 @@ priv fn develop_later(
         let into = small
         if side == 0 { extra = r.canvas(w, h); into = extra }
         let .Some(x) = into else {
-            let _ = shots.send(Shot { pixels: .None, width: w, height: h, row: w, path: path.clone() })
+            let _ = shots.send(Shot { no, pixels: .None, width: w, height: h, row: w, path: path.clone() })
             return
         }
         framebuffer = x.framebuffer
@@ -608,13 +620,13 @@ priv fn develop_later(
         .Some(back) => {
             gl.read_back(back, w, h)
             let mark = gl.mark()
-            coming.push(Coming { back: move back, width: w, height: h, path: path.clone(), left: BACK, mark })
+            coming.push(Coming { no, back: move back, width: w, height: h, path: path.clone(), left: BACK, mark })
         }
         .None => {
             let rgba = Vec.zeroed_u8(w.to_u64() * h.to_u64() * 4)
             stage.Gl11.read_pixels(0, 0, w.to_i32(), h.to_i32(), stage.RGBA, stage.UNSIGNED_BYTE, mut rgba)
             turn_over(mut rgba, w.to_u64() * 4)
-            let _ = shots.send(Shot { pixels: .Here(move rgba), width: w, height: h, row: w, path: path.clone() })
+            let _ = shots.send(Shot { no, pixels: .Here(move rgba), width: w, height: h, row: w, path: path.clone() })
         }
     }
     stage.Gl11.flush()

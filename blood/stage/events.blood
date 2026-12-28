@@ -26,6 +26,8 @@ pub enum Event {
     Close
     /// New client size in pixels. Never sent for a minimise.
     Resized { width: u32, height: u32 }
+    /// The window is on another display, or the displays have changed: another size, rate or place.
+    Display
     FocusGained
     FocusLost
     KeyDown { key: Key, mods: Mods, repeat: bool }
@@ -78,6 +80,7 @@ const EV_BUTTON_DOWN: u64 = 9
 const EV_BUTTON_UP: u64 = 10
 const EV_WHEEL: u64 = 11
 const EV_LEFT: u64 = 12
+const EV_DISPLAY: u64 = 13
 
 priv fn word(kind: u64, extra: u64, low: u64) -> u64 { (kind << 56) | ((extra & 0xFF_FFFF) << 32) | (low & 0xFFFF_FFFF) }
 
@@ -112,6 +115,7 @@ priv fn decode(w: u64) -> Option<Event> {
         EV_BUTTON_UP => .MouseUp { button: button_of(extra), x, y }
         EV_WHEEL => .MouseWheel { notches: signed16(extra).to_f32() / 120.0, x, y }
         EV_LEFT => .MouseLeft
+        EV_DISPLAY => .Display
         _ => return .None
     })
 }
@@ -125,6 +129,8 @@ const AT_SIZE: i32 = 16
 /// The first half of a surrogate pair, until the second arrives.
 const AT_HIGH: i32 = 24
 const AT_TRACKING: i32 = 32
+/// The display it was last on, or 0.
+const AT_MONITOR: i32 = 40
 const AT_STATUS: i32 = 48
 const AT_TASKBAR: i32 = 56
 const AT_STARTUP: i32 = 64
@@ -213,6 +219,17 @@ fn wndproc(hwnd: u64, msg: u32, w: u64, l: i64) -> i64 {
                 if w != 1 && Win32.set_long(hwnd, AT_SIZE, size) != size {
                     push_latest(hwnd, word(EV_RESIZED, 0, size.to_u64()))
                 }
+            }
+            // WM_MOVE.
+            0x0003 => {
+                let now = Win32.monitor_of(hwnd, 2).to_i64()
+                let was = Win32.set_long(hwnd, AT_MONITOR, now)
+                if was != 0 && was != now { push_latest(hwnd, word(EV_DISPLAY, 0, 0)) }
+            }
+            // WM_DISPLAYCHANGE.
+            0x007E => {
+                push_latest(hwnd, word(EV_DISPLAY, 0, 0))
+                return Win32.def_window_proc(hwnd, msg, w, l)
             }
             0x0007 => push(hwnd, word(EV_FOCUS_GAINED, 0, 0))
             0x0008 => {
