@@ -38,6 +38,8 @@ Json flag(bool on) { return json::boolean(on); }
 // Four decimals: enough for every control, and the file says 0.35 instead of 0.34999999.
 Json number(float x) { return json::number(static_cast<float>(std::round(static_cast<double>(x) * 10000) / 10000)); }
 
+Json whole(float x) { return {.kind = Json::Kind::Number, .text = std::to_string(static_cast<std::uint32_t>(std::max(x, 0.0f)))}; }
+
 Json texts(const std::vector<string>& lines) {
     Json list{.kind = Json::Kind::List};
     for (const string& s : lines) list.items.push_back(text(s));
@@ -84,7 +86,7 @@ Json patch(const Edit& e) {
         case Kind::AsSaved: return object("screen", {});
         case Kind::Paused: return object("paused", flag(e.on));
         case Kind::Opacity: return object("opacity", number(e.x));
-        case Kind::Fps: return object("fps", number(e.x));
+        case Kind::Fps: return object("fps", whole(e.x));
         case Kind::Zoom: return object("zoom", number(e.x));
         case Kind::ThemeChange: return object("theme_change", text(names_of(e.turn)[static_cast<std::size_t>(e.turn)]));
         case Kind::ThemeSeconds: return object("theme_seconds", number(e.x));
@@ -114,7 +116,7 @@ Json patch(const Edit& e) {
         case Kind::Input: return object("inputs", object(e.name, number(e.x)));
         case Kind::RowOn: return row("on", flag(e.on));
         case Kind::RowOnly: return row("only", flag(e.on));
-        case Kind::RowWeight: return row("weight", number(e.x));
+        case Kind::RowWeight: return row("weight", whole(e.x));
         case Kind::Rows: {
             Json all = object();
             for (const string& n : e.names) all.members.emplace_back(n, object("on", flag(e.on)));

@@ -64,9 +64,9 @@ bool Window::open(bool unseen) {
     const HINSTANCE self = GetModuleHandleW(nullptr);
     WNDCLASSEXW c{.cbSize = sizeof c, .lpfnWndProc = proc, .hInstance = self, .hIcon = LoadIconW(self, MAKEINTRESOURCEW(1)), .hCursor = LoadCursorW(nullptr, IDC_ARROW), .lpszClassName = WINDOW_CLASS};
     RegisterClassExW(&c);
-    const DPI_AWARENESS_CONTEXT before = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    // For the whole thread, since it measures the window from outside of its messages too.
+    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     hwnd_ = CreateWindowExW(0, WINDOW_CLASS, L"", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 800, 600, nullptr, nullptr, self, this);
-    if (before) SetThreadDpiAwarenessContext(before);
     if (!hwnd_) return false;
     const BOOL dark = TRUE;
     DwmSetWindowAttribute(hwnd_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof dark);
