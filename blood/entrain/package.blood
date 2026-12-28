@@ -1,6 +1,6 @@
-/// `entrain`: entrainment synthesis. Pure arithmetic into caller-owned blocks; the audio device is `sound`'s job.
+/// `entrain`: makes the drone. Pure arithmetic into caller-owned blocks: `sound` plays them, a film writes them down.
 Package {
     name: "entrain"
-    deps: [Dep { name: "core" }]
+    deps: [Dep { name: "live" }]
     caps: []
 }

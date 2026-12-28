@@ -48,7 +48,6 @@ priv const STREAM_FLAGS: u32 = 0x8804_0000
 /// 60 ms in 100 ns units: the most a volume change lags, and how long the audio thread itself may be held up.
 priv const BUFFER_100NS: i64 = 600_000
 priv const SECOND: u64 = 1_000_000_000
-priv const BLOCK_NS: i64 = 10_000_000
 
 /// Which COM or Win32 step failed; every one leads to the same retry.
 @derive(Copy)
@@ -179,69 +178,73 @@ priv fn ask_wasapi(ask: Ask, mut d: Device, block: [f32]) -> u32 needs { Wasapi 
     answer
 }
 
-/// The audio thread: plays on the default device, follows it when it changes, and keeps sounds advancing in
-/// silence while there is none, so one-shots still end and free their channels. `Sound.play_while` runs it; a program
-/// that forks tasks of its own can fork this among them, with `Sound.outlet`, and end it with `Sound.finish`.
-pub fn feed<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(mix: Mutex<Mixer<S, B>>, line: Line) needs { Wasapi, std.sys.Clock } {
+/// The audio thread.
+fn feed(wants: std.sync.Channel<Want>, line: Line) needs { Wasapi, std.sys.Clock } {
     let owns_com = Wasapi.co_initialize(0, 0) >= 0
     defer leave_com(owns_com)
     let index: u32 = 0
     let boost = Wasapi.boost(c"Pro Audio", mut index)
     defer leave_boost(boost)
-    keep_playing(mix, line) { ask, mut d, block => try { ask_wasapi(ask, mut d, block)? } }
+    keep_playing(wants, line) { ask, mut d, block => try { ask_wasapi(ask, mut d, block)? } }
 }
 
 priv fn leave_com(owned: bool) needs { Wasapi } { if owned { Wasapi.co_uninitialize() } }
 
 priv fn leave_boost(handle: u64) needs { Wasapi } { if handle != 0 { let _ = Wasapi.unboost(handle) } }
 
-/// Until `line` is closing. A device that is gone or busy is tried again shortly; a new default one is opened at once.
-priv fn keep_playing<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(mix: Mutex<Mixer<S, B>>, line: Line, output: (Ask, mut Device, [f32]) -> Result<u32, Lost> from { output }) needs { std.sys.Clock } {
+/// Sets what was asked for since the last time, first waiting for something if `wait`. False when it is over.
+priv fn listen(wants: std.sync.Channel<Want>, mut b: entrain.Bed, wait: bool) -> bool {
+    let patience: u64 = if wait { std.u64.MAX } else { 0 }
+    while wants.recv_timeout(patience).ok() is .Some(w) {
+        b.set(w.sound, w.paused)
+        patience = 0
+    }
+    !wants.is_closed()
+}
+
+/// Until `wants` is closed. Opens a device only when there is something to hear. One that is gone or busy is tried again
+/// shortly; a new default one is opened at once.
+priv fn keep_playing(wants: std.sync.Channel<Want>, line: Line, output: (Ask, mut Device, [f32]) -> Result<u32, Lost> from { output }) needs { std.sys.Clock } {
+    let b = entrain.Bed.new(48000)
     let block: Vec<f32> = []
-    while !line.closing.load(.Acquire) {
+    while listen(wants, mut b, b.silent()) {
+        if b.silent() { continue }
         let d = Device { enumerator: 0, client: 0, render: 0, event: 0, frames: 0, rate: 0, id: [] }
         let end = output(.Open, mut d, block)
         if end is .Ok(_) {
-            end = play(mix, line, mut d, mut block, output)
+            end = play_on(wants, line, mut b, mut d, mut block, output)
             let _ = output(.Close, mut d, block)
         }
         line.rate.store(0, .Relaxed)
+        // The next device did not hear what went before.
+        b.cut()
         if end is .Err(lost) {
             line.error.store(lost.code, .Relaxed)
-            run_silent(mix, line, mut block)
+            for _ in 0..10u64 { if !wants.is_closed() { std.sys.Clock.sleep(std.time.Duration { ns: 20_000_000 }) } }
         }
     }
 }
 
-/// Mixes the next block into the first `frames` of `out`, one lock per block so a command never waits for more than
-/// 10 ms of audio to be mixed.
-priv fn next_block<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(mix: Mutex<Mixer<S, B>>, line: Line, mut out: Vec<f32>, frames: u64) needs { std.sys.Clock } {
-    let now = std.sys.Clock.now()
-    mix.with { mut m =>
-        m.update(now)
-        m.render(mut out[0..frames * 2])
-    }
-    let _ = line.blocks.fetch_add(1, .Relaxed)
-}
-
-/// Plays on `d` until closing or until another device is the default; an error when this one is lost.
-priv fn play<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(mix: Mutex<Mixer<S, B>>, line: Line, mut d: Device, mut block: Vec<f32>, output: (Ask, mut Device, [f32]) -> Result<u32, Lost> from { output }) -> Result<u32, Lost> needs { std.sys.Clock } {
-    mix.with { mut m =>
-        if m.rate() != d.rate { m.set_rate(d.rate) }
-        m.enter()
-    }
-    silence(mut block, std.num.max(d.rate / 100, 1).to_u64() * 2)
-    let _ = top_up(mix, line, mut d, d.frames, mut block, output)?
+/// Plays on `d` until it is over, nothing is heard for a second, or another device is the default; an error when this one
+/// is lost.
+priv fn play_on(wants: std.sync.Channel<Want>, line: Line, mut b: entrain.Bed, mut d: Device, mut block: Vec<f32>, output: (Ask, mut Device, [f32]) -> Result<u32, Lost> from { output }) -> Result<u32, Lost> needs { std.sys.Clock } {
+    b.set_rate(d.rate)
+    block = Vec.filled(std.num.max(d.rate / 100, 1).to_u64() * 2, 0.0)
+    let _ = top_up(mut b, mut d, d.frames, mut block, output)?
     let _ = output(.Start, mut d, block)?
     line.rate.store(d.rate, .Relaxed)
     let looked = std.sys.Clock.now()
-    while !line.closing.load(.Acquire) {
+    let heard = looked
+    while true {
         // The device signals every period; a second of silence means it is gone without saying so.
         if output(.Wait, mut d, block)? == 0 { return .Err(Lost { code: -2 }) }
+        if !listen(wants, mut b, false) { break }
         let queued = output(.Queued, mut d, block)?
         if queued == 0 { let _ = line.underruns.fetch_add(1, .Relaxed) }
-        let _ = top_up(mix, line, mut d, d.frames.saturating_sub(queued), mut block, output)?
+        let _ = top_up(mut b, mut d, d.frames.saturating_sub(queued), mut block, output)?
         let now = std.sys.Clock.now()
+        if !b.silent() { heard = now }
+        if now - heard >= SECOND { return .Ok(0) }
         if now - looked >= SECOND {
             looked = now
             if output(.Moved, mut d, block)? != 0 { break }
@@ -249,42 +252,27 @@ priv fn play<S: Source + std.Portable + std.Storable, B: Source + std.Portable +
     }
     // Fade out before letting go, rather than cutting the device off in mid-wave: silence at the end of its buffer,
     // then as long as that takes to play.
-    mix.with { mut m => m.leave() }
+    b.leave()
     let fading = true
     for _ in 0..12u64 {
         if output(.Wait, mut d, block)? == 0 { break }
         let queued = output(.Queued, mut d, block)?
         if fading && queued < d.frames {
-            let _ = top_up(mix, line, mut d, d.frames - queued, mut block, output)?
-            fading = mix.with { mut m => !m.silent() }
+            let _ = top_up(mut b, mut d, d.frames - queued, mut block, output)?
+            fading = !b.silent()
         } else if queued == 0 { break }
     }
     .Ok(0)
 }
 
-/// Mixes and hands over `free` frames.
-priv fn top_up<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(mix: Mutex<Mixer<S, B>>, line: Line, mut d: Device, free: u32, mut block: Vec<f32>, output: (Ask, mut Device, [f32]) -> Result<u32, Lost> from { output }) -> Result<u32, Lost> needs { std.sys.Clock } {
-    let per_block = (block.len() / 2).to_u32()
+/// Makes and hands over `free` frames, at most a block at a time.
+priv fn top_up(mut b: entrain.Bed, mut d: Device, free: u32, mut block: Vec<f32>, output: (Ask, mut Device, [f32]) -> Result<u32, Lost> from { output }) -> Result<u32, Lost> {
     let left = free
     while left > 0 {
-        let n = std.num.min(left, per_block)
-        next_block(mix, line, mut block, n.to_u64())
+        let n = std.num.min(left, (block.len() / 2).to_u32())
+        b.fill(mut block[0..n.to_u64() * 2])
         let _ = output(.Put(n), mut d, block)?
         left -= n
     }
     .Ok(free)
-}
-
-/// Plays into nothing at real speed for 200 ms.
-priv fn run_silent<S: Source + std.Portable + std.Storable, B: Source + std.Portable + std.Storable>(mix: Mutex<Mixer<S, B>>, line: Line, mut block: Vec<f32>) needs { std.sys.Clock } {
-    let rate = mix.with { mut m => m.rate() }.to_u64()
-    silence(mut block, rate / 100 * 2)
-    let start = std.sys.Clock.now()
-    for i in 0..20u64 {
-        while std.sys.Clock.now() - start < i * BLOCK_NS.to_u64() {
-            if line.closing.load(.Acquire) { return }
-            std.sys.Clock.sleep(std.time.Duration { ns: BLOCK_NS })
-        }
-        next_block(mix, line, mut block, block.len() / 2)
-    }
 }

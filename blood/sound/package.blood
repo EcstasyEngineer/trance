@@ -1,8 +1,8 @@
-/// `sound`: audio output and mixer. The device is WASAPI called straight from Blood, with no C sources.
+/// `sound`: plays the drone on whatever output is the default. WASAPI called straight from Blood, with no C sources.
 Package {
     name: "sound"
     entry: "sound.probe.main"
-    deps: [Dep { name: "core" }]
+    deps: [Dep { name: "live" }, Dep { name: "entrain" }]
     caps: [.Clock, .Scheduler, .Stdio]
     ffi: Ffi {
         symbols: [
