@@ -18,18 +18,16 @@ priv fn submodes_luma(
         let corner = if y == 0 { std.bytes.load_u64_le(top, t + x - 1) } else { std.bytes.load_u64_le(out, row) }
         let end = if y == 0 { std.bytes.load_u32_le(top, t + x + 4) } else { std.bytes.load_u32_le(out, row + 5) }
         if x == 12 { end = std.bytes.load_u32_le(top, t + 16) }
-        let near = [129u8; 20]
-        std.bytes.store_u64_le_slice(mut near, 5, corner)
-        std.bytes.store_u32_le_slice(mut near, 10, end)
+        let left: u32 = 0x81818181
         if x > 0 || !first_col {
-            near[4] = out[at - 1]
-            near[3] = out[at + stride - 1]
-            near[2] = out[at + 2 * stride - 1]
-            near[1] = out[at + 3 * stride - 1]
+            left = out[at - 1].to_u32()
+            left = (left << 8) | out[at + stride - 1].to_u32()
+            left = (left << 8) | out[at + 2 * stride - 1].to_u32()
+            left = (left << 8) | out[at + 3 * stride - 1].to_u32()
         } else if y > 0 {
-            near[5] = 129
+            corner = (corner & ~255u64) | 129
         }
-        submode(modes[i], mut near, mut out, at, stride)
+        submode(modes[i], left, corner, end, mut out, at, stride)
         if counts[1 + i] > 0 { add_block(coef, y, i & 3, mut out, at, stride) }
     }
     if !changed { return }

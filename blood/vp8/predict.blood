@@ -104,23 +104,30 @@ priv const DIRECTIONS: [u8; 128] = [
     19, 2, 18, 1, 18, 1, 17, 0, 17, 0, 16, 16, 16, 16, 16, 16,
 ]
 
-/// Predicts one 4x4 block. `near` holds, from 1: the left column upwards, the corner, 8 pixels above.
+/// Predicts one 4x4 block from the pixels around it, the first in the lowest byte: `left` from the bottom up, and from the
+/// corner on `above`, 8 pixels, and `beyond`, the last 4 of the 8 above.
 @inline(never) @overflow(wrap)
-priv fn submode(mode: u8, mut near: [u8], mut out: [u8], at: u64, stride: u64) {
-    near[0] = near[1]
-    near[14] = near[13]
-    let flat: u32 = 4
+priv fn submode(mode: u8, left: u32, above: u64, beyond: u32, mut out: [u8], at: u64, stride: u64) {
+    // All in a row, from the bottom left round the corner to the upper right, with both ends doubled.
+    let t = [0u8; 16]
+    std.bytes.store_u64_le_slice(mut t, 0, (left & 255).to_u64() | (left.to_u64() << 8) | (above << 40))
+    std.bytes.store_u64_le_slice(mut t, 8, (above >> 24 & 0xffff) | (beyond.to_u64() << 16) | ((beyond >> 24).to_u64() << 48))
+    let near = std.simd.u8x16.load(t, 0)
     let v = if mode == 0 {
-        for i in 0..4 { flat += near[1 + i].to_u32() + near[6 + i].to_u32() }
-        std.simd.u8x16.splat((flat >> 3).to_u8())
+        // Sums of pairs of bytes, side by side in one word.
+        let pairs: u32 = 0x00ff00ff
+        let over = (above >> 8 & 0xffffffff).to_u32()
+        let sums = (left & pairs) + (left >> 8 & pairs) + (over & pairs) + (over >> 8 & pairs)
+        std.simd.u8x16.splat((((sums + (sums >> 16)) & 0xffff) + 4 >> 3).to_u8())
     } else if mode == 1 {
-        let a = std.simd.i16x16.widen_u8(std.simd.u8x16.swizzle(std.simd.u8x16.load(near, 0), std.simd.u8x16.from_array([6, 7, 8, 9, 6, 7, 8, 9, 6, 7, 8, 9, 6, 7, 8, 9])))
-        let l = std.simd.i16x16.widen_u8(std.simd.u8x16.swizzle(std.simd.u8x16.load(near, 0), std.simd.u8x16.from_array([4, 4, 4, 4, 3, 3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 1])))
-        narrowed(a + l - std.simd.i16x16.splat(near[5].to_i16()))
+        let a = std.simd.i16x16.widen_u8(near.swizzle(std.simd.u8x16.from_array([6, 7, 8, 9, 6, 7, 8, 9, 6, 7, 8, 9, 6, 7, 8, 9])))
+        let l = std.simd.i16x16.widen_u8(near.swizzle(std.simd.u8x16.from_array([4, 4, 4, 4, 3, 3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 1])))
+        narrowed(a + l - std.simd.i16x16.splat((above & 255).to_i16()))
     } else {
-        let a = std.simd.i16x16.widen_u8(std.simd.u8x16.load(near, 0))
-        let b = std.simd.i16x16.widen_u8(std.simd.u8x16.load(near, 1))
-        let c = std.simd.i16x16.widen_u8(std.simd.u8x16.load(near, 2))
+        let none = std.simd.u8x16.splat(0)
+        let a = std.simd.i16x16.widen_u8(near)
+        let b = std.simd.i16x16.widen_u8(std.simd.u8x16.alignr(near, none, 1))
+        let c = std.simd.i16x16.widen_u8(std.simd.u8x16.alignr(near, none, 2))
         let one = std.simd.i16x16.splat(1)
         let two = std.simd.i16x16.splat(2)
         let smooth = narrowed((a + b + b + c + two) >> two)
@@ -132,8 +139,18 @@ priv fn submode(mode: u8, mut near: [u8], mut out: [u8], at: u64, stride: u64) {
     put4(v, mut out, at, stride)
 }
 
-@inline(always) @overflow(wrap)
+/// Writes 4 rows of 4 pixels.
+@inline(never) @overflow(wrap)
 priv fn put4(v: simd<u8, 16>, mut out: [u8], at: u64, stride: u64) {
+    if out.len() < 4 { return }
+    let last = out.len() - 4
     let t = v.to_array()
-    for i in 0..4 { std.bytes.store_u32_le_slice(mut out, at + i * stride, std.bytes.load_u32_le(t, i * 4)) }
+    let b = at + stride
+    let c = b + stride
+    let d = c + stride
+    if at > last || b > last || c > last || d > last { return }
+    std.bytes.store_u32_le_slice(mut out, at, std.bytes.load_u32_le(t, 0))
+    std.bytes.store_u32_le_slice(mut out, b, std.bytes.load_u32_le(t, 4))
+    std.bytes.store_u32_le_slice(mut out, c, std.bytes.load_u32_le(t, 8))
+    std.bytes.store_u32_le_slice(mut out, d, std.bytes.load_u32_le(t, 12))
 }
