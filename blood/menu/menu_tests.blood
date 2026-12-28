@@ -495,6 +495,23 @@ test "quitting and switching ask first when something would be lost" {
     }
 }
 
+test "why the show was not saved is said on every page it can be saved from" {
+    provide { std.sys.MemFs, show.Disk.Plain } {
+        furnish()?
+        for page in SECTIONS {
+            let r = rig(page)
+            r.b.m.refused = "show.json was also changed outside trance."
+            after(mut r)
+            assert r.w.rect_of(page_id(r.b.m).child("refused")) is .Some(_)
+        }
+        let r = rig(.Patterns)
+        act(mut r, .Open { kind: .Pattern, name: "drift" })
+        r.b.m.refused = "show.json was also changed outside trance."
+        after(mut r)
+        assert r.w.rect_of(ui.key("root").child("body").child("editor").child("refused")) is .Some(_)
+    }
+}
+
 test "a pattern file is known by the name it really has, and one too long to read again is not written" {
     provide { std.sys.MemFs, show.Disk.Plain } {
         furnish()?

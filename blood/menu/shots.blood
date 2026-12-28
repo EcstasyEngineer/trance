@@ -106,7 +106,8 @@ priv fn shoot_all() -> bool needs { ui.WindowHost, show.Disk, std.sys.Fs } {
     perform(mut q, .Open { kind: .Pattern, name: "drift" })
     perform(mut q, .Sheet { touch: .Text { text: "# Mine\n" }, grid: Grid {} })
     perform(mut q, .Go { to: .Show })
-    perform(mut q, .QuitPlayer)
+    perform(mut q, .Type { slot: .Folder, text: "D:/shows/morning" })
+    perform(mut q, .Enter { slot: .Folder })
     ok = save(mut q.m, "show-losing") && ok
     q.f.now.folder = "D:/shows/morning"
     q.m.fresh = true

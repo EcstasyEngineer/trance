@@ -694,6 +694,7 @@ priv fn editor(mut v: ui.View<Act>, m: Model, d: Draft) {
         button(mut v, k, "try", if d.trying { "Stop trying it" } else { "Try it" }, .Plain, d.readable, .Try { on: !d.trying })
         if !m.far { button(mut v, k, "save", "Save pattern", .Strong, d.readable && (changed || d.fresh), .SavePattern) }
     }
+    refused(mut v, m)
     leaving(mut v, k, d)
     if !m.far && d.home != m.now.folder { banner(mut v, k, "home", .Good, "This pattern belongs to ${tail(d.home, 60)}, and is saved there.") }
     if !d.trouble.is_empty() { banner(mut v, k, "trouble", .Bad, d.trouble) }
@@ -893,11 +894,6 @@ priv fn show_page(mut v: ui.View<Act>, m: Model) {
     let k = m.look
     heading(mut v, k, "Show", "A show is a folder: pictures, clips, words and patterns. Settings go into its settings file, usually show.json, and only when you save.")
     refused(mut v, m)
-    let lost = losses(m)
-    if !lost.is_empty() {
-        let label = if m.losing is .Some(.Quit) { "Quit anyway" } else { "Switch anyway" }
-        question(mut v, k, "losing", lost, ("keep", "Not now", .KeepAll), ("lose", label, .Lose))
-    }
     let notes = m.now.notes
     if !notes.is_empty() {
         eyebrow(mut v, k, "notes-title", if notes.len() == 1 { "1 problem" } else { "${notes.len()} problems" })
@@ -917,6 +913,7 @@ priv fn show_page(mut v: ui.View<Act>, m: Model) {
             button(mut v, k, "go", "Switch to it", .Plain, m.slot == .Folder && !m.typed.trim().is_empty() && m.typed != m.now.folder, .Enter { slot: .Folder })
         }
     } }
+    if m.losing is .Some(.Switch { .. }) { losing(mut v, m, "Switch anyway") }
     eyebrow(mut v, k, "keys-title", "Keys in these menus")
     card(mut v, k, "keys") { mut v =>
         way(mut v, k, 0, "P, M, N", "Pause, mute and next theme, unless you are typing.")
@@ -926,16 +923,21 @@ priv fn show_page(mut v: ui.View<Act>, m: Model) {
         way(mut v, k, 4, "Escape", if m.remote { "Leave what is open." } else { "Leave what is open, or close the menus. So does F2." })
     }
     if m.far { return }
+    // In place of the button, so that it is seen where the hand is.
+    if m.losing is .Some(.Quit) { losing(mut v, m, "Quit anyway"); return }
     v.row("quit", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
         button(mut v, k, "button", "Quit trance", .Danger, true, .QuitPlayer)
         para(mut v, "about", "Closing this window leaves it playing.", 12.0, k.muted)
     }
 }
 
+priv fn losing(mut v: ui.View<Act>, m: Model, label: str) { question(mut v, m.look, "losing", losses(m), ("keep", "Not now", .KeepAll), ("lose", label.clone(), .Lose)) }
+
 /// Only inside the player: whether others may steer it.
 priv fn remote_page(mut v: ui.View<Act>, m: Model) {
     let k = m.look
     heading(mut v, k, "Remote control", "Someone on another computer can steer this show with tist.exe. It is off unless you turn it on, it belongs to this computer and not to a show, and no remote can change it.")
+    refused(mut v, m)
     let .Some(s) = m.sharing else { para(mut v, "wait", "One moment.", 13.0, k.muted); return }
     let r = s.rules
     if !s.trouble.is_empty() { banner(mut v, k, "trouble", .Bad, s.trouble) }
