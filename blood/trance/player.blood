@@ -160,7 +160,7 @@ priv fn Play.follow(mut p: Play, over: live.Seconds) {
 
 /// What to say instead of pictures, or nothing.
 priv fn Play.notice(p: Play) -> str {
-    if !p.known || !p.e.scene.bank.names().is_empty() { return "" }
+    if !p.known || !p.e.scene.bank.is_blank() { return "" }
     if p.bare { return "There are no pictures or films in this folder yet. Put some in, and they will play." }
     if p.e.scene.bank.note_count() > 0 { return "Nothing in this folder can be shown. The menus say why: press F2." }
     ""
@@ -427,6 +427,8 @@ priv fn run(
         let c = std.perf.now_ns()
         ids.clear()
         gone.clear()
+        p.e.scene.bank.excess(mut ids)
+        if !ids.is_empty() { p.e.forget(ids); ids.clear() }
         p.e.held(mut ids)
         p.e.scene.bank.drops(ids, mut gone)
         for id in gone { r.drop(id) }

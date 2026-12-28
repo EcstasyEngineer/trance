@@ -10,7 +10,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "themes_worker", "CreateThread", "SetThreadPriority", "GetCurrentThread", "WaitForSingleObject", "CloseHandle"
-            "CreateEventA", "SetEvent", "GetProcessHeap", "HeapAlloc", "HeapFree", "RtlMoveMemory", "memmove"
+            "CreateEventA", "SetEvent", "DuplicateHandle", "GetProcessHandleCount", "GetProcessHeap", "HeapAlloc", "HeapFree", "RtlMoveMemory", "memmove"
             "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive", "CreateFileW", "GetFileSizeEx", "SetFilePointerEx"
             "ReadFile", "GetLastError", "GlobalMemoryStatusEx", "AvSetMmThreadCharacteristicsA", "AvSetMmThreadPriority", "GetCurrentProcess", "SetPriorityClass", "GetPriorityClass", "GetThreadPriority"
         ]

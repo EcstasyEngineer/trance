@@ -9,6 +9,7 @@
 ///         while .. is .Some(o) { e.take(move o) }// what has come back from it
 ///         e.frame(elapsed_ns)                    // real time since the last call; or `e.film(30, 1)`
 ///         // for each output: draw `e.scene.commands`
+///         e.forget(excess)                       // what the bank has no more room for, if any
 ///         e.held(mut ids)                        // pictures that the bank must keep
 ///     }
 ///
@@ -51,8 +52,9 @@ pub struct Engine<B> {
     priv still: bool = false
     /// The time before the next frame was not played.
     priv resumed: bool = true
-    /// Of a film: what is left over of a tick, in parts of one picture a second.
+    /// Of a film: what is left over of a tick, in parts of one picture a second; and whether it has had its first tick.
     priv rest: u64 = 0
+    priv begun: bool = false
     priv values: Map<str, f32> = Map.new()
     priv glides: Vec<Glide> = []
 }
@@ -112,6 +114,9 @@ pub fn Engine.film<B: core.Bank>(mut e: Engine<B>, pictures: u32, seconds: u32) 
     let ticks: u32 = 0
     if !e.still {
         e.rest += e.fps.to_u64() * seconds.to_u64()
+        // Before the first tick there is nothing to see, so the first picture has one, however many pictures there are to a tick.
+        if !e.begun { e.rest = std.num.max(e.rest, pictures.to_u64()) }
+        e.begun = true
         ticks = (e.rest / pictures.to_u64()).to_u32()
         e.rest %= pictures.to_u64()
     }
@@ -187,6 +192,9 @@ priv fn Engine.steer<B>(mut e: Engine<B>, values: Map<str, f32>, seconds: f32) {
         }
     }
 }
+
+/// Lets go of those of `pictures` that are not on screen now. Without this a long pattern keeps one for each of its lines.
+pub fn Engine.forget<B>(mut e: Engine<B>, pictures: [u64]) { for p in mut e.cast.now { p.forget(pictures) } }
 
 /// Appends the pictures that are on screen, or will be when it goes on. The bank must keep those; may repeat one.
 pub fn Engine.held<B>(e: Engine<B>, mut out: Vec<u64>) {
