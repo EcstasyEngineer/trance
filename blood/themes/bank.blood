@@ -18,6 +18,9 @@ priv const PATIENCE_NS: u64 = 40_000_000
 priv const FORGOTTEN: f32 = 4.0
 /// One of a theme that is no longer on that side is given up after this many: the pattern has gone on to other things.
 priv const GONE: f32 = 0.5
+/// Frames of one clip that may be sent too late before the next clips are made smaller; and the size, in bytes, that stays.
+priv const UNSENT: u64 = 8
+priv const FULL_HD: u64 = 8_294_400
 /// Pictures this urgent or less wait while there is no room for them.
 priv const PATIENT: u32 = 40
 /// Before a file that could not be read is tried again.
@@ -66,6 +69,10 @@ pub struct Bank {
     priv memory: Memory
     priv system_font: str
     priv film: bool
+    /// Bytes that a frame of a clip may take, once it has shown that the graphics card cannot be sent more in time.
+    priv frame_limit: u64 = std.u64.MAX
+    /// Pieces handed out so far.
+    priv pieces: u64 = 0
     /// For what is loaded and which pictures come, which depends on how fast the computer is; and for all other choices, so that
     /// a film made twice from one seed has the same themes and words.
     priv rng: std.rand.Rng
@@ -126,6 +133,7 @@ priv fn Bank.fitted(b: Bank) -> u64 { b.width.to_u64() * b.height.to_u64() * 4 }
 pub fn Bank.resize(mut b: Bank, width: u32, height: u32) {
     b.width = std.num.max(width, 1)
     b.height = std.num.max(height, 1)
+    b.frame_limit = std.u64.MAX
 }
 
 pub fn Bank.last_id(b: Bank) -> u64 { b.out.last_id }
@@ -515,6 +523,31 @@ priv fn Bank.fit(b: Bank, share: u64, many: u64, few: u64) -> Fit {
     Fit { width: b.width, height: b.height, grow: b.grow, want: share / many, cap: share / few }
 }
 
+priv fn Bank.clip_fit(b: Bank) -> Fit {
+    let f = b.fit(b.share(), 12, 6)
+    Fit { grow: 1.0, want: std.num.min(f.want, b.frame_limit), cap: std.num.min(f.cap, b.frame_limit), ..f }
+}
+
+/// Frames that were decoded in time and not sent in time say that this computer cannot send as much. The clips that are opened
+/// from then on are half as wide and high, if they are larger than 1920x1080.
+priv fn Bank.ease(mut b: Bank, r: u64) {
+    if b.reels[r].unsent < UNSENT { return }
+    b.reels[r].unsent = 0
+    let frame = b.reels[r].tracks[b.reels[r].on].weight
+    let limit = std.num.max(frame / 4, FULL_HD)
+    if frame <= FULL_HD || limit >= b.frame_limit { return }
+    b.frame_limit = limit
+    // Those that nobody sees yet are opened anew, and a theme's only clip can be followed by itself.
+    for i in 0..REELS {
+        if !b.watched(i) {
+            if b.reels[i].tracks[b.reels[i].on].weight > limit { b.reels[i].clear(mut b.out) }
+        }
+        let next = b.reels[i].tracks[1 - b.reels[i].on].weight
+        if next == 0 || next > limit { b.reels[i].drop_next(mut b.out) }
+    }
+    for t in mut b.themes { t.clips_spent = false }
+}
+
 /// Has the most needed picture loaded.
 priv fn Bank.load(mut b: Bank) {
     if b.loads.len() >= (if b.film { 1 } else { LOADS }) { return }
@@ -761,7 +794,7 @@ priv fn Bank.queue_clip(mut b: Bank, i: u64, r: u64) {
     let theme = b.themes[i].id
     let playing = b.reels[r].tracks[b.reels[r].on]
     // The one that plays goes round by itself. A changed one is opened anew.
-    let same = if playing.state != .Idle && playing.theme == theme && !playing.stale { playing.file } else { 0 }
+    let same = if playing.state != .Idle && playing.theme == theme && !playing.stale && playing.weight <= b.frame_limit { playing.file } else { 0 }
     let weights: Vec<u64> = [b.mix_of(s.home) for s in b.themes[i].clips]
     let bad = b.bad.view_of()
     while by_lot(weights.len(), mut b.rng, { k => weights[k] }) is .Some(s) {
@@ -774,7 +807,9 @@ priv fn Bank.queue_clip(mut b: Bank, i: u64, r: u64) {
         let rev = b.themes[i].clips[s].entries[at].rev
         b.themes[i].clips[s].recent.add(id.to_u64())
         let path = under(b.root, b.themes[i].clips[s].entries[at].path)
-        b.reels[r].queue(theme, id, rev, move path, b.fit(b.share(), 12, 6), mut b.out)
+        // As large as the screen and no larger, though a pattern may show it closer: every frame has to be sent, and at
+        // 3840x2160 and 30 a second that is all some computers can.
+        b.reels[r].queue(theme, id, rev, move path, b.clip_fit(), mut b.out)
         return
     }
     b.themes[i].clips_spent = true
@@ -830,6 +865,7 @@ priv fn Bank.feed(mut b: Bank) {
 fn Bank.advance_frames(mut b: Bank) {
     let moved = false
     for r in 0..REELS { if b.watched(r) && !b.quiet(r) && b.reels[r].advance(b.tick, mut b.out) { moved = true } }
+    for r in 0..REELS { b.ease(r) }
     for s in 0..2u64 {
         b.sides[s].idle += b.tick
         if b.sides[s].movie != b.reel_of[s] && b.sides[s].movie != NOWHERE && b.sides[s].idle > GONE {
@@ -1015,8 +1051,11 @@ priv fn Bank.cut(mut b: Bank, most: u64) -> Option<core.Piece> {
             least = rank
             best = .Some(i)
         }
+        // The first is the oldest. Films can take all that can be sent, and what is to follow them would never come.
+        if b.pieces % 8 == 7 { break }
     }
     let .Some(i) = best else { return .None }
+    b.pieces = b.pieces.wrapping_add(1)
     .Some(b.out.cut(i, most))
 }
 

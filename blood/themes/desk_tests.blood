@@ -65,11 +65,15 @@ priv fn Stage.obey(mut s: Stage, move job: Job) {
                 }
             }
         }
-        .Open { track, epoch, path, .. } => {
+        .Open { track, epoch, path, fit } => {
             s.clips.retain { c => c.track != track }
             match shape(path) {
                 .None => s.waiting.push(.Broken { track, epoch, why: "is damaged", later: false })
-                .Some((width, height, frames)) => s.clips.push(FakeClip { track, epoch, width, height, frames })
+                .Some((w, h, frames)) => {
+                    // Films are only ever halved.
+                    let small = fit.side(w, h) * 3 <= std.num.max(w, h) * 2
+                    s.clips.push(FakeClip { track, epoch, width: if small { w / 2 } else { w }, height: if small { h / 2 } else { h }, frames })
+                }
             }
         }
         .More { track, epoch, count, .. } => { for c in mut s.clips { if c.track == track && c.epoch == epoch { c.wanted += count } } }

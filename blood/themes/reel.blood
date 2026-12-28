@@ -94,6 +94,8 @@ struct Reel {
     ending: bool = false
     /// Frames that were due and not there.
     late: u64 = 0
+    /// How many of them waited for the graphics card, or were not even asked for because so much else did.
+    unsent: u64 = 0
 }
 
 fn Reel.new(n: u32) -> Reel { Reel { tracks: [Track { number: n * 2 }, Track { number: n * 2 + 1 }] } }
@@ -135,6 +137,7 @@ fn Reel.install(mut r: Reel, theme: u32, change: bool, mut out: Outbox) {
     r.on = 1 - r.on
     r.time = 0.0
     r.waits = false
+    r.unsent = 0
     r.passed = false
     r.ending = false
 }
@@ -153,7 +156,10 @@ fn Reel.advance(mut r: Reel, seconds: f32, mut out: Outbox) -> bool {
         if r.time < delay - 0.0001 { return step > 0 }
         let next = if at + 1 < n { at + 1 } else if r.tracks[i].state == .Whole { 0 } else { n }
         if next == n || !r.tracks[i].shots[next].on {
-            if !r.waits { r.late += 1 }
+            if !r.waits {
+                r.late += 1
+                if next < n || r.tracks[i].asked == 0 { r.unsent += 1 }
+            }
             r.waits = true
             // So that the frame, in whichever tick it comes, is then shown for its full time.
             r.time = delay - seconds

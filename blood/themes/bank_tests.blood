@@ -633,6 +633,40 @@ test "a renderer with little time gets there too, and never shows half a picture
     assert shown > 5000 && b.themes[0].resident.len() == 5
 }
 
+test "films that cannot be sent in time are opened at half the size, and others are not" {
+    // Of 3840x2160 and 30 a second, 8.3 MB have to be sent in each of 120 refreshes.
+    for (budget, size, comes, files) in [(20 * MB, "3840x2160", 3840u32, 3u32), (4 * MB, "3840x2160", 1920, 3), (4 * MB, "3840x2160", 1920, 1), (MB, "1920x1080", 1920, 3)] {
+        let b = Bank.new(Options { root: "", width: 3840, height: 2160, memory: Memory { graphics: 768 * MB, main: 256 * MB }, seed: 3 })
+        let s = Stage { budget, delay: 1.0 / 30.0 }
+        b.apply(told([a_theme(1, 1, [], some_files(1, "${size}x400-*.webm", files, 500))]))
+        let last = core.Picture {}
+        for i in 0..6000u64 {
+            if i % 240 == 0 { b.change_animation(false) }
+            b.advance_frames()
+            last = b.film_frame(0)
+            s.held = [last.id]
+            s.turn(mut b, 8_333_333)
+        }
+        if last.width != comes { std.test.fail_msg("$size at $budget came at ${last.width}") }
+    }
+}
+
+test "the next theme gets ready though films take all that can be sent" {
+    let b = Bank.new(Options { root: "", width: 1920, height: 1080, memory: Memory { graphics: 768 * MB, main: 256 * MB }, seed: 3 })
+    // Of the 2 MB for each film in a refresh there is half.
+    let s = Stage { budget: 2 * MB, delay: 1.0 / 30.0 }
+    b.apply(told([a_theme(id, 1, [], some_files(id, "1920x1080x400-*.webm", 3, 500)) for id in 1..=4u32]))
+    let changes: u64 = 0
+    for i in 0..6000u64 {
+        if i % 240 == 0 { for second in [false, true] { b.change_animation(second) } }
+        if i % 600 == 599 && next(mut b) { changes += 1 }
+        b.advance_frames()
+        s.held = [b.film_frame(0).id, b.film_frame(1).id]
+        s.turn(mut b, 8_333_333)
+    }
+    assert changes >= 9
+}
+
 test "a picture is decoded as large as it is shown and no larger" {
     let hd = Fit { width: 1920, height: 1080, grow: 1.0, want: 1 << 30, cap: 1 << 30 }
     assert hd.side(4032, 3024) == 1440
