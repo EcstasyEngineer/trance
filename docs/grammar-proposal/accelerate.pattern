@@ -1,0 +1,21 @@
+# Pictures change faster and faster until they flicker, and the spiral speeds up with them.
+# Two themes (folders of pictures and words) are on stage. `new theme` drops theme 1, makes theme 2 the new theme 1 and
+# brings in another as theme 2.
+pattern accelerate for 17.07s {
+  input depth 0..0.9 = 0.4     # how much stronger the zoom gets by the end
+  input words 0..1 = 0.5       # how often a word shows: 0 is never, 1 is always
+  input swirl 0..8 = 4         # how fast the spiral turns by the end
+
+  new theme chance 0.75
+  # From 3 pictures a second to 16. `ease early` gets there soon and stays, so the flicker lasts.
+  every 0.296s -> 0.0633s ease early {
+    # Every picture comes a little closer. `origin` is where it starts, and moves in over the whole run, which makes the
+    # step stronger towards the end. Keep zoom above origin, or the picture shrinks into small tiles.
+    image from either theme
+      origin 0 -> depth over accelerate
+      zoom [depth * accelerate.progress] -> [depth * accelerate.progress + 0.1]
+      anim every 4th           # in a speed-up this means every 4th run, all of it, not every 4th picture
+    word from theme 1 show 0..0.25 chance words     # only for the first quarter of the picture
+  }
+  spiral speed 1 -> swirl over accelerate
+}
