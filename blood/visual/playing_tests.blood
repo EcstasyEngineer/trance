@@ -205,6 +205,26 @@ test "swapping in the same source changes nothing, at any moment" {
     }
 }
 
+/// `sched` found this by going through every small schedule: parts of a sequence that a longer occurrence had already passed
+/// kept their old clocks, so after a save the next picture never came.
+test "a sequence in a steered cut loses no picture when its file is saved halfway through" {
+    let source = "pattern p for 64f { input n 1..16 = 3 glide 0s every [n]f { pattern q for 6f seq loop 2 { every 3f { image primary } every 3f { image secondary } } } }"
+    for at in 1u32..60 {
+        let a = open(source)?
+        let b = open(source)?
+        let ha = ready()
+        let hb = ready()
+        for ticks in [at, 3] {
+            let _ = play(mut a, mut ha, ticks)
+            let _ = play(mut b, mut hb, ticks)
+            let _ = a.set("n", 12.0)
+            let _ = b.set("n", 12.0)
+        }
+        b.swap(open(source)?)
+        assert play(mut a, mut ha, 30) == play(mut b, mut hb, 30)
+    }
+}
+
 test "editing how something looks moves nothing else" {
     let p = open("pattern p for 64f { every 16f { image primary -> a zoom (curve 0 -> 0.4) } every 8f { word primary chance 0.5 } }")?
     let h = Host { rolls: Vec.filled<u32>(9, 0), ..ready() }

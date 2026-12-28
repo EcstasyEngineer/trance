@@ -230,6 +230,8 @@ priv fn seek(mut t: Tree, at: u32, n: u64) {
 
 /// Sets an occurrence's own clock, and its children as far along.
 priv fn place(mut t: Tree, at: u32, pos: u32, length: u32) {
+    // They may already have been sought to a later frame than this.
+    reset_at(mut t, at)
     t.cells[at].pos = pos
     t.cells[at].length = length
     let kid = at + 1
