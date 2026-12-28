@@ -1,6 +1,6 @@
 /// Writes a short film with sound and reads it back through Windows' own decoder: `probe film.mp4 [name=number ..]`.
 /// Every picture is another flat colour with fine stripes at its foot, and a click falls on every half second.
-/// `n=0` only reads. `check=0` only writes, for timing. Exits 1 if anything is wrong.
+/// `write=0` only reads, `check=0` only writes. Exits 1 if anything is wrong.
 namespace mp4
 
 priv const COLOURS: [[u8; 3]; 8] = [
@@ -119,8 +119,8 @@ priv fn value(args: [str], key: str, other: u32) -> u32 {
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
     let args = std.os.args()
-    if args.len() == 0 { std.sys.Stdio.eprintln("probe film.mp4 [w= h= fps= per= n= quality= bitrate= rate= hevc= hardware= check=]"); return 1 }
-    let n = value(args, "n", 180).to_u64()
+    if args.len() == 0 { std.sys.Stdio.eprintln("probe film.mp4 [w= h= fps= per= n= quality= bitrate= rate= hevc= hardware= write= check=]"); return 1 }
+    let n = std.num.max(value(args, "n", 180), 1).to_u64()
     let o = Options {
         width: value(args, "w", 1280), height: value(args, "h", 720), fps: value(args, "fps", 60), per: value(args, "per", 1)
         quality: value(args, "quality", 80), bitrate: value(args, "bitrate", 0), sample_rate: value(args, "rate", 48000)
@@ -128,7 +128,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
     }
     provide { std.Unsafe } { provide { Win, Back } {
         let r = try {
-            if n > 0 {
+            if value(args, "write", 1) == 1 {
                 let ns = write(args[0], o, n)?
                 std.sys.Stdio.eprintln("wrote $n pictures, ${ns / n / 1000} us each")
             }

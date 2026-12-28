@@ -14,7 +14,7 @@ namespace mp4
 pub enum Codec {
     /// Plays everywhere.
     H264
-    /// A little smaller, and fewer players take it. Only with a graphics chip that encodes it.
+    /// A little smaller, and fewer players take it. Not every computer can write it.
     Hevc
 }
 
