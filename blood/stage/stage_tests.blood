@@ -358,6 +358,9 @@ test "the menu ticks what is so, keeps its words, and asks for the opposite of i
             assert Win32.menu_id(menu, 9) == std.u32.MAX
         }
         let all = Status { hidden: true, paused: true, overlay: true, remote: true }
+        // Only Quit, and only while something would be lost.
+        let unsaved = status_bits(Status { unsaved: true })
+        assert asks_first(MENU_QUIT.to_u64(), unsaved) && !asks_first(MENU_QUIT.to_u64(), 15) && !asks_first(MENU_MENUS.to_u64(), unsaved)
         assert status_bits(all) == 15 && status_bits(Status {}) == 0 && status_bits(Status { remote: true }) == 8
     }
 }

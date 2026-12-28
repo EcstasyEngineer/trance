@@ -365,7 +365,7 @@ fn attend(how: Manner, inbox: std.sync.Channel<ToDesk>, play: std.sync.Channel<T
             d.booth.changed()
             let remote = d.door.len_linear() > 0 && d.door[0].rules().allow
             for i in 0..tray.len_linear() {
-                tray[i].set_status(stage.Status { hidden: d.unseen(), paused: d.facts.show.paused, overlay: d.facts.show.screen == .Overlay, remote })
+                tray[i].set_status(stage.Status { hidden: d.unseen(), paused: d.facts.show.paused, overlay: d.facts.show.screen == .Overlay, remote, unsaved: d.facts.changed })
             }
         }
     }

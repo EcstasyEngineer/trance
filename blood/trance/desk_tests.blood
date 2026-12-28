@@ -142,7 +142,7 @@ test "patterns are read, refused with their place, and other folders opened" {
         assert o.replies[1] is .Error { .. }
         assert o.replies[2] is .Error { why } && why.line == 2
         assert o.replies[3] == .Ok && o.replies[4] is .Error { .. } && o.replies[5] == .Ok
-        assert o.replies[6] is .Look { now, .. } && now.folder == "C:/Windows/Fonts" && now.pattern == "drift"
+        assert o.replies[6] is .Look { now, .. } && now.folder == "C:/Windows/Fonts" && now.file == "show.json" && now.pattern == "drift"
     }
 }
 

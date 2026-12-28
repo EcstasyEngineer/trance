@@ -111,7 +111,7 @@ priv fn tell(mut f: show.Folder, always: bool, over: live.Seconds, play: std.syn
     if news.is_none() && !always { return false }
     let c = f.catalog()
     let _ = desk.send(.Folder(Facts {
-        folder: f.root().to_owned(), show: f.show().to_owned(), changed: f.changed(), notes: [note_of(n.clone()) for n in f.notes()]
+        folder: f.root().to_owned(), file: f.file().to_owned(), show: f.show().to_owned(), changed: f.changed(), notes: [note_of(n.clone()) for n in f.notes()]
         themes: [t.name.clone() for t in c.themes], patterns: [p.name.clone() for p in c.patterns]
     }))
     let .Some(u) = move news else { return false }

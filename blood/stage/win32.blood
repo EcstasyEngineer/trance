@@ -88,6 +88,7 @@ pub shareable extern service Win32 {
     priv fn set_foreground(hwnd: u64) -> i32 = "SetForegroundWindow"
     priv fn foreground() -> u64 = "GetForegroundWindow"
     priv fn set_active(hwnd: u64) -> u64 = "SetActiveWindow"
+    priv fn ask(hwnd: u64, text: std.ffi.CStr, title: std.ffi.CStr, kind: u32) -> i32 = "MessageBoxA"
     priv fn flash(hwnd: u64, invert: i32) -> i32 = "FlashWindow"
 
     priv fn set_dpi_awareness(context: i64) -> i32 = "SetProcessDpiAwarenessContext"

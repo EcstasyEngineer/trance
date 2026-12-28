@@ -73,6 +73,8 @@ enum Pixels { Back(stage.ReadBack), Here(Vec<u8>), None }
 /// What the folder and the settings are, for `live.Reply.Look`.
 struct Facts {
     folder: str = ""
+    /// The name of the settings file.
+    file: str = ""
     show: live.Show = live.Show {}
     themes: Vec<str> = []
     patterns: Vec<str> = []
@@ -104,7 +106,7 @@ fn answer(f: Facts, s: Seen, hidden: bool, troubles: Vec<str>) -> live.Reply {
     notes.append_cloned(s.notes)
     for t in troubles { notes.push(live.Note { text: t.clone() }) }
     .Look { show: move settings, now: live.Now {
-        folder: f.folder.clone(), pattern: s.pattern.clone(), held: s.held, themes: s.themes.clone(), loading: s.loading, headset: s.headset.clone(), late: s.late
+        folder: f.folder.clone(), file: f.file.clone(), pattern: s.pattern.clone(), held: s.held, themes: s.themes.clone(), loading: s.loading, headset: s.headset.clone(), late: s.late
         found_themes: f.themes.clone(), found_patterns: f.patterns.clone(), inputs: s.inputs.clone(), changed: f.changed, notes: move notes
     } }
 }
