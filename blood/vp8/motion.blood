@@ -1,0 +1,282 @@
+/// Prediction from another picture: blocks moved by eighths of a pixel.
+///
+/// Every shape goes through the same two passes, 16 pixels a step, taken as two runs of 8: the halves of a luma row, a row
+/// of each chroma plane, or two rows of a small block.
+namespace vp8
+
+/// The first pass's results, up to 21 rows of 16 words, and from `KIT` on three byte orders, which put the pixels a filter's
+/// taps meet side by side, then for each of 16 filters its taps in the same three pairs, all 32 bytes long. The size lets a
+/// masked place stand for a checked one, and the two parts share an array so that the first pass, which writes there, has to
+/// read the taps again each time: taken out of its loop, they would no longer be seen by `pairs`.
+priv const KIT: u64 = 1024
+
+@overflow(wrap)
+priv fn motion_kit() -> [u8; 4096] {
+    let s = [0u8; 4096]
+    // The outer taps, then each inner one with the outer one beside it, so that no pair passes an i16.
+    let order = [0u64, 5, 1, 2, 3, 4]
+    for i in 0..96 { s[KIT + i] = (order[i / 32 * 2 + (i & 1)] + (i >> 1 & 7)).to_u8() }
+    for f in 0..16 {
+        let taps: [i16] = if f < 8 { SIX_TAP } else { TWO_TAP }
+        for i in 0..96 { s[KIT + 96 + f * 96 + i] = taps[(f & 7) * 6 + order[i / 32 * 2 + (i & 1)]].to_u8() }
+    }
+    s
+}
+
+/// A shape: `count` steps of two runs of `w` pixels, `gap` apart.
+@derive(Copy)
+priv struct Shape { w: u64, count: u64, gap: u64, step: u64, out_gap: u64, out_step: u64, two_rows: bool }
+
+/// Hands on the 32 bytes of each step, two places at a time. Places are checked once here, against the last that has 16
+/// bytes, which proves the loads.
+@inline @overflow(wrap)
+priv fn walk_rows(from: [u8], at: u64, gap: u64, step: u64, count: u64, then: (u64, simd<u8, 32>) -> ()) {
+    if from.len() < 16 { return }
+    let last = from.len() - 16
+    let a = at
+    let to: u64 = 0
+    let end = count * 32
+    while to < end {
+        let b = a + gap
+        if a > last || b > last { return }
+        both(from, a, b) { p => then(to & 2047, p) }
+        a += step
+        to += 32
+    }
+}
+
+/// Filters `count` steps along the rows into `words`; `outer` for filters that use all 6 taps.
+@inline @overflow(wrap)
+priv fn across(from: [u8], at: u64, gap: u64, step: u64, count: u64, f: u64, outer: bool, mut words: [u8; 4096], done: () -> ()) {
+    let order0 = std.simd.u8x32.load(words, KIT)
+    let order1 = std.simd.u8x32.load(words, KIT + 32)
+    let order2 = std.simd.u8x32.load(words, KIT + 64)
+    let taps = KIT + 96 + (f & 15) * 96
+    let none = std.simd.i16x16.splat(0)
+    walk_rows(from, at - 2, gap, step, count) { to, p =>
+        pairs(std.simd.u8x32.swizzle(p, order1), std.simd.i8x32.load(words, taps + 32)) { b =>
+            pairs(std.simd.u8x32.swizzle(p, order2), std.simd.i8x32.load(words, taps + 64)) { c =>
+                let sum = b + std.simd.i16x16.splat(64)
+                if outer { pairs(std.simd.u8x32.swizzle(p, order0), std.simd.i8x32.load(words, taps)) { a => sum = sum + a } }
+                // Only this last sum can pass the top, and what it is held to still divides to 255.
+                let v = std.simd.i16x16.sat_add(sum, c) >> std.simd.i16x16.splat(7)
+                std.simd.i16x16.select(v > none, v, none).store(mut words, to)
+            }
+        }
+    }
+    done()
+}
+
+@inline(never) @overflow(wrap)
+priv fn across_six(from: [u8], at: u64, gap: u64, step: u64, count: u64, f: u64, mut words: [u8; 4096]) {
+    let ended = false
+    across(from, at, gap, step, count, f, true, mut words) { ended = true }
+}
+
+@inline(never) @overflow(wrap)
+priv fn across_four(from: [u8], at: u64, gap: u64, step: u64, count: u64, f: u64, mut words: [u8; 4096]) {
+    let ended = false
+    across(from, at, gap, step, count, f, false, mut words) { ended = true }
+}
+
+/// Puts the pixels in `words` as they are.
+@inline(never) @overflow(wrap)
+priv fn across_none(from: [u8], at: u64, gap: u64, step: u64, count: u64, mut words: [u8; 4096]) {
+    if from.len() < 8 { return }
+    let last = from.len() - 8
+    let a = at
+    let to: u64 = 0
+    let end = count * 32
+    while to < end {
+        let b = a + gap
+        if a > last || b > last { return }
+        eights(from, a, b) { v => std.simd.i16x16.widen_u8(v).store(mut words, to & 2047) }
+        a += step
+        to += 32
+    }
+}
+
+/// Writes 16 pixels a step from the words `row` makes at each place, all from 0 to 255.
+@inline @overflow(wrap)
+priv fn lay(s: Shape, mut out: [u8], to: u64, row: u64 -> simd<i16, 16>) {
+    if out.len() < 16 { return }
+    let last = out.len() - 16
+    let a = to
+    let r: u64 = 0
+    let end = s.count * 32
+    while r < end {
+        let b = a + s.out_gap
+        if a > last || b > last { return }
+        squeeze(row(r & 511)) { v =>
+            if s.w == 16 {
+                v.store(mut out, a)
+            } else {
+                let t = std.simd.u8x16.to_array(v)
+                if s.w == 8 {
+                    std.bytes.store_u64_le_slice(mut out, a, std.bytes.load_u64_le(t, 0))
+                    std.bytes.store_u64_le_slice(mut out, b, std.bytes.load_u64_le(t, 8))
+                } else {
+                    std.bytes.store_u32_le_slice(mut out, a, std.bytes.load_u32_le(t, 0))
+                    std.bytes.store_u32_le_slice(mut out, b, std.bytes.load_u32_le(t, 8))
+                }
+            }
+        }
+        a += s.out_step
+        r += 32
+    }
+}
+
+/// Filters down the columns of `words`.
+@inline @overflow(wrap)
+priv fn down(words: [u8; 4096], s: Shape, taps: [i16], f: u64, outer: bool, mut out: [u8], to: u64, done: () -> ()) {
+    let t = taps[f * 6..f * 6 + 6]
+    let t0 = std.simd.i16x16.splat(t[0])
+    let t1 = std.simd.i16x16.splat(t[1])
+    let t2 = std.simd.i16x16.splat(t[2])
+    let t3 = std.simd.i16x16.splat(t[3])
+    let t4 = std.simd.i16x16.splat(t[4])
+    let t5 = std.simd.i16x16.splat(t[5])
+    let none = std.simd.i16x16.splat(0)
+    let pitch: u64 = if s.two_rows { 16 } else { 32 }
+    lay(s, mut out, to) { r =>
+        let sum = std.simd.i16x16.load(words, r + pitch) * t1 + std.simd.i16x16.load(words, r + pitch * 2) * t2 + std.simd.i16x16.splat(64)
+        if outer { sum = sum + std.simd.i16x16.load(words, r) * t0 + std.simd.i16x16.load(words, r + pitch * 5) * t5 }
+        let rest = std.simd.i16x16.load(words, r + pitch * 3) * t3 + std.simd.i16x16.load(words, r + pitch * 4) * t4
+        let v = std.simd.i16x16.sat_add(sum, rest) >> std.simd.i16x16.splat(7)
+        std.simd.i16x16.select(v > none, v, none)
+    }
+    done()
+}
+
+@inline(never) @overflow(wrap)
+priv fn down_six(words: [u8; 4096], s: Shape, taps: [i16], f: u64, mut out: [u8], to: u64) {
+    let ended = false
+    down(words, s, taps, f, true, mut out, to) { ended = true }
+}
+
+@inline(never) @overflow(wrap)
+priv fn down_four(words: [u8; 4096], s: Shape, taps: [i16], f: u64, mut out: [u8], to: u64) {
+    let ended = false
+    down(words, s, taps, f, false, mut out, to) { ended = true }
+}
+
+@inline(never) @overflow(wrap)
+priv fn down_none(words: [u8; 4096], s: Shape, mut out: [u8], to: u64) {
+    lay(s, mut out, to) { r => std.simd.i16x16.load(words, r) }
+}
+
+/// Copies 16 by 16 pixels.
+@inline(never) @overflow(wrap)
+priv fn copy_large(from: [u8], at: u64, step: u64, mut out: [u8], to: u64, out_step: u64) {
+    if from.len() < 16 || out.len() < 16 { return }
+    let last = from.len() - 16
+    let out_last = out.len() - 16
+    let a = at
+    let b = to
+    for _ in 0..16 {
+        if a > last || b > out_last { return }
+        std.simd.u8x16.load(from, a).store(mut out, b)
+        a += step
+        b += out_step
+    }
+}
+
+/// Copies or interpolates the block at `at` in `from` to `to` in `out`. `fx` and `fy` are eighths of a pixel; `two` picks
+/// the shorter filters.
+@overflow(wrap)
+priv fn blend(from: [u8], at: u64, s: Shape, fx: u64, fy: u64, two: bool, mut words: [u8; 4096], mut out: [u8], to: u64) {
+    if fx + fy == 0 && s.w == 16 {
+        copy_large(from, at, s.step, mut out, to, s.out_step)
+        return
+    }
+    let start = at
+    let count = s.count
+    if fy != 0 {
+        start = at - (if s.two_rows { s.step } else { s.step * 2 })
+        count += if s.two_rows { 3 } else { 5 }
+    }
+    let f = if two { 8 + fx } else { fx }
+    if fx == 0 {
+        across_none(from, start, s.gap, s.step, count, mut words)
+    } else if fx & 1 == 0 {
+        across_six(from, start, s.gap, s.step, count, f, mut words)
+    } else {
+        across_four(from, start, s.gap, s.step, count, f, mut words)
+    }
+    let taps: [i16] = if two { TWO_TAP } else { SIX_TAP }
+    if fy == 0 {
+        down_none(words, s, mut out, to)
+    } else if fy & 1 == 0 {
+        down_six(words, s, taps, fy, mut out, to)
+    } else {
+        down_four(words, s, taps, fy, mut out, to)
+    }
+}
+
+/// One plane of a reference: `w` by `h` pixels from `start`. Beyond its edges the edge pixels repeat for ever.
+@derive(Copy)
+priv struct Plane { start: u64, w: i64, h: i64 }
+
+/// Predicts one shape, a block of `w` by `h` pixels at `(x, y)` moved by `v` eighths, in one plane or, when `other` is not 0,
+/// in the plane that far behind too.
+@inline(never) @overflow(wrap)
+priv fn fetch(
+    from: [u8], plane: Plane, other: u64, stride: u64, x: i64, y: i64, vy: i32, vx: i32, two: bool, mut words: [u8; 4096]
+    mut out: [u8], to: u64, w: u64, h: u64
+) {
+    let fx = (vx & 7).to_u64()
+    let fy = (vy & 7).to_u64()
+    let left = x + (vx >> 3).to_i64()
+    let above = y + (vy >> 3).to_i64()
+    let s = if w == 16 {
+        Shape { w, count: 16, gap: 8, step: stride, out_gap: 8, out_step: stride, two_rows: false }
+    } else if other != 0 {
+        Shape { w, count: h, gap: other, step: stride, out_gap: other, out_step: stride, two_rows: false }
+    } else {
+        Shape { w, count: h / 2, gap: stride, step: stride * 2, out_gap: stride, out_step: stride * 2, two_rows: true }
+    }
+    if left < 2 || above < 2 || left + w.to_i64() + 3 > plane.w || above + h.to_i64() + 4 > plane.h {
+        let whole_inside = fx + fy == 0 && left >= 0 && above >= 0 && left + w.to_i64() <= plane.w && above + h.to_i64() <= plane.h
+        if !whole_inside {
+            fetch_edge(from, plane, stride, left - 2, above - 2, fx, fy, two, s, mut words, mut out, to, w, h)
+            return
+        }
+    }
+    blend(from, plane.start + left.to_u64() + above.to_u64() * stride, s, fx, fy, two, mut words, mut out, to)
+}
+
+/// `fetch` for a block that reaches past an edge, from a copy with the edge pixels repeated.
+@inline(never) @overflow(wrap)
+priv fn fetch_edge(
+    from: [u8], plane: Plane, stride: u64, x: i64, y: i64, fx: u64, fy: u64, two: bool, s: Shape, mut words: [u8; 4096]
+    mut out: [u8], to: u64, w: u64, h: u64
+) {
+    let patch = [0u8; 1536]
+    let t = s
+    let planes: u64 = 1
+    if s.two_rows {
+        t.gap = 32
+        t.step = 64
+    } else {
+        t.step = 32
+        if w < 16 {
+            t.gap = 736
+            planes = 2
+        }
+    }
+    for k in 0..planes {
+        for j in 0..h + 6 {
+            let row = plane.start + k * s.gap + inside(y + j.to_i64(), plane.h) * stride
+            let to = k * 736 + j * 32
+            if x >= 0 && x + w.to_i64() + 5 <= plane.w {
+                std.simd.u8x32.load(from, row + x.to_u64()).store(mut patch, to)
+            } else {
+                for i in 0..w + 5 { patch[to + i] = from[row + inside(x + i.to_i64(), plane.w)] }
+            }
+        }
+    }
+    blend(patch, 66, t, fx, fy, two, mut words, mut out, to)
+}
+
+@inline(always) @overflow(wrap)
+priv fn inside(v: i64, size: i64) -> u64 { (if v < 0 { 0 } else if v >= size { size - 1 } else { v }).to_u64() }

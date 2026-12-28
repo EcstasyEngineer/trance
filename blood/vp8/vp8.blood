@@ -69,7 +69,9 @@ pub linear struct Decoder {
     priv height: u32
     priv cols: u64
     priv rows: u64
-    /// The luma plane, then rows holding both chroma planes side by side, all `cols * 16` apart.
+    /// From one row to the next: `GAP` more than the pixels, so that reads and writes a little past a row's end touch no other.
+    priv stride: u64
+    /// `LEAD` unused bytes, the luma plane, then rows holding both chroma planes, half a stride apart.
     priv pictures: Vec<Vec<u8>>
     priv shown: u64
     /// Which picture is the last, golden and alternate reference; the first entry is unused.
@@ -81,18 +83,23 @@ pub linear struct Decoder {
     priv above: Vec<Trace>
     /// The unfiltered row of pixels above, for luma and both chroma planes.
     priv edge: Vec<u8>
+    /// The same for the next row, as it fills.
+    priv next_edge: Vec<u8>
     /// For each macroblock of the row its filter level, plus 128 if its inner edges count.
     priv levels: Vec<u8>
     /// 16 luma blocks, 4 of each chroma plane, then the luma averages. All zero between macroblocks.
     priv coef: Vec<i16>
-    priv scratch: Vec<u8>
+    /// See `motion_kit`.
+    priv words: [u8; 4096]
+    /// See filter.blood.
+    priv strip: [u8; 2048]
 }
 
 pub fn Decoder.new() -> Decoder {
     Decoder {
-        ready: false, started: false, width: 0, height: 0, cols: 0, rows: 0, pictures: [[], [], [], []], shown: 0, references: [0; 4]
-        probs: Probs {}, segments: Segments {}, nudges: Nudges {}, segment_of: [], above: [], edge: [], levels: []
-        coef: Vec.filled(400, 0), scratch: Vec.filled(SCRATCH, 0)
+        ready: false, started: false, width: 0, height: 0, cols: 0, rows: 0, stride: 0, pictures: [[], [], [], []], shown: 0, references: [0; 4]
+        probs: Probs {}, segments: Segments {}, nudges: Nudges {}, segment_of: [], above: [], edge: [], next_edge: [], levels: []
+        coef: Vec.filled(400, 0), words: motion_kit(), strip: [0; 2048]
     }
 }
 
@@ -112,10 +119,10 @@ pub fn Decoder.decode(mut d: Decoder, data: [u8]) -> Option<Planes> fails { Erro
     d.ready = true
     d.started = true
     if tag & 16 == 0 { return .None }
-    let stride = d.cols * 16
-    let luma = stride * d.rows * 16
+    let stride = d.stride
+    let luma = LEAD + stride * d.rows * 16
     let p: [u8] = d.pictures[d.shown]
-    .Some(Planes { width: d.width, height: d.height, y: p[..luma], u: p[luma..], v: p[luma + stride / 2..], stride })
+    .Some(Planes { width: d.width, height: d.height, y: p[LEAD..luma], u: p[luma..], v: p[luma + stride / 2..], stride })
 }
 
 priv fn resize(mut d: Decoder, data: [u8]) fails { Error } {
@@ -132,12 +139,17 @@ priv fn resize(mut d: Decoder, data: [u8]) fails { Error } {
     if cols == d.cols && rows == d.rows { return }
     d.cols = cols
     d.rows = rows
+    d.stride = cols * 16 + GAP
     d.pictures = [[], [], [], []]
     d.segment_of = Vec.filled(cols * rows, 0)
     d.above = Vec.filled(cols, Trace {})
     d.edge = Vec.filled(lane(cols) * 3, 127)
+    d.next_edge = Vec.filled(lane(cols) * 3, 127)
     d.levels = Vec.filled(cols, 0)
 }
+
+priv const LEAD: u64 = 32
+priv const GAP: u64 = 32
 
 /// Room for one plane's row in `Decoder.edge`: the corner before it and what vector loads touch after it.
 priv fn lane(cols: u64) -> u64 { cols * 16 + 32 }
@@ -263,15 +275,14 @@ priv fn frame(mut d: Decoder, data: [u8], tag: u32) fails { Error } {
     let into: u64 = 0
     while into == d.references[1] || into == d.references[2] || into == d.references[3] { into += 1 }
     if key { into = 0 }
-    let stride = d.cols * 16
-    let size = stride * d.rows * 24 + 32
+    let size = LEAD + d.stride * d.rows * 24 + 32
     let out = std.mem.take(mut d.pictures[into])
     if out.len() != size { out = Vec.filled(size, 0) }
     for t in mut d.above { t = Trace {} }
     for p in mut d.edge { p = 127 }
+    let filtering = Filtering { on: level != 0, simple, sharpness, key }
     for row in 0..d.rows {
-        decode_row(mut d, mut b, mut tokens[row % sections], h, tree, steps, row, mut out)
-        if level != 0 { filter_row(d, row, sharpness, simple, key, mut out) }
+        decode_row(mut d, mut b, mut tokens[row % sections], h, tree, steps, filtering, row, mut out)
     }
     d.pictures[into] = move out
     if !d.started {

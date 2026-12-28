@@ -77,27 +77,21 @@ priv fn submodes_luma(
 
 /// Predicts a macroblock from picture `from`.
 @overflow(wrap)
-priv fn inter(from: [u8], m: Block, vectors: [Vector; 16], version: u32, mut scratch: [u8], mut out: [u8], col: u64, row: u64, cols: u64, rows: u64) {
-    let stride = cols * 16
-    let taps: [i16] = if version == 0 { SIX_TAP } else { TWO_TAP }
+priv fn inter(from: [u8], m: Block, vectors: [Vector; 16], version: u32, mut words: [u8; 4096], mut out: [u8], col: u64, row: u64, cols: u64, rows: u64, stride: u64) {
+    let two = version != 0
     let grid: i32 = if version == 3 { -8 } else { -1 }
     let x = col * 16
     let y = row * 16
-    let luma = Plane { start: 0, w: stride.to_i64(), h: (rows * 16).to_i64() }
+    let luma = Plane { start: LEAD, w: (cols * 16).to_i64(), h: (rows * 16).to_i64() }
     let half = stride / 2
-    let chroma = [
-        Plane { start: rows * 16 * stride, w: half.to_i64(), h: (rows * 8).to_i64() }
-        Plane { start: rows * 16 * stride + half, w: half.to_i64(), h: (rows * 8).to_i64() }
-    ]
+    let chroma = Plane { start: LEAD + rows * 16 * stride, w: (cols * 8).to_i64(), h: (rows * 8).to_i64() }
     if m.mode != .Split {
         let vy = m.vector.y.to_i32()
         let vx = m.vector.x.to_i32()
-        fetch(from, luma, stride, x.to_i64(), y.to_i64(), vy, vx, taps, mut scratch, mut out, y * stride + x, 16, 16)
+        fetch(from, luma, 0, stride, x.to_i64(), y.to_i64(), vy, vx, two, mut words, mut out, luma.start + y * stride + x, 16, 16)
         vy = (vy / 2) & grid
         vx = (vx / 2) & grid
-        for p in chroma {
-            fetch(from, p, stride, (x / 2).to_i64(), (y / 2).to_i64(), vy, vx, taps, mut scratch, mut out, p.start + y / 2 * stride + x / 2, 8, 8)
-        }
+        fetch(from, chroma, half, stride, (x / 2).to_i64(), (y / 2).to_i64(), vy, vx, two, mut words, mut out, chroma.start + y / 2 * stride + x / 2, 8, 8)
         return
     }
     for i in [0u64, 2, 8, 10] {
@@ -108,16 +102,14 @@ priv fn inter(from: [u8], m: Block, vectors: [Vector; 16], version: u32, mut scr
             let by = y + (k >> 2) * 4
             let size: u64 = if even { 8 } else { 4 }
             let w = vectors[k]
-            fetch(from, luma, stride, bx.to_i64(), by.to_i64(), w.y.to_i32(), w.x.to_i32(), taps, mut scratch, mut out, by * stride + bx, size, size)
+            fetch(from, luma, 0, stride, bx.to_i64(), by.to_i64(), w.y.to_i32(), w.x.to_i32(), two, mut words, mut out, luma.start + by * stride + bx, size, size)
             if even { break }
         }
         let vy = eighth(v.y.to_i32() + vectors[i + 1].y.to_i32() + vectors[i + 4].y.to_i32() + vectors[i + 5].y.to_i32()) & grid
         let vx = eighth(v.x.to_i32() + vectors[i + 1].x.to_i32() + vectors[i + 4].x.to_i32() + vectors[i + 5].x.to_i32()) & grid
         let bx = x / 2 + (i & 3) * 2
         let by = y / 2 + (i >> 2) * 2
-        for p in chroma {
-            fetch(from, p, stride, bx.to_i64(), by.to_i64(), vy, vx, taps, mut scratch, mut out, p.start + by * stride + bx, 4, 4)
-        }
+        fetch(from, chroma, half, stride, bx.to_i64(), by.to_i64(), vy, vx, two, mut words, mut out, chroma.start + by * stride + bx, 4, 4)
     }
 }
 
@@ -127,13 +119,13 @@ priv fn eighth(v: i32) -> i32 { (if v < 0 { v - 4 } else { v + 4 }) / 8 }
 
 @inline(never) @overflow(wrap)
 priv fn decode_row(
-    mut d: Decoder, mut b: Bits, mut tokens: Bits, h: Reading, tree: [u8; 3], steps: [Steps; 4], row: u64, mut out: [u8]
+    mut d: Decoder, mut b: Bits, mut tokens: Bits, h: Reading, tree: [u8; 3], steps: [Steps; 4], f: Filtering, row: u64, mut out: [u8]
 ) {
     let cols = d.cols
-    let stride = cols * 16
+    let stride = d.stride
     let half = stride / 2
-    let luma = row * 16 * stride
-    let chroma = (d.rows * 16 + row * 8) * stride
+    let luma = LEAD + row * 16 * stride
+    let chroma = LEAD + (d.rows * 16 + row * 8) * stride
     let side = lane(cols)
     let left = Trace {}
     let corner = Block {}
@@ -178,7 +170,7 @@ priv fn decode_row(
         let v = u + half
         if counts[24] > 0 { spread(mut d.coef) }
         if m.source != 0 {
-            inter(d.pictures[d.references[m.source.to_u64()]], m, vectors, h.version, mut d.scratch, mut out, col, row, cols, d.rows)
+            inter(d.pictures[d.references[m.source.to_u64()]], m, vectors, h.version, mut d.words, mut out, col, row, cols, d.rows, stride)
         } else {
             let t = 1 + col * 16
             if m.mode == .Sub {
@@ -207,17 +199,18 @@ priv fn decode_row(
             left.submodes[i] = submodes[i * 4 + 3]
         }
         d.above[col] = above
+        // Prediction uses these pixels as they are now, before filtering, which follows one macroblock behind: near enough
+        // to find everything still in the cache, far enough to leave what the next one's prediction needs.
+        std.simd.u8x16.load(out, y + 15 * stride).store(mut d.next_edge, 1 + col * 16)
+        put(std.simd.u8x16.load(out, u + 7 * stride), mut d.next_edge, side + 1 + col * 8, 8)
+        put(std.simd.u8x16.load(out, v + 7 * stride), mut d.next_edge, side * 2 + 1 + col * 8, 8)
+        if f.on && col > 0 { filter_at(mut d, row, col - 1, f, mut out) }
     }
 
-    // Prediction uses these pixels as they are now, before filtering.
-    let last = luma + 15 * stride
-    for i in 0..cols { std.simd.u8x16.load(out, last + i * 16).store(mut d.edge, 1 + i * 16) }
-    last = chroma + 7 * stride
-    for i in 0..cols {
-        for k in 0..2 { put(std.simd.u8x16.load(out, last + k * half + i * 8), mut d.edge, side * (k + 1) + 1 + i * 8, 8) }
-    }
-    for i in 0..3 { d.edge[side * i] = 129 }
-    for i in 0..4 { d.edge[1 + stride + i] = d.edge[stride] }
+    if f.on { filter_at(mut d, row, cols - 1, f, mut out) }
+    for i in 0..3 { d.next_edge[side * i] = 129 }
+    for i in 0..4 { d.next_edge[1 + cols * 16 + i] = d.next_edge[cols * 16] }
+    std.mem.swap(mut d.edge, mut d.next_edge)
 }
 
 /// The filter level of one macroblock.
@@ -240,16 +233,19 @@ priv fn level_of(d: Decoder, base: i32, m: Block) -> u8 {
     limit(n, 0, 63).to_u8()
 }
 
-@inline(never) @overflow(wrap)
-priv fn filter_row(d: Decoder, row: u64, sharpness: u8, simple: bool, key: bool, mut out: [u8]) {
-    let stride = d.cols * 16
-    for col in 0..d.cols {
-        let level = d.levels[col] & 127
-        if level == 0 { continue }
-        let y = row * 16 * stride + col * 16
-        let u = (d.rows * 16 + row * 8) * stride + col * 8
-        filter_block(
-            mut out, y, u, u + stride / 2, stride, col == 0, row == 0, level, sharpness, simple, key, d.levels[col] >= 128
-        )
-    }
+/// How a frame is filtered.
+@derive(Copy)
+priv struct Filtering { on: bool, simple: bool, sharpness: u8, key: bool }
+
+@overflow(wrap)
+priv fn filter_at(mut d: Decoder, row: u64, col: u64, f: Filtering, mut out: [u8]) {
+    let level = d.levels[col] & 127
+    if level == 0 { return }
+    let stride = d.stride
+    let y = LEAD + row * 16 * stride + col * 16
+    let u = LEAD + (d.rows * 16 + row * 8) * stride + col * 8
+    filter_block(
+        mut out, Corner { y, u, v: u + stride / 2, stride }, col == 0, row == 0
+        smoothing(level, f.sharpness, f.simple, f.key, d.levels[col] >= 128), mut d.strip
+    )
 }
