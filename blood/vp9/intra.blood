@@ -1,136 +1,239 @@
 /// Prediction from the pixels above and to the left.
 namespace vp9
 
-/// What surrounds a square: `EDGE - 1` is the corner, the row above starts at `EDGE`, and the column to the left runs
-/// down from 0.
-priv const EDGE: u64 = 48
+/// Where things are in the 576 bytes `predict_square` works in: the row above, with the corner before it; the column to the left, from the top down; two lines
+/// worked out from them, for even rows and odd ones. Each has room to run over.
+priv const ABOVE: u64 = 64
+priv const LEFT: u64 = 192
+priv const EVEN: u64 = 320
+priv const ODD: u64 = 448
 
 /// Fills a square of `4 << tx` pixels at `at`. `above`, `left` and `right` say which neighbours exist, `right` being the ones
-/// above and to the right, which only 4x4 squares use. `room` is how many pixels of the row above, from `at`, are inside the picture, and
-/// `fall` how many of the column to the left.
-@overflow(wrap)
+/// above and to the right, which only 4x4 squares use. `room` is how many pixels of the row above, from `at`, are inside the
+/// picture, and `fall` how many of the column to the left. `e` is working space.
+@inline(never) @overflow(wrap)
 fn predict_square(
     mut out: [u8], at: u64, stride: u64, tx: u32, mode: u8, above: bool, left: bool, right: bool, room: u64
-    fall: u64
+    fall: u64, mut e: [u8; 576]
 ) {
     let n = 4u64 << tx
-    let e = [0u8; 128]
-    if above {
-        let row = at - stride
-        let known = if right { 2 * n } else { n }
-        if known > room { known = room }
-        for i in 0..known { e[EDGE + i] = out[row + i] }
-        let last = if known > 0 { e[EDGE + known - 1] } else { 0 }
-        for i in known..2 * n { e[EDGE + i] = last }
-        e[EDGE - 1] = if left { out[row - 1] } else { 129 }
-    } else {
-        for i in 0..2 * n + 1 { e[EDGE - 1 + i] = 127 }
+    // Straight down needs no more than the row above, and neither do two of the slanted ones; straight across and one more need
+    // only the column.
+    if mode != 2 && mode != 7 {
+        if above {
+            let row = at - stride
+            let known = if right { 2 * n } else { n }
+            if known > room { known = room }
+            std.simd.u8x32.load(out, row).store(mut e, ABOVE)
+            if known < 2 * n {
+                let last = std.simd.u8x32.splat(if known > 0 { e[ABOVE + known - 1] } else { 0 })
+                last.store(mut e, ABOVE + known)
+                if known + 32 < 2 * n { last.store(mut e, ABOVE + known + 32) }
+            }
+            e[ABOVE - 1] = if left { out[row - 1] } else { 129 }
+        } else {
+            let none = std.simd.u8x32.splat(127)
+            none.store(mut e, ABOVE)
+            none.store(mut e, ABOVE + 32)
+            e[ABOVE - 1] = 127
+        }
     }
-    if left {
-        let known = if n > fall { fall } else { n }
-        for i in 0..known { e[i] = out[at + i * stride - 1] }
-        let last = if known > 0 { e[known - 1] } else { 0 }
-        for i in known..n { e[i] = last }
-    } else {
-        for i in 0..n { e[i] = 129 }
+    if mode != 1 && mode != 3 && mode != 8 {
+        if left {
+            let known = if n > fall { fall } else { n }
+            let from = at - 1
+            for i in 0..known {
+                e[LEFT + i] = out[from]
+                from += stride
+            }
+            if known < n { std.simd.u8x32.splat(if known > 0 { e[LEFT + known - 1] } else { 0 }).store(mut e, LEFT + known) }
+        } else { std.simd.u8x32.splat(129).store(mut e, LEFT) }
     }
     match mode {
         0 => {
             let sum: u32 = 0
             let count: u32 = 0
             if above {
-                for i in 0..n { sum += e[EDGE + i].to_u32() }
-                count += 1
+                sum = total(e, ABOVE, n)
+                count = 1
             }
             if left {
-                for i in 0..n { sum += e[i].to_u32() }
+                sum += total(e, LEFT, n)
                 count += 1
             }
             let v: u8 = 128
             if count > 0 { v = ((sum + ((count << (tx + 2)) >> 1)) >> (tx + 1 + count)).to_u8() }
-            for y in 0..n { for x in 0..n { out[at + y * stride + x] = v } }
+            std.simd.u8x32.splat(v).store(mut e, EVEN)
+            lay(mut out, at, stride, n, e, EVEN, EVEN, 0)
         }
-        1 => { for y in 0..n { for x in 0..n { out[at + y * stride + x] = e[EDGE + x] } } }
-        2 => { for y in 0..n { for x in 0..n { out[at + y * stride + x] = e[y] } } }
-        9 => {
-            let corner = e[EDGE - 1].to_i32()
+        1 => lay(mut out, at, stride, n, e, ABOVE, ABOVE, 0)
+        2 => {
+            let o = at
             for y in 0..n {
-                let d = e[y].to_i32() - corner
-                for x in 0..n { out[at + y * stride + x] = clip(d + e[EDGE + x].to_i32()) }
+                let v = e[LEFT + y]
+                if n >= 32 { std.simd.u8x32.splat(v).store(mut out, o) }
+                else if n >= 16 { std.simd.u8x16.splat(v).store(mut out, o) }
+                else if n >= 8 { std.bytes.store_u64_le_slice(mut out, o, v.to_u64() * 0x0101_0101_0101_0101) }
+                else { std.bytes.store_u32_le_slice(mut out, o, v.to_u32() * 0x0101_0101) }
+                o += stride
             }
         }
+        9 => add_edges(mut out, at, stride, n, e)
         _ => slant(mut out, at, stride, n, mode, mut e)
     }
 }
 
-@inline(always) @overflow(wrap)
-priv fn two(a: u8, b: u8) -> u8 { ((a.to_u32() + b.to_u32() + 1) >> 1).to_u8() }
+/// The sum of `n` bytes.
+@overflow(wrap)
+priv fn total(e: [u8; 576], at: u64, n: u64) -> u32 {
+    let half: u64 = 0x00ff_00ff_00ff_00ff
+    if n == 4 {
+        let v = std.bytes.load_u32_le(e, at).to_u64()
+        return ((((v & half) + (v >> 8 & half)) * 0x0001_0001_0001_0001) >> 48).to_u32()
+    }
+    let sums: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let v = std.bytes.load_u64_le(e, at + i)
+        sums += (v & half) + (v >> 8 & half)
+        i += 8
+    }
+    ((sums * 0x0001_0001_0001_0001) >> 48).to_u32()
+}
 
-@inline(always) @overflow(wrap)
-priv fn three(a: u8, b: u8, c: u8) -> u8 { ((a.to_u32() + 2 * b.to_u32() + c.to_u32() + 2) >> 2).to_u8() }
+/// Fills the square with stretches of two lines: the first two rows start at `even` and `odd`, and each two after them `step`
+/// further on.
+@inline(never) @overflow(wrap)
+priv fn lay(mut out: [u8], at: u64, stride: u64, n: u64, e: [u8; 576], even: u64, odd: u64, step: u64) {
+    let o = at
+    let from = even
+    let next = odd
+    for _y in 0..n {
+        if n >= 32 { std.simd.u8x32.load(e, from).store(mut out, o) }
+        else if n >= 16 { std.simd.u8x16.load(e, from).store(mut out, o) }
+        else if n >= 8 { std.bytes.store_u64_le_slice(mut out, o, std.bytes.load_u64_le(e, from)) }
+        else { std.bytes.store_u32_le_slice(mut out, o, std.bytes.load_u32_le(e, from)) }
+        o += stride
+        let t = from + step
+        from = next
+        next = t
+    }
+}
+
+/// The row above plus the column to the left, less the corner.
+@inline(never) @overflow(wrap)
+priv fn add_edges(mut out: [u8], at: u64, stride: u64, n: u64, e: [u8; 576]) {
+    let low = std.simd.i16x16.splat(0)
+    let high = std.simd.i16x16.splat(255)
+    let corner = e[ABOVE - 1].to_i32()
+    let x: u64 = 0
+    while x < n {
+        let row = std.simd.i16x16.widen_u8(std.simd.u8x16.load(e, ABOVE + x))
+        let o = at + x
+        for y in 0..n {
+            let v = row + std.simd.i16x16.splat((e[LEFT + y].to_i32() - corner).to_i16())
+            v = std.simd.i16x16.select(v < low, low, v)
+            let t = [0u8; 32]
+            std.simd.i16x16.store(std.simd.i16x16.select(v > high, high, v), mut t, 0)
+            let a = std.simd.u8x16.load(t, 0).to_array()
+            let b = std.simd.u8x16.load(t, 16).to_array()
+            let p = std.simd.u8x16.from_array([
+                a[0], a[2], a[4], a[6], a[8], a[10], a[12], a[14], b[0], b[2], b[4], b[6], b[8], b[10], b[12], b[14]
+            ])
+            if n >= 16 { p.store(mut out, o) } else {
+                let q = [0u8; 16]
+                p.store(mut q, 0)
+                if n == 8 { std.bytes.store_u64_le_slice(mut out, o, std.bytes.load_u64_le(q, 0)) }
+                else { std.bytes.store_u32_le_slice(mut out, o, std.bytes.load_u32_le(q, 0)) }
+            }
+            o += stride
+        }
+        x += 16
+    }
+}
+
+/// For `n` places from `from`, and up to 31 more: at `twos` the mean of each byte and the next, at `threes` the mean of each and
+/// the two after it, the middle one counted twice. Halves go up.
+@inline(never) @overflow(wrap)
+priv fn smear(mut e: [u8; 576], from: u64, n: u64, twos: u64, threes: u64) {
+    let one = std.simd.u8x32.splat(1)
+    let i: u64 = 0
+    while i < n {
+        let a = std.simd.u8x32.load(e, from + i)
+        let b = std.simd.u8x32.load(e, from + i + 1)
+        let c = std.simd.u8x32.load(e, from + i + 2)
+        ((a | b) - ((a ^ b) >> one)).store(mut e, twos + i)
+        // The outer two rounded down first, so that rounding twice is right.
+        let d = (a | c) - ((a ^ c) >> one) - ((a ^ c) & one)
+        ((d | b) - ((d ^ b) >> one)).store(mut e, threes + i)
+        i += 32
+    }
+}
+
+/// Weaves `n` bytes from `EVEN` with as many from `ODD`, to `EVEN`.
+@inline(never) @overflow(wrap)
+priv fn weave(mut e: [u8; 576], n: u64) {
+    let t = [0u8; 32]
+    std.simd.u8x32.load(e, EVEN).store(mut t, 0)
+    for i in 0..n {
+        e[EVEN + 2 * i] = t[i & 31]
+        e[EVEN + 2 * i + 1] = e[ODD + i]
+    }
+}
 
 /// The six slanted modes. Each works out one or two lines and shifts them along for every row.
 @overflow(wrap)
-priv fn slant(mut out: [u8], at: u64, stride: u64, n: u64, mode: u8, mut e: [u8; 128]) {
-    let a = [0u8; 128]
-    let b = [0u8; 128]
+priv fn slant(mut out: [u8], at: u64, stride: u64, n: u64, mode: u8, mut e: [u8; 576]) {
     match mode {
         3 => {
             // Down and to the left, 45 degrees.
-            for i in 0..2 * n - 2 { a[i] = three(e[EDGE + i], e[EDGE + i + 1], e[EDGE + i + 2]) }
-            a[2 * n - 2] = e[EDGE + 2 * n - 1]
-            for y in 0..n { for x in 0..n { out[at + y * stride + x] = a[x + y] } }
+            let last = e[ABOVE + 2 * n - 1]
+            smear(mut e, ABOVE, 2 * n - 2, ODD, EVEN)
+            e[EVEN + 2 * n - 2] = last
+            lay(mut out, at, stride, n, e, EVEN, EVEN + 1, 2)
         }
         8 => {
             // Down and to the left, 63 degrees.
-            for i in 0..n + n / 2 {
-                a[i] = two(e[EDGE + i], e[EDGE + i + 1])
-                b[i] = three(e[EDGE + i], e[EDGE + i + 1], e[EDGE + i + 2])
-            }
-            for y in 0..n {
-                for x in 0..n { out[at + y * stride + x] = if y & 1 == 0 { a[x + y / 2] } else { b[x + y / 2] } }
-            }
+            smear(mut e, ABOVE, n + n / 2, EVEN, ODD)
+            lay(mut out, at, stride, n, e, EVEN, ODD, 1)
         }
         7 => {
             // Up and to the right, from the left column alone.
-            for i in n..n + 2 { e[i] = e[n - 1] }
-            for i in 0..n {
-                a[2 * i] = two(e[i], e[i + 1])
-                a[2 * i + 1] = three(e[i], e[i + 1], e[i + 2])
-            }
-            for i in 2 * n - 2..3 * n { a[i] = e[n - 1] }
-            for y in 0..n { for x in 0..n { out[at + y * stride + x] = a[2 * y + x] } }
+            let last = std.simd.u8x32.splat(e[LEFT + n - 1])
+            last.store(mut e, LEFT + n)
+            smear(mut e, LEFT, n, EVEN, ODD)
+            weave(mut e, n)
+            last.store(mut e, EVEN + 2 * n - 2)
+            lay(mut out, at, stride, n, e, EVEN, EVEN + 2, 4)
         }
         _ => {
-            // The other three run down and to the right. The border as one line: the left column from the bottom up, the
-            // corner, then the row above.
-            let line = [0u8; 128]
-            for i in 0..n { line[i] = e[n - 1 - i] }
-            for i in 0..n + 1 { line[n + i] = e[EDGE - 1 + i] }
+            // The other three run down and to the right. The border as one line, `n` before the corner: the left column from the
+            // bottom up, the corner, then the row above.
+            let line = ABOVE - 1 - n
+            for i in 0..n { e[line + i] = e[LEFT + n - 1 - i] }
             if mode == 4 {
-                for i in 1..2 * n { a[i] = three(line[i - 1], line[i], line[i + 1]) }
-                for y in 0..n { for x in 0..n { out[at + y * stride + x] = a[n + x - y] } }
+                smear(mut e, line, 2 * n, ODD, EVEN)
+                lay(mut out, at, stride, n, e, EVEN + n - 1, EVEN + n - 2, ~1u64)
             } else if mode == 5 {
-                for i in 0..n { b[n / 2 + i] = two(line[n + i], line[n + i + 1]) }
-                for i in 0..n { a[n / 2 + i] = three(line[n - 1 + i], line[n + i], line[n + i + 1]) }
-                for i in 1..n / 2 {
-                    b[n / 2 - i] = three(line[n - 2 * i], line[n - 2 * i + 1], line[n - 2 * i + 2])
-                    a[n / 2 - i] = three(line[n - 2 * i - 1], line[n - 2 * i], line[n - 2 * i + 1])
+                // Rows start one place to the left for every two down, and what comes in there is from the column.
+                let half = n / 2
+                smear(mut e, line, 2 * n, EVEN, ODD)
+                let columns = [0u8; 32]
+                std.simd.u8x32.load(e, ODD).store(mut columns, 0)
+                // Lines for even rows and odd ones, each from `half` places before the corner.
+                for i in 0..half {
+                    e[EVEN + n - half + i] = columns[(2 * i) & 31]
+                    e[ODD + n - 1 - half + i] = columns[(2 * i - 1) & 31]
                 }
-                for y in 0..n {
-                    for x in 0..n {
-                        let i = n / 2 + x - y / 2
-                        out[at + y * stride + x] = if y & 1 == 0 { b[i] } else { a[i] }
-                    }
-                }
+                lay(mut out, at, stride, n, e, EVEN + n, ODD + n - 1, ~0u64)
             } else {
                 // Two steps right for each down.
-                for i in 0..n {
-                    a[2 * i] = two(line[i], line[i + 1])
-                    a[2 * i + 1] = three(line[i], line[i + 1], line[i + 2])
-                }
-                for i in 0..n - 2 { a[2 * n + i] = three(line[n + i], line[n + i + 1], line[n + i + 2]) }
-                for y in 0..n { for x in 0..n { out[at + y * stride + x] = a[2 * (n - 1 - y) + x] } }
+                smear(mut e, line, 2 * n, EVEN, ODD)
+                let ahead = [0u8; 32]
+                std.simd.u8x32.load(e, ODD + n).store(mut ahead, 0)
+                weave(mut e, n)
+                std.simd.u8x32.load(ahead, 0).store(mut e, EVEN + 2 * n)
+                lay(mut out, at, stride, n, e, EVEN + 2 * n - 2, EVEN + 2 * n - 4, ~3u64)
             }
         }
     }

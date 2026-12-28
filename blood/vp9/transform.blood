@@ -1,108 +1,277 @@
-/// The inverse transforms. Eight lines go through at once, one in each lane.
+/// The inverse transforms. Sixteen lines go through at once, one in each lane, in 16 bits.
 ///
-/// Coefficients arrive with rows and columns swapped, so that the first pass, along the rows, can load eight rows without
-/// turning them. Its output is turned once and goes through the second pass. A legal stream stays within 16 bits between
-/// passes; a damaged one wraps, which spoils its picture and nothing else.
+/// Coefficients arrive with rows and columns swapped, so that the first pass, along the rows, can load rows without turning
+/// them. Its output is turned once and goes through the second pass. A legal stream stays within 16 bits after every step;
+/// a damaged one wraps, which spoils its picture and nothing else.
+///
+/// Helpers end in an empty block, `{}`, and give their results through `mut` parameters: Blood expands a function that takes a
+/// block in place even in a build for size, where LLVM would leave a call.
 namespace vp9
 
+/// Cosines of 64ths of a half turn, times 2^14.
 priv const COS: [i32; 32] = [
     16384, 16364, 16305, 16207, 16069, 15893, 15679, 15426,
     15137, 14811, 14449, 14053, 13623, 13160, 12665, 12140,
     11585, 11003, 10394, 9760, 9102, 8423, 7723, 7005,
     6270, 5520, 4756, 3981, 3196, 2404, 1606, 804,
 ]
+
+/// Working space for lines of sixteen. It is kept because clearing it every time would show.
+struct Work {
+    x: [simd<i16, 16>; 32] = [std.simd.i16x16.splat(0); 32]
+    y: [simd<i16, 16>; 16] = [std.simd.i16x16.splat(0); 16]
+}
+
+/// Sixteen sums in 32 bits: those of even lanes, and of odd ones.
+@derive(Copy)
+priv struct Wide { even: simd<i32, 8>, odd: simd<i32, 8> }
+
 @inline(always)
-priv fn v(x: i32) -> simd<i32, 8> { std.simd.i32x8.splat(x) }
+priv fn zero_wide() -> Wide {
+    Wide { even: std.simd.i32x8.splat(0), odd: std.simd.i32x8.splat(0) }
+}
 
-/// Eight lanes scaled by 2^-14, to the nearest.
-@inline(always) @overflow(wrap)
-priv fn round14(x: simd<i32, 8>) -> simd<i32, 8> { (x + v(8192)) >> v(14) }
+@inline(always)
+priv fn none() -> simd<i16, 16> {
+    std.simd.i16x16.splat(0)
+}
 
-/// `(a * cos(k) - b * sin(k), a * sin(k) + b * cos(k))`, angles in 64ths of a half turn.
-@inline(always) @overflow(wrap)
-priv fn turn(a: simd<i32, 8>, b: simd<i32, 8>, k: u32) -> (simd<i32, 8>, simd<i32, 8>) {
-    let c = v(COS[k & 31])
-    let d = v(COS[(32 - k) & 31])
-    (round14(a * c - b * d), round14(a * d + b * c))
+/// `a * c + b * d` and `a * e + b * f`.
+@inline @overflow(wrap)
+priv fn weigh_two(a0: simd<i16, 16>, b0: simd<i16, 16>, c: i32, d: i32, e: i32, f: i32, mut to0: Wide, mut to1: Wide, done: () -> ()) {
+    let a = a0.to_array()
+    let b = b0.to_array()
+    let u = std.simd.i16x16.from_array([a[0], b[0], a[2], b[2], a[4], b[4], a[6], b[6], a[8], b[8], a[10], b[10], a[12], b[12], a[14], b[14]])
+    let v = std.simd.i16x16.from_array([a[1], b[1], a[3], b[3], a[5], b[5], a[7], b[7], a[9], b[9], a[11], b[11], a[13], b[13], a[15], b[15]])
+    let w = [0u8; 32]
+    std.simd.i32x8.store(std.simd.i32x8.splat((c & 0xffff) | d << 16), mut w, 0)
+    let k = std.simd.i16x16.load(w, 0)
+    std.simd.i32x8.store(std.simd.i32x8.splat((e & 0xffff) | f << 16), mut w, 0)
+    let l = std.simd.i16x16.load(w, 0)
+    to0 = Wide { even: std.simd.i16x16.madd(u, k), odd: std.simd.i16x16.madd(v, k) }
+    to1 = Wide { even: std.simd.i16x16.madd(u, l), odd: std.simd.i16x16.madd(v, l) }
+    done()
+}
+
+/// Scaled by 2^-14, to the nearest.
+@inline @overflow(wrap)
+priv fn round14(w: Wide, mut to: simd<i16, 16>, done: () -> ()) {
+    let half = std.simd.i32x8.splat(8192)
+    let m = [0u8; 32]
+    std.simd.i32x8.store((w.even + half) >> std.simd.i32x8.splat(14), mut m, 0)
+    let a = std.simd.i16x16.load(m, 0).to_array()
+    std.simd.i32x8.store((w.odd + half) << std.simd.i32x8.splat(2), mut m, 0)
+    let b = std.simd.i16x16.load(m, 0).to_array()
+    to = std.simd.i16x16.from_array([a[0], b[1], a[2], b[3], a[4], b[5], a[6], b[7], a[8], b[9], a[10], b[11], a[12], b[13], a[14], b[15]])
+    done()
+}
+
+@inline @overflow(wrap)
+priv fn plus(a: Wide, b: Wide, mut to: Wide, done: () -> ()) {
+    to = Wide { even: a.even + b.even, odd: a.odd + b.odd }
+    done()
+}
+
+@inline @overflow(wrap)
+priv fn less(a: Wide, b: Wide, mut to: Wide, done: () -> ()) {
+    to = Wide { even: a.even - b.even, odd: a.odd - b.odd }
+    done()
+}
+
+/// The sum and the difference, each rounded.
+@inline @overflow(wrap)
+priv fn both_ways(a: Wide, b: Wide, mut to0: simd<i16, 16>, mut to1: simd<i16, 16>, done: () -> ()) {
+    let s = zero_wide()
+    plus(a, b, mut s) {}
+    let d = zero_wide()
+    less(a, b, mut d) {}
+    let p = none()
+    round14(s, mut p) {}
+    let q = none()
+    round14(d, mut q) {}
+    to0 = p
+    to1 = q
+    done()
+}
+
+/// `(a * cos(k) - b * sin(k), a * sin(k) + b * cos(k))`, angles in 64ths of a half turn. The same as `weigh_two` and two times
+/// `round14`, written out: a function can have only 256 calls expanded in it. `which` says what can be other than 0: `a` for 1,
+/// `b` for 2, both for 3, neither for 0.
+@inline @overflow(wrap)
+priv fn turn_some(a0: simd<i16, 16>, b0: simd<i16, 16>, z: u32, which: u32, mut to0: simd<i16, 16>, mut to1: simd<i16, 16>, done: () -> ()) {
+    let c = COS[z & 31]
+    let s = COS[(32 - z) & 31]
+    let a = a0.to_array()
+    let b = b0.to_array()
+    let m = [0u8; 32]
+    let u = none()
+    let v = none()
+    if which == 3 {
+        u = std.simd.i16x16.from_array([a[0], b[0], a[2], b[2], a[4], b[4], a[6], b[6], a[8], b[8], a[10], b[10], a[12], b[12], a[14], b[14]])
+        v = std.simd.i16x16.from_array([a[1], b[1], a[3], b[3], a[5], b[5], a[7], b[7], a[9], b[9], a[11], b[11], a[13], b[13], a[15], b[15]])
+    } else if which != 0 {
+        // Shifts put the zeros in, which LLVM does well; a zero operand above it does not.
+        std.simd.i16x16.store(if which == 1 { a0 } else { b0 }, mut m, 0)
+        let w = std.simd.u32x8.load(m, 0)
+        let l = std.simd.u32x8.splat(16)
+        std.simd.u32x8.store(if which == 1 { (w << l) >> l } else { w << l }, mut m, 0)
+        u = std.simd.i16x16.load(m, 0)
+        std.simd.u32x8.store(if which == 1 { w >> l } else { (w >> l) << l }, mut m, 0)
+        v = std.simd.i16x16.load(m, 0)
+    }
+    std.simd.i32x8.store(std.simd.i32x8.splat((c & 0xffff) | (-s) << 16), mut m, 0)
+    let k = std.simd.i16x16.load(m, 0)
+    std.simd.i32x8.store(std.simd.i32x8.splat((s & 0xffff) | c << 16), mut m, 0)
+    let l = std.simd.i16x16.load(m, 0)
+    let half = std.simd.i32x8.splat(8192)
+    std.simd.i32x8.store((std.simd.i16x16.madd(u, k) + half) >> std.simd.i32x8.splat(14), mut m, 0)
+    let pe = std.simd.i16x16.load(m, 0).to_array()
+    std.simd.i32x8.store((std.simd.i16x16.madd(v, k) + half) << std.simd.i32x8.splat(2), mut m, 0)
+    let po = std.simd.i16x16.load(m, 0).to_array()
+    std.simd.i32x8.store((std.simd.i16x16.madd(u, l) + half) >> std.simd.i32x8.splat(14), mut m, 0)
+    let qe = std.simd.i16x16.load(m, 0).to_array()
+    std.simd.i32x8.store((std.simd.i16x16.madd(v, l) + half) << std.simd.i32x8.splat(2), mut m, 0)
+    let qo = std.simd.i16x16.load(m, 0).to_array()
+    to0 = std.simd.i16x16.from_array([pe[0], po[1], pe[2], po[3], pe[4], po[5], pe[6], po[7], pe[8], po[9], pe[10], po[11], pe[12], po[13], pe[14], po[15]])
+    to1 = std.simd.i16x16.from_array([qe[0], qo[1], qe[2], qo[3], qe[4], qo[5], qe[6], qo[7], qe[8], qo[9], qe[10], qo[11], qe[12], qo[13], qe[14], qo[15]])
+    done()
+}
+
+@inline @overflow(wrap)
+priv fn turn(a: simd<i16, 16>, b: simd<i16, 16>, k: u32, mut to0: simd<i16, 16>, mut to1: simd<i16, 16>, done: () -> ()) {
+    let p = none()
+    let q = none()
+    turn_some(a, b, k, 3, mut p, mut q) {}
+    to0 = p
+    to1 = q
+    done()
 }
 
 /// `(a * cos(k) + b * sin(k), a * sin(k) - b * cos(k))`, not yet rounded.
-@inline(always) @overflow(wrap)
-priv fn mirror(a: simd<i32, 8>, b: simd<i32, 8>, k: u32) -> (simd<i32, 8>, simd<i32, 8>) {
-    let c = v(COS[k & 31])
-    let d = v(COS[(32 - k) & 31])
-    (a * c + b * d, a * d - b * c)
+@inline @overflow(wrap)
+priv fn mirror(a: simd<i16, 16>, b: simd<i16, 16>, k: u32, mut to0: Wide, mut to1: Wide, done: () -> ()) {
+    let c = COS[k & 31]
+    let s = COS[(32 - k) & 31]
+    let u = zero_wide()
+    let v = zero_wide()
+    weigh_two(a, b, c, s, s, -c, mut u, mut v) {}
+    to0 = u
+    to1 = v
+    done()
 }
 
-@inline(always) @overflow(wrap)
-priv fn minus(a: simd<i32, 8>) -> simd<i32, 8> { v(0) - a }
-
-@inline(always) @overflow(wrap)
-priv fn dct4(a: simd<i32, 8>, b: simd<i32, 8>, c: simd<i32, 8>, d: simd<i32, 8>) -> [simd<i32, 8>; 4] {
-    let (e, f) = turn(a, minus(c), 16)
-    let (g, h) = turn(b, d, 24)
-    [e + h, f + g, f - g, e - h]
+/// The first `n` of the four, eight or sixteen can be other than 0, for `n` all, half or a quarter of them.
+@inline @overflow(wrap)
+priv fn dct4(a: simd<i16, 16>, b: simd<i16, 16>, c: simd<i16, 16>, d: simd<i16, 16>, n: u32, mut to0: simd<i16, 16>, mut to1: simd<i16, 16>, mut to2: simd<i16, 16>, mut to3: simd<i16, 16>, done: () -> ()) {
+    // The first two at 45 degrees: (a + c, a - c).
+    let f = none()
+    let e = none()
+    turn_some(a, c, 16, if n == 4 { 3 } else { 1 }, mut f, mut e) {}
+    let g = none()
+    let h = none()
+    turn_some(b, d, 24, if n == 4 { 3 } else if n == 2 { 1 } else { 0 }, mut g, mut h) {}
+    to0 = e + h
+    to1 = f + g
+    to2 = f - g
+    to3 = e - h
+    done()
 }
 
-@inline(always) @overflow(wrap)
-priv fn dct8(x: [simd<i32, 8>; 8]) -> [simd<i32, 8>; 8] {
-    let e = dct4(x[0], x[2], x[4], x[6])
-    let (a4, a7) = turn(x[1], x[7], 28)
-    let (a5, a6) = turn(x[5], x[3], 12)
+@inline @overflow(wrap)
+priv fn dct8(x: [simd<i16, 16>; 8], n: u32, mut to: [simd<i16, 16>; 8], done: () -> ()) {
+    let e0 = none()
+    let e1 = none()
+    let e2 = none()
+    let e3 = none()
+    dct4(x[0], x[2], x[4], x[6], n >> 1, mut e0, mut e1, mut e2, mut e3) {}
+    let a4 = none()
+    let a7 = none()
+    turn_some(x[1], x[7], 28, if n == 8 { 3 } else { 1 }, mut a4, mut a7) {}
+    let a5 = none()
+    let a6 = none()
+    turn_some(x[5], x[3], 12, if n == 8 { 3 } else if n == 4 { 2 } else { 0 }, mut a5, mut a6) {}
     let b4 = a4 + a5
     let b7 = a7 + a6
-    let (b5, b6) = turn(a7 - a6, a4 - a5, 16)
-    [e[0] + b7, e[1] + b6, e[2] + b5, e[3] + b4, e[3] - b4, e[2] - b5, e[1] - b6, e[0] - b7]
+    let b5 = none()
+    let b6 = none()
+    turn(a7 - a6, a4 - a5, 16, mut b5, mut b6) {}
+    to = [e0 + b7, e1 + b6, e2 + b5, e3 + b4, e3 - b4, e2 - b5, e1 - b6, e0 - b7]
+    done()
 }
 
-@inline(always) @overflow(wrap)
-priv fn dct16(x: [simd<i32, 8>; 16]) -> [simd<i32, 8>; 16] {
-    let e = dct8([x[0], x[2], x[4], x[6], x[8], x[10], x[12], x[14]])
-    let (a8, a15) = turn(x[1], x[15], 30)
-    let (a9, a14) = turn(x[9], x[7], 14)
-    let (a10, a13) = turn(x[5], x[11], 22)
-    let (a11, a12) = turn(x[13], x[3], 6)
+@inline @overflow(wrap)
+priv fn dct16(x: [simd<i16, 16>; 16], n: u32, mut to: [simd<i16, 16>; 16], done: () -> ()) {
+    let e = [none(); 8]
+    dct8([x[0], x[2], x[4], x[6], x[8], x[10], x[12], x[14]], n >> 1, mut e) {}
+    let a8 = none()
+    let a15 = none()
+    turn_some(x[1], x[15], 30, if n == 16 { 3 } else { 1 }, mut a8, mut a15) {}
+    let a9 = none()
+    let a14 = none()
+    turn_some(x[9], x[7], 14, if n == 16 { 3 } else if n == 8 { 2 } else { 0 }, mut a9, mut a14) {}
+    let a10 = none()
+    let a13 = none()
+    turn_some(x[5], x[11], 22, if n == 16 { 3 } else if n == 8 { 1 } else { 0 }, mut a10, mut a13) {}
+    let a11 = none()
+    let a12 = none()
+    turn_some(x[13], x[3], 6, if n == 16 { 3 } else { 2 }, mut a11, mut a12) {}
     let b8 = a8 + a9
     let b11 = a10 + a11
     let b12 = a12 + a13
     let b15 = a14 + a15
-    let (c9, c14) = turn(a15 - a14, a8 - a9, 24)
-    let (c10, c13) = turn(a10 - a11, a12 - a13, 24)
     let o0 = b8 + b11
+    let o7 = b12 + b15
+    let c9 = none()
+    let c14 = none()
+    turn(a15 - a14, a8 - a9, 24, mut c9, mut c14) {}
+    let c10 = none()
+    let c13 = none()
+    turn(a10 - a11, a12 - a13, 24, mut c10, mut c13) {}
     let o1 = c9 + c10
     let o6 = c13 + c14
-    let o7 = b12 + b15
-    let (o2, o5) = turn(c14 - c13, c9 - c10, 16)
-    let (o3, o4) = turn(b15 - b12, b8 - b11, 16)
-    [
+    let o2 = none()
+    let o5 = none()
+    turn(c14 - c13, c9 - c10, 16, mut o2, mut o5) {}
+    let o3 = none()
+    let o4 = none()
+    turn(b15 - b12, b8 - b11, 16, mut o3, mut o4) {}
+    to = [
         e[0] + o7, e[1] + o6, e[2] + o5, e[3] + o4, e[4] + o3, e[5] + o2, e[6] + o1, e[7] + o0
         e[7] - o0, e[6] - o1, e[5] - o2, e[4] - o3, e[3] - o4, e[2] - o5, e[1] - o6, e[0] - o7
     ]
+    done()
 }
 
-@inline(never) @overflow(wrap)
-priv fn dct32(mut x: [simd<i32, 8>; 32]) { dct32_of(mut x) }
-
-/// `dct32` when only the first eight are not 0, which is common and lets most of the work fall away.
-@inline(never) @overflow(wrap)
-priv fn dct32_low(mut x: [simd<i32, 8>; 32]) {
-    for i in 8..32u64 { x[i] = v(0) }
-    dct32_of(mut x)
-}
-
-@inline(always) @overflow(wrap)
-priv fn dct32_of(mut x: [simd<i32, 8>; 32]) {
-    let e = dct16([
-        x[0], x[2], x[4], x[6], x[8], x[10], x[12], x[14], x[16], x[18], x[20], x[22], x[24], x[26], x[28], x[30]
-    ])
-    let (a16, a31) = turn(x[1], x[31], 31)
-    let (a17, a30) = turn(x[17], x[15], 15)
-    let (a18, a29) = turn(x[9], x[23], 23)
-    let (a19, a28) = turn(x[25], x[7], 7)
-    let (a20, a27) = turn(x[5], x[27], 27)
-    let (a21, a26) = turn(x[21], x[11], 11)
-    let (a22, a25) = turn(x[13], x[19], 19)
-    let (a23, a24) = turn(x[29], x[3], 3)
+/// The odd half of 32 points: `x` holds the sixteen odd inputs, all or the first four other than 0, and gives what is added to and taken from the even half.
+@inline @overflow(wrap)
+priv fn odd16(x: [simd<i16, 16>; 16], n: u32, mut to: [simd<i16, 16>; 16], done: () -> ()) {
+    let first: u32 = if n == 16 { 3 } else { 1 }
+    let second: u32 = if n == 16 { 3 } else { 2 }
+    let none_or_all: u32 = if n == 16 { 3 } else { 0 }
+    let a16 = none()
+    let a31 = none()
+    turn_some(x[0], x[15], 31, first, mut a16, mut a31) {}
+    let a17 = none()
+    let a30 = none()
+    turn_some(x[8], x[7], 15, none_or_all, mut a17, mut a30) {}
+    let a18 = none()
+    let a29 = none()
+    turn_some(x[4], x[11], 23, none_or_all, mut a18, mut a29) {}
+    let a19 = none()
+    let a28 = none()
+    turn_some(x[12], x[3], 7, second, mut a19, mut a28) {}
+    let a20 = none()
+    let a27 = none()
+    turn_some(x[2], x[13], 27, first, mut a20, mut a27) {}
+    let a21 = none()
+    let a26 = none()
+    turn_some(x[10], x[5], 11, none_or_all, mut a21, mut a26) {}
+    let a22 = none()
+    let a25 = none()
+    turn_some(x[6], x[9], 19, none_or_all, mut a22, mut a25) {}
+    let a23 = none()
+    let a24 = none()
+    turn_some(x[14], x[1], 3, second, mut a23, mut a24) {}
     let b16 = a16 + a17
     let b19 = a18 + a19
     let b20 = a20 + a21
@@ -111,10 +280,18 @@ priv fn dct32_of(mut x: [simd<i32, 8>; 32]) {
     let b27 = a26 + a27
     let b28 = a28 + a29
     let b31 = a30 + a31
-    let (b17, b30) = turn(a31 - a30, a16 - a17, 28)
-    let (b18, b29) = turn(a18 - a19, a28 - a29, 28)
-    let (b21, b26) = turn(a27 - a26, a20 - a21, 12)
-    let (b22, b25) = turn(a22 - a23, a24 - a25, 12)
+    let b17 = none()
+    let b30 = none()
+    turn(a31 - a30, a16 - a17, 28, mut b17, mut b30) {}
+    let b18 = none()
+    let b29 = none()
+    turn(a18 - a19, a28 - a29, 28, mut b18, mut b29) {}
+    let b21 = none()
+    let b26 = none()
+    turn(a27 - a26, a20 - a21, 12, mut b21, mut b26) {}
+    let b22 = none()
+    let b25 = none()
+    turn(a22 - a23, a24 - a25, 12, mut b22, mut b25) {}
     let c16 = b16 + b19
     let c17 = b17 + b18
     let c22 = b21 + b22
@@ -123,295 +300,779 @@ priv fn dct32_of(mut x: [simd<i32, 8>; 32]) {
     let c25 = b25 + b26
     let c30 = b29 + b30
     let c31 = b28 + b31
-    let (c18, c29) = turn(b30 - b29, b17 - b18, 24)
-    let (c19, c28) = turn(b31 - b28, b16 - b19, 24)
-    let (c20, c27) = turn(b20 - b23, b24 - b27, 24)
-    let (c21, c26) = turn(b21 - b22, b25 - b26, 24)
-    let (d20, d27) = turn(c28 - c27, c19 - c20, 16)
-    let (d21, d26) = turn(c29 - c26, c18 - c21, 16)
-    let (d22, d25) = turn(c30 - c25, c17 - c22, 16)
-    let (d23, d24) = turn(c31 - c24, c16 - c23, 16)
-    let o = [
+    let c18 = none()
+    let c29 = none()
+    turn(b30 - b29, b17 - b18, 24, mut c18, mut c29) {}
+    let c19 = none()
+    let c28 = none()
+    turn(b31 - b28, b16 - b19, 24, mut c19, mut c28) {}
+    let c20 = none()
+    let c27 = none()
+    turn(b20 - b23, b24 - b27, 24, mut c20, mut c27) {}
+    let c21 = none()
+    let c26 = none()
+    turn(b21 - b22, b25 - b26, 24, mut c21, mut c26) {}
+    let d20 = none()
+    let d27 = none()
+    turn(c28 - c27, c19 - c20, 16, mut d20, mut d27) {}
+    let d21 = none()
+    let d26 = none()
+    turn(c29 - c26, c18 - c21, 16, mut d21, mut d26) {}
+    let d22 = none()
+    let d25 = none()
+    turn(c30 - c25, c17 - c22, 16, mut d22, mut d25) {}
+    let d23 = none()
+    let d24 = none()
+    turn(c31 - c24, c16 - c23, 16, mut d23, mut d24) {}
+    to = [
         c16 + c23, c17 + c22, c18 + c21, c19 + c20, d20, d21, d22, d23, d24, d25, d26, d27
         c27 + c28, c26 + c29, c25 + c30, c24 + c31
     ]
-    for i in 0..16u64 {
-        x[i] = e[i] + o[15 - i]
-        x[31 - i] = e[i] - o[15 - i]
+    done()
+}
+
+/// The halves of 32 points put together. Written out, for a build for size would leave a loop that goes through memory.
+@inline @overflow(wrap)
+priv fn join32(mut x: [simd<i16, 16>; 32], e: [simd<i16, 16>; 16], o: [simd<i16, 16>; 16], done: () -> ()) {
+    x[0] = e[0] + o[15]
+    x[1] = e[1] + o[14]
+    x[2] = e[2] + o[13]
+    x[3] = e[3] + o[12]
+    x[4] = e[4] + o[11]
+    x[5] = e[5] + o[10]
+    x[6] = e[6] + o[9]
+    x[7] = e[7] + o[8]
+    x[8] = e[8] + o[7]
+    x[9] = e[9] + o[6]
+    x[10] = e[10] + o[5]
+    x[11] = e[11] + o[4]
+    x[12] = e[12] + o[3]
+    x[13] = e[13] + o[2]
+    x[14] = e[14] + o[1]
+    x[15] = e[15] + o[0]
+    x[16] = e[15] - o[0]
+    x[17] = e[14] - o[1]
+    x[18] = e[13] - o[2]
+    x[19] = e[12] - o[3]
+    x[20] = e[11] - o[4]
+    x[21] = e[10] - o[5]
+    x[22] = e[9] - o[6]
+    x[23] = e[8] - o[7]
+    x[24] = e[7] - o[8]
+    x[25] = e[6] - o[9]
+    x[26] = e[5] - o[10]
+    x[27] = e[4] - o[11]
+    x[28] = e[3] - o[12]
+    x[29] = e[2] - o[13]
+    x[30] = e[1] - o[14]
+    x[31] = e[0] - o[15]
+    done()
+}
+
+/// 32 points.
+@inline(never) @overflow(wrap)
+priv fn dct32(mut x: [simd<i16, 16>; 32]) {
+    let e = [none(); 16]
+    dct16([x[0], x[2], x[4], x[6], x[8], x[10], x[12], x[14], x[16], x[18], x[20], x[22], x[24], x[26], x[28], x[30]], 16, mut e) {}
+    let o = [none(); 16]
+    odd16([x[1], x[3], x[5], x[7], x[9], x[11], x[13], x[15], x[17], x[19], x[21], x[23], x[25], x[27], x[29], x[31]], 16, mut o) {}
+    join32(mut x, e, o) {}
+}
+
+/// 32 points, of which only the first eight are looked at: the rest are 0, and most of the work falls away.
+@inline(never) @overflow(wrap)
+priv fn dct32_low(mut x: [simd<i16, 16>; 32]) {
+    let z = none()
+    let e = [none(); 16]
+    dct16([x[0], x[2], x[4], x[6], z, z, z, z, z, z, z, z, z, z, z, z], 4, mut e) {}
+    let o = [none(); 16]
+    odd16([x[1], x[3], x[5], x[7], z, z, z, z, z, z, z, z, z, z, z, z], 4, mut o) {}
+    join32(mut x, e, o) {}
+}
+
+@inline(never) @overflow(wrap)
+priv fn dct16_all(mut x: [simd<i16, 16>; 32]) {
+    let v = [none(); 16]
+    dct16([x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[9], x[10], x[11], x[12], x[13], x[14], x[15]], 16, mut v) {}
+    x[0] = v[0]
+    x[1] = v[1]
+    x[2] = v[2]
+    x[3] = v[3]
+    x[4] = v[4]
+    x[5] = v[5]
+    x[6] = v[6]
+    x[7] = v[7]
+    x[8] = v[8]
+    x[9] = v[9]
+    x[10] = v[10]
+    x[11] = v[11]
+    x[12] = v[12]
+    x[13] = v[13]
+    x[14] = v[14]
+    x[15] = v[15]
+}
+
+/// 16 points, of which only the first eight are looked at.
+@inline(never) @overflow(wrap)
+priv fn dct16_low(mut x: [simd<i16, 16>; 32]) {
+    let z = none()
+    let v = [none(); 16]
+    dct16([x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], z, z, z, z, z, z, z, z], 8, mut v) {}
+    x[0] = v[0]
+    x[1] = v[1]
+    x[2] = v[2]
+    x[3] = v[3]
+    x[4] = v[4]
+    x[5] = v[5]
+    x[6] = v[6]
+    x[7] = v[7]
+    x[8] = v[8]
+    x[9] = v[9]
+    x[10] = v[10]
+    x[11] = v[11]
+    x[12] = v[12]
+    x[13] = v[13]
+    x[14] = v[14]
+    x[15] = v[15]
+}
+
+@inline @overflow(wrap)
+priv fn sine4(a: simd<i16, 16>, b: simd<i16, 16>, c: simd<i16, 16>, d: simd<i16, 16>, mut to0: simd<i16, 16>, mut to1: simd<i16, 16>, mut to2: simd<i16, 16>, mut to3: simd<i16, 16>, done: () -> ()) {
+    let e0 = zero_wide()
+    let f0 = zero_wide()
+    weigh_two(a, c, 5283, 15212, 9929, -5283, mut e0, mut f0) {}
+    let e1 = zero_wide()
+    let f1 = zero_wide()
+    weigh_two(d, b, 9929, 13377, -15212, 13377, mut e1, mut f1) {}
+    let u = zero_wide()
+    plus(e0, e1, mut u) {}
+    let v = zero_wide()
+    plus(f0, f1, mut v) {}
+    let p = none()
+    round14(u, mut p) {}
+    let q = none()
+    round14(v, mut q) {}
+    let g0 = zero_wide()
+    let h0 = zero_wide()
+    weigh_two(a, c, 13377, -13377, 15212, 9929, mut g0, mut h0) {}
+    let g1 = zero_wide()
+    let h1 = zero_wide()
+    weigh_two(d, b, 13377, 0, -5283, -13377, mut g1, mut h1) {}
+    let w = zero_wide()
+    plus(g0, g1, mut w) {}
+    let x = zero_wide()
+    plus(h0, h1, mut x) {}
+    let r = none()
+    round14(w, mut r) {}
+    let s = none()
+    round14(x, mut s) {}
+    to0 = p
+    to1 = q
+    to2 = r
+    to3 = s
+    done()
+}
+
+@inline @overflow(wrap)
+priv fn sine8(x: [simd<i16, 16>; 8], mut to: [simd<i16, 16>; 8], done: () -> ()) {
+    let s0 = zero_wide()
+    let s1 = zero_wide()
+    mirror(x[7], x[0], 2, mut s0, mut s1) {}
+    let s4 = zero_wide()
+    let s5 = zero_wide()
+    mirror(x[3], x[4], 18, mut s4, mut s5) {}
+    let a0 = none()
+    let a4 = none()
+    both_ways(s0, s4, mut a0, mut a4) {}
+    let a1 = none()
+    let a5 = none()
+    both_ways(s1, s5, mut a1, mut a5) {}
+    let s2 = zero_wide()
+    let s3 = zero_wide()
+    mirror(x[5], x[2], 10, mut s2, mut s3) {}
+    let s6 = zero_wide()
+    let s7 = zero_wide()
+    mirror(x[1], x[6], 26, mut s6, mut s7) {}
+    let a2 = none()
+    let a6 = none()
+    both_ways(s2, s6, mut a2, mut a6) {}
+    let a3 = none()
+    let a7 = none()
+    both_ways(s3, s7, mut a3, mut a7) {}
+    let t4 = zero_wide()
+    let t5 = zero_wide()
+    mirror(a4, a5, 8, mut t4, mut t5) {}
+    let t7 = zero_wide()
+    let t6 = zero_wide()
+    mirror(a6, a7, 8, mut t7, mut t6) {}
+    let b6 = none()
+    let b4 = none()
+    both_ways(t4, t6, mut b6, mut b4) {}
+    let b5 = none()
+    let b7 = none()
+    both_ways(t5, t7, mut b5, mut b7) {}
+    let c2 = none()
+    let c3 = none()
+    turn(a0 - a2, a3 - a1, 16, mut c2, mut c3) {}
+    let c6 = none()
+    let c7 = none()
+    turn(b6, none() - b7, 16, mut c6, mut c7) {}
+    to = [a0 + a2, none() - b4, c6, none() - c2, c3, none() - c7, b5, none() - (a1 + a3)]
+    done()
+}
+
+@inline(never) @overflow(wrap)
+priv fn sine16(mut x: [simd<i16, 16>; 32]) {
+    let a = [none(); 16]
+    let s = zero_wide()
+    let t = zero_wide()
+    mirror(x[15], x[0], 1, mut s, mut t) {}
+    let u = zero_wide()
+    let v = zero_wide()
+    mirror(x[7], x[8], 17, mut u, mut v) {}
+    let p = none()
+    let q = none()
+    both_ways(s, u, mut p, mut q) {}
+    let r = none()
+    let w = none()
+    both_ways(t, v, mut r, mut w) {}
+    a[0] = p
+    a[8] = q
+    a[1] = r
+    a[9] = w
+    let s2 = zero_wide()
+    let t2 = zero_wide()
+    mirror(x[13], x[2], 5, mut s2, mut t2) {}
+    let u2 = zero_wide()
+    let v2 = zero_wide()
+    mirror(x[5], x[10], 21, mut u2, mut v2) {}
+    let p2 = none()
+    let q2 = none()
+    both_ways(s2, u2, mut p2, mut q2) {}
+    let r2 = none()
+    let w2 = none()
+    both_ways(t2, v2, mut r2, mut w2) {}
+    a[2] = p2
+    a[10] = q2
+    a[3] = r2
+    a[11] = w2
+    let s3 = zero_wide()
+    let t3 = zero_wide()
+    mirror(x[11], x[4], 9, mut s3, mut t3) {}
+    let u3 = zero_wide()
+    let v3 = zero_wide()
+    mirror(x[3], x[12], 25, mut u3, mut v3) {}
+    let p3 = none()
+    let q3 = none()
+    both_ways(s3, u3, mut p3, mut q3) {}
+    let r3 = none()
+    let w3 = none()
+    both_ways(t3, v3, mut r3, mut w3) {}
+    a[4] = p3
+    a[12] = q3
+    a[5] = r3
+    a[13] = w3
+    let s4 = zero_wide()
+    let t4 = zero_wide()
+    mirror(x[9], x[6], 13, mut s4, mut t4) {}
+    let u4 = zero_wide()
+    let v4 = zero_wide()
+    mirror(x[1], x[14], 29, mut u4, mut v4) {}
+    let p4 = none()
+    let q4 = none()
+    both_ways(s4, u4, mut p4, mut q4) {}
+    let r4 = none()
+    let w4 = none()
+    both_ways(t4, v4, mut r4, mut w4) {}
+    a[6] = p4
+    a[14] = q4
+    a[7] = r4
+    a[15] = w4
+    let b = [none(); 16]
+    for i in 0..4u64 {
+        b[i] = a[i] + a[i + 4]
+        b[i + 4] = a[i] - a[i + 4]
     }
+    let s5 = zero_wide()
+    let t5 = zero_wide()
+    mirror(a[8], a[9], 4, mut s5, mut t5) {}
+    let u5 = zero_wide()
+    let v5 = zero_wide()
+    spin(a[13], a[12], 4, mut u5, mut v5) {}
+    let p5 = none()
+    let q5 = none()
+    both_ways(s5, u5, mut p5, mut q5) {}
+    let r5 = none()
+    let w5 = none()
+    both_ways(t5, v5, mut r5, mut w5) {}
+    b[8] = p5
+    b[12] = q5
+    b[9] = r5
+    b[13] = w5
+    let s6 = zero_wide()
+    let t6 = zero_wide()
+    mirror(a[10], a[11], 20, mut s6, mut t6) {}
+    let u6 = zero_wide()
+    let v6 = zero_wide()
+    spin(a[15], a[14], 20, mut u6, mut v6) {}
+    let p6 = none()
+    let q6 = none()
+    both_ways(s6, u6, mut p6, mut q6) {}
+    let r6 = none()
+    let w6 = none()
+    both_ways(t6, v6, mut r6, mut w6) {}
+    b[10] = p6
+    b[14] = q6
+    b[11] = r6
+    b[15] = w6
+    let s7 = zero_wide()
+    let t7 = zero_wide()
+    mirror(b[4], b[5], 8, mut s7, mut t7) {}
+    let u7 = zero_wide()
+    let v7 = zero_wide()
+    spin(b[7], b[6], 8, mut u7, mut v7) {}
+    let p7 = none()
+    let q7 = none()
+    both_ways(s7, u7, mut p7, mut q7) {}
+    let r7 = none()
+    let w7 = none()
+    both_ways(t7, v7, mut r7, mut w7) {}
+    a[4] = p7
+    a[6] = q7
+    a[5] = r7
+    a[7] = w7
+    let s8 = zero_wide()
+    let t8 = zero_wide()
+    mirror(b[12], b[13], 8, mut s8, mut t8) {}
+    let u8 = zero_wide()
+    let v8 = zero_wide()
+    spin(b[15], b[14], 8, mut u8, mut v8) {}
+    let p8 = none()
+    let q8 = none()
+    both_ways(s8, u8, mut p8, mut q8) {}
+    let r8 = none()
+    let w8 = none()
+    both_ways(t8, v8, mut r8, mut w8) {}
+    a[12] = p8
+    a[14] = q8
+    a[13] = r8
+    a[15] = w8
+    x[0] = b[0] + b[2]
+    x[1] = none() - (b[8] + b[10])
+    x[2] = a[12]
+    x[3] = none() - a[4]
+    x[12] = a[5]
+    x[13] = none() - a[13]
+    x[14] = b[9] + b[11]
+    x[15] = none() - (b[1] + b[3])
+    let p9 = none()
+    let q9 = none()
+    diagonal(a[6], a[7], mut p9, mut q9) {}
+    x[4] = p9
+    x[11] = q9
+    let p10 = none()
+    let q10 = none()
+    diagonal(a[14], a[15], mut p10, mut q10) {}
+    x[5] = none() - p10
+    x[10] = none() - q10
+    let p11 = none()
+    let q11 = none()
+    diagonal(b[8] - b[10], b[9] - b[11], mut p11, mut q11) {}
+    x[6] = p11
+    x[9] = q11
+    let p12 = none()
+    let q12 = none()
+    diagonal(b[0] - b[2], b[1] - b[3], mut p12, mut q12) {}
+    x[7] = none() - p12
+    x[8] = none() - q12
 }
 
-@inline(always) @overflow(wrap)
-priv fn sine4(a: simd<i32, 8>, b: simd<i32, 8>, c: simd<i32, 8>, d: simd<i32, 8>) -> [simd<i32, 8>; 4] {
-    let e = a * v(5283) + c * v(15212) + d * v(9929)
-    let f = a * v(9929) - c * v(5283) - d * v(15212)
-    let g = b * v(13377)
-    [round14(e + g), round14(f + g), round14((a - c + d) * v(13377)), round14(e + f - g)]
-}
-
-@inline(always) @overflow(wrap)
-priv fn sine8(x: [simd<i32, 8>; 8]) -> [simd<i32, 8>; 8] {
-    let (s0, s1) = mirror(x[7], x[0], 2)
-    let (s2, s3) = mirror(x[5], x[2], 10)
-    let (s4, s5) = mirror(x[3], x[4], 18)
-    let (s6, s7) = mirror(x[1], x[6], 26)
-    let a0 = round14(s0 + s4)
-    let a1 = round14(s1 + s5)
-    let a2 = round14(s2 + s6)
-    let a3 = round14(s3 + s7)
-    let (t4, t5) = mirror(round14(s0 - s4), round14(s1 - s5), 8)
-    let (t7, t6) = mirror(round14(s2 - s6), round14(s3 - s7), 8)
-    let b4 = round14(t4 - t6)
-    let b5 = round14(t5 + t7)
-    let (c2, c3) = turn(a0 - a2, a3 - a1, 16)
-    let (c6, c7) = turn(round14(t4 + t6), minus(round14(t5 - t7)), 16)
-    [a0 + a2, minus(b4), c6, minus(c2), c3, minus(c7), b5, minus(a1 + a3)]
-}
-
-@inline(always) @overflow(wrap)
-priv fn sine16(x: [simd<i32, 8>; 16]) -> [simd<i32, 8>; 16] {
-    let (s0, s1) = mirror(x[15], x[0], 1)
-    let (s2, s3) = mirror(x[13], x[2], 5)
-    let (s4, s5) = mirror(x[11], x[4], 9)
-    let (s6, s7) = mirror(x[9], x[6], 13)
-    let (s8, s9) = mirror(x[7], x[8], 17)
-    let (s10, s11) = mirror(x[5], x[10], 21)
-    let (s12, s13) = mirror(x[3], x[12], 25)
-    let (s14, s15) = mirror(x[1], x[14], 29)
-    let a0 = round14(s0 + s8)
-    let a1 = round14(s1 + s9)
-    let a2 = round14(s2 + s10)
-    let a3 = round14(s3 + s11)
-    let a4 = round14(s4 + s12)
-    let a5 = round14(s5 + s13)
-    let a6 = round14(s6 + s14)
-    let a7 = round14(s7 + s15)
-    let (t8, t9) = mirror(round14(s0 - s8), round14(s1 - s9), 4)
-    let (t10, t11) = mirror(round14(s2 - s10), round14(s3 - s11), 20)
-    let (t12, t13) = spin(round14(s5 - s13), round14(s4 - s12), 4)
-    let (t14, t15) = spin(round14(s7 - s15), round14(s6 - s14), 20)
-    let b0 = a0 + a4
-    let b1 = a1 + a5
-    let b2 = a2 + a6
-    let b3 = a3 + a7
-    let b8 = round14(t8 + t12)
-    let b9 = round14(t9 + t13)
-    let b10 = round14(t10 + t14)
-    let b11 = round14(t11 + t15)
-    let (u4, u5) = mirror(a0 - a4, a1 - a5, 8)
-    let (u6, u7) = spin(a3 - a7, a2 - a6, 8)
-    let (u12, u13) = mirror(round14(t8 - t12), round14(t9 - t13), 8)
-    let (u14, u15) = spin(round14(t11 - t15), round14(t10 - t14), 8)
-    let half = v(COS[16])
-    let c2 = b0 - b2
-    let c3 = b1 - b3
-    let c6 = round14(u4 - u6)
-    let c7 = round14(u5 - u7)
-    let c10 = b8 - b10
-    let c11 = b9 - b11
-    let c14 = round14(u12 - u14)
-    let c15 = round14(u13 - u15)
-    [
-        b0 + b2, minus(b8 + b10), round14(u12 + u14), minus(round14(u4 + u6))
-        round14((c6 + c7) * half), round14(minus(c14 + c15) * half), round14((c10 + c11) * half)
-        round14(minus(c2 + c3) * half), round14((c2 - c3) * half), round14((c11 - c10) * half)
-        round14((c14 - c15) * half), round14((c7 - c6) * half), round14(u5 + u7)
-        minus(round14(u13 + u15)), b9 + b11, minus(b1 + b3)
-    ]
+/// `(a + b, b - a)` at 45 degrees.
+@inline @overflow(wrap)
+priv fn diagonal(a: simd<i16, 16>, b: simd<i16, 16>, mut to0: simd<i16, 16>, mut to1: simd<i16, 16>, done: () -> ()) {
+    let u = zero_wide()
+    let v = zero_wide()
+    weigh_two(a, b, COS[16], COS[16], -COS[16], COS[16], mut u, mut v) {}
+    let p = none()
+    round14(u, mut p) {}
+    let q = none()
+    round14(v, mut q) {}
+    to0 = p
+    to1 = q
+    done()
 }
 
 /// `turn` before rounding.
-@inline(always) @overflow(wrap)
-priv fn spin(a: simd<i32, 8>, b: simd<i32, 8>, k: u32) -> (simd<i32, 8>, simd<i32, 8>) {
-    let c = v(COS[k & 31])
-    let d = v(COS[(32 - k) & 31])
-    (a * c - b * d, a * d + b * c)
-}
-
-/// One pass of 16 or 32 points, cosine or sine; those from `filled` on are 0.
-@overflow(wrap)
-priv fn pass(mut x: [simd<i32, 8>; 32], tx: u32, sine: bool, filled: u64) {
-    if tx == 3 {
-        if filled <= 8 { dct32_low(mut x) } else { dct32(mut x) }
-    } else {
-        let a = [x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[9], x[10], x[11], x[12], x[13], x[14], x[15]]
-        let y = if sine { sine16(a) } else { dct16(a) }
-        for i in 0..16u64 { x[i] = y[i] }
-    }
+@inline @overflow(wrap)
+priv fn spin(a: simd<i16, 16>, b: simd<i16, 16>, k: u32, mut to0: Wide, mut to1: Wide, done: () -> ()) {
+    let c = COS[k & 31]
+    let s = COS[(32 - k) & 31]
+    let u = zero_wide()
+    let v = zero_wide()
+    weigh_two(a, b, c, -s, s, c, mut u, mut v) {}
+    to0 = u
+    to1 = v
+    done()
 }
 
 /// The lossless transform; `shift` is 2 on the first pass.
-@inline(always) @overflow(wrap)
-priv fn whole4(a0: simd<i32, 8>, c0: simd<i32, 8>, d0: simd<i32, 8>, b0: simd<i32, 8>, shift: i32) -> [simd<i32, 8>; 4] {
-    let c = c0 >> v(shift)
-    let b = b0 >> v(shift)
-    let a = (a0 >> v(shift)) + c
-    let d = (d0 >> v(shift)) - b
-    let e = (a - d) >> v(1)
+@inline @overflow(wrap)
+priv fn whole4(a0: simd<i16, 16>, c0: simd<i16, 16>, d0: simd<i16, 16>, b0: simd<i16, 16>, shift: i16, mut to0: simd<i16, 16>, mut to1: simd<i16, 16>, mut to2: simd<i16, 16>, mut to3: simd<i16, 16>, done: () -> ()) {
+    let by = std.simd.i16x16.splat(shift)
+    let c = c0 >> by
+    let b = b0 >> by
+    let a = (a0 >> by) + c
+    let d = (d0 >> by) - b
+    let e = (a - d) >> std.simd.i16x16.splat(1)
     b = e - b
     c = e - c
-    [a - b, b, c, d + c]
+    to0 = a - b
+    to1 = b
+    to2 = c
+    to3 = d + c
+    done()
 }
 
-/// Turns eight lines of eight.
-@inline(always)
-priv fn turn8(x: [simd<i32, 8>], at: u64) -> [simd<i32, 8>; 8] {
-    let a = low(x[at], x[at + 1])
-    let b = high(x[at], x[at + 1])
-    let c = low(x[at + 2], x[at + 3])
-    let d = high(x[at + 2], x[at + 3])
-    let e = low(x[at + 4], x[at + 5])
-    let f = high(x[at + 4], x[at + 5])
-    let g = low(x[at + 6], x[at + 7])
-    let h = high(x[at + 6], x[at + 7])
-    let (p0, p1) = pairs(a, c)
-    let (p2, p3) = pairs(b, d)
-    let (q0, q1) = pairs(e, g)
-    let (q2, q3) = pairs(f, h)
-    [
-        halves(p0, q0, 0), halves(p1, q1, 0), halves(p2, q2, 0), halves(p3, q3, 0)
-        halves(p0, q0, 4), halves(p1, q1, 4), halves(p2, q2, 4), halves(p3, q3, 4)
-    ]
+/// Pairs of lanes of `a` and `b` in turn: from the first half of each half, and from the second.
+@inline
+priv fn lace1(a0: simd<i16, 16>, b0: simd<i16, 16>, mut to0: simd<i16, 16>, mut to1: simd<i16, 16>, done: () -> ()) {
+    let a = a0.to_array()
+    let b = b0.to_array()
+    to0 = std.simd.i16x16.from_array([a[0], b[0], a[1], b[1], a[2], b[2], a[3], b[3], a[8], b[8], a[9], b[9], a[10], b[10], a[11], b[11]])
+    to1 = std.simd.i16x16.from_array([a[4], b[4], a[5], b[5], a[6], b[6], a[7], b[7], a[12], b[12], a[13], b[13], a[14], b[14], a[15], b[15]])
+    done()
 }
 
-@inline(always)
-priv fn low(x: simd<i32, 8>, y: simd<i32, 8>) -> simd<i32, 8> {
-    let a = x.to_array()
-    let b = y.to_array()
-    std.simd.i32x8.from_array([a[0], b[0], a[1], b[1], a[4], b[4], a[5], b[5]])
+/// The same by twos. A type for each width keeps LLVM from taking a chain of these apart.
+@inline
+priv fn lace2(a0: simd<i16, 16>, b0: simd<i16, 16>, mut to0: simd<i16, 16>, mut to1: simd<i16, 16>, done: () -> ()) {
+    let p = [0u8; 32]
+    let q = [0u8; 32]
+    std.simd.i16x16.store(a0, mut p, 0)
+    std.simd.i16x16.store(b0, mut q, 0)
+    let a = std.simd.i32x8.load(p, 0).to_array()
+    let b = std.simd.i32x8.load(q, 0).to_array()
+    std.simd.i32x8.store(std.simd.i32x8.from_array([a[0], b[0], a[1], b[1], a[4], b[4], a[5], b[5]]), mut p, 0)
+    std.simd.i32x8.store(std.simd.i32x8.from_array([a[2], b[2], a[3], b[3], a[6], b[6], a[7], b[7]]), mut q, 0)
+    to0 = std.simd.i16x16.load(p, 0)
+    to1 = std.simd.i16x16.load(q, 0)
+    done()
 }
 
-@inline(always)
-priv fn high(x: simd<i32, 8>, y: simd<i32, 8>) -> simd<i32, 8> {
-    let a = x.to_array()
-    let b = y.to_array()
-    std.simd.i32x8.from_array([a[2], b[2], a[3], b[3], a[6], b[6], a[7], b[7]])
+/// And by fours.
+@inline
+priv fn lace4(a0: simd<i16, 16>, b0: simd<i16, 16>, mut to0: simd<i16, 16>, mut to1: simd<i16, 16>, done: () -> ()) {
+    let a = a0.to_array()
+    let b = b0.to_array()
+    to0 = std.simd.i16x16.from_array([a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], a[8], a[9], a[10], a[11], b[8], b[9], b[10], b[11]])
+    to1 = std.simd.i16x16.from_array([a[4], a[5], a[6], a[7], b[4], b[5], b[6], b[7], a[12], a[13], a[14], a[15], b[12], b[13], b[14], b[15]])
+    done()
 }
 
-@inline(always)
-priv fn pairs(x: simd<i32, 8>, y: simd<i32, 8>) -> (simd<i32, 8>, simd<i32, 8>) {
-    let a = x.to_array()
-    let b = y.to_array()
-    (
-        std.simd.i32x8.from_array([a[0], a[1], b[0], b[1], a[4], a[5], b[4], b[5]]),
-        std.simd.i32x8.from_array([a[2], a[3], b[2], b[3], a[6], a[7], b[6], b[7]])
-    )
+/// Turns eight lines of eight, in each half, from line `k`.
+@inline(never) @overflow(wrap)
+priv fn turn8(mut x: [simd<i16, 16>; 32], from: u64) {
+    let k = from & 24
+    let a = none()
+    let b = none()
+    lace1(x[k], x[k + 1], mut a, mut b) {}
+    let c = none()
+    let d = none()
+    lace1(x[k + 2], x[k + 3], mut c, mut d) {}
+    let e = none()
+    let f = none()
+    lace1(x[k + 4], x[k + 5], mut e, mut f) {}
+    let g = none()
+    let h = none()
+    lace1(x[k + 6], x[k + 7], mut g, mut h) {}
+    let p0 = none()
+    let p1 = none()
+    lace2(a, c, mut p0, mut p1) {}
+    let p2 = none()
+    let p3 = none()
+    lace2(b, d, mut p2, mut p3) {}
+    let q0 = none()
+    let q1 = none()
+    lace2(e, g, mut q0, mut q1) {}
+    let q2 = none()
+    let q3 = none()
+    lace2(f, h, mut q2, mut q3) {}
+    let r0 = none()
+    let r1 = none()
+    lace4(p0, q0, mut r0, mut r1) {}
+    let r2 = none()
+    let r3 = none()
+    lace4(p1, q1, mut r2, mut r3) {}
+    let r4 = none()
+    let r5 = none()
+    lace4(p2, q2, mut r4, mut r5) {}
+    let r6 = none()
+    let r7 = none()
+    lace4(p3, q3, mut r6, mut r7) {}
+    x[k] = r0
+    x[k + 1] = r1
+    x[k + 2] = r2
+    x[k + 3] = r3
+    x[k + 4] = r4
+    x[k + 5] = r5
+    x[k + 6] = r6
+    x[k + 7] = r7
 }
 
-@inline(always)
-priv fn halves(x: simd<i32, 8>, y: simd<i32, 8>, k: u64) -> simd<i32, 8> {
-    let a = x.to_array()
-    let b = y.to_array()
-    if k == 0 { std.simd.i32x8.from_array([a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]]) }
-    else { std.simd.i32x8.from_array([a[4], a[5], a[6], a[7], b[4], b[5], b[6], b[7]]) }
+/// Turns sixteen lines of sixteen into `half`, in lines of `n` from `at`.
+@inline(never) @overflow(wrap)
+priv fn turn16(mut x: [simd<i16, 16>; 32], from: u64, mut half: [i16; 1024], at: u64, n: u64) {
+    turn8(mut x, from)
+    turn8(mut x, from + 8)
+    for l in 0..8u64 {
+        // The halves of a line of each eight belong to lines eight apart.
+        let a = x[(from + l) & 31].to_array()
+        let b = x[(from + l + 8) & 31].to_array()
+        std.simd.i16x16.store_slice(std.simd.i16x16.from_array([a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]), mut half, at + l * n)
+        std.simd.i16x16.store_slice(std.simd.i16x16.from_array([a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]]), mut half, at + (l + 8) * n)
+    }
 }
 
 /// Adds the picture the coefficients stand for to `out`, and clears them. `seen` has every bit that was set in the place of
 /// any coefficient, which bounds the part that can be other than 0. `kind` is 1 for sines down the columns, 2 along the
-/// rows, 3 for both, 4 for the lossless transform. `half` is working space.
+/// rows, 3 for both, 4 for the lossless transform. `half` and `work` are working space.
 @overflow(wrap)
 fn add_residual(
-    mut coef: [i16; 1024], mut half: [i32; 1024], tx: u32, kind: u32, seen: u32, mut out: [u8], at: u64, stride: u64
+    mut coef: [i16; 1024], mut half: [i16; 1024], mut work: Work, tx: u32, kind: u32, seen: u32, mut out: [u8], at: u64
+    stride: u64
 ) {
-    let n = 4u64 << tx
     if seen == 0 && kind == 0 {
         // Only the first coefficient: the same change everywhere.
         let d = (((coef[0].to_i32() * COS[16] + 8192) >> 14) * COS[16] + 8192) >> 14
         coef[0] = 0
         let shift: i32 = if tx == 0 { 4 } else if tx == 1 { 5 } else { 6 }
-        let flat = std.simd.i16x16.splat(((d + ((1i32 << shift) >> 1)) >> shift).to_i16())
-        for r in 0..n {
-            let j: u64 = 0
-            while j < n {
-                add_eight(mut out, at + r * stride + j, n < 8, flat)
-                j += 8
+        add_flat(mut out, at, stride, 4u64 << tx, (d + ((1i32 << shift) >> 1)) >> shift)
+    } else if tx == 0 { add4(mut coef, mut work.x, kind, mut out, at, stride) }
+    else if tx == 1 { add8(mut coef, mut work.x, kind, mut out, at, stride) }
+    else { add_large(mut coef, mut half, mut work.x, tx, kind, seen, mut out, at, stride) }
+}
+
+/// Adds `d` to a square of `n` pixels.
+@inline(never) @overflow(wrap)
+priv fn add_flat(mut out: [u8], at: u64, stride: u64, n: u64, d: i32) {
+    let up = std.simd.u8x32.splat(clip(d))
+    let down = std.simd.u8x32.splat(clip(-d))
+    let o = at
+    for _r in 0..n {
+        if n == 32 {
+            std.simd.u8x32.store(std.simd.u8x32.sat_sub(std.simd.u8x32.sat_add(std.simd.u8x32.load(out, o), up), down), mut out, o)
+        } else {
+            // Rows are wide enough to read 16, and pixels past the square go back as they were.
+            let q = [0u8; 32]
+            std.simd.u8x32.store(up, mut q, 0)
+            let u = std.simd.u8x16.load(q, 0)
+            std.simd.u8x32.store(down, mut q, 0)
+            let v = std.simd.u8x16.sat_sub(std.simd.u8x16.sat_add(std.simd.u8x16.load(out, o), u), std.simd.u8x16.load(q, 0))
+            if n == 16 { std.simd.u8x16.store(v, mut out, o) } else {
+                let t = [0u8; 16]
+                std.simd.u8x16.store(v, mut t, 0)
+                if n == 8 { std.bytes.store_u64_le_slice(mut out, o, std.bytes.load_u64_le(t, 0)) }
+                else { std.bytes.store_u32_le_slice(mut out, o, std.bytes.load_u32_le(t, 0)) }
             }
         }
-        return
+        o += stride
     }
-    if tx < 2 {
-        add_small(mut coef, tx, kind, mut out, at, stride)
-        return
-    }
-    let bits = 2 + tx
-    let rows = span(seen & (n.to_u32() - 1))
-    let cols = span(seen >> bits & (n.to_u32() - 1))
-    let x: [simd<i32, 8>; 32] = [v(0); 32]
-    let g: u64 = 0
-    while g < rows {
-        for k in 0..n { x[k] = if k < cols { take(mut coef, k * n + g) } else { v(0) } }
-        pass(mut x, tx, kind & 2 != 0, cols)
-        let j: u64 = 0
-        while j < n {
-            let t = turn8(x, j)
-            for l in 0..8u64 { std.simd.i32x8.store_slice(t[l], mut half, (g + l) * n + j) }
-            j += 8
-        }
-        g += 8
-    }
-    let j: u64 = 0
-    while j < n {
-        for r in 0..n { x[r] = if r < rows { std.simd.i32x8.load_slice(half, r * n + j) } else { v(0) } }
-        pass(mut x, tx, kind & 1 != 0, rows)
-        for r in 0..n { add_eight(mut out, at + r * stride + j, false, narrow16((x[r] + v(32)) >> v(6))) }
-        j += 8
-    }
-}
-
-/// Loads eight coefficients and clears them.
-@inline(always)
-priv fn take(mut coef: [i16; 1024], at: u64) -> simd<i32, 8> {
-    let c = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coef, at))
-    std.simd.i16x8.store_slice(std.simd.i16x8.splat(0), mut coef, at)
-    c
-}
-
-/// 4x4 and 8x8, which need no more than one vector a line.
-@inline(never) @overflow(wrap)
-priv fn add_small(mut coef: [i16; 1024], tx: u32, kind: u32, mut out: [u8], at: u64, stride: u64) {
-    if tx == 0 {
-        // Two lines a load: the upper lanes hold the next line and are ignored.
-        let c0 = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coef, 0))
-        let c1 = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coef, 4))
-        let c2 = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coef, 8))
-        let c3 = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(coef, 12))
-        std.simd.i16x16.store_slice(std.simd.i16x16.splat(0), mut coef, 0)
-        let x = if kind == 4 { whole4(c0, c1, c2, c3, 2) } else if kind & 2 != 0 { sine4(c0, c1, c2, c3) } else { dct4(c0, c1, c2, c3) }
-        let t = turn8([x[0], x[1], x[2], x[3], v(0), v(0), v(0), v(0)], 0)
-        let y = if kind == 4 { whole4(t[0], t[1], t[2], t[3], 0) }
-            else if kind & 1 != 0 { sine4(t[0], t[1], t[2], t[3]) } else { dct4(t[0], t[1], t[2], t[3]) }
-        for r in 0..4u64 { add_eight(mut out, at + r * stride, true, narrow16(if kind == 4 { y[r] } else { (y[r] + v(8)) >> v(4) })) }
-        return
-    }
-    let c = [v(0); 8]
-    for k in 0..8u64 { c[k] = take(mut coef, k * 8) }
-    let t = turn8(if kind & 2 != 0 { sine8(c) } else { dct8(c) }, 0)
-    let y = if kind & 1 != 0 { sine8(t) } else { dct8(t) }
-    for r in 0..8u64 { add_eight(mut out, at + r * stride, false, narrow16((y[r] + v(16)) >> v(5))) }
-}
-
-/// Eight lanes as 16 bits, with eight zeros after them.
-@inline(always)
-priv fn narrow16(x: simd<i32, 8>) -> simd<i16, 16> {
-    let d = x.to_array()
-    std.simd.i16x16.from_array([
-        d[0].to_i16(), d[1].to_i16(), d[2].to_i16(), d[3].to_i16(), d[4].to_i16(), d[5].to_i16(), d[6].to_i16()
-        d[7].to_i16(), 0, 0, 0, 0, 0, 0, 0, 0
-    ])
 }
 
 /// Adds to eight pixels, or to four.
-@inline(always) @overflow(wrap)
-priv fn add_eight(mut out: [u8], at: u64, half: bool, d: simd<i16, 16>) {
-    let b = [0u8; 16]
-    std.simd.u8x16.store(narrow(std.simd.i16x16.widen_u8(std.simd.u8x16.load(out, at)) + d), mut b, 0)
-    if half { std.bytes.store_u32_le_slice(mut out, at, std.bytes.load_u32_le(b, 0)) }
-    else { std.bytes.store_u64_le_slice(mut out, at, std.bytes.load_u64_le(b, 0)) }
+@inline @overflow(wrap)
+priv fn add_eight(mut out: [u8], at: u64, four: bool, d: simd<i16, 16>, done: () -> ()) {
+    let q = [0u8; 32]
+    std.simd.i16x16.store(d, mut q, 0)
+    let t = [0u8; 16]
+    let w = [0u8; 32]
+    std.bytes.store_u64_le_slice(mut t, 0, if four { std.bytes.load_u32_le(out, at).to_u64() } else { std.bytes.load_u64_le(out, at) })
+    std.simd.i16x16.store(std.simd.i16x16.widen_u8(std.simd.u8x16.load(t, 0)), mut w, 0)
+    let v = std.simd.i16x8.load(w, 0) + std.simd.i16x8.load(q, 0)
+    let low = std.simd.i16x8.splat(0)
+    let high = std.simd.i16x8.splat(255)
+    v = std.simd.i16x8.select(v < low, low, v)
+    std.simd.i16x8.store(std.simd.i16x8.select(v > high, high, v), mut t, 0)
+    let b = std.simd.u8x16.load(t, 0).to_array()
+    std.simd.u8x16.store(std.simd.u8x16.from_array([b[0], b[2], b[4], b[6], b[8], b[10], b[12], b[14], b[0], b[2], b[4], b[6], b[8], b[10], b[12], b[14]]), mut t, 0)
+    if four { std.bytes.store_u32_le_slice(mut out, at, std.bytes.load_u32_le(t, 0)) }
+    else { std.bytes.store_u64_le_slice(mut out, at, std.bytes.load_u64_le(t, 0)) }
+    done()
+}
+
+/// Adds to sixteen pixels.
+@inline @overflow(wrap)
+priv fn add_sixteen(mut out: [u8], at: u64, d: simd<i16, 16>, done: () -> ()) {
+    let v = std.simd.i16x16.widen_u8(std.simd.u8x16.load(out, at)) + d
+    let low = none()
+    let high = std.simd.i16x16.splat(255)
+    v = std.simd.i16x16.select(v < low, low, v)
+    let t = [0u8; 32]
+    std.simd.i16x16.store(std.simd.i16x16.select(v > high, high, v), mut t, 0)
+    let a = std.simd.u8x16.load(t, 0).to_array()
+    let b = std.simd.u8x16.load(t, 16).to_array()
+    std.simd.u8x16.store(std.simd.u8x16.from_array([a[0], a[2], a[4], a[6], a[8], a[10], a[12], a[14], b[0], b[2], b[4], b[6], b[8], b[10], b[12], b[14]]), mut out, at)
+    done()
+}
+
+/// A pass of four points: the cosine, the sine with 2 in `kind`, or the lossless one with 4.
+@inline(never) @overflow(wrap)
+priv fn pass4(mut x: [simd<i16, 16>; 32], kind: u32, shift: i16) {
+    if kind == 4 {
+        let a = none()
+        let b = none()
+        let c = none()
+        let d = none()
+        whole4(x[0], x[1], x[2], x[3], shift, mut a, mut b, mut c, mut d) {}
+        x[0] = a
+        x[1] = b
+        x[2] = c
+        x[3] = d
+    } else if kind & 2 != 0 {
+        let a2 = none()
+        let b2 = none()
+        let c2 = none()
+        let d2 = none()
+        sine4(x[0], x[1], x[2], x[3], mut a2, mut b2, mut c2, mut d2) {}
+        x[0] = a2
+        x[1] = b2
+        x[2] = c2
+        x[3] = d2
+    } else {
+        let a3 = none()
+        let b3 = none()
+        let c3 = none()
+        let d3 = none()
+        dct4(x[0], x[1], x[2], x[3], 4, mut a3, mut b3, mut c3, mut d3) {}
+        x[0] = a3
+        x[1] = b3
+        x[2] = c3
+        x[3] = d3
+    }
+}
+
+@inline(never) @overflow(wrap)
+priv fn add4(mut coef: [i16; 1024], mut x: [simd<i16, 16>; 32], kind: u32, mut out: [u8], at: u64, stride: u64) {
+    // The lanes past the first four hold the rows after, and go along for nothing.
+    for i in 0..4u64 { x[i] = std.simd.i16x16.load_slice(coef, i * 4) }
+    std.simd.i16x16.store_slice(none(), mut coef, 0)
+    pass4(mut x, kind, 2)
+    let a = none()
+    let b = none()
+    lace1(x[0], x[1], mut a, mut b) {}
+    let c = none()
+    let d2 = none()
+    lace1(x[2], x[3], mut c, mut d2) {}
+    let p = none()
+    let q = none()
+    lace2(a, c, mut p, mut q) {}
+    let r = none()
+    let s = none()
+    lace4(p, p, mut r, mut s) {}
+    let t = none()
+    let u = none()
+    lace4(q, q, mut t, mut u) {}
+    x[0] = p
+    x[1] = s
+    x[2] = q
+    x[3] = u
+    pass4(mut x, if kind == 4 { 4 } else { (kind & 1) << 1 }, 0)
+    for r in 0..4u64 {
+        let d = if kind == 4 { x[r] } else { (x[r] + std.simd.i16x16.splat(8)) >> std.simd.i16x16.splat(4) }
+        add_eight(mut out, at + r * stride, true, d) { => () }
+    }
+}
+
+@inline(never) @overflow(wrap)
+priv fn pass8(mut x: [simd<i16, 16>; 32], sine: bool) {
+    let y = [x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]]
+    if sine {
+        let v = [none(); 8]
+        sine8(y, mut v) {}
+        for i in 0..8u64 { x[i] = v[i] }
+    } else {
+        let v2 = [none(); 8]
+        dct8(y, 8, mut v2) {}
+        for i in 0..8u64 { x[i] = v2[i] }
+    }
+}
+
+@inline(never) @overflow(wrap)
+priv fn add8(mut coef: [i16; 1024], mut x: [simd<i16, 16>; 32], kind: u32, mut out: [u8], at: u64, stride: u64) {
+    // The upper lanes hold the row after, and go along for nothing.
+    for i in 0..8u64 { x[i] = std.simd.i16x16.load_slice(coef, i * 8) }
+    for i in 0..4u64 { std.simd.i16x16.store_slice(none(), mut coef, i * 16) }
+    pass8(mut x, kind & 2 != 0)
+    turn8(mut x, 0)
+    pass8(mut x, kind & 1 != 0)
+    for r in 0..8u64 {
+        add_eight(mut out, at + r * stride, false, (x[r] + std.simd.i16x16.splat(16)) >> std.simd.i16x16.splat(5)) { => () }
+    }
+}
+
+/// 16x16 and 32x32, sixteen lines at a time.
+@inline(never) @overflow(wrap)
+priv fn add_large(
+    mut coef: [i16; 1024], mut half: [i16; 1024], mut x: [simd<i16, 16>; 32], tx: u32, kind: u32, seen: u32, mut out: [u8], at: u64
+    stride: u64
+) {
+    let n = 4u64 << tx
+    let bits = 2 + tx
+    let rows = span(seen & (n.to_u32() - 1))
+    let cols = span(seen >> bits & (n.to_u32() - 1))
+    let g: u64 = 0
+    while g < rows {
+        for k in 0..cols {
+            x[k] = std.simd.i16x16.load_slice(coef, k * n + g)
+            std.simd.i16x16.store_slice(none(), mut coef, k * n + g)
+        }
+        blank(mut x, cols, n, kind & 2 != 0)
+        pass(mut x, tx, kind & 2 != 0, cols)
+        let j: u64 = 0
+        while j < n {
+            turn16(mut x, j, mut half, g * n + j, n)
+            j += 16
+        }
+        g += 16
+    }
+    let j: u64 = 0
+    while j < n {
+        for r in 0..rows { x[r] = std.simd.i16x16.load_slice(half, r * n + j) }
+        blank(mut x, rows, n, kind & 1 != 0)
+        pass(mut x, tx, kind & 1 != 0, rows)
+        for r in 0..n {
+            add_sixteen(mut out, at + r * stride + j, (x[r] + std.simd.i16x16.splat(32)) >> std.simd.i16x16.splat(6)) { => () }
+        }
+        j += 16
+    }
+}
+
+/// Clears the lines from `filled` on, as far as `pass` will look.
+@overflow(wrap)
+priv fn blank(mut x: [simd<i16, 16>; 32], filled: u64, n: u64, sine: bool) {
+    let i = filled
+    let until = if filled <= 8 && !sine { 8 } else { n }
+    while i < until {
+        x[i] = none()
+        i += 1
+    }
+}
+
+/// One pass of 16 or 32 points, cosine or sine; those from `filled` on are 0.
+priv fn pass(mut x: [simd<i16, 16>; 32], tx: u32, sine: bool, filled: u64) {
+    if tx == 3 {
+        if filled <= 8 { dct32_low(mut x) } else { dct32(mut x) }
+    } else if sine { sine16(mut x) }
+    else if filled <= 8 { dct16_low(mut x) } else { dct16_all(mut x) }
 }
 
 /// One more than the largest number made of these bits.
 @overflow(wrap)
-priv fn span(bits: u32) -> u64 { if bits == 0 { 1 } else { 1u64 << (32 - bits.leading_zeros()) } }
+priv fn span(bits: u32) -> u64 {
+    if bits == 0 { 1 } else { 1u64 << (32 - bits.leading_zeros()) }
+}
 
 @inline(always)
-fn clip(x: i32) -> u8 { if x < 0 { 0 } else if x > 255 { 255 } else { x.to_u8() } }
+fn clip(x: i32) -> u8 {
+    if x < 0 { 0 } else if x > 255 { 255 } else { x.to_u8() }
+}
