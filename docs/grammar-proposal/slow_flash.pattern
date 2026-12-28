@@ -1,0 +1,22 @@
+# Slow pictures, then a fast burst of them; the two parts come round twice.
+# Two themes (folders of pictures and words) are on stage. `new theme` drops theme 1, makes theme 2 the new theme 1 and
+# brings in another as theme 2.
+pattern slow_flash for 25.6s {
+  input depth 0..0.9 = 0.5                    # how close pictures come
+  input words 0..1 = 1                        # how often words show: 0 is never, 1 is always
+  input swirl 0..4 = 2                        # how fast the spiral turns; twice as fast in the fast part
+  input picture_time 0.13s..2.13s = 0.53s     # how long each slow picture stays
+
+  new theme chance 0.75
+  pattern slow for 8.53s {
+    every picture_time { image from theme 1 zoom 0 -> depth anim every 2nd }
+    every 0.53s { caption from theme 1 chance words }
+    spiral speed swirl
+  }
+  then pattern fast for 4.27s {
+    # The pictures come closer together, over the whole part. One by one, this fast, they would only jitter.
+    every 0.07s { image from theme 2 zoom 0 -> [min(0.9, depth * 1.6)] over fast }
+    every 0.13s { word from theme 2 chance words }
+    spiral speed [swirl * 2]
+  }
+}

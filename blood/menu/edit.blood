@@ -171,9 +171,9 @@ priv fn apply(mut s: live.Show, e: Edit) {
     match e {
         .Screen { to } => s.screen = to.clone()
         .Paused { on } => s.paused = on
-        .Opacity { x } => s.opacity = x
-        .Fps { n } => s.fps = n
-        .Zoom { x } => s.zoom = x
+        .Opacity { x } => s.opacity = live.Share.check(x) ?? s.opacity
+        .Fps { n } => s.fps = live.Fps.check(n) ?? s.fps
+        .Zoom { x } => s.zoom = live.Share.check(x) ?? s.zoom
         .Colour { of, hex } => match of {
             .Words => s.words.colour = hex.clone()
             .Shadow => s.words.shadow = hex.clone()
@@ -183,8 +183,8 @@ priv fn apply(mut s: live.Show, e: Edit) {
         .Reverse { on } => s.spiral.reverse = on
         .Say { lines } => s.words.say = lines.clone()
         .Mute { on } => s.sound.mute = on
-        .Volume { x } => s.sound.volume = x
-        .BedDb { x } => s.sound.bed_db = x
+        .Volume { x } => s.sound.volume = live.Share.check(x) ?? s.sound.volume
+        .BedDb { x } => s.sound.bed_db = live.BedLevel.check(x) ?? s.sound.bed_db
         .Bed { tones } => s.sound.bed = tones.clone()
         .Input { name, x } => { s.inputs.insert(name.clone(), x) }
         .Row { kind, name, to } => turn(mut s, kind, name, to)

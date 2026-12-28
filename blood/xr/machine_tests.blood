@@ -1,44 +1,12 @@
 namespace xr
 
 test "session states map to the actions the runtime is owed" {
-    let want: [Reaction; 9] = [.Ignore, .Ignore, .Begin, .Ignore, .Ignore, .Ignore, .End, .Detach, .Detach]
+    let want: [Reaction; 9] = [.Ignore, .Ignore, .Begin, .Ignore, .Ignore, .Ignore, .End, .Lost, .Leave]
     for i in 0..9i32 { assert reaction(i) == want[i.to_u64()] }
     assert reaction(1000) == .Ignore
 }
 
-test "a probe is due every five seconds and given up after thirty" {
-    let w = Watch { next: 100 }
-    assert w.due(99, false) == .Nothing
-    assert w.due(100, false) == .Look
-    w.in_flight = true
-    w.started = 100
-    assert w.due(100 + PROBE_WATCHDOG - 1, false) == .Nothing
-    assert w.due(100 + PROBE_WATCHDOG, false) == .GiveUp
-    // A verdict that arrived late still counts.
-    assert w.due(100 + PROBE_WATCHDOG, true) == .Collect
-    w.in_flight = false
-    w.retry_later(1000)
-    assert w.due(1000 + PROBE_INTERVAL - 1, false) == .Nothing
-    assert w.due(1000 + PROBE_INTERVAL, false) == .Look
-    for s in [State.Attached, State.Disabled] {
-        w.state = s
-        assert w.due(std.u64.MAX, true) == .Nothing
-    }
-}
-
-test "a diagnostic prints on a change and never on a repeat" {
-    let w = Watch { next: 0 }
-    assert w.enter(.NoHmd) && !w.enter(.NoHmd) && w.enter(.Unreachable) && w.enter(.NoHmd)
-}
-
-test "only silence and success have no detail line" {
-    for s in [State.Unknown, State.Attached] { assert s.detail() == "" }
-    for s in [State.NoRuntime, State.NoLoader, State.Unreachable, State.NoOpenGl, State.NoHmd, State.AttachFailed, State.Disabled] {
-        assert s.detail().starts_with("no headset output: ")
-    }
-}
-
-test "however the clock moves, probes never overlap, never come early, and stop after a hang" (seed: u64, mut t: std.Tape) {
+test "however the clock moves, looks never overlap, never come early, and stop after a hang" (seed: u64, mut t: std.Tape) {
     let w = Watch { next: 0 }
     let now: u64 = 0
     let last: Option<u64> = .None
@@ -49,26 +17,61 @@ test "however the clock moves, probes never overlap, never come early, and stop 
         match w.due(now, done) {
             .Nothing => ()
             .Look => {
-                assert !w.in_flight && !(w.state is .Disabled)
-                if last is .Some(at) { assert now >= at + PROBE_INTERVAL }
+                assert !w.busy && !w.hung
+                if last is .Some(at) { assert now >= at + LOOK_EVERY }
                 looks += 1
-                w.in_flight = true
+                w.busy = true
                 w.started = now
             }
+            // An answer that comes late still counts.
             .Collect => {
-                assert w.in_flight && done
-                w.in_flight = false
-                w.retry_later(now)
+                assert w.busy && done
+                w.busy = false
+                w.next = now + LOOK_EVERY
                 last = .Some(now)
             }
             .GiveUp => {
-                assert w.in_flight && now - w.started >= PROBE_WATCHDOG
-                w.in_flight = false
-                assert w.enter(.Disabled)
+                assert w.busy && !done && now - w.started >= HUNG_AFTER
+                w.busy = false
+                w.hung = true
             }
         }
     }
     assert looks > 0
+}
+
+test "a closed runtime reads the same however it shows, and a chosen exit has no reason" {
+    assert End.Asked.text() == ""
+    assert End.Failed { call: .xrEndFrame, code: -17 }.text() == End.Lost.text()
+    assert End.Failed { call: .xrEndFrame, code: -12 }.text() == "the headset stopped taking pictures (xrEndFrame, -12)"
+}
+
+/// Runs `n` frames on time and counts those that also draw the desktop.
+fn on_time(mut s: Share, mut at: i64, n: u64) -> u64 {
+    let drawn: u64 = 0
+    for _ in 0..n {
+        at += 100
+        s.frame(at, 100)
+        if s.due() { drawn += 1 }
+    }
+    drawn
+}
+
+test "the desktop draws with every frame until one is late, then gives way, then comes back" {
+    let s = Share {}
+    let at: i64 = 0
+    assert on_time(mut s, mut at, 1000) == 1000
+    at += 200
+    s.frame(at, 100)
+    assert !s.due() && on_time(mut s, mut at, 100) == 50
+    for _ in 0..10u64 { at += 300; s.frame(at, 100) }
+    assert s.every == DESKTOP_AT_LEAST && on_time(mut s, mut at, 80) == 10
+    // Patience has grown to its limit, and still ends.
+    let _ = on_time(mut s, mut at, 3 * 32 * 900)
+    assert s.every == 1 && on_time(mut s, mut at, 100) == 100
+    // A runtime that gives no period is never judged.
+    s.frame(at + 9000, 0)
+    assert s.due()
 }
 
 test "GL_VERSION text gives the context version" {
@@ -79,17 +82,13 @@ test "GL_VERSION text gives the context version" {
 
 test "versions pack as XR_MAKE_VERSION does" {
     let v = make_version(4, 5) + 7
-    assert v == 0x0004_0005_0000_0007
-    assert version_major(v) == 4 && version_minor(v) == 5 && version_patch(v) == 7
+    assert v == 0x0004_0005_0000_0007 && version_major(v) == 4 && version_minor(v) == 5
     assert version_major(API_VERSION_1_0) == 1 && version_minor(API_VERSION_1_0) == 0
 }
 
-test "sRGB is preferred, then RGBA8 with a warning, then whatever there is" {
-    let log = ""
-    assert pick_format([GL_RGBA8, GL_SRGB8_ALPHA8], mut log) == GL_SRGB8_ALPHA8 && log == ""
-    assert pick_format([5, GL_RGBA8], mut log) == GL_RGBA8 && log.contains("falling back to GL_RGBA8")
-    log = ""
-    assert pick_format([5, 6], mut log) == 5 && log.ends_with("using format 5\n")
+test "sRGB is preferred, then RGBA8, then whatever there is" {
+    assert pick_format([GL_RGBA8, GL_SRGB8_ALPHA8]) == GL_SRGB8_ALPHA8
+    assert pick_format([5, GL_RGBA8]) == GL_RGBA8 && pick_format([5, 6]) == 5
 }
 
 test "the default spacing gives physical parallax" {

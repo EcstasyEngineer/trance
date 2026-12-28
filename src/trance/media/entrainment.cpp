@@ -117,19 +117,62 @@ namespace
     double peak;
   };
 
+  // A sine and cosine advanced by a fixed angle per frame without calling either.
+  struct Rotor {
+    explicit Rotor(double hz)
+    : step_sin{std::sin(2.0 * pi * hz / sample_rate)}
+    , step_cos{std::cos(2.0 * pi * hz / sample_rate)}
+    {
+    }
+
+    void advance()
+    {
+      const double next_sin = sin * step_cos + cos * step_sin;
+      cos = cos * step_cos - sin * step_sin;
+      sin = next_sin;
+    }
+
+    double step_sin;
+    double step_cos;
+    double sin = 0.0;
+    double cos = 1.0;
+  };
+
   // RMS and peak of the summed bed at unit master gain, over a window long
-  // enough to cover the slow isochronic/binaural cycles. Operates on a private
-  // snapshot of the TARGET state, so in-flight glides and live phases are
-  // untouched and the calibration describes where the morph lands.
-  Calibration measure(std::vector<EntrainmentStream::Layer> layers)
+  // enough to cover the slow isochronic/binaural cycles. The same signal as
+  // synth_frame on freshly snapped layers, so the calibration describes where a
+  // morph lands. Runs on the render thread whenever the bed changes, which is why
+  // it does not simply call synth_frame: that is several trig calls per layer and
+  // frame, and a three-layer bed cost a whole 60 Hz refresh.
+  Calibration measure(const std::vector<LayerTarget>& targets)
   {
+    struct Voice {
+      Rotor left;
+      Rotor right;
+      Rotor pulse;
+      double depth;
+      double gain;
+    };
+    std::vector<Voice> voices;
+    voices.reserve(targets.size());
+    for (const auto& t : targets) {
+      voices.push_back({Rotor{t.carrier_left_hz}, Rotor{t.carrier_right_hz}, Rotor{t.pulse_hz},
+                        t.depth, t.gain});
+    }
     const std::size_t frames = sample_rate * 2;  // 2 seconds
     double sum_sq = 0.0;
     double peak = 0.0;
     for (std::size_t i = 0; i < frames; ++i) {
       double l = 0.0;
       double r = 0.0;
-      synth_frame(layers, l, r);
+      for (auto& v : voices) {
+        const double swing = 0.5 * v.depth;
+        l += v.gain * v.left.sin * (1.0 - swing - swing * v.pulse.cos);
+        r += v.gain * v.right.sin * (1.0 - swing + swing * v.pulse.cos);
+        v.left.advance();
+        v.right.advance();
+        v.pulse.advance();
+      }
       sum_sq += l * l + r * r;
       peak = std::max(peak, std::max(std::abs(l), std::abs(r)));
     }
@@ -172,18 +215,13 @@ void EntrainmentStream::Configure(const trance_pb::Entrainment& config)
 
   // Normalise the TARGET bed to the target level (RMS to master, peaks capped at
   // 0.8 for ~2 dB of headroom against hard-clip clicks on hot or phase-aligned
-  // configs). Measured on a fresh snapshot; the live master then glides there.
+  // configs). The live master then glides there.
   double master_target = 0.0;
   if (!targets.empty()) {
-    std::vector<Layer> snapshot;
-    snapshot.reserve(targets.size());
-    for (const auto& t : targets) {
-      snapshot.push_back(snapped_layer(t));
-    }
     const double target_db =
         config.master_db() != 0.f ? double(config.master_db()) : default_master_db;
     const double target = db_to_gain(target_db);
-    const Calibration cal = measure(std::move(snapshot));
+    const Calibration cal = measure(targets);
     const double gain_rms = cal.rms > 1e-9 ? target / cal.rms : 0.0;
     static const double peak_ceiling = 0.8;
     const double gain_peak = cal.peak > 1e-9 ? peak_ceiling / cal.peak : gain_rms;
@@ -193,6 +231,10 @@ void EntrainmentStream::Configure(const trance_pb::Entrainment& config)
   bool want_play = false;
   {
     std::lock_guard<std::mutex> lock{_mutex};
+    _audible_master = master_target;
+    if (_silenced) {
+      master_target = 0.0;
+    }
     if (getStatus() != sf::SoundSource::Status::Playing) {
       // Cold start (or bed re-enabled after the stream wound down): nothing is
       // audible to morph from, so snap straight into the target state. Carriers
@@ -203,7 +245,9 @@ void EntrainmentStream::Configure(const trance_pb::Entrainment& config)
         _layers.push_back(snapped_layer(t));
       }
       _master.snap(master_target);
-      want_play = !_layers.empty() && master_target > 0.0;
+      // _audible_master, not the applied gain: a silenced cold start still has
+      // to run so unmute can glide the master back up.
+      want_play = !_layers.empty() && _audible_master > 0.0;
     } else {
       // Live morph. Layers match POSITIONALLY: layer i glides to new-config
       // layer i, which also makes a middle-row removal a smooth morph of every
@@ -251,6 +295,16 @@ void EntrainmentStream::Configure(const trance_pb::Entrainment& config)
   if (want_play) {
     play();
   }
+}
+
+void EntrainmentStream::set_silenced(bool silenced)
+{
+  std::lock_guard<std::mutex> lock{_mutex};
+  if (silenced == _silenced) {
+    return;
+  }
+  _silenced = silenced;
+  _master.glide_to(silenced ? 0.0 : _audible_master, glide_frames);
 }
 
 bool EntrainmentStream::onGetData(Chunk& chunk)

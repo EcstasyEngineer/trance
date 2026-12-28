@@ -72,8 +72,14 @@ namespace
         {"status",
          "One-line status of the running trance instance: current visual, bed on/off, "
          "muted, overlay, hidden, uptime, headset (xr), the four theme queue slots "
-         "(prev|primary|secondary|next), and whether a theme or text pin is in effect. "
-         "Cheap and side-effect-free -- call it before anything else to see where you are.",
+         "(prev|primary|secondary|next), whether a theme or text pin is in effect, and "
+         "theme rotation (rotation=20s rotation_remaining_ms=20000 rotation_last=none|"
+         "advanced|waiting-on-cache|empty-pool when timed, rotation=25% with "
+         "rotation_remaining_ms always 0 when it is a chance per section change, or "
+         "rotation=off rotation_remaining_ms=0 rotation_last=off). Hidden and paused freeze "
+         "the remaining time. The mode and its number are set in F2 and the session file, "
+         "not by a command. Cheap and "
+         "side-effect-free.",
          obj_schema(), [](const json&) { return std::string{"status"}; }},
         {"pause", "Freeze playback in place (program state retained; the frame stays up).",
          obj_schema(), [](const json&) { return std::string{"pause"}; }},
@@ -95,19 +101,18 @@ namespace
                     {"opacity"}),
          [](const json& args) { return "overlay opacity " + num_str(num_arg(args, "opacity")); }},
         {"load_pattern",
-         "Load and pin a v3 pattern from a source file, resolved ON THE TRANCE MACHINE "
+         "Load and pin a pattern file, resolved ON THE TRANCE MACHINE "
          "(replaces the playing visual until unload_pattern). If you did not put that file "
          "on that machine yourself, use load_pattern_source instead.",
          obj_schema({{"file", {{"type", "string"}, {"description", "pattern source path"}}}},
                     {"file"}),
          [](const json& args) { return "load pattern " + str_arg(args, "file"); }},
         {"load_pattern_source",
-         "Load and pin a v3 pattern from source text sent over this connection -- no file "
-         "on the trance machine needed. Newlines are ordinary whitespace to the grammar, so "
-         "a one-line source is fine; write \\n where you need a real line break (only a `#` "
-         "comment requires one). A parse error comes back as the parser's line:col "
+         "Load and pin a pattern sent over this connection -- no file "
+         "on the trance machine needed. A one-line source is fine; write \\n where "
+         "you need a real line break. A parse error comes back as a located "
          "diagnostic and the playing visual is left alone. Released by unload_pattern.",
-         obj_schema({{"source", {{"type", "string"}, {"description", "v3 pattern source text"}}}},
+         obj_schema({{"source", {{"type", "string"}, {"description", "pattern text or JSON"}}}},
                     {"source"}),
          [](const json& args) { return "load pattern source " + str_arg(args, "source"); }},
         {"unload_pattern",
@@ -141,7 +146,7 @@ namespace
          obj_schema(), [](const json&) { return std::string{"visuals"}; }},
         {"visual",
          "Force every visual selection to one built-in (accelerate, slow_flash, sub_text, "
-         "flash_text, simple, super_parallel, animation, super_fast) or to one of the "
+         "flash_text, parallel, super_parallel, animation, super_fast) or to one of the "
          "active program's custom patterns, by name. Themes, audio and the playlist are "
          "unaffected -- only the visual schedule. Released by unload_pattern.",
          obj_schema({{"name",
@@ -151,7 +156,8 @@ namespace
          [](const json& args) { return "visual " + str_arg(args, "name"); }},
         {"text_pin",
          "Display exactly these words: every text draw (word/caption/subtext/line) serves "
-         "from this list, round-robin, instead of the themes' own text pools. The words are "
+         "from this list, in order from the first, instead of the themes' own text pools. Each "
+         "entry is shown whole; captions echo the entry on screen. The words are "
          "yours, not a theme's, so both theme slots draw from the same list. Released by "
          "text_unpin. Note that a visual with no text draws in it shows none of this -- "
          "pair it with `visual sub_text` or `visual flash_text` if nothing appears.",
@@ -181,6 +187,17 @@ namespace
          obj_schema(), [](const json&) { return std::string{"bed on"}; }},
         {"bed_off", "Disable the entrainment bed.", obj_schema(),
          [](const json&) { return std::string{"bed off"}; }},
+        {"bed_mute_on",
+         "Silence the entrainment bed only. Theme and playlist audio keep playing, and the "
+         "layers stay in the program. This is not bed_off.",
+         obj_schema(), [](const json&) { return std::string{"bed mute on"}; }},
+        {"bed_mute_off", "Let the entrainment bed be heard again.", obj_schema(),
+         [](const json&) { return std::string{"bed mute off"}; }},
+        {"advance",
+         "Ask for one theme-queue step, the same request as the F2 Next button. If the next "
+         "theme is not cached yet the request stays until it is. Works in every rotation mode, "
+         "off included. Does not edit the session.",
+         obj_schema(), [](const json&) { return std::string{"advance"}; }},
         {"bed_master",
          "Set the bed's master level in dB, clamped to -60..-6. THIS is the bed's absolute "
          "volume control: the mix is normalised to this level, so a layer's own `level` "
@@ -235,6 +252,19 @@ namespace
            return "bed layer " + std::to_string(int_arg(args, "index")) + " " + field + " " +
                num_str(num_arg(args, "value"));
          }},
+        {"bed_presets",
+         "List the entrainment bed preset names. Each name is a valid bed_preset argument. "
+         "Read-only.",
+         obj_schema(), [](const json&) { return std::string{"bed presets"}; }},
+        {"bed_preset",
+         "Replace the bed's layers with the named preset. Overwrites; does not merge, and "
+         "does not change the master level. An unknown name is an error and leaves the bed "
+         "unchanged.",
+         obj_schema({{"name",
+                      {{"type", "string"},
+                       {"description", "preset name from bed_presets"}}}},
+                    {"name"}),
+         [](const json& args) { return "bed preset " + str_arg(args, "name"); }},
     };
     return table;
   }

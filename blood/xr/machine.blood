@@ -1,76 +1,134 @@
-/// The decisions behind the headset output, with no calls in them: when to look for a headset, which diagnostic is
-/// new, and what a session event asks for.
+/// The decisions behind the headset output, with no calls in them: when to look for a headset, what a session event
+/// asks for, why a headset stopped, and how often the desktop may draw beside one.
 namespace xr
 
-const PROBE_INTERVAL: u64 = 5_000_000_000
-const PROBE_WATCHDOG: u64 = 30_000_000_000
+const LOOK_EVERY: u64 = 5_000_000_000
+const HUNG_AFTER: u64 = 30_000_000_000
 
-/// Why there is no headset output. A change of value is what lets a diagnostic print.
+/// What the last look for a headset found.
 @derive(Copy, Eq, Show)
-enum State {
-    /// Nothing decided: at startup, and after a detach so that the next failure prints even if it is an old one.
-    Unknown
+enum Answer {
+    NotYet
+    /// No headset software is the active one on this computer.
     NoRuntime
-    NoLoader
-    Unreachable
+    /// SteamVR is, and it is not running. See `steamvr_is_running`.
+    Asleep
+    BadManifest
+    NoLibrary
+    NotNegotiated
     NoOpenGl
-    NoHmd
-    AttachFailed
-    Attached
-    /// The watchdog gave up on a probe. Final for the run, since a hung thread cannot be killed.
-    Disabled
+    NoInstance
+    NoHeadset
+    Found
+    /// It never came back, and a hung thread cannot be ended. Final for the run.
+    Hung
 }
 
-fn State.detail(s: State) -> str {
-    match s {
-        .Unknown | .Attached => ""
-        .NoRuntime => "no headset output: no active OpenXR runtime is registered (retrying every 5s)"
-        .NoLoader => "no headset output: openxr_loader.dll is not beside the program (retrying every 5s)"
-        .Unreachable => "no headset output: the OpenXR runtime is registered but did not answer (retrying every 5s)"
-        .NoOpenGl => "no headset output: the OpenXR runtime does not support XR_KHR_opengl_enable"
-        .NoHmd => "no headset output: no HMD (connect the headset / start Quest Link)"
-        .AttachFailed => "no headset output: the OpenXR session could not be created (see the console)"
-        .Disabled => "no headset output: the XR probe stopped responding; XR is off until restart"
+/// `code` is the `XrResult`, or the Windows error when the library would not load.
+@derive(Copy, Eq, Show)
+struct Look { answer: Answer = .NotYet, code: i32 = 0 }
+
+fn Look.text(l: Look) -> str {
+    match l.answer {
+        .NotYet => ""
+        .NoRuntime => "no OpenXR runtime is active on this computer"
+        .Asleep => "SteamVR is not running"
+        .BadManifest => "the active OpenXR runtime's manifest cannot be read"
+        .NoLibrary => "the active OpenXR runtime's library does not load (Windows error ${l.code})"
+        .NotNegotiated => "the active OpenXR runtime does not answer as one (${l.code})"
+        .NoOpenGl => "the active OpenXR runtime does not take OpenGL pictures"
+        .NoInstance => "the active OpenXR runtime refused (${l.code})"
+        .NoHeadset => if l.code == ERROR_FORM_FACTOR_UNAVAILABLE { "no headset is connected" } else { "the active OpenXR runtime has no headset (${l.code})" }
+        .Found => "a headset was found"
+        .Hung => "the active OpenXR runtime hangs; not looking again until restart"
     }
 }
 
 @derive(Copy, Eq, Show)
 enum Due { Nothing, Look, Collect, GiveUp }
 
-/// The retry clock. Times are monotonic nanoseconds.
+/// When to look. Times are monotonic nanoseconds.
 @derive(Copy, Eq, Show)
-struct Watch { state: State = .Unknown, next: u64, started: u64 = 0, in_flight: bool = false }
+struct Watch { next: u64, started: u64 = 0, busy: bool = false, hung: bool = false }
 
-/// `done`: whether the probe in flight has posted its verdict.
+/// `done`: whether the thread at work has finished.
 fn Watch.due(w: Watch, now: u64, done: bool) -> Due {
-    if w.state is .Disabled | .Attached { return .Nothing }
-    if w.in_flight {
-        if done { .Collect } else if now >= w.started + PROBE_WATCHDOG { .GiveUp } else { .Nothing }
+    if w.hung { return .Nothing }
+    if w.busy {
+        if done { .Collect } else if now >= w.started + HUNG_AFTER { .GiveUp } else { .Nothing }
     } else if now >= w.next { .Look } else { .Nothing }
 }
 
-fn Watch.retry_later(mut w: Watch, now: u64) { w.next = now + PROBE_INTERVAL }
-
-/// True when `s` is news. A machine left running overnight must not print the same failure every five seconds.
-fn Watch.enter(mut w: Watch, s: State) -> bool {
-    if s == w.state { return false }
-    w.state = s
-    true
-}
-
 @derive(Copy, Eq, Show)
-enum Reaction { Ignore, Begin, End, Detach }
+enum Reaction { Ignore, Begin, End, Lost, Leave }
 
-/// What `XrSessionState` value `state` asks for. STOPPING is not a detach: taking the headset off sends it, and
+/// What `XrSessionState` value `state` asks for. STOPPING keeps the session: taking the headset off sends it, and
 /// READY follows on return.
 fn reaction(state: i32) -> Reaction {
     match state {
         2 => .Begin
         6 => .End
-        7 | 8 => .Detach
+        7 => .Lost
+        8 => .Leave
         _ => .Ignore
     }
 }
+
+/// Why a session is over. `Asked` is somebody choosing Quit in the headset, which is not a failure.
+@derive(Copy, Eq, Show)
+enum End {
+    Asked
+    Lost
+    Failed { call: Call, code: i32 }
+}
+
+@derive(Copy, Eq, Show)
+enum Call { xrPollEvent, xrBeginSession, xrEndSession, xrWaitFrame, xrBeginFrame, xrAcquireSwapchainImage, xrWaitSwapchainImage, xrReleaseSwapchainImage, xrEndFrame }
+
+fn End.text(e: End) -> str {
+    match e {
+        .Asked => ""
+        .Lost => "the headset or its software went away"
+        .Failed { call, code } => {
+            // XR_ERROR_INSTANCE_LOST and XR_ERROR_SESSION_LOST: how a runtime that was closed usually shows.
+            if code == -13 || code == -17 { return End.Lost.text() }
+            let name = "$call"
+            "the headset stopped taking pictures (${name.replace("Call.", "")}, $code)"
+        }
+    }
+}
+
+const DESKTOP_AT_LEAST: u32 = 8
+const CALM_FRAMES: u32 = 900
+
+/// How often the desktop may draw while a headset shows: every `every`th headset frame. A headset frame that came
+/// late halves it, down to an eighth. A calm stretch doubles it again, and each new loss makes that stretch longer, so
+/// a computer that cannot do both does not keep trying.
+@derive(Copy, Eq, Show)
+struct Share { every: u32 = 1, count: u32 = 0, calm: u32 = 0, patience: u32 = 1, shown: i64 = 0 }
+
+/// One headset frame, due on the lens at `shown`, with `period` between frames.
+fn Share.frame(mut s: Share, shown: i64, period: i64) {
+    let late = s.shown != 0 && period > 0 && shown - s.shown > period + period / 2
+    s.shown = shown
+    s.count = if s.count + 1 >= s.every { 0 } else { s.count + 1 }
+    if late {
+        s.every = std.num.min(s.every * 2, DESKTOP_AT_LEAST)
+        s.patience = std.num.min(s.patience * 2, 32)
+        s.calm = 0
+        // Not the frame after a late one, which is when it would hurt again.
+        s.count = 1
+    } else if s.every > 1 {
+        s.calm += 1
+        if s.calm >= CALM_FRAMES * s.patience {
+            s.every /= 2
+            s.calm = 0
+            s.count = 0
+        }
+    }
+}
+
+fn Share.due(s: Share) -> bool { s.count == 0 }
 
 /// `GL_VERSION` starts with "<major>.<minor>" on every context. (0, 0) when it does not.
 fn parse_gl_version(s: str) -> (u64, u64) {

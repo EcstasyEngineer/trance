@@ -2,6 +2,33 @@
 /// file `show.json` is optional and may name only what differs.
 namespace live
 
+// The ranges are part of the types: no `Show` can hold a value outside them, wherever it came from. The compiler proves
+// it for whole numbers in the code. Fractions, and anything read from a file, are checked once, as the value is made.
+pub type Fps = u32 where self >= 1 && self <= 240
+pub type Share = f32 where self >= 0.0 && self <= 1.0
+pub type Seconds = f32 where self >= 0.0 && self <= 3600.0
+pub type BedLevel = f32 where self >= -60.0 && self <= -6.0
+pub type Pitch = f32 where self >= 20.0 && self <= 1000.0
+pub type Beat = f32 where self >= 0.0 && self <= 40.0
+pub type Balance = f32 where self >= -24.0 && self <= 0.0
+
+/// The drone.
+priv fn drone() -> Vec<Tone> {
+    [
+        Tone { hz: Pitch(312.0), binaural: Beat(3.0), pulse: Beat(5.0) }
+        Tone { hz: Pitch(60.0), binaural: Beat(3.0), pulse: Beat(3.25), db: Balance(-6.0) }
+    ]
+}
+
+priv const PITCH: Pitch = Pitch(200.0)
+priv const NO_BEAT: Beat = Beat(0.0)
+priv const EVEN: Balance = Balance(0.0)
+priv const FULL: Share = Share(1.0)
+priv const FAINT: Share = Share(0.35)
+priv const HALF: Share = Share(0.5)
+priv const BED: BedLevel = BedLevel(-28.0)
+priv const STAY: Seconds = Seconds(17.0)
+
 /// One folder of media, named by its path from the show's root, such as `coast/night`. Loose files in the root are `/`.
 @derive(std.Json, std.JsonSchema, Eq)
 @std.Json(deny_unknown_fields)
@@ -32,9 +59,9 @@ pub struct Pattern {
 @std.Json(deny_unknown_fields)
 pub struct Spiral {
     /// First arm colour, `#RRGGBB` or `#RRGGBBAA`.
-    pub a: str = "#C81E78"
+    pub a: str = "#FF96C832"
     /// Second arm colour, `#RRGGBB` or `#RRGGBBAA`.
-    pub b: str = "#000000"
+    pub b: str = "#00000032"
     /// Turn the other way.
     pub reverse: bool = false
 }
@@ -43,7 +70,7 @@ pub struct Spiral {
 @std.Json(deny_unknown_fields)
 pub struct Words {
     /// `#RRGGBB` or `#RRGGBBAA`.
-    pub colour: str = "#FF96C8"
+    pub colour: str = "#FF96C8E0"
     /// Colour of the shadow and edge that keep words readable, `#RRGGBB` or `#RRGGBBAA`.
     pub shadow: str = "#000000C0"
     /// Shown instead of the themes' own words while it is not empty.
@@ -54,13 +81,13 @@ pub struct Words {
 @std.Json(deny_unknown_fields)
 pub struct Tone {
     /// Pitch, 20 to 1000 Hz.
-    pub hz: f32 = 200.0
+    pub hz: Pitch = PITCH
     /// Difference between the ears, 0 to 40 Hz. 0 is none.
-    pub binaural: f32 = 0.0
+    pub binaural: Beat = NO_BEAT
     /// Beats a second, 0 to 40. 0 is steady.
-    pub pulse: f32 = 0.0
+    pub pulse: Beat = NO_BEAT
     /// Loudness against the other tones, -24 to 0 dB.
-    pub db: f32 = 0.0
+    pub db: Balance = EVEN
 }
 
 @derive(std.Json, std.JsonSchema, Eq)
@@ -68,11 +95,12 @@ pub struct Tone {
 pub struct Sound {
     pub mute: bool = false
     /// Everything together, 0 to 1.
-    pub volume: f32 = 1.0
+    pub volume: Share = FULL
     /// Loudness of the tones under the show, -60 to -6 dB.
-    pub bed_db: f32 = -28.0
-    /// Tones that play under the show. Empty is none.
-    pub bed: Vec<Tone> = []
+    pub bed_db: BedLevel = BED
+    /// Tones that play under the show: the drone. Each is split between the ears for headphones and pulsed for
+    /// speakers. Empty is none.
+    pub bed: Vec<Tone> = drone()
 }
 
 @derive(std.Json, std.JsonSchema, Eq)
@@ -87,11 +115,13 @@ pub struct Show {
     /// Hold everything where it is.
     pub paused: bool = false
     /// How solid the overlay is, 0 to 1.
-    pub opacity: f32 = 0.35
+    pub opacity: Share = FAINT
     /// Speed of everything, in ticks a second, 1 to 240. Patterns are written for 120.
-    pub fps: u32 = 120
+    pub fps: Fps = 120
+    /// How long a pair of themes stays at least, in seconds, before a pattern may bring in another. 0 to 3600.
+    pub theme_seconds: Seconds = STAY
     /// How deep pictures move in, 0 to 1.
-    pub zoom: f32 = 0.5
+    pub zoom: Share = HALF
     /// Arm colours and direction.
     pub spiral: Spiral = Spiral {}
     /// Colours of words, and words to show instead of the themes' own.
@@ -206,28 +236,15 @@ fn with(move object: std.json.Value, key: str, move value: std.json.Value) -> st
 
 fn empty() -> std.json.Value { .Object { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() } }
 
-/// What is out of range in `s`, in words, or `.None`. The file, the console and an agent all go through this.
+/// What means nothing in `s`, in words, or `.None`. Ranges are not here: a `Show` cannot be out of range.
 pub fn wrong_with(s: Show) -> Option<str> {
-    if s.fps < 1 || s.fps > 240 { return .Some("fps must be 1 to 240") }
-    if !within(s.opacity, 0.0, 1.0) { return .Some("opacity must be 0 to 1") }
-    if !within(s.zoom, 0.0, 1.0) { return .Some("zoom must be 0 to 1") }
-    if !within(s.sound.volume, 0.0, 1.0) { return .Some("sound.volume must be 0 to 1") }
-    if !within(s.sound.bed_db, -60.0, -6.0) { return .Some("sound.bed_db must be -60 to -6") }
-    for t in s.sound.bed {
-        if !within(t.hz, 20.0, 1000.0) { return .Some("a tone's hz must be 20 to 1000") }
-        if !within(t.binaural, 0.0, 40.0) || !within(t.pulse, 0.0, 40.0) { return .Some("a tone's binaural and pulse must be 0 to 40") }
-        if !within(t.db, -24.0, 0.0) { return .Some("a tone's db must be -24 to 0") }
-    }
-    if !colour(s.spiral.a) || !colour(s.spiral.b) || !colour(s.words.colour) || !colour(s.words.shadow) {
+    if !is_colour(s.spiral.a) || !is_colour(s.spiral.b) || !is_colour(s.words.colour) || !is_colour(s.words.shadow) {
         return .Some("a colour must be #RRGGBB or #RRGGBBAA")
     }
     .None
 }
 
-/// False for NaN too.
-fn within(x: f32, low: f32, high: f32) -> bool { x >= low && x <= high }
-
-fn colour(s: str) -> bool {
+pub fn is_colour(s: str) -> bool {
     if (s.len() != 7 && s.len() != 9) || s.byte(0) != '#' { return false }
     for i in 1..s.len() {
         let c = s.byte(i)

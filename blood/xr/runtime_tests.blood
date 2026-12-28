@@ -1,0 +1,87 @@
+namespace xr
+
+fn manifest(runtime: str) -> str { "{\"file_format_version\":\"1.0.0\",\"runtime\":$runtime}" }
+
+fn library_of(runtime: str) -> str {
+    match parse_manifest(manifest(runtime), "C:\\Vendor\\rt.json") { .Some(m) => m.library.clone(), .None => "-" }
+}
+
+test "a manifest names its library as the loader reads it" {
+    let steam = parse_manifest("{\n\t\"file_format_version\" : \"1.0.0\",\n\t\"runtime\" : \n\t{\n\t\t\"library_path\" : \"bin\\\\client.dll\",\n\t\t\"name\": \"SteamVR\",\n\t\t\"VALVE_runtime_is_steamvr\" : true\n\t}\n}\n", "C:\\Vendor\\rt.json")
+    assert steam == .Some(Manifest { library: "C:\\Vendor\\bin\\client.dll", negotiate: "xrNegotiateLoaderRuntimeInterface", steamvr: true })
+    let cases: Vec<(str, str)> = [
+        ("{\"library_path\":\".\\\\a.dll\"}", "C:\\Vendor\\.\\a.dll")
+        ("{\"library_path\":\"../x/a.dll\"}", "C:\\Vendor\\../x/a.dll")
+        ("{\"library_path\":\"a.dll\"}", "a.dll")
+        ("{\"library_path\":\"D:\\\\b\\\\a.dll\"}", "D:\\b\\a.dll")
+        ("{\"library_path\":\"\\\\\\\\host\\\\b\\\\a.dll\"}", "\\\\host\\b\\a.dll")
+        ("{\"library_path\":7}", "-"), ("{}", "-"), ("[]", "-"), ("null", "-")
+    ]
+    for (runtime, want) in cases { assert library_of(runtime) == want }
+    let renamed = parse_manifest(manifest("{\"library_path\":\"a.dll\",\"functions\":{\"xrNegotiateLoaderRuntimeInterface\":\"other\"}}"), "rt.json")
+    assert renamed is .Some(m) && m.negotiate == "other" && !m.steamvr
+    for text in ["", "{", "[]", "{}", "{\"file_format_version\":\"1.0.1\",\"runtime\":{\"library_path\":\"a.dll\"}}", "{\"runtime\":{\"library_path\":\"a.dll\"}}"] {
+        assert parse_manifest(text, "rt.json") is .None
+    }
+    assert parse_manifest("\u{FEFF}${manifest("{\"library_path\":\"a.dll\"}")}", "rt.json") is .Some(_)
+}
+
+test "XR_RUNTIME_JSON decides, and what is wrong with it is kept apart" {
+    provide { std.Unsafe } { provide { Native, F } {
+        let _ = F.set_env(wide("XR_RUNTIME_JSON"), wide("C:\\no such folder\\rt.json"))
+        assert is_elevated() || active_manifest() == .Some("C:\\no such folder\\rt.json")
+        if !is_elevated() { assert look_around(Finding {}).look.answer == .BadManifest }
+        // Set but empty is not set.
+        let _ = F.set_env(wide("XR_RUNTIME_JSON"), [0])
+        assert active_manifest() != .Some("")
+    } }
+}
+
+test "a library that is missing, broken or something else is not a runtime" {
+    provide { std.Unsafe } { provide { Native } {
+        let look = Look {}
+        let m = Manifest { library: "C:\\no such folder\\a.dll", negotiate: "xrNegotiateLoaderRuntimeInterface", steamvr: false }
+        assert open_runtime(m, mut look) is .None && look == Look { answer: .NoLibrary, code: 126 }
+        m.library = "version.dll"
+        assert open_runtime(m, mut look) is .None && look == Look { answer: .NotNegotiated, code: -2 }
+    } }
+}
+
+test "processes are found by name, whatever its case" {
+    provide { std.Unsafe } { provide { Native } {
+        // Windows names its own kernel process "System".
+        assert is_running("system") && !is_running("syste") && !is_running("no such program.exe")
+    } }
+}
+
+test "negotiation takes version 1 and nothing else" {
+    provide { std.Unsafe } { provide { Native, F } {
+        let p = new_fake(Fake {})
+        let code: i32 = 0
+        assert negotiate(F.negotiate().raw(), mut code) == .Some(F.get_proc().raw())
+        for (fault, want) in [(Fault.Negotiate, -38i32), (Fault.NoAddress, -33), (Fault.Interface, -33), (Fault.NoVersion, -33), (Fault.NextMajor, -33)] {
+            p.write(Fake { fail: fault })
+            assert negotiate(F.negotiate().raw(), mut code) is .None && code == want
+            assert p.read().violations == 0
+        }
+        native_free(p.raw())
+    } }
+}
+
+test "a switch of runtime lets go of the one kept open" {
+    provide { std.Unsafe } { provide { Native, F } {
+        if is_elevated() { return }
+        let p = new_fake(Fake { fail: .NoHmd })
+        let kept = discover(Opened { module: 0, get_proc: F.get_proc().raw() })
+        assert kept.raw != 0 && kept.look.answer == .NoHeadset
+        let name = "C:\\no such folder\\rt.json"
+        let _ = F.set_env(wide("XR_RUNTIME_JSON"), wide(name))
+        kept.source = name_hash(name)
+        let same = look_around(kept)
+        assert same.raw == kept.raw && same.look.answer == .NoHeadset && p.read().instances == 1
+        let _ = F.set_env(wide("XR_RUNTIME_JSON"), wide("C:\\no such folder\\other.json"))
+        assert look_around(kept).look.answer == .BadManifest && p.read().is_clean()
+        let _ = F.set_env(wide("XR_RUNTIME_JSON"), [0])
+        native_free(p.raw())
+    } }
+}

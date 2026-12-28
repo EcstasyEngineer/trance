@@ -1,0 +1,16 @@
+# A moving picture, and a still one that visits it: half of the time the moving picture is alone.
+# Two themes (folders of pictures and words) are on stage. `new theme` drops theme 1, makes theme 2 the new theme 1 and
+# brings in another as theme 2.
+pattern animation for 8.53s {
+  input depth 0..0.9 = 0.625     # how close pictures come
+  input words 0..1 = 1           # how often words show: 0 is never, 1 is always
+  input swirl 0..8 = 3           # how fast the spiral turns
+
+  new theme chance 0.75
+  every 0.53s { image from either theme anim zoom 0 -> depth }
+  every 0.53s offset 0.4s {
+    image from theme 2 as visitor fade in 0.07s hold 0.13s out 0.07s zoom [depth * 0.8] -> depth
+  }
+  every 0.27s { caption from either theme chance words }     # small and faint, somewhere on screen
+  spiral speed swirl
+}

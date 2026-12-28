@@ -8,7 +8,7 @@
 #include <trance/visual/api.h>
 #include <trance/visual/builtin_patterns.h>
 #include <trance/visual/compiled_visual.h>
-#include <trance/visual/pattern_parser_v3.h>
+#include <trance/visual/pattern_parser.h>
 #include <trance/visual/cyclers.h>
 #include <trance/visual/visual.h>
 #include <algorithm>
@@ -63,6 +63,8 @@ Director::Director(const trance_pb::Session& session, const trance_pb::System& s
 , _new_program{0}
 , _spiral_program{0}
 , _quad_buffer{0}
+, _position_buffer{0}
+, _texture_buffer{0}
 , _render_state{ScreenRenderer::State::NONE}
 , _mutation_seconds{0.}
 , _pass_index{0}
@@ -85,6 +87,35 @@ Director::Director(const trance_pb::Session& session, const trance_pb::System& s
 
   static const float quad_data[] = {-1.f, -1.f, 1.f, -1.f, -1.f, 1.f,
                                     1.f,  -1.f, 1.f, 1.f,  -1.f, 1.f};
+  // Resolved once. Asking the driver by name on every draw makes a threaded driver finish
+  // everything queued ahead of the question, including a wait on the previous swap.
+  const auto uniform = [](GLuint program, const char* name) {
+    return glGetUniformLocation(program, name);
+  };
+  _image_locations.texture = uniform(_new_program, "texture");
+  _image_locations.near_plane = uniform(_new_program, "near_plane");
+  _image_locations.far_plane = uniform(_new_program, "far_plane");
+  _image_locations.eye_offset = uniform(_new_program, "eye_offset");
+  _image_locations.colour = uniform(_new_program, "colour");
+  _image_locations.warp_amp = uniform(_new_program, "warp_amp");
+  _image_locations.warp_wavelength = uniform(_new_program, "warp_wavelength");
+  _image_locations.warp_speed = uniform(_new_program, "warp_speed");
+  _image_locations.warp_time = uniform(_new_program, "warp_time");
+  _image_locations.virtual_position = glGetAttribLocation(_new_program, "virtual_position");
+  _image_locations.texture_coord = glGetAttribLocation(_new_program, "texture_coord");
+  _spiral_locations.near_plane = uniform(_spiral_program, "near_plane");
+  _spiral_locations.far_plane = uniform(_spiral_program, "far_plane");
+  _spiral_locations.eye_offset = uniform(_spiral_program, "eye_offset");
+  _spiral_locations.aspect_ratio = uniform(_spiral_program, "aspect_ratio");
+  _spiral_locations.width = uniform(_spiral_program, "width");
+  _spiral_locations.spiral_type = uniform(_spiral_program, "spiral_type");
+  _spiral_locations.time = uniform(_spiral_program, "time");
+  _spiral_locations.acolour = uniform(_spiral_program, "acolour");
+  _spiral_locations.bcolour = uniform(_spiral_program, "bcolour");
+  _spiral_locations.device_position = glGetAttribLocation(_spiral_program, "device_position");
+
+  glGenBuffers(1, &_position_buffer);
+  glGenBuffers(1, &_texture_buffer);
   glGenBuffers(1, &_quad_buffer);
   glBindBuffer(GL_ARRAY_BUFFER, _quad_buffer);
   glBufferData(GL_ARRAY_BUFFER, sizeof(float) * 12, quad_data, GL_STATIC_DRAW);
@@ -97,6 +128,7 @@ Director::Director(const trance_pb::Session& session, const trance_pb::System& s
   _visual_api.reset(new VisualApiImpl{*this, _themes, session, system, _renderer.max_height()});
   build_builtin_patterns();
   rebuild_custom_patterns();
+  _compile_stamp = compile_stamp(*_program);
   change_visual(0);
   _renderer.init();
 }
@@ -104,11 +136,46 @@ Director::Director(const trance_pb::Session& session, const trance_pb::System& s
 Director::~Director()
 {
   glDeleteBuffers(1, &_quad_buffer);
+  glDeleteBuffers(1, &_position_buffer);
+  glDeleteBuffers(1, &_texture_buffer);
+}
+
+std::string Director::compile_stamp(const trance_pb::Program& program) const
+{
+  std::string stamp = std::to_string(program.global_fps());
+  stamp.push_back('\n');
+  stamp += program.entrainment().SerializeAsString();
+  stamp.push_back('\n');
+  // Builtin weights are read live, but pin membership and pin weights are copied
+  // into _pinned_visuals. Custom weights are copied into _custom_patterns.
+  for (const auto& type : program.visual_type()) {
+    stamp += std::to_string(static_cast<int>(type.type()));
+    stamp.push_back(' ');
+    stamp += std::to_string(type.random_weight());
+    stamp.push_back(type.pinned() ? 'p' : '-');
+    stamp.push_back('\n');
+  }
+  for (const auto& src : program.custom_visual_pattern()) {
+    stamp += src.name();
+    stamp.push_back('\n');
+    stamp += src.source_text();
+    stamp.push_back('\n');
+    stamp += std::to_string(src.random_weight());
+    stamp.push_back(src.enabled() ? 'e' : '-');
+    stamp.push_back(src.pinned() ? 'p' : '-');
+    stamp.push_back('\n');
+  }
+  return stamp;
 }
 
 void Director::set_program(const trance_pb::Program& program)
 {
   _program = &program;
+  const std::string stamp = compile_stamp(program);
+  if (stamp == _compile_stamp) {
+    return;
+  }
+  _compile_stamp = stamp;
   rebuild_custom_patterns();
 }
 
@@ -121,21 +188,20 @@ void Director::build_builtin_patterns()
   // reconfigure, which is fine -- the bed is static per program.
   uint32_t locked_frames = locked_period_frames(*_program);
   for (uint32_t t = 1; t <= 8; ++t) {
-    // v3 (docs/spec-grammar-v3.md) is the only grammar: two nouns (pattern, effect) and one
-    // rule, lowering to the same pattern::Node + RenderStmt IR the compiler always ran.
-    std::string v3_source = builtin::pattern_source_v3(t);
+    // Builtins compile native V4 ASTs; custom sources retain V3 compatibility.
+    std::string v3_source = builtin::pattern_source_v4(t);
     if (v3_source.empty()) {
       continue;
     }
-    auto v3 = patternv3::parse(v3_source, locked_frames);
+    auto v3 = pattern::parse_source(v3_source, locked_frames);
     if (!v3.ok) {
       // Built-in sources are compile-time constants, so a parse failure is a build bug --
       // fail fast and loud rather than risk a null visual at selection time.
-      throw std::runtime_error("built-in v3 pattern " + std::to_string(t) +
+      throw std::runtime_error("built-in V4 pattern " + std::to_string(t) +
                                " failed to parse: " + v3.error);
     }
     for (const auto& w : v3.warnings) {
-      std::cerr << "v3 built-in " << t << " warning: " << w << std::endl;
+      std::cerr << "V4 built-in " << t << " warning: " << w << std::endl;
     }
     pattern::Parsed parsed;
     parsed.name = std::move(v3.name);
@@ -166,7 +232,7 @@ void Director::rebuild_custom_patterns()
       continue;
     }
 
-    auto v3 = patternv3::parse(src.source_text(), locked_frames);
+    auto v3 = pattern::parse_source(src.source_text(), locked_frames);
     if (!v3.ok) {
       // A custom pattern that fails to parse is surfaced and skipped -- not a crash, and
       // not a silent black screen: the rest of the program's visuals still play.
@@ -174,7 +240,7 @@ void Director::rebuild_custom_patterns()
       continue;
     }
     for (const auto& w : v3.warnings) {
-      std::cerr << "custom v3 pattern '" << src.name() << "' warning: " << w << std::endl;
+      std::cerr << "custom pattern '" << src.name() << "' warning: " << w << std::endl;
     }
     pattern::Parsed parsed;
     // Carry the proto's name/weight (authoritative) over the in-source ones.
@@ -197,14 +263,45 @@ void Director::rebuild_custom_patterns()
   }
 }
 
-void Director::update()
+void Director::update(bool allow_theme_rotation)
 {
-  _visual_api->update();
-  _visual->cycler()->advance();
-  log_playback_state();
+  // Keep the final executed frame drawable. Selecting/resetting here on the next
+  // content tick avoids presenting a fresh, inactive visual at every boundary.
   if (_visual->cycler()->complete()) {
-    change_visual(_visual->cycler()->length());
+    change_visual(_visual->cycler()->elapsed_length());
+    // The next traversal is the next section, which is the only kind most built-ins
+    // have. Reported before the attempt below, so a hit lands on the boundary.
+    _themes.rotation_section_changed();
   }
+  // Theme rotation is the engine's policy (a playback clock, or a chance per section
+  // change), not a grammar effect. One attempt on the first content tick of the iteration. The
+  // caller passes false when a pin swap was already attempted, and false again
+  // for every later tick in the same catch-up drain.
+  // The F2 "next" button is the same attempt as a due clock, including the
+  // cache wait. A miss stays requested. An empty pool is cleared so the button
+  // can be pressed again.
+  const bool manual_advance = _themes.advance_requested();
+  if (allow_theme_rotation && (_themes.rotation_due() || manual_advance)) {
+    if (!_themes.rotation_has_candidate()) {
+      _themes.note_rotation_empty();
+      _themes.clear_advance_request();
+    } else if (_visual_api->change_themes()) {
+      _themes.acknowledge_rotation();
+      _themes.clear_advance_request();
+      _visual_api->reroll_font_and_spiral();
+    } else {
+      _themes.note_rotation_waiting();
+    }
+  }
+  _visual->cycler()->advance();
+  // A section change inside the pattern is known only once it has been advanced
+  // into, so a chance hit here swaps on the next content tick.
+  const uint64_t section_changes = _visual->cycler()->section_changes();
+  if (section_changes != _section_changes_seen) {
+    _section_changes_seen = section_changes;
+    _themes.rotation_section_changed();
+  }
+  log_playback_state();
   _renderer.update();
 }
 
@@ -295,7 +392,7 @@ std::string Director::force_pattern_from_source(const std::string& source, const
   // Same parse path + locked-beat-period source as rebuild_custom_patterns(): themes and
   // entrainment still come from the session/program, only the visual schedule is forced.
   const uint32_t locked_frames = locked_period_frames(*_program);
-  auto v3 = patternv3::parse(source, locked_frames);
+  auto v3 = pattern::parse_source(source, locked_frames);
   if (!v3.ok) {
     return v3.error;
   }
@@ -365,21 +462,21 @@ void Director::render_spiral(float spiral, uint32_t spiral_width, uint32_t spira
   auto aspect_ratio = float(_renderer.view_width()) / float(_renderer.height());
 
   glUseProgram(_spiral_program);
-  glUniform1f(glGetUniformLocation(_spiral_program, "near_plane"), 1.f);
-  glUniform1f(glGetUniformLocation(_spiral_program, "far_plane"), 1.f + far_plane_distance());
-  glUniform1f(glGetUniformLocation(_spiral_program, "eye_offset"), eye_offset());
-  glUniform1f(glGetUniformLocation(_spiral_program, "aspect_ratio"), aspect_ratio);
-  glUniform1f(glGetUniformLocation(_spiral_program, "width"), float(spiral_width));
-  glUniform1f(glGetUniformLocation(_spiral_program, "spiral_type"), float(spiral_type));
-  glUniform1f(glGetUniformLocation(_spiral_program, "time"), spiral);
-  glUniform4f(glGetUniformLocation(_spiral_program, "acolour"), _program->spiral_colour_a().r(),
+  glUniform1f(_spiral_locations.near_plane, 1.f);
+  glUniform1f(_spiral_locations.far_plane, 1.f + far_plane_distance());
+  glUniform1f(_spiral_locations.eye_offset, eye_offset());
+  glUniform1f(_spiral_locations.aspect_ratio, aspect_ratio);
+  glUniform1f(_spiral_locations.width, float(spiral_width));
+  glUniform1f(_spiral_locations.spiral_type, float(spiral_type));
+  glUniform1f(_spiral_locations.time, spiral);
+  glUniform4f(_spiral_locations.acolour, _program->spiral_colour_a().r(),
               _program->spiral_colour_a().g(), _program->spiral_colour_a().b(),
               _program->spiral_colour_a().a());
-  glUniform4f(glGetUniformLocation(_spiral_program, "bcolour"), _program->spiral_colour_b().r(),
+  glUniform4f(_spiral_locations.bcolour, _program->spiral_colour_b().r(),
               _program->spiral_colour_b().g(), _program->spiral_colour_b().b(),
               _program->spiral_colour_b().a());
 
-  auto position_location = glGetAttribLocation(_spiral_program, "device_position");
+  const auto position_location = GLuint(_spiral_locations.device_position);
   glEnableVertexAttribArray(position_location);
   glBindBuffer(GL_ARRAY_BUFFER, _quad_buffer);
   glVertexAttribPointer(position_location, 2, GL_FLOAT, false, 0, 0);
@@ -390,18 +487,19 @@ void Director::render_spiral(float spiral, uint32_t spiral_width, uint32_t spira
 
 void Director::render_image(const Image& image, float alpha, float zoom_origin, float zoom) const
 {
+  if (alpha <= 0.f) {
+    // Fully transparent layers leave every pixel as it was, but still cost a full-screen
+    // blend each.
+    return;
+  }
   if (!image) {
     // An empty image (failed load / theme with nothing drawable) must not
     // draw: zero dimensions make the scale maths NaN and texture 0 renders a
     // black quad over the frame.
     return;
   }
-  GLuint position_buffer;
-  glGenBuffers(1, &position_buffer);
   std::vector<float> position_data;
 
-  GLuint texture_buffer;
-  glGenBuffers(1, &texture_buffer);
   std::vector<float> texture_data;
 
   auto x_scale = float(image.width()) / _renderer.width();
@@ -469,14 +567,14 @@ void Director::render_image(const Image& image, float alpha, float zoom_origin, 
     uv = uv * (1 - epsilon) + epsilon / 2;
   }
 
-  glBindBuffer(GL_ARRAY_BUFFER, position_buffer);
+  glBindBuffer(GL_ARRAY_BUFFER, _position_buffer);
   glBufferData(GL_ARRAY_BUFFER, sizeof(float) * position_data.size(), position_data.data(),
-               GL_DYNAMIC_DRAW);
+               GL_STREAM_DRAW);
   glBindBuffer(GL_ARRAY_BUFFER, 0);
 
-  glBindBuffer(GL_ARRAY_BUFFER, texture_buffer);
+  glBindBuffer(GL_ARRAY_BUFFER, _texture_buffer);
   glBufferData(GL_ARRAY_BUFFER, sizeof(float) * texture_data.size(), texture_data.data(),
-               GL_DYNAMIC_DRAW);
+               GL_STREAM_DRAW);
   glBindBuffer(GL_ARRAY_BUFFER, 0);
 
   glEnable(GL_BLEND);
@@ -488,24 +586,24 @@ void Director::render_image(const Image& image, float alpha, float zoom_origin, 
 
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, image.texture());
-  glUniform1i(glGetUniformLocation(_new_program, "texture"), 0);
-  glUniform1f(glGetUniformLocation(_new_program, "near_plane"), 1.f);
-  glUniform1f(glGetUniformLocation(_new_program, "far_plane"), 1.f + far_plane_distance());
-  glUniform1f(glGetUniformLocation(_new_program, "eye_offset"), eye_offset());
-  glUniform4f(glGetUniformLocation(_new_program, "colour"), 1.f, 1.f, 1.f, alpha);
-  glUniform1f(glGetUniformLocation(_new_program, "warp_amp"), _warp_amp);
-  glUniform1f(glGetUniformLocation(_new_program, "warp_wavelength"), _warp_wavelength);
-  glUniform1f(glGetUniformLocation(_new_program, "warp_speed"), _warp_speed);
-  glUniform1f(glGetUniformLocation(_new_program, "warp_time"), _warp_time);
+  glUniform1i(_image_locations.texture, 0);
+  glUniform1f(_image_locations.near_plane, 1.f);
+  glUniform1f(_image_locations.far_plane, 1.f + far_plane_distance());
+  glUniform1f(_image_locations.eye_offset, eye_offset());
+  glUniform4f(_image_locations.colour, 1.f, 1.f, 1.f, alpha);
+  glUniform1f(_image_locations.warp_amp, _warp_amp);
+  glUniform1f(_image_locations.warp_wavelength, _warp_wavelength);
+  glUniform1f(_image_locations.warp_speed, _warp_speed);
+  glUniform1f(_image_locations.warp_time, _warp_time);
 
-  GLuint position_location = glGetAttribLocation(_new_program, "virtual_position");
+  const auto position_location = GLuint(_image_locations.virtual_position);
   glEnableVertexAttribArray(position_location);
-  glBindBuffer(GL_ARRAY_BUFFER, position_buffer);
+  glBindBuffer(GL_ARRAY_BUFFER, _position_buffer);
   glVertexAttribPointer(position_location, 4, GL_FLOAT, false, 0, 0);
 
-  GLuint texture_location = glGetAttribLocation(_new_program, "texture_coord");
+  const auto texture_location = GLuint(_image_locations.texture_coord);
   glEnableVertexAttribArray(texture_location);
-  glBindBuffer(GL_ARRAY_BUFFER, texture_buffer);
+  glBindBuffer(GL_ARRAY_BUFFER, _texture_buffer);
   glVertexAttribPointer(texture_location, 2, GL_FLOAT, false, 0, 0);
 
   glDrawArrays(GL_TRIANGLES, 0, vertex_count);
@@ -513,14 +611,15 @@ void Director::render_image(const Image& image, float alpha, float zoom_origin, 
   glDisableVertexAttribArray(position_location);
   glDisableVertexAttribArray(texture_location);
   glBindBuffer(GL_ARRAY_BUFFER, 0);
-
-  glDeleteBuffers(1, &position_buffer);
-  glDeleteBuffers(1, &texture_buffer);
 }
 
 sf::Vector2f Director::text_size(const Font& font, const std::string& text, bool large) const
 {
-  auto size = font.get_size(text, large);
+  return text_size(font.get_size(text, large));
+}
+
+sf::Vector2f Director::text_size(const sf::Vector2f& size) const
+{
   return {size.x / _renderer.view_width(), size.y / _renderer.height()};
 }
 
@@ -528,14 +627,13 @@ void Director::render_text(const Font& font, const std::string& text, bool large
                            const sf::Color& colour, float scale, const sf::Vector2f& offset,
                            float zoom_origin, float zoom) const
 {
-  auto vertices = font.get_vertices(text, large);
+  if (!colour.a) {
+    return;
+  }
+  const auto& vertices = font.get_vertices(text, large);
 
-  GLuint position_buffer;
-  glGenBuffers(1, &position_buffer);
   std::vector<float> position_data;
 
-  GLuint texture_buffer;
-  glGenBuffers(1, &texture_buffer);
   std::vector<float> texture_data;
 
   for (const auto& vertex : vertices) {
@@ -545,14 +643,14 @@ void Director::render_text(const Font& font, const std::string& text, bool large
     texture_data.insert(texture_data.end(), {vertex.u, vertex.v});
   }
 
-  glBindBuffer(GL_ARRAY_BUFFER, position_buffer);
+  glBindBuffer(GL_ARRAY_BUFFER, _position_buffer);
   glBufferData(GL_ARRAY_BUFFER, sizeof(float) * position_data.size(), position_data.data(),
-               GL_DYNAMIC_DRAW);
+               GL_STREAM_DRAW);
   glBindBuffer(GL_ARRAY_BUFFER, 0);
 
-  glBindBuffer(GL_ARRAY_BUFFER, texture_buffer);
+  glBindBuffer(GL_ARRAY_BUFFER, _texture_buffer);
   glBufferData(GL_ARRAY_BUFFER, sizeof(float) * texture_data.size(), texture_data.data(),
-               GL_DYNAMIC_DRAW);
+               GL_STREAM_DRAW);
   glBindBuffer(GL_ARRAY_BUFFER, 0);
 
   glEnable(GL_BLEND);
@@ -564,22 +662,22 @@ void Director::render_text(const Font& font, const std::string& text, bool large
 
   glActiveTexture(GL_TEXTURE0);
   font.bind_texture(large);
-  glUniform1i(glGetUniformLocation(_new_program, "texture"), 0);
-  glUniform1f(glGetUniformLocation(_new_program, "near_plane"), 1.f);
-  glUniform1f(glGetUniformLocation(_new_program, "far_plane"), 1.f + far_plane_distance());
-  glUniform1f(glGetUniformLocation(_new_program, "eye_offset"), eye_offset());
-  glUniform4f(glGetUniformLocation(_new_program, "colour"), colour.r / 255.f, colour.g / 255.f,
+  glUniform1i(_image_locations.texture, 0);
+  glUniform1f(_image_locations.near_plane, 1.f);
+  glUniform1f(_image_locations.far_plane, 1.f + far_plane_distance());
+  glUniform1f(_image_locations.eye_offset, eye_offset());
+  glUniform4f(_image_locations.colour, colour.r / 255.f, colour.g / 255.f,
               colour.b / 255.f, colour.a / 255.f);
-  glUniform1f(glGetUniformLocation(_new_program, "warp_amp"), 0.f);  // text never warps
+  glUniform1f(_image_locations.warp_amp, 0.f);  // text never warps
 
-  GLuint position_location = glGetAttribLocation(_new_program, "virtual_position");
+  const auto position_location = GLuint(_image_locations.virtual_position);
   glEnableVertexAttribArray(position_location);
-  glBindBuffer(GL_ARRAY_BUFFER, position_buffer);
+  glBindBuffer(GL_ARRAY_BUFFER, _position_buffer);
   glVertexAttribPointer(position_location, 4, GL_FLOAT, false, 0, 0);
 
-  GLuint texture_location = glGetAttribLocation(_new_program, "texture_coord");
+  const auto texture_location = GLuint(_image_locations.texture_coord);
   glEnableVertexAttribArray(texture_location);
-  glBindBuffer(GL_ARRAY_BUFFER, texture_buffer);
+  glBindBuffer(GL_ARRAY_BUFFER, _texture_buffer);
   glVertexAttribPointer(texture_location, 2, GL_FLOAT, false, 0, 0);
 
   glDrawArrays(GL_QUADS, 0, GLsizei(vertices.size()));
@@ -591,9 +689,6 @@ void Director::render_text(const Font& font, const std::string& text, bool large
   glDisableVertexAttribArray(position_location);
   glDisableVertexAttribArray(texture_location);
   glBindBuffer(GL_ARRAY_BUFFER, 0);
-
-  glDeleteBuffers(1, &position_buffer);
-  glDeleteBuffers(1, &texture_buffer);
 }
 
 void Director::change_visual(uint32_t length)
@@ -615,6 +710,7 @@ void Director::change_visual(uint32_t length)
     }
   }
   _progress_new_traversal = true;
+  _section_changes_seen = _visual ? _visual->cycler()->section_changes() : 0;
 }
 
 void Director::cache_progress_nodes(const Cycler* clock, const std::string& parent)
@@ -907,7 +1003,7 @@ void Director::select_visual(uint32_t length)
   }
   _last_custom_index = -1;
   _custom_visual_name.clear();
-  // Every built-in VisualType is now a compiled v3 pattern (builtin_patterns_v3.cpp); the enum
+  // Every built-in VisualType is now a compiled V4 pattern; the enum
   // value still identifies it for the overlay. A type with no compiled source (e.g. NONE)
   // leaves the current visual in place.
   auto compiled = _builtin_compiled.find(t);

@@ -1,89 +1,110 @@
-/// OpenXR output. `Headset` looks for a headset in the background, attaches to it, feeds it, and lets go of it on
-/// any failure; none of them ends the run.
+/// OpenXR output. `Headset` looks for a headset in the background, attaches to it, feeds it, and lets go of it on any
+/// failure. It prints nothing; `status` is all there is to show.
 ///
 /// ```blood
 /// let headset = xr.Headset.new(std.sys.Clock.now())
-/// // each loop:
+/// // each loop, with the window's GL context current:
 /// headset.update(std.sys.Clock.now())
-/// if headset.running() { headset.render(paused) { eye, framebuffer => draw(eye, framebuffer) } }
+/// screen.pace_externally(headset.paces())
+/// if nothing_to_draw {
+///     if !headset.idle(true) { sleep() }
+/// } else {
+///     headset.render(paused) { eye, framebuffer => draw(eye, framebuffer) }
+///     if headset.desktop_due() { draw_desktop() }
+/// }
 /// // before the window closes:
 /// headset.close()
 /// ```
 namespace xr
 
-/// Linear: it holds GL objects and an OpenXR session, so the compiler insists on `close`.
-pub linear struct Headset { priv probe: Probe, priv out: Option<Output> }
-
-/// `now` is `std.sys.Clock.now()` here and below. Must come before anything else opens the OpenXR loader.
-pub fn Headset.new(now: u64) -> Headset needs { Native, std.sys.Stdio } {
-    Headset { probe: Probe.new(now), out: .None }
+@derive(Eq, Show)
+pub enum Status {
+    /// No headset, no headset software, or it is not running. Normal, and not worth a word.
+    None
+    /// Connected, and not being worn or not showing us.
+    Ready
+    Showing
+    /// A headset that was showing failed. Stays until one is attached again.
+    Stopped { reason: str }
 }
 
-/// Once per loop, with the window's GL context current. Pumps session events while attached and looks for a
-/// headset while not. Check `running` afterwards: it decides who paces the loop.
-pub fn Headset.update(mut h: Headset, now: u64) needs { Native, std.Unsafe, std.sys.Stdio } {
+/// Linear: it holds GL objects and an OpenXR session, so the compiler insists on `close`.
+pub linear struct Headset { priv probe: Probe, priv out: Option<Output>, priv stopped: Option<End> = .None, priv note: str = "" }
+
+/// `now` is `std.sys.Clock.now()` here and below.
+pub fn Headset.new(now: u64) -> Headset {
+    Headset { probe: Probe { watch: Watch { next: now } }, out: .None }
+}
+
+/// Once per loop, with the window's GL context current. Pumps session events while attached, and starts or collects
+/// a look for a headset while not; the looking itself is on another thread. The one step that can hold up a frame is
+/// taking on a headset that was just found, because OpenXR wants that done where the GL context is.
+pub fn Headset.update(mut h: Headset, now: u64) needs { Native, std.Unsafe } {
     if h.attached() {
         if !h.pump() { h.detach(now) }
         return
     }
-    let .Some(v) = h.probe.poll(now) else { return }
-    h.attach(move v, load_gl(), now)
+    let .Some(found) = h.probe.poll(now) else { return }
+    let (instance, system) = move found
+    h.attach(move instance, system, load_gl(), now)
 }
 
 /// Option gives no way to edit a linear payload where it lies, so each use takes the output out and puts it back.
-fn Headset.put(mut h: Headset, move o: Output) needs { Native, std.sys.Stdio } {
+fn Headset.put(mut h: Headset, move o: Output) needs { Native } {
     let old = std.mem.replace(mut h.out, .Some(move o))
-    if move old is .Some(x) { x.destroy() }
+    // Always empty here, but the compiler cannot know.
+    if move old is .Some(x) { let Instance { .. } = x.destroy() }
 }
 
-fn Headset.pump(mut h: Headset) -> bool needs { Native, std.sys.Stdio } {
+fn Headset.pump(mut h: Headset) -> bool needs { Native } {
     let .Some(o) = std.Option.take(mut h.out) else { return true }
     let alive = o.update()
     h.put(move o)
     alive
 }
 
-fn Headset.attach(mut h: Headset, move v: Verdict, gl: Option<Gl>, now: u64) needs { Native, std.Unsafe, std.sys.Stdio } {
-    let name = v.runtime_name.clone()
-    let log = ""
-    match move attach(move v, gl, mut log) {
-        .Some(o) => {
-            std.sys.Stdio.eprintln("${log}OpenXR attached: $name, ${o.width}x${o.height} per eye")
+fn Headset.attach(mut h: Headset, move i: Instance, system: u64, gl: Option<Gl>, now: u64) needs { Native, std.Unsafe } {
+    match move attach(move i, system, gl, mut h.note) {
+        .Yes(o) => {
             h.put(move o)
-            h.probe.watch.state = .Attached
+            h.stopped = .None
         }
-        .None => h.probe.note_attach_failure(now, log)
+        .No(back) => h.probe.retire(move back, now)
     }
 }
 
-fn Headset.detach(mut h: Headset, now: u64) needs { Native, std.sys.Stdio } {
-    if std.Option.take(mut h.out) is .Some(o) { o.destroy() }
-    h.probe.note_detached(now)
+fn Headset.detach(mut h: Headset, now: u64) needs { Native, std.Unsafe } {
+    let .Some(o) = std.Option.take(mut h.out) else { return }
+    let why = o.over ?? .Lost
+    if o.worked && why != .Asked { h.stopped = .Some(why) }
+    h.note = why.text()
+    h.probe.retire(o.destroy(), now)
 }
 
-/// Destroys the session. Call it with the window's GL context current, and before the window closes.
-pub fn Headset.close(move h: Headset) needs { Native, std.Unsafe, std.sys.Stdio } {
-    let Headset { probe, out } = move h
-    if move out is .Some(o) { o.destroy() }
+/// Ends the session. Call it with the window's GL context current, and before the window closes. Takes at most two
+/// seconds more than the runtime's own session calls.
+pub fn Headset.close(move h: Headset) needs { Native, std.Unsafe } {
+    let Headset { probe, out, .. } = move h
+    if move out is .Some(o) { probe.retire(o.destroy(), 0) }
     probe.close()
 }
 
-/// Draws one headset frame: `draw` runs once per eye with that eye's framebuffer, which is also bound with its
-/// viewport set; a renderer that binds its own target needs the number. With
-/// `blank` (paused or hidden) nothing is drawn and the headset empties. Does nothing unless `running`. Leaves
-/// framebuffer 0 bound and an eye-sized viewport.
-pub fn Headset.render(mut h: Headset, blank: bool, draw: (Eye, u32) -> ()) needs { Native, std.sys.Stdio } {
+/// Draws one headset frame: `draw` runs once per eye with that eye's framebuffer, which is also bound, cleared, and
+/// has its viewport set; a renderer that binds its own target needs the number. With `blank` (paused or hidden)
+/// nothing is drawn and the headset empties. Does nothing unless `paces`. Leaves framebuffer 0 bound and an eye-sized
+/// viewport.
+pub fn Headset.render(mut h: Headset, blank: bool, draw: (Eye, u32) -> ()) needs { Native } {
     if blank { let _ = h.idle(true); return }
-    if !h.running() { return }
+    if !h.paces() { return }
     let .Some(o) = std.Option.take(mut h.out) else { return }
     o.render(draw)
     h.put(move o)
 }
 
-/// For a loop that drew nothing, since a running session is owed frames regardless. `blank` as in `render`;
-/// without it the last frame stays up. False when the caller still has to pace the loop.
-pub fn Headset.idle(mut h: Headset, blank: bool) -> bool needs { Native, std.sys.Stdio } {
-    if !h.running() { return false }
+/// For a loop that drew nothing, since a running session is owed frames regardless. `blank` as in `render`; without
+/// it the last frame stays up. False when the caller still has to pace the loop.
+pub fn Headset.idle(mut h: Headset, blank: bool) -> bool needs { Native } {
+    if !h.paces() { return false }
     let .Some(o) = std.Option.take(mut h.out) else { return false }
     let paced = o.idle(blank)
     h.put(move o)
@@ -92,9 +113,16 @@ pub fn Headset.idle(mut h: Headset, blank: bool) -> bool needs { Native, std.sys
 
 pub fn Headset.attached(h: Headset) -> bool { h.out is .Some(_) }
 
-/// The headset paces the loop: vsync and frame limiting must be off, and on again when this turns false.
-pub fn Headset.running(h: Headset) -> bool {
+/// The headset sets the pace: `render` and `idle` wait for its next frame, so the window must neither wait for the
+/// monitor nor limit frames, and must again when this turns false.
+pub fn Headset.paces(h: Headset) -> bool {
     match h.out { .Some(o) => o.running, .None => false }
+}
+
+/// Whether to draw the desktop too in this loop. Always, until headset frames come late; then less often, at least
+/// every eighth, and more often again once they stay on time.
+pub fn Headset.desktop_due(h: Headset) -> bool {
+    match h.out { .Some(o) => !o.running || o.share.due(), .None => true }
 }
 
 /// Pixels per eye; (0, 0) while unattached.
@@ -102,19 +130,20 @@ pub fn Headset.eye_size(h: Headset) -> (u32, u32) {
     match h.out { .Some(o) => (o.width, o.height), .None => (0, 0) }
 }
 
-/// The `xr` value of the status command.
-pub fn Headset.status(h: Headset) -> str {
-    if h.running() { return "attached" }
-    if h.attached() { return "attached-idle" }
-    if h.probe.watch.state is .Disabled { "off" } else { "unattached" }
+pub fn Headset.status(h: Headset) -> Status {
+    if h.paces() { return .Showing }
+    if h.attached() { return .Ready }
+    match h.stopped { .Some(why) => .Stopped(why.text()), .None => .None }
 }
 
-/// Why there is no headset output, for the F2 panel. Empty while attached and before the first verdict.
-pub fn Headset.detail(h: Headset) -> str { h.probe.watch.state.detail() }
+/// What the last look or attach found, for somebody who asks why there is no picture. Not to be shown unasked.
+pub fn Headset.why(h: Headset) -> str {
+    if h.attached() || h.probe.look.answer is .Found | .NotYet { h.note.clone() } else { h.probe.look.text() }
+}
 
-/// Multiply the eye spacing setting by this to get the shader's `eye_offset`. At the default setting of 1/16, a
-/// near plane of 1 and the nominal far plane of 129, it gives the parallax of a real screen seen with eyes 64 mm
-/// apart. The quad is a fixed virtual screen, so nothing here depends on the runtime.
+/// Multiply the eye spacing setting by this to get the shader's `eye_offset`. At the default setting of 1/16, a near
+/// plane of 1 and the nominal far plane of 129, it gives the parallax of a real screen seen with eyes 64 mm apart. The
+/// quad is a fixed virtual screen, so nothing here depends on the runtime.
 pub fn eye_spacing_multiplier() -> f32 {
     let half_ipd: f32 = 0.032
     let half_fov_tangent = QUAD_WIDTH / 2.0 / QUAD_DISTANCE

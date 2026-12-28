@@ -47,7 +47,6 @@ VisualApiImpl::VisualApiImpl(Director& director, ThemeBank& themes,
 , _themes{themes}
 , _font_cache{_themes.get_root_path(), session, height_pixels / 3, height_pixels / 12,
               system.font_cache_size()}
-, _switch_themes{0}
 , _spiral{0}
 , _spiral_type{0}
 , _spiral_width{60}
@@ -57,11 +56,6 @@ VisualApiImpl::VisualApiImpl(Director& director, ThemeBank& themes,
   change_font(true);
   change_spiral();
   change_subtext();
-}
-
-void VisualApiImpl::update()
-{
-  ++_switch_themes;
 }
 
 Image VisualApiImpl::get_image(bool alternate, bool* from_current_theme) const
@@ -131,6 +125,11 @@ void VisualApiImpl::change_font(bool force)
 
 void VisualApiImpl::change_text(SplitType split_type, bool alternate)
 {
+  // Pinned entries are the caller's phrases: show each whole, one per text event.
+  if (!_themes.pinned_text().empty()) {
+    _current_text = {_themes.get_text(alternate, true)};
+    return;
+  }
   bool split_word = split_type == SPLIT_WORD;
   bool once_only = split_type == SPLIT_ONCE_ONLY;
 
@@ -150,7 +149,12 @@ void VisualApiImpl::change_subtext(bool alternate)
 {
   static const uint32_t count = 16;
   _subtext.clear();
-  for (uint32_t i = 0; i < count; ++i) {
+  for (auto& layout : _subtext_layouts) {
+    layout.lines.clear();
+  }
+  // Subtext echoes the pinned entry on screen, so repeating the pull only repeats it.
+  const uint32_t pulls = _themes.pinned_text().empty() ? count : 1;
+  for (uint32_t i = 0; i < pulls; ++i) {
     auto s = _themes.get_text(alternate, false);
     for (auto& c : s) {
       if (c == '\n') {
@@ -185,17 +189,21 @@ void VisualApiImpl::change_small_subtext(bool force, bool alternate)
 
 bool VisualApiImpl::change_themes()
 {
-  if (_switch_themes < 2048 || random_chance(4)) {
-    return false;
-  }
-  if (_themes.change_themes()) {
-    _switch_themes = 0;
-    if (_current_font.empty()) {
-      change_font(true);
-    }
-    return true;
-  }
-  return false;
+  // Pacing belongs to ThemeBank's playback clock. This used to refuse the call
+  // until 2048 content ticks and then reject another 25%, which is why a v4
+  // program that never reached this function looked frozen, and why putting the
+  // clock in front of that gate would still have waited ~17s and then missed.
+  // The font and spiral rolls happen after the clock acknowledges this swap.
+  return _themes.change_themes();
+}
+
+void VisualApiImpl::reroll_font_and_spiral()
+{
+  // Once per accepted rotation. An empty font is forced inside this one call;
+  // otherwise each of font and subfont still changes on its historical 25% roll.
+  // change_spiral skips its own roll 25% of the time. A cache miss does not re-roll.
+  change_font(_current_font.empty());
+  change_spiral();
 }
 
 void VisualApiImpl::begin_pass() const
@@ -333,6 +341,49 @@ void VisualApiImpl::render_text(float zoom_origin, float zoom, float shadow_zoom
                         zoom_intensity(zoom_origin, zoom));
 }
 
+const VisualApiImpl::SubtextLayout& VisualApiImpl::subtext_layout(const Font& font,
+                                                                 float target_y) const
+{
+  // What a line is measured against: the pass's pixel dimensions.
+  const auto pixel = _director.text_size(sf::Vector2f{1.f, 1.f});
+  auto& layout = _subtext_layouts[_director.vr_pass() ? 1 : 0];
+  if (!layout.lines.empty() && layout.font == _current_subfont && layout.pixel == pixel) {
+    return layout;
+  }
+  layout.font = _current_subfont;
+  layout.pixel = pixel;
+  layout.lines.clear();
+
+  size_t n = 0;
+  auto make_line = [&] {
+    std::string text;
+    sf::Vector2f size;
+    // Measured as it grows, rather than from the start for every phrase.
+    Font::extent bounds;
+    size_t iterations = 0;
+    do {
+      const auto phrase = " " + _subtext[n];
+      text += phrase;
+      n = (n + 1) % _subtext.size();
+      font.extend(bounds, phrase, false);
+      size = _director.text_size(bounds.size());
+      ++iterations;
+    } while (size.x * target_y / size.y < 1.f && iterations < 64);
+    if (layout.lines.empty()) {
+      layout.height = size.y;
+    }
+    // A line with nothing to draw keeps its place on screen.
+    layout.lines.push_back(size.x && size.y ? std::move(text) : std::string{});
+  };
+
+  make_line();
+  for (int i = 1; !layout.lines.front().empty() && (i - 1) * 2 * target_y < 1.f; ++i) {
+    make_line();
+    make_line();
+  }
+  return layout;
+}
+
 void VisualApiImpl::render_subtext(float alpha, float zoom_origin) const
 {
   if (_current_subfont.empty() || _subtext.empty()) {
@@ -340,44 +391,26 @@ void VisualApiImpl::render_subtext(float alpha, float zoom_origin) const
   }
   const auto& font = _font_cache.get_font(_current_subfont);
   auto target_y = _director.vr_pass() ? 1.f / 32.f : 1.f / 16.f;
-
-  sf::Vector2f size;
-  std::string text;
-  size_t n = 0;
-  auto make_text = [&] {
-    text.clear();
-    size_t iterations = 0;
-    do {
-      text += " " + _subtext[n];
-      n = (n + 1) % _subtext.size();
-      size = _director.text_size(font, text, false);
-      ++iterations;
-    } while (size.x * target_y / size.y < 1.f && iterations < 64);
-  };
-
-  make_text();
-  if (!size.x || !size.y) {
+  const auto& layout = subtext_layout(font, target_y);
+  if (layout.lines.front().empty()) {
     return;
   }
-  auto scale = target_y / size.y;
+  auto scale = target_y / layout.height;
 
   auto colour = colour2sf(_director.program().shadow_text_colour());
   colour.a = uint8_t(colour.a * alpha);
-  _director.render_text(font, text, false, colour, scale, {}, 0, 0);
+  _director.render_text(font, layout.lines.front(), false, colour, scale, {}, 0, 0);
 
+  // The rest alternate either side of the first, working outwards.
   auto offset = 2 * target_y + 1.f / 512;
-  for (int i = 1; (i - 1) * 2 * target_y < 1.f; ++i) {
-    make_text();
-    if (size.x && size.y) {
-      _director.render_text(font, text, false, colour, scale, sf::Vector2f{0, i * offset},
-                            zoom_origin, zoom_intensity(zoom_origin, zoom_origin));
+  for (std::size_t line = 1; line < layout.lines.size(); ++line) {
+    if (layout.lines[line].empty()) {
+      continue;
     }
-
-    make_text();
-    if (size.x && size.y) {
-      _director.render_text(font, text, false, colour, scale, -sf::Vector2f{0, i * offset},
-                            zoom_origin, zoom_intensity(zoom_origin, zoom_origin));
-    }
+    const float y = float((line + 1) / 2) * offset;
+    _director.render_text(font, layout.lines[line], false, colour, scale,
+                          sf::Vector2f{0, line % 2 ? y : -y}, zoom_origin,
+                          zoom_intensity(zoom_origin, zoom_origin));
   }
 }
 

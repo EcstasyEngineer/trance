@@ -1,0 +1,352 @@
+/// The timing promise for every pattern of up to a few parts, not for one example: a cycle has exactly its declared frames,
+/// and each frame belongs to exactly one occurrence of each cadence, whatever is rolled, steered or edited, for ever.
+///
+/// A pattern's clocks have finitely many settings, so all of them can be visited. `Watch.frame` says what the next frame has to
+/// be from the last one alone, in the words of the grammar and without the runtime's shortcuts. It is checked on every step
+/// from every reachable setting, so it holds for sessions of any length. What it does not cover is a pattern with more
+/// parts or longer spans than those listed in the tests at the end.
+namespace sched
+
+/// One shape with every choice of lengths: the versions an owner may edit it between while it plays.
+priv struct Watch {
+    versions: Vec<Tree>
+    /// Nodes the outside may steer.
+    steered: Vec<u32>
+    /// The longest span it is steered to.
+    top: u32
+    /// Steers wrongly on purpose, by cutting the running occurrence short.
+    hasty: bool = false
+}
+
+/// `clocks` is all of a tree that can change, a byte each. `wrong` is a node that broke a rule, plus 1.
+@derive(Eq, Hash)
+priv struct Moment { version: u32, clocks: Vec<u8>, wrong: u32 = 0 }
+
+@derive(Copy, Eq, Show, Hash)
+priv enum Event { Frame { roll: u32 }, Steer { node: u32, frames: u32 }, Edit { version: u32 } }
+
+/// A tree without its names.
+priv fn bare(t: Tree) -> Tree { Tree { cells: t.cells.clone(), live: t.live.clone(), bursts: t.bursts.clone(), labels: [], ids: Map.new() } }
+
+priv fn save(t: Tree, version: u32, wrong: u32) -> Moment {
+    let out: Vec<u8> = Vec.with_capacity(t.cells.len() * 6 + t.bursts.len() * 2)
+    for i in 0..t.cells.len() {
+        let c = t.cells[i]
+        // Only `divide` reads how often an Action fired, and that never stops growing.
+        let turn = if c.kind == .Action { 0 } else { c.turn }
+        for x in [c.length, c.pos, c.arg, turn, c.next] { out.push(x.to_u8()) }
+        out.push(if t.live[i] { 1 } else { 0 })
+    }
+    for b in t.bursts {
+        out.push(b.wait.to_u8())
+        out.push(if b.in_burst { 2 } else { 0 } + if b.started { 1 } else { 0 })
+    }
+    Moment { version, clocks: move out, wrong }
+}
+
+priv fn Watch.load(w: Watch, m: Moment) -> Tree {
+    let t = bare(w.versions[m.version])
+    let k: u64 = 0
+    for i in 0..t.cells.len() {
+        let c = t.cells[i]
+        t.cells[i] = Cell {
+            length: m.clocks[k].to_u32(), pos: m.clocks[k + 1].to_u32(), arg: m.clocks[k + 2].to_u32()
+            turn: m.clocks[k + 3].to_u32(), next: m.clocks[k + 4].to_u32(), ..c
+        }
+        t.live[i] = m.clocks[k + 5] == 1
+        k += 6
+    }
+    for i in 0..t.bursts.len() {
+        let b = t.bursts[i]
+        t.bursts[i] = Burst { wait: m.clocks[k].to_u32(), in_burst: m.clocks[k + 1] >= 2, started: m.clocks[k + 1] % 2 == 1, ..b }
+        k += 2
+    }
+    t
+}
+
+/// What the grammar says the next frame is.
+priv struct Expected {
+    /// Nodes on screen, the frame each is in, counted from 1, and how many it lasts.
+    on: Vec<bool>
+    frame: Vec<u32>
+    span: Vec<u32>
+    /// Nodes that begin, whose effects run, in order.
+    due: Vec<u32>
+    wrong: u32 = 0
+}
+
+/// `began` says that the node's owner begins with this frame, so the node does too. `span` is for a branch of a burst, which
+/// is told how long it lasts; 0 for others. `old` is the tree before the frame and `new` after it, which is read only for what
+/// chance decided.
+priv fn Expected.see(mut e: Expected, old: Tree, new: Tree, at: u32, began: bool, span: u32) {
+    let c = old.cells[at]
+    let begins = began || c.pos == c.length
+    e.on[at] = true
+    e.frame[at] = if begins { 1 } else { c.pos + 1 }
+    e.span[at] = if !begins { c.length } else if span != 0 { span } else if c.next != 0 { c.next } else { c.length }
+    if begins && c.acts { e.due.push(at) }
+    match c.kind {
+        .Action => {}
+        .Phase => {
+            let kid = at + 1
+            while kid < c.end {
+                e.see(old, new, kid, begins, 0)
+                kid = old.end(kid)
+            }
+        }
+        // The pattern beside its set-up, which has only the first frame.
+        .One => {
+            if begins { e.see(old, new, at + 1, true, 0) }
+            e.see(old, new, at + 2, begins, 0)
+        }
+        // One after another.
+        .Seq => {
+            let into = e.frame[at]
+            let kid = at + 1
+            while into > old.length(kid) {
+                into -= old.length(kid)
+                kid = old.end(kid)
+            }
+            e.see(old, new, kid, into == 1, 0)
+            if e.frame[kid] != into { e.wrong = at + 1 }
+        }
+        .Burst => {
+            let b = old.bursts[c.arg]
+            let base = at + 1
+            let held = old.end(base)
+            let over = old.position(held) == old.length(held)
+            let on = new.active(held)
+            let enters = on && (begins || !b.in_burst)
+            let before = if begins { 0 } else { c.pos }
+            // A burst runs its time out and then gives way; the next one starts on a beat, for a whole number of beats in range.
+            if !begins && b.in_burst && on == over { e.wrong = at + 1 }
+            let given = new.length(held)
+            if enters && (before % b.period != 0 || given % b.period != 0 || given < b.dur_min * b.period || given > b.dur_max * b.period) { e.wrong = at + 1 }
+            if on { e.see(old, new, held, enters, given) } else { e.see(old, new, base, begins || b.in_burst || !b.started, e.span[at] - before) }
+        }
+        .Par | .Rep | .Off => { e.wrong = at + 1 }
+    }
+}
+
+/// Runs the frame and says which node broke a rule, plus 1, or 0.
+priv fn next_frame(mut t: Tree, roll: u32) -> u32 {
+    let n = t.cells.len()
+    let old = bare(t)
+    let fired: Vec<u32> = []
+    // The first question is whether a burst starts, the second how long it lasts.
+    let left = roll
+    t.advance(mut fired) { of => {
+        let answer = left % of
+        left /= 2
+        answer
+    } }
+    let e = Expected { on: Vec.filled<bool>(n, false), frame: Vec.filled<u32>(n, 0), span: Vec.filled<u32>(n, 0), due: [] }
+    e.see(old, t, 0, old.position(0) == 0, 0)
+    if e.wrong != 0 { return e.wrong }
+    if fired != e.due { return 100 }
+    for i in 0..n {
+        let at = i.to_u32()
+        if t.active(at) != e.on[i] || e.on[i] && (t.position(at) != e.frame[i] || t.length(at) != e.span[i]) { return at + 1 }
+    }
+    0
+}
+
+impl verify.Model<Moment, Event> for Watch {
+    fn init(w: Self, mut out: Vec<Moment>) { for i in 0..w.versions.len() { out.push(save(w.versions[i], i.to_u32(), 0)) } }
+    fn actions(w: Self, m: Moment, mut out: Vec<Event>) {
+        for roll in 0u32..if w.versions[0].bursts.is_empty() { 1 } else { 4 } { out.push(.Frame { roll }) }
+        for node in w.steered { for frames in 1..=w.top { out.push(.Steer { node, frames }) } }
+        for i in 0..w.versions.len() { if i.to_u32() != m.version { out.push(.Edit { version: i.to_u32() }) } }
+    }
+    fn step(w: Self, m: Moment, a: Event) -> Option<Moment> {
+        if m.wrong != 0 { return .None }
+        let t = w.load(m)
+        match a {
+            .Frame { roll } => {
+                let wrong = next_frame(mut t, roll)
+                .Some(save(t, m.version, wrong))
+            }
+            .Steer { node, frames } => {
+                t.pace(node, frames)
+                if w.hasty { t.cells[node].length = frames }
+                .Some(save(t, m.version, 0))
+            }
+            .Edit { version } => {
+                let to = bare(w.versions[version])
+                for node in w.steered { if t.cells[node].next != 0 { to.pace(node, t.cells[node].next) } }
+                to.resume(t, itself(t))
+                // The same frame of the cycle, or its last if it is now shorter; and nothing on screen is out of its span.
+                let wrong: u32 = if to.position(0) != std.num.min(t.position(0), to.length(0)) { 1 } else { 0 }
+                if to.position(0) != 0 {
+                    for at in 0..to.len() { if to.active(at) && (to.position(at) == 0 || to.position(at) > to.length(at)) { wrong = at + 1 } }
+                }
+                .Some(save(to, version, wrong))
+            }
+        }
+    }
+    fn check(_w: Self, m: Moment, mut broken: Vec<verify.FailureId>) {
+        if m.wrong != 0 { broken.push(verify.FailureId.invariant("node ${m.wrong - 1}", .Custom("frame"))) }
+    }
+}
+
+impl verify.Named<Event> for Watch {
+    fn action_name(_w: Self, a: Event) -> str { match a { .Frame { .. } => "frame", .Steer { .. } => "steer", .Edit { .. } => "edit" } }
+}
+
+// ---- every shape ----
+
+/// Every way to put `n` parts beside and inside each other: cuts, sections, and sections whose parts take turns.
+priv fn rows(n: u32, bursts: bool) -> Vec<Vec<core.Node>> {
+    let out: Vec<Vec<core.Node>> = []
+    if n == 0 {
+        out.push([])
+        return out
+    }
+    for first in 1..=n {
+        for one in parts(first, bursts) {
+            for rest in rows(n - first, bursts) {
+                let row: Vec<core.Node> = [one.clone()]
+                for r in rest { row.push(r.clone()) }
+                out.push(move row)
+            }
+        }
+    }
+    out
+}
+
+/// Every single part made of `n`.
+priv fn parts(n: u32, bursts: bool) -> Vec<core.Node> {
+    let out: Vec<core.Node> = if n == 1 { [sched.tests.action("", 1, [sched.tests.image(.Primary)])] } else { [] }
+    for inside in rows(n - 1, bursts) {
+        // A burst inside a sequence has no owner to count its frames.
+        let burst = inside.any({ k => k.kind == .Burst })
+        if !inside.is_empty() && !burst { out.push(core.Node { effects: [sched.tests.image(.Primary)], ..sched.tests.seq_phase("", 1, inside.clone()) }) }
+        out.push(sched.tests.phase("", 1, [sched.tests.image(.Primary)], inside.clone()))
+    }
+    if bursts && n >= 1 {
+        for left in 0..n {
+            for base in rows(left, false) {
+                for held in rows(n - 1 - left, false) {
+                    let r = sched.tests.Roll { period: 2, cooldown: 1, min: 1, max: 2, den: 2 }
+                    out.push(sched.tests.burst("", 1, r, sched.tests.phase("", 1, [sched.tests.image(.Primary)], base.clone()), sched.tests.phase("", 1, [sched.tests.image(.Primary)], held.clone())))
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Gives every part a length: the lowest digit of `code` in base `top` to the first, and so on. What is left is returned.
+priv fn stretch(mut n: core.Node, code: u32, top: u32, cycle: u32) -> u32 {
+    let rest = code
+    if n.kind == .Burst {
+        // As the grammar makes it: as long as its owner.
+        n.length = cycle
+    } else if n.kind is .Action | .Phase {
+        n.length = 1 + rest % top
+        rest /= top
+    }
+    let owner = if n.kind == .Phase { n.length } else { cycle }
+    for i in 0..n.children.len() {
+        let kid = n.children[i].clone()
+        // A burst says how long its branches last.
+        rest = if n.kind == .Burst { stretch_inside(mut kid, rest, top, owner) } else { stretch(mut kid, rest, top, owner) }
+        n.children[i] = move kid
+    }
+    rest
+}
+
+priv fn stretch_inside(mut n: core.Node, code: u32, top: u32, cycle: u32) -> u32 {
+    let rest = code
+    for i in 0..n.children.len() {
+        let kid = n.children[i].clone()
+        rest = stretch(mut kid, rest, top, cycle)
+        n.children[i] = move kid
+    }
+    rest
+}
+
+/// Every version of `row` in cycles of up to `cycle` frames, with parts of up to `top`. Fewer versions than all of them if
+/// `every` is not 1.
+priv fn watch(row: Vec<core.Node>, cycles: [u32], top: u32, every: u32) -> Watch {
+    let versions: Vec<Tree> = []
+    for cycle in cycles {
+        let code: u32 = 0
+        loop {
+            let kids: Vec<core.Node> = []
+            let rest = code
+            for r in row {
+                let kid = r.clone()
+                rest = stretch(mut kid, rest, top, cycle)
+                kids.push(move kid)
+            }
+            if rest != 0 { break }
+            versions.push(compile(sched.tests.pattern(sched.tests.phase("p", cycle, [sched.tests.image(.Primary)], move kids))))
+            code += every
+        }
+    }
+    let steered = steerable(versions[0])
+    Watch { versions: move versions, steered: move steered, top }
+}
+
+priv fn describe(t: Tree) -> str {
+    let out = ""
+    for i in 0..t.len() { out.push("${type_name(t.kind(i))}(${t.length(i)})..${t.end(i)} ") }
+    out
+}
+
+/// Goes through every shape of `n` parts. Gives the shapes, the versions and the settings visited.
+priv fn go_through(n: u32, bursts: bool, cycles: [u32], top: u32, every: u32) -> (u64, u64, u64) needs { std.test.Asserts } {
+    let shapes: u64 = 0
+    let versions: u64 = 0
+    let settings: u64 = 0
+    for row in rows(n, bursts) {
+        if bursts && !row.any({ k => k.kind == .Burst }) { continue }
+        let w = watch(row, cycles, top, every)
+        shapes += 1
+        versions += w.versions.len()
+        let drawn = [describe(t) for t in w.versions]
+        let sp = verify.spec<Watch, Moment, Event>(move w)
+        let seen = sp.try_explore(.{ name: "shape $shapes" })
+        if seen.verdict is .Violated { detail, witness: .Trace { steps, root }, .. } { std.test.fail_msg("$detail from version $root after $steps in $drawn") }
+        seen.verdict.assert_proved()
+        settings += seen.space.states_len()
+    }
+    (shapes, versions, settings)
+}
+
+// Some three seconds each on a quiet computer. Larger ones were run once, with the same answer: three parts in cycles of 2
+// and 3 frames with any edit between them, four parts, and one part steered to 13 frames; 3.5 million settings together.
+
+test "every pattern of one part keeps every frame, whatever is steered or edited" {
+    let (shapes, _, settings) = go_through(1, false, [1, 2, 3, 4, 5, 12], 6, 1)
+    assert shapes == 2 && settings > 25_000
+}
+
+test "every pattern of two parts keeps every frame, whatever is steered or edited" {
+    let (shapes, _, settings) = go_through(2, false, [1, 4], 3, 1)
+    assert shapes == 8 && settings > 50_000
+}
+
+test "every pattern of three parts keeps every frame, whatever is steered or edited" {
+    let (shapes, versions, settings) = go_through(3, false, [3], 2, 1)
+    assert shapes == 40 && versions == 320 && settings > 100_000
+}
+
+test "every pattern of a burst and one more part keeps every frame, whatever chance decides" {
+    let (shapes, _, settings) = go_through(1, true, [1, 2, 3, 4, 5, 6, 7], 3, 1)
+    assert shapes == 1 && settings > 500
+    let (shapes, _, settings) = go_through(2, true, [4, 7], 3, 1)
+    assert shapes == 9 && settings > 50_000
+}
+
+test "every pattern of a burst and two more parts keeps every frame, whatever chance decides" {
+    let (shapes, _, settings) = go_through(3, true, [4], 2, 3)
+    assert shapes == 73 && settings > 50_000
+}
+
+test "going through every pattern notices a cut that is steered while it runs" {
+    let w = watch([sched.tests.action("", 1, [sched.tests.image(.Primary)])], [4], 3, 1)
+    w.hasty = true
+    verify.spec<Watch, Moment, Event>(move w).try_explore(.{ name: "hasty" }).verdict.assert_violated()
+}

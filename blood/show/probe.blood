@@ -33,7 +33,7 @@ pub fn main() -> u8 {
             if !done {
                 let files: u64 = 0
                 for t in f.catalog().themes { files += t.pictures.len() + t.clips.len() }
-                std.sys.Stdio.eprintln("opened $opened us, first pictures $first us, all ${since(start)} us in $updates updates, longest turn $longest us: ${f.catalog().themes.len()} themes, $files files, ${f.show().fps} fps")
+                std.sys.Stdio.eprintln("opened $opened us, first pictures $first us, all ${since(start)} us in $updates updates, longest turn $longest us: ${f.catalog().themes.len()} themes, $files files, ${f.show().fps.to_u64()} fps")
                 done = true
             }
             if since(start) > seconds * 1_000_000 { break }

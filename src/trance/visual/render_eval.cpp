@@ -22,46 +22,23 @@ namespace
 
   Image image_reg(const pattern::Registers& regs, const std::string& name)
   {
-    auto it = regs.images.find(name);
-    return it == regs.images.end() ? Image{} : it->second;
+    auto it = regs.captures.find(name);
+    return it == regs.captures.end() ? Image{} : it->second.image;
   }
 
   VisualRender::ThemeSlot image_slot_reg(const pattern::Registers& regs, const std::string& name)
   {
-    auto it = regs.image_slots.find(name);
-    if (it == regs.image_slots.end()) {
+    auto it = regs.captures.find(name);
+    if (it == regs.captures.end()) {
       return VisualRender::ThemeSlot::None;
     }
-    return it->second == pattern::Slot::Secondary ? VisualRender::ThemeSlot::Alternate
+    return it->second.requested_slot == pattern::Slot::Secondary ? VisualRender::ThemeSlot::Alternate
                                                   : VisualRender::ThemeSlot::Primary;
   }
 }
 
 namespace pattern
 {
-  std::vector<RenderStmt> default_render_block()
-  {
-    // Used when a pattern carries no render block: draw the "current" image with a
-    // progress-driven zoom, the spiral, and the current text -- so a pattern always
-    // renders something rather than a blank frame.
-    std::vector<RenderStmt> stmts;
-    RenderStmt image;
-    image.op = RenderStmt::Op::Image;
-    image.image_reg = "current";
-    image.zoom = "0.5 * root.progress";
-    stmts.push_back(image);
-    RenderStmt spiral;
-    spiral.op = RenderStmt::Op::Spiral;
-    stmts.push_back(spiral);
-    RenderStmt text;
-    text.op = RenderStmt::Op::Text;
-    text.origin = "0.75";
-    text.zoom = "0.75";
-    text.shadow_origin = "0.5 * root.progress";
-    text.shadow_zoom = "0.5 * root.progress";
-    stmts.push_back(text);
-    return stmts;
-  }
 
   void eval_render(const std::vector<RenderStmt>& stmts, VisualRender& api, const Registers& regs,
                    const NodeMap& nodes, const Cycler* root)
@@ -72,7 +49,7 @@ namespace pattern
       }
       switch (st.op) {
       case RenderStmt::Op::Spiral:
-        // Spiral speed is a curve-drivable render param (v3): advance the spiral phase by the
+        // Spiral speed is a curve-drivable render parameter: advance the spiral phase by the
         // per-frame speed before drawing, so `spiral speed (curve ...)` reads exactly like zoom.
         // ... but only once per FRAME, and by the playback time that frame covers: this
         // whole block is evaluated again for the second eye and again for the desktop
@@ -86,27 +63,6 @@ namespace pattern
                             eval_num(st.speed, 0.0, regs, nodes, root));
         }
         api.render_spiral();
-        break;
-      case RenderStmt::Op::AudioVolume:
-        // A curve/expr `volume` modulator: evaluated and applied every frame,
-        // the same shape as spiral speed. Clamped defensively -- Audio::set_theme_audio_volume
-        // also clamps, but keeping the render-side value sane avoids a stray >1/<0 number
-        // showing up in debug/logging paths that might read it before the clamp.
-        api.set_theme_audio_volume(
-            std::max(0.0f, std::min(1.0f, eval_num(st.speed, 0.0, regs, nodes, root))));
-        break;
-      case RenderStmt::Op::Warp:
-        // v3 wave warp: amp in zoom, wavelength in origin, speed in speed. Set once per frame;
-        // image draws later in the block read it. amp 0 => no displacement.
-        // Skipped outright on every pass after the frame's first: set_warp advances the
-        // wave's time base, so calling it per pass would animate two or three times too
-        // fast. The warp params it also latches are unchanged between the passes, so the
-        // first pass's values are still the right ones for the other passes' image draws.
-        if (api.render_mutations_enabled()) {
-          api.set_warp(eval_num(st.zoom, 0.0, regs, nodes, root),
-                       eval_num(st.origin, 0.2, regs, nodes, root),
-                       eval_num(st.speed, 0.0, regs, nodes, root));
-        }
         break;
       case RenderStmt::Op::Image: {
         Image image = image_reg(regs, st.image_reg);

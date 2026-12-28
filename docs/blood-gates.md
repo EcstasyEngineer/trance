@@ -1,0 +1,23 @@
+# Can the Blood version become the main branch?
+
+Each line is a yes or a no, answered by running it. All of them have to be yes. Anything answered no stays no, with a
+reason, until it is tried again. "The C++ version" is `main`, now v4.0, not the older `master`.
+
+| # | Question | Now |
+|---|---|---|
+| 1 | Does `trance.exe` start and play from a double-click, in an ordinary folder, an empty one, and one it cannot fully read? | no: not built yet |
+| 2 | Do the eight patterns look and move as they do in the C++ version, side by side? | no: only compared by draw calls |
+| 3 | Does it play for an hour at 4K, with large photos and video, without losing a frame while the computer has capacity to spare? | no: not built yet |
+| 4 | Does it stay within its memory limit, and run well on a computer with 2 GB? | no: not built yet |
+| 5 | Does the drone sound the same on headphones and on speakers? | no: measured, not listened to |
+| 6 | Do edits on disk show up while it plays, and is nothing the owner wrote ever overwritten? | no: works as a part, not yet in the player |
+| 7 | Does the theme hierarchy choose as it does in the C++ version? | no: being rebuilt |
+| 8 | Is WebM decoding at most 20 percent slower than libvpx, and still exact? | no: exact, but 1.5 to 2.4 times as long |
+| 9 | Does it work in a real headset? | no: finds the headset software by itself now, but never tried on one. The steps are in [headset-check.md](headset-check.md) |
+| 10 | Can someone run a session from another computer with `tist.exe`, and is it off until allowed? | no: being built |
+| 11 | Does `trance-render.exe` make an MP4 that looks and sounds like the show? | no: being built |
+| 12 | Does everything it needs come with it or with Windows? | no: the menus still ask for a runtime DLL |
+| 13 | Does it have what `main` has: v4 pattern files, theme changes by time, by chance or off, and the eight drones? | no: built from the older `master`, so none of these yet |
+| 14 | Has the owner used it for a week and not gone back? | no |
+
+Gates 2, 5, 9 and 14 need a person.

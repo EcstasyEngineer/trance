@@ -11,10 +11,15 @@ pub enum Eye { Left, Right }
 const QUAD_DISTANCE: f32 = 1.0
 const QUAD_WIDTH: f32 = 2.0
 
-/// The runtime's entry points for one instance, with the two words needed to name its errors.
+/// An image is normally free at once. A second without one means the runtime is stuck, and the desktop must go on.
+const IMAGE_WAIT: i64 = 1_000_000_000
+/// Not a code OpenXR has: an image that was not free within `IMAGE_WAIT`.
+const TIMED_OUT: i32 = -1000
+
+/// The runtime's entry points for one instance.
 @derive(Copy)
 struct Runtime {
-    instance: u64, to_string: u64
+    instance: u64
     poll_event: u64, create_session: u64, destroy_session: u64, begin_session: u64, end_session: u64
     create_space: u64, destroy_space: u64, enum_views: u64, enum_blend: u64, enum_formats: u64
     create_swapchain: u64, destroy_swapchain: u64, enum_images: u64
@@ -22,69 +27,55 @@ struct Runtime {
     wait_frame: u64, begin_frame: u64, end_frame: u64, gl_requirements: u64
 }
 
-/// Reported in the log already; the attach is over.
+/// Said in `why` already; the attach is over.
 @derive(Copy)
 struct Refused {}
 
-fn load_runtime(i: Instance, mut log: str) -> Runtime needs { Native } fails { Refused } {
+fn load_runtime(i: Instance, mut why: str) -> Runtime needs { Native } fails { Refused } {
     let r = Runtime {
-        instance: i.raw, to_string: i.to_string, poll_event: 0, create_session: 0, destroy_session: 0
+        instance: i.raw, poll_event: 0, create_session: 0, destroy_session: 0
         begin_session: 0, end_session: 0, create_space: 0, destroy_space: 0, enum_views: 0, enum_blend: 0
         enum_formats: 0, create_swapchain: 0, destroy_swapchain: 0, enum_images: 0, acquire: 0, wait_image: 0
         release: 0, wait_frame: 0, begin_frame: 0, end_frame: 0, gl_requirements: 0
     }
-    r.gl_requirements = r.load(i, c"xrGetOpenGLGraphicsRequirementsKHR", mut log)?
-    r.poll_event = r.load(i, c"xrPollEvent", mut log)?
-    r.create_session = r.load(i, c"xrCreateSession", mut log)?
-    r.destroy_session = r.load(i, c"xrDestroySession", mut log)?
-    r.begin_session = r.load(i, c"xrBeginSession", mut log)?
-    r.end_session = r.load(i, c"xrEndSession", mut log)?
-    r.create_space = r.load(i, c"xrCreateReferenceSpace", mut log)?
-    r.destroy_space = r.load(i, c"xrDestroySpace", mut log)?
-    r.enum_views = r.load(i, c"xrEnumerateViewConfigurationViews", mut log)?
-    r.enum_blend = r.load(i, c"xrEnumerateEnvironmentBlendModes", mut log)?
-    r.enum_formats = r.load(i, c"xrEnumerateSwapchainFormats", mut log)?
-    r.create_swapchain = r.load(i, c"xrCreateSwapchain", mut log)?
-    r.destroy_swapchain = r.load(i, c"xrDestroySwapchain", mut log)?
-    r.enum_images = r.load(i, c"xrEnumerateSwapchainImages", mut log)?
-    r.acquire = r.load(i, c"xrAcquireSwapchainImage", mut log)?
-    r.wait_image = r.load(i, c"xrWaitSwapchainImage", mut log)?
-    r.release = r.load(i, c"xrReleaseSwapchainImage", mut log)?
-    r.wait_frame = r.load(i, c"xrWaitFrame", mut log)?
-    r.begin_frame = r.load(i, c"xrBeginFrame", mut log)?
-    r.end_frame = r.load(i, c"xrEndFrame", mut log)?
+    r.gl_requirements = r.load(i, c"xrGetOpenGLGraphicsRequirementsKHR", mut why)?
+    r.poll_event = r.load(i, c"xrPollEvent", mut why)?
+    r.create_session = r.load(i, c"xrCreateSession", mut why)?
+    r.destroy_session = r.load(i, c"xrDestroySession", mut why)?
+    r.begin_session = r.load(i, c"xrBeginSession", mut why)?
+    r.end_session = r.load(i, c"xrEndSession", mut why)?
+    r.create_space = r.load(i, c"xrCreateReferenceSpace", mut why)?
+    r.destroy_space = r.load(i, c"xrDestroySpace", mut why)?
+    r.enum_views = r.load(i, c"xrEnumerateViewConfigurationViews", mut why)?
+    r.enum_blend = r.load(i, c"xrEnumerateEnvironmentBlendModes", mut why)?
+    r.enum_formats = r.load(i, c"xrEnumerateSwapchainFormats", mut why)?
+    r.create_swapchain = r.load(i, c"xrCreateSwapchain", mut why)?
+    r.destroy_swapchain = r.load(i, c"xrDestroySwapchain", mut why)?
+    r.enum_images = r.load(i, c"xrEnumerateSwapchainImages", mut why)?
+    r.acquire = r.load(i, c"xrAcquireSwapchainImage", mut why)?
+    r.wait_image = r.load(i, c"xrWaitSwapchainImage", mut why)?
+    r.release = r.load(i, c"xrReleaseSwapchainImage", mut why)?
+    r.wait_frame = r.load(i, c"xrWaitFrame", mut why)?
+    r.begin_frame = r.load(i, c"xrBeginFrame", mut why)?
+    r.end_frame = r.load(i, c"xrEndFrame", mut why)?
     r
 }
 
-fn Runtime.load(r: Runtime, i: Instance, name: std.ffi.CStr, mut log: str) -> u64 needs { Native } fails { Refused } {
+fn Runtime.load(r: Runtime, i: Instance, name: std.ffi.CStr, mut why: str) -> u64 needs { Native } fails { Refused } {
     let fp: u64 = 0
     let code = Native.get_proc(i.get_proc, i.raw, name, mut fp)
-    if code < 0 { r.step(code, "xrGetInstanceProcAddr(${name.to_str() ?? "?"})", mut log)? }
+    if code < 0 || fp == 0 { fail_with(mut why, "${name.to_str() ?? "a function"} is missing ($code)")? }
     fp
 }
 
-fn Runtime.result_name(r: Runtime, code: i32) -> str needs { Native } {
-    let name: [u8; 64] = [0; 64]
-    if r.instance != 0 && r.to_string != 0 && Native.result_to_string(r.to_string, r.instance, code, mut name) >= 0 {
-        return c_text(name)
-    }
-    plain_result(code)
+/// One call of an attach.
+fn Runtime.step(r: Runtime, code: i32, what: str, mut why: str) fails { Refused } {
+    if code < 0 { fail_with(mut why, "$what failed ($code)")? }
 }
 
-/// One call of an attach. Failures go to `log`, not stderr: an attach that fails repeats every five seconds and
-/// only the first is news.
-fn Runtime.step(r: Runtime, code: i32, what: str, mut log: str) needs { Native } fails { Refused } {
-    if code >= 0 { return }
-    log.push("$what failed: ${r.result_name(code)}\n")
+fn fail_with(mut why: str, text: str) fails { Refused } {
+    why = text.clone()
     fail Refused {}
-}
-
-/// One call after the attach. True when it succeeded.
-@inline
-fn Runtime.ok(r: Runtime, code: i32, what: str) -> bool needs { Native, std.sys.Stdio } {
-    if code >= 0 { return true }
-    std.sys.Stdio.eprintln("$what failed: ${r.result_name(code)}")
-    false
 }
 
 /// The GL and WGL calls an output makes, taken from the driver behind the current context.
@@ -158,118 +149,100 @@ linear struct Output {
     blend: i32 = 1
     /// Between xrBeginSession and xrEndSession.
     running: bool = false
-    /// Latched by the first failure; `update` reports it from then on.
-    detaching: bool = false
+    /// It has run, so losing it is worth a word.
+    worked: bool = false
+    /// Set by the first failure. No further frame call is made, and `update` reports it.
+    over: Option<End> = .None
+    share: Share = Share {}
     /// Both swapchains hold a released image, so the last frame can be shown again.
     has_content: bool = false
 }
 
-/// Binds to the GL context current on this thread. Destroys the instance on failure and returns the whole
-/// diagnosis; on success `log` gets the notes to print.
-fn attach(move v: Verdict, gl: Option<Gl>, mut log: str) -> Option<Output> needs { Native, std.Unsafe, std.sys.Stdio } {
-    let Verdict { instance, system, .. } = move v
+linear enum Attached { Yes(Output), No(Instance) }
+
+/// Binds to the GL context current on this thread. On failure `why` says what happened and the instance comes back;
+/// on success `why` describes the headset.
+fn attach(move i: Instance, system: u64, gl: Option<Gl>, mut why: str) -> Attached needs { Native, std.Unsafe } {
     let loaded: Option<(Runtime, Gl)> = try {
-        let xr = load_runtime(instance, mut log)?
+        let xr = load_runtime(i, mut why)?
         let .Some(g) = gl else {
-            log.push("no current WGL context for OpenXR session\n")
+            why = "there is no OpenGL window to show"
             fail Refused {}
         }
         Option.Some((xr, g))
     } catch { Refused {} => .None }
-    let .Some(l) = loaded else {
-        let _ = instance.destroy()
-        return .None
-    }
-    let o = Output { instance: move instance, xr: l.0, gl: l.1, fbos: [] }
-    let built = try { o.build(system, mut log)?; true } catch { Refused {} => false }
-    if built { return .Some(move o) }
-    o.destroy()
-    .None
+    let .Some(l) = loaded else { return .No(move i) }
+    let o = Output { instance: move i, xr: l.0, gl: l.1, fbos: [] }
+    let built = try { o.build(system, mut why)?; true } catch { Refused {} => false }
+    if built { .Yes(move o) } else { .No(o.destroy()) }
 }
 
-fn Output.build(mut o: Output, system: u64, mut log: str) needs { Native, std.Unsafe } fails { Refused } {
+fn Output.build(mut o: Output, system: u64, mut why: str) needs { Native, std.Unsafe } fails { Refused } {
     let xr = o.xr
     // First, because a conformant runtime refuses xrCreateSession until it has been asked.
     let range = GraphicsRequirements { kind: TYPE_GRAPHICS_REQUIREMENTS_GL, pad: 0, next: 0, min: 0, max: 0 }
-    xr.step(Native.gl_requirements(xr.gl_requirements, xr.instance, system, mut range), "xrGetOpenGLGraphicsRequirementsKHR", mut log)?
+    xr.step(Native.gl_requirements(xr.gl_requirements, xr.instance, system, mut range), "xrGetOpenGLGraphicsRequirementsKHR", mut why)?
     let (major, minor) = o.gl.version()
     let version = make_version(major, minor)
-    log.push("OpenGL context: $major.$minor (OpenXR runtime accepts ${version_major(range.min)}.${version_minor(range.min)} to ${version_major(range.max)}.${version_minor(range.max)})\n")
-    if major == 0 {
-        log.push("couldn't determine the OpenGL context version; refusing to create an OpenXR session against an unknown context\n")
-        fail Refused {}
-    }
-    if version < range.min {
-        log.push("OpenGL context is below the OpenXR runtime's minimum; not creating a session\n")
-        fail Refused {}
-    }
-    if version > range.max {
-        log.push("OpenGL context is above the OpenXR runtime's maximum tested version; continuing, but this is the first thing to suspect if the session fails\n")
-    }
+    if version < range.min { fail_with(mut why, "it needs OpenGL ${version_major(range.min)}.${version_minor(range.min)} and this is $major.$minor")? }
+    // Above `range.max` is only untested.
 
     let binding = native_alloc(std.mem.size_of<GraphicsBinding>())
     std.ffi.MutPtr.from_raw<GraphicsBinding>(binding).write(GraphicsBinding { kind: TYPE_GRAPHICS_BINDING_WIN32, pad: 0, next: 0, dc: o.gl.dc, rc: o.gl.rc })
     let session = SessionCreateInfo { kind: TYPE_SESSION_CREATE_INFO, pad: 0, next: binding, flags: 0, system }
     let created = Native.create_session(xr.create_session, xr.instance, session, mut o.session)
     native_free(binding)
-    xr.step(created, "xrCreateSession", mut log)?
+    xr.step(created, "xrCreateSession", mut why)?
 
     // Quads posed in VIEW space ride the head, which is the whole head-lock.
     let space = SpaceCreateInfo { kind: TYPE_REFERENCE_SPACE_CREATE_INFO, pad: 0, next: 0, space: REFERENCE_SPACE_VIEW, pose: Pose {} }
-    xr.step(Native.create_space(xr.create_space, o.session, space, mut o.space), "xrCreateReferenceSpace", mut log)?
+    xr.step(Native.create_space(xr.create_space, o.session, space, mut o.space), "xrCreateReferenceSpace", mut why)?
 
     let n: u32 = 0
-    xr.step(Native.count_config(xr.enum_views, xr.instance, system, PRIMARY_STEREO, 0, mut n, 0), "xrEnumerateViewConfigurationViews", mut log)?
+    xr.step(Native.count_config(xr.enum_views, xr.instance, system, PRIMARY_STEREO, 0, mut n, 0), "xrEnumerateViewConfigurationViews", mut why)?
     let blank = View { kind: TYPE_VIEW_CONFIGURATION_VIEW, pad: 0, next: 0, width: 0, max_width: 0, height: 0, max_height: 0, samples: 0, max_samples: 0 }
     let views: Vec<View> = Vec.filled(n.to_u64(), blank)
-    xr.step(Native.list_views(xr.enum_views, xr.instance, system, PRIMARY_STEREO, n, mut n, mut views), "xrEnumerateViewConfigurationViews", mut log)?
-    if views.is_empty() { fail Refused {} }
+    xr.step(Native.list_views(xr.enum_views, xr.instance, system, PRIMARY_STEREO, n, mut n, mut views), "xrEnumerateViewConfigurationViews", mut why)?
+    if views.is_empty() { fail_with(mut why, "it has no eyes")? }
     o.width = views[0].width
     o.height = views[0].height
 
-    xr.step(Native.count_config(xr.enum_blend, xr.instance, system, PRIMARY_STEREO, 0, mut n, 0), "xrEnumerateEnvironmentBlendModes", mut log)?
+    xr.step(Native.count_config(xr.enum_blend, xr.instance, system, PRIMARY_STEREO, 0, mut n, 0), "xrEnumerateEnvironmentBlendModes", mut why)?
     let blends: Vec<i32> = Vec.filled(n.to_u64(), 1)
-    xr.step(Native.list_blend(xr.enum_blend, xr.instance, system, PRIMARY_STEREO, n, mut n, mut blends), "xrEnumerateEnvironmentBlendModes", mut log)?
-    if blends.is_empty() { fail Refused {} }
+    xr.step(Native.list_blend(xr.enum_blend, xr.instance, system, PRIMARY_STEREO, n, mut n, mut blends), "xrEnumerateEnvironmentBlendModes", mut why)?
+    if blends.is_empty() { fail_with(mut why, "it has no way to blend")? }
     o.blend = blends[0]
 
-    xr.step(Native.list(xr.enum_formats, o.session, 0, mut n, 0), "xrEnumerateSwapchainFormats", mut log)?
+    xr.step(Native.list(xr.enum_formats, o.session, 0, mut n, 0), "xrEnumerateSwapchainFormats", mut why)?
     let formats: Vec<i64> = Vec.filled(n.to_u64(), 0)
-    xr.step(Native.list_formats(xr.enum_formats, o.session, n, mut n, mut formats), "xrEnumerateSwapchainFormats", mut log)?
-    if formats.is_empty() { fail Refused {} }
-    let format = pick_format(formats, mut log)
+    xr.step(Native.list_formats(xr.enum_formats, o.session, n, mut n, mut formats), "xrEnumerateSwapchainFormats", mut why)?
+    if formats.is_empty() { fail_with(mut why, "it has no picture format")? }
+    let format = pick_format(formats)
 
     for eye in 0..2u64 {
         let info = SwapchainCreateInfo {
             kind: TYPE_SWAPCHAIN_CREATE_INFO, pad: 0, next: 0, flags: 0, usage: SWAPCHAIN_USAGE, format, samples: 1
             width: o.width, height: o.height, faces: 1, array_size: 1, mips: 1
         }
-        xr.step(Native.create_swapchain(xr.create_swapchain, o.session, info, mut o.swapchain[eye]), "xrCreateSwapchain", mut log)?
-        xr.step(Native.list(xr.enum_images, o.swapchain[eye], 0, mut n, 0), "xrEnumerateSwapchainImages", mut log)?
+        xr.step(Native.create_swapchain(xr.create_swapchain, o.session, info, mut o.swapchain[eye]), "xrCreateSwapchain", mut why)?
+        xr.step(Native.list(xr.enum_images, o.swapchain[eye], 0, mut n, 0), "xrEnumerateSwapchainImages", mut why)?
         let images: Vec<SwapchainImage> = Vec.filled(n.to_u64(), SwapchainImage { kind: TYPE_SWAPCHAIN_IMAGE_GL, pad: 0, next: 0, texture: 0, pad2: 0 })
-        xr.step(Native.list_images(xr.enum_images, o.swapchain[eye], n, mut n, mut images), "xrEnumerateSwapchainImages", mut log)?
+        xr.step(Native.list_images(xr.enum_images, o.swapchain[eye], n, mut n, mut images), "xrEnumerateSwapchainImages", mut why)?
         if eye == 1 { o.right = o.fbos.len() }
         for image in images {
-            if !o.wrap(image.texture) {
-                log.push("framebuffer failed\n")
-                fail Refused {}
-            }
+            if !o.wrap(image.texture) { fail_with(mut why, "its pictures cannot be drawn into")? }
         }
     }
     o.layers = native_alloc(std.mem.size_of<Layers>())
     let quad = std.mem.size_of<Quad>()
     std.ffi.MutPtr.from_raw<Layers>(o.layers).write(Layers { quads: [o.quad(0), o.quad(1)], pointers: [o.layers, o.layers + quad] })
+    why = "${o.width}x${o.height} for each eye, format $format"
 }
 
 /// An sRGB format lets the pipeline's gamma-encoded bytes through untouched. Plain RGBA8 is taken as linear and
 /// encoded again, which washes the picture out.
-fn pick_format(formats: Vec<i64>, mut log: str) -> i64 {
-    if formats.contains(GL_SRGB8_ALPHA8) { return GL_SRGB8_ALPHA8 }
-    if formats.contains(GL_RGBA8) {
-        log.push("OpenXR runtime offers no GL_SRGB8_ALPHA8 swapchain; falling back to GL_RGBA8 (colours may look washed out)\n")
-        return GL_RGBA8
-    }
-    log.push("OpenXR runtime offers neither GL_SRGB8_ALPHA8 nor GL_RGBA8; using format ${formats[0]}\n")
+fn pick_format(formats: Vec<i64>) -> i64 {
+    for want in [GL_SRGB8_ALPHA8, GL_RGBA8] { if formats.contains(want) { return want } }
     formats[0]
 }
 
@@ -295,62 +268,59 @@ fn Output.quad(o: Output, eye: u64) -> Quad {
     }
 }
 
-/// Needs the GL context of `attach` current. Safe on an output that was only partly built.
-fn Output.destroy(move o: Output) needs { Native, std.sys.Stdio } {
+/// Needs the GL context of `attach` current. Safe on an output that was only partly built. The instance is left for
+/// the looking thread, because closing one can take seconds.
+fn Output.destroy(move o: Output) -> Instance needs { Native } {
     let Output { instance, xr, gl, session, space, swapchain, fbos, layers, .. } = move o
-    for id in fbos { Native.gl_delete(gl.delete, 1, id) }
+    Native.gl_delete(gl.delete, fbos.len().to_i32(), fbos)
     // The textures belong to the runtime and go with their swapchains.
-    for s in swapchain {
-        if s != 0 { let _ = xr.ok(Native.with_handle(xr.destroy_swapchain, s), "xrDestroySwapchain") }
-    }
-    if space != 0 { let _ = xr.ok(Native.with_handle(xr.destroy_space, space), "xrDestroySpace") }
-    if session != 0 { let _ = xr.ok(Native.with_handle(xr.destroy_session, session), "xrDestroySession") }
+    for s in swapchain { if s != 0 { let _ = Native.with_handle(xr.destroy_swapchain, s) } }
+    if space != 0 { let _ = Native.with_handle(xr.destroy_space, space) }
+    if session != 0 { let _ = Native.with_handle(xr.destroy_session, session) }
     if layers != 0 { native_free(layers) }
-    let code = instance.destroy()
-    if code < 0 { std.sys.Stdio.eprintln("xrDestroyInstance failed: ${plain_result(code)}") }
+    move instance
 }
 
-/// Every failure ends here. One line per detach: a wedged runtime can fail every call of every frame.
-fn Output.request_detach(mut o: Output, what: str) needs { std.sys.Stdio } {
-    if o.detaching { return }
-    o.detaching = true
-    std.sys.Stdio.eprintln("OpenXR $what; detaching the headset output (the desktop keeps playing, and trance re-attaches when the runtime returns)")
+/// True when the call succeeded. The first that does not ends the session.
+@inline
+fn Output.ok(mut o: Output, code: i32, call: Call) -> bool {
+    if code >= 0 { return true }
+    if o.over is .None { o.over = .Some(.Failed { call, code }) }
+    false
 }
 
 /// Drains the runtime's events. False when the output has to be destroyed.
-fn Output.update(mut o: Output) -> bool needs { Native, std.sys.Stdio } {
-    let xr = o.xr
-    while !o.detaching {
+fn Output.update(mut o: Output) -> bool needs { Native } {
+    while o.over is .None {
         let e = Event { kind: TYPE_EVENT_DATA_BUFFER, pad: 0, next: 0, session: 0, state: 0, pad2: 0, time: 0, rest: [0; 3976] }
-        let code = Native.poll_event(xr.poll_event, xr.instance, mut e)
+        let code = Native.poll_event(o.xr.poll_event, o.xr.instance, mut e)
         if code == EVENT_UNAVAILABLE { return true }
-        if !xr.ok(code, "xrPollEvent") {
-            // Session changes can no longer be seen, so this is as good as losing the instance.
-            o.request_detach("event polling failed")
-        } else if e.kind == TYPE_INSTANCE_LOSS_PENDING {
-            o.request_detach("instance loss pending")
-        } else if e.kind == TYPE_SESSION_STATE_CHANGED {
-            o.react(e.state)
-        }
+        // Without events, session changes can no longer be seen, so this is as good as losing the instance.
+        if !o.ok(code, .xrPollEvent) { break }
+        if e.kind == TYPE_INSTANCE_LOSS_PENDING { o.over = .Some(.Lost) }
+        if e.kind == TYPE_SESSION_STATE_CHANGED { o.react(e.state) }
     }
     false
 }
 
-fn Output.react(mut o: Output, state: i32) needs { Native, std.sys.Stdio } {
-    let xr = o.xr
+fn Output.react(mut o: Output, state: i32) needs { Native } {
     match reaction(state) {
         .Ignore => ()
         .Begin => {
             let info = SessionBeginInfo { kind: TYPE_SESSION_BEGIN_INFO, pad: 0, next: 0, views: PRIMARY_STEREO, pad2: 0 }
-            o.running = xr.ok(Native.begin_session(xr.begin_session, o.session, info), "xrBeginSession")
-            if !o.running { o.request_detach("session failed to begin") }
+            let code = Native.begin_session(o.xr.begin_session, o.session, info)
+            o.running = o.ok(code, .xrBeginSession)
+            if o.running { o.worked = true }
+            o.share = Share {}
         }
         .End => {
             // The acknowledgement is mandatory. Without it the session is dead and no event will ever say so.
-            if !xr.ok(Native.with_handle(xr.end_session, o.session), "xrEndSession") { o.request_detach("session end failed") }
+            let code = Native.with_handle(o.xr.end_session, o.session)
+            let _ = o.ok(code, .xrEndSession)
             o.running = false
         }
-        .Detach => o.request_detach(if state == 8 { "session exited at the runtime's request" } else { "session loss pending" })
+        .Lost => o.over = .Some(.Lost)
+        .Leave => o.over = .Some(.Asked)
     }
 }
 
@@ -359,38 +329,34 @@ enum Begun { Frame { display_time: i64, wanted: bool }, NotPaced, NotBegun }
 
 /// xrWaitFrame blocks to the runtime's pacing point, so it is the only pacer while a session runs. A failed frame
 /// call is the one sign a dead session gives.
-fn Output.begin_frame(mut o: Output) -> Begun needs { Native, std.sys.Stdio } {
+fn Output.begin_frame(mut o: Output) -> Begun needs { Native } {
     // The frame that failed may still be open; `update` is about to tear all of this down.
-    if o.detaching { return .NotPaced }
+    if !(o.over is .None) { return .NotPaced }
     let xr = o.xr
     let state = FrameState { kind: TYPE_FRAME_STATE, pad: 0, next: 0, display_time: 0, period: 0, should_render: 0, pad2: 0 }
-    if !xr.ok(Native.wait_frame(xr.wait_frame, o.session, Info { kind: TYPE_FRAME_WAIT_INFO }, mut state), "xrWaitFrame") {
-        o.request_detach("frame wait failed")
-        return .NotPaced
-    }
+    let code = Native.wait_frame(xr.wait_frame, o.session, Info { kind: TYPE_FRAME_WAIT_INFO }, mut state)
+    if !o.ok(code, .xrWaitFrame) { return .NotPaced }
+    o.share.frame(state.display_time, state.period)
     // XR_FRAME_DISCARDED is a success code.
-    if !xr.ok(Native.with_info(xr.begin_frame, o.session, Info { kind: TYPE_FRAME_BEGIN_INFO }), "xrBeginFrame") {
-        o.request_detach("frame begin failed")
-        return .NotBegun
-    }
+    let begun = Native.with_info(xr.begin_frame, o.session, Info { kind: TYPE_FRAME_BEGIN_INFO })
+    if !o.ok(begun, .xrBeginFrame) { return .NotBegun }
     .Frame { display_time: state.display_time, wanted: state.should_render == 1 }
 }
 
 /// A begun frame must be ended. `show` submits the quads; without it the headset goes empty.
-fn Output.end_frame(mut o: Output, display_time: i64, show: bool) -> bool needs { Native, std.sys.Stdio } {
+fn Output.end_frame(mut o: Output, display_time: i64, show: bool) -> bool needs { Native } {
     let xr = o.xr
     let info = FrameEndInfo {
         kind: TYPE_FRAME_END_INFO, pad: 0, next: 0, display_time, blend: o.blend
         layer_count: if show { 2 } else { 0 }
         layers: if show { o.layers + 2 * std.mem.size_of<Quad>() } else { 0 }
     }
-    if xr.ok(Native.end_frame(xr.end_frame, o.session, info), "xrEndFrame") { return true }
-    o.request_detach("frame submission failed")
-    false
+    let code = Native.end_frame(xr.end_frame, o.session, info)
+    o.ok(code, .xrEndFrame)
 }
 
 /// Draws and submits one frame. Only while `running`.
-fn Output.render(mut o: Output, draw: (Eye, u32) -> ()) needs { Native, std.sys.Stdio } {
+fn Output.render(mut o: Output, draw: (Eye, u32) -> ()) needs { Native } {
     let .Frame { display_time, wanted } = o.begin_frame() else { return }
     let drawn = wanted && o.draw_eyes(draw)
     // A frame the runtime refused is not one to show again.
@@ -398,25 +364,22 @@ fn Output.render(mut o: Output, draw: (Eye, u32) -> ()) needs { Native, std.sys.
 }
 
 /// Draws both eyes into their swapchains. False when either is unusable, and then nothing may be submitted.
-fn Output.draw_eyes(mut o: Output, draw: (Eye, u32) -> ()) -> bool needs { Native, std.sys.Stdio } {
+fn Output.draw_eyes(mut o: Output, draw: (Eye, u32) -> ()) -> bool needs { Native } {
     let xr = o.xr
     let gl = o.gl
     // How many eyes hold an image that must be released.
     let held: u64 = 0
     for eye in 0..2u64 {
         let index: u32 = 0
-        if !xr.ok(Native.acquire_image(xr.acquire, o.swapchain[eye], Info { kind: TYPE_IMAGE_ACQUIRE_INFO }, mut index), "xrAcquireSwapchainImage") {
-            // Every code this returns describes a broken session, so trying again would leave a black headset that
-            // still claims to be attached.
-            o.request_detach("swapchain acquire failed")
-            break
-        }
-        let wait = ImageWaitInfo { kind: TYPE_IMAGE_WAIT_INFO, pad: 0, next: 0, timeout: std.i64.MAX }
-        if !xr.ok(Native.wait_image(xr.wait_image, o.swapchain[eye], wait), "xrWaitSwapchainImage") {
-            // An image can only be released after a successful wait, so this one is lost for good.
-            o.request_detach("swapchain wait failed (the swapchain is wedged)")
-            break
-        }
+        // Every code this fails with describes a broken session, so trying again would leave a black headset that
+        // still claims to be attached.
+        let got = Native.acquire_image(xr.acquire, o.swapchain[eye], Info { kind: TYPE_IMAGE_ACQUIRE_INFO }, mut index)
+        if !o.ok(got, .xrAcquireSwapchainImage) { break }
+        let wait = ImageWaitInfo { kind: TYPE_IMAGE_WAIT_INFO, pad: 0, next: 0, timeout: IMAGE_WAIT }
+        let code = Native.wait_image(xr.wait_image, o.swapchain[eye], wait)
+        // An image can only be released after a successful wait, so this one is lost for good. Running out of time is
+        // a success code.
+        if !o.ok(if code == TIMEOUT_EXPIRED { TIMED_OUT } else { code }, .xrWaitSwapchainImage) { break }
         held += 1
         let framebuffer = o.fbos[if eye == 0 { index.to_u64() } else { o.right + index.to_u64() }]
         Native.gl_bind(gl.bind, GL_FRAMEBUFFER, framebuffer)
@@ -429,10 +392,8 @@ fn Output.draw_eyes(mut o: Output, draw: (Eye, u32) -> ()) -> bool needs { Nativ
     }
     let ready = held == 2
     for eye in 0..held {
-        if !xr.ok(Native.with_info(xr.release, o.swapchain[eye], Info { kind: TYPE_IMAGE_RELEASE_INFO }), "xrReleaseSwapchainImage") {
-            o.request_detach("swapchain release failed (the swapchain is wedged)")
-            ready = false
-        }
+        let code = Native.with_info(xr.release, o.swapchain[eye], Info { kind: TYPE_IMAGE_RELEASE_INFO })
+        if !o.ok(code, .xrReleaseSwapchainImage) { ready = false }
     }
     ready
 }
@@ -440,7 +401,7 @@ fn Output.draw_eyes(mut o: Output, draw: (Eye, u32) -> ()) -> bool needs { Nativ
 /// The frame a running session is owed when nothing was drawn. `blank` empties the headset; otherwise the last
 /// frame is shown again, since submitting nothing between two visual frames would strobe. False when the call did
 /// not pace the loop.
-fn Output.idle(mut o: Output, blank: bool) -> bool needs { Native, std.sys.Stdio } {
+fn Output.idle(mut o: Output, blank: bool) -> bool needs { Native } {
     match o.begin_frame() {
         .NotPaced => false
         .NotBegun => true

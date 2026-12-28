@@ -1,0 +1,174 @@
+/// What the OpenXR loader does for a plain application, so that no openxr_loader.dll is needed: find the active
+/// runtime, read its manifest, load the vendor's library and agree on versions with it. After that every function
+/// comes from the runtime's own xrGetInstanceProcAddr. The steps and checks are those of the Khronos loader 1.1.
+///
+/// The loader would also load API layers, which are other programs' hooks. They are not supported.
+///
+/// All of it runs on the looking thread.
+namespace xr
+
+/// The parts of a runtime manifest that matter. `library` is ready for LoadLibrary.
+@derive(Eq, Show)
+struct Manifest { library: str, negotiate: str, steamvr: bool }
+
+/// A loaded runtime. `module` is freed when nothing uses it any more.
+@derive(Copy)
+struct Opened { module: u64, get_proc: u64 }
+
+fn wide(s: str) -> Vec<u16> {
+    let w = std.utf16.utf8_to_utf16(s)
+    w.push(0)
+    w
+}
+
+/// XR_RUNTIME_JSON, then the registry. Read only: choosing the runtime is the user's business.
+fn active_manifest() -> Option<str> needs { Native, std.Unsafe } {
+    let named = Vec.filled<u16>(32768, 0)
+    let n = Native.get_env(wide("XR_RUNTIME_JSON"), mut named, 32768).to_u64()
+    if n > 0 && n < named.len() && !is_elevated() { return .Some(std.utf16.utf16_to_utf8_lossy(named[..n])) }
+    let value = Vec.filled<u16>(1024, 0)
+    let size: u32 = 2048
+    // HKEY_LOCAL_MACHINE only, as the loader does. RRF_RT_REG_SZ also takes an expandable string, and expands it.
+    if Native.reg_get(0xFFFF_FFFF_8000_0002, wide("SOFTWARE\\Khronos\\OpenXR\\1"), wide("ActiveRuntime"), 2, 0, mut value, mut size) != 0 { return .None }
+    let len = for i in 0..value.len() { if value[i] == 0 { break i } } else { value.len() }
+    if len == 0 { .None } else { .Some(std.utf16.utf16_to_utf8_lossy(value[..len])) }
+}
+
+/// Above medium integrity. An elevated program must not load a library that an ordinary one can name.
+fn is_elevated() -> bool needs { Native, std.Unsafe } {
+    let token: u64 = 0
+    // GetCurrentProcess is always -1, and TOKEN_QUERY is 8.
+    if Native.open_token(std.u64.MAX, 8, mut token) == 0 { return false }
+    // TOKEN_MANDATORY_LABEL, whose identifier ends in the level.
+    let size: u32 = 128
+    let label = native_alloc(128)
+    let known = Native.token_info(token, 25, label, size, mut size) != 0
+    let _ = Native.close_handle(token)
+    let level: u32 = 0
+    if known {
+        let sid = std.ffi.Ptr.from_raw<u64>(label).read()
+        let parts = std.ffi.Ptr.from_raw<u8>(sid + 1).read().to_u64()
+        if parts > 0 { level = std.ffi.Ptr.from_raw<u32>(sid + 8 + 4 * (parts - 1)).read() }
+    }
+    native_free(label)
+    level > 0x2000
+}
+
+/// The whole of a small file. Shared for everything, so that an installer at work is not disturbed.
+fn read_small(path: str) -> Option<Vec<u8>> needs { Native } {
+    let file = Native.create_file(wide(path), 0x8000_0000, 7, 0, 3, 0, 0)
+    if file == std.u64.MAX { return .None }
+    let bytes = Vec.filled<u8>(65536, 0)
+    let got: u32 = 0
+    let ok = Native.read_file(file, mut bytes, 65536, mut got, 0) != 0
+    let _ = Native.close_handle(file)
+    if !ok || got.to_u64() == bytes.len() { return .None }
+    bytes.truncate(got.to_u64())
+    .Some(move bytes)
+}
+
+/// `path` is the manifest's own, from the root of its drive, for a library named relative to it.
+fn parse_manifest(text: str, path: str) -> Option<Manifest> {
+    let root = std.json.Value.parse(if text.starts_with("\u{FEFF}") { text[3..] } else { text }) catch { std.json.Bad { .. } => return .None }
+    if (string_at(root, "file_format_version") ?? "") != "1.0.0" { return .None }
+    let .Some(runtime) = root.get_view("runtime") else { return .None }
+    let library = string_at(runtime, "library_path")?
+    // A bare name is looked up as Windows does for any library.
+    let bare = !library.contains("\\") && !library.contains("/")
+    if !bare && !is_absolute(library) {
+        let end = std.num.max(last_of(path, '\\'), last_of(path, '/'))
+        library = "${path[..end]}$library"
+    }
+    let negotiate = "xrNegotiateLoaderRuntimeInterface"
+    if runtime.get_view("functions") is .Some(renamed) {
+        if string_at(renamed, negotiate) is .Some(name) { negotiate = move name }
+    }
+    let steamvr = runtime.get_view("VALVE_runtime_is_steamvr") is .Some(v) && v is .Bool(true)
+    .Some(Manifest { library: move library, negotiate: move negotiate, steamvr })
+}
+
+fn string_at(object: std.json.Value, key: str) -> Option<str> {
+    match object.get_view(key) { .Some(.Str(s)) => .Some(s.clone()), _ => .None }
+}
+
+/// One past the last `c`, or 0.
+fn last_of(s: str, c: u8) -> u64 {
+    let at: u64 = 0
+    for i in 0..s.len() { if s.byte(i) == c { at = i + 1 } }
+    at
+}
+
+fn is_absolute(p: str) -> bool {
+    p.starts_with("\\\\") || p.starts_with("//") || (p.len() > 2 && p.byte(1) == ':' && (p.byte(2) == '\\' || p.byte(2) == '/'))
+}
+
+/// `path` from the root of its drive.
+fn whole_path(path: str) -> str needs { Native } {
+    let full = Vec.filled<u16>(32768, 0)
+    let n = Native.full_path(wide(path), 32768, mut full, 0).to_u64()
+    if n == 0 || n >= full.len() { path.clone() } else { std.utf16.utf16_to_utf8_lossy(full[..n]) }
+}
+
+/// Merely asking SteamVR whether there is a headset starts SteamVR, headset or not, and brings it back five seconds
+/// after someone closes it. So it is only asked while it runs. Other runtimes are services that answer quietly.
+fn steamvr_is_running() -> bool needs { Native } { is_running("vrserver.exe") }
+
+fn is_running(program: str) -> bool needs { Native } {
+    let all = Native.snapshot(2, 0)
+    if all == std.u64.MAX { return false }
+    let e = ProcessEntry { size: std.mem.size_of<ProcessEntry>().to_u32(), usage: 0, id: 0, pad: 0, heap: 0, module: 0, threads: 0, parent: 0, priority: 0, flags: 0, name: [0; 260] }
+    let more = Native.first_process(all, mut e) != 0
+    let found = false
+    while more && !found {
+        found = is_named(e.name, program)
+        more = Native.next_process(all, mut e) != 0
+    }
+    let _ = Native.close_handle(all)
+    found
+}
+
+/// Whether the C string in `units` is `name`, which is lower case ASCII, in any case.
+fn is_named(units: [u16], name: str) -> bool {
+    for i in 0..name.len() {
+        let c = units[i]
+        if (if c >= 'A' && c <= 'Z' { c + 32 } else { c }) != name.byte(i).to_u16() { return false }
+    }
+    units[name.len()] == 0
+}
+
+fn open_runtime(m: Manifest, mut look: Look) -> Option<Opened> needs { Native } {
+    let path = wide(m.library)
+    let module = Native.load_library(path, 0, 0)
+    if module == 0 {
+        look.code = Native.last_error().to_i32()
+        // ERROR_MOD_NOT_FOUND on a file that is there: something beside it is what is missing. An attribute word of
+        // all ones is no file, and bit 4 is a folder.
+        if look.code == 126 && (Native.file_attributes(path) & 0x10) == 0 {
+            // LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
+            module = Native.load_library(path, 0, 0x1100)
+        }
+    }
+    if module == 0 { look.answer = .NoLibrary; return .None }
+    provide { std.mem.Arena } {
+        let entry = match (try std.ffi.CStr.from_str(m.negotiate)).ok() { .Some(name) => Native.proc_address(module, name), .None => 0 }
+        look.code = -2
+        if entry != 0 {
+            if negotiate(entry, mut look.code) is .Some(get_proc) { return .Some(Opened { module, get_proc }) }
+        }
+    }
+    look.answer = .NotNegotiated
+    let _ = Native.free_library(module)
+    .None
+}
+
+/// The runtime's `xrGetInstanceProcAddr`, if it speaks interface version 1 and any OpenXR 1.x.
+fn negotiate(entry: u64, mut code: i32) -> Option<u64> needs { Native } {
+    let us = LoaderInfo { kind: 1, version: 1, size: std.mem.size_of<LoaderInfo>(), min_interface: 1, max_interface: 1, min_api: 0x0001_0000_0000_0000, max_api: 0x0001_03FF_0000_0FFF }
+    let them = RuntimeRequest { kind: 3, version: 1, size: std.mem.size_of<RuntimeRequest>(), interface: 0, pad: 0, api: 0, get_proc: 0 }
+    code = Native.negotiate(entry, us, mut them)
+    if code < 0 { return .None }
+    // XR_ERROR_FILE_CONTENTS_INVALID
+    code = -33
+    if them.get_proc == 0 || them.interface != 1 || version_major(them.api) != 1 { return .None }
+    .Some(them.get_proc)
+}

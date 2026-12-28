@@ -127,12 +127,12 @@ pub fn open(path: str, move options: Options) -> Folder needs { std.sys.Fs, std.
         last_file += 1
         builtin.push(Pattern { id: last_file, rev: 1, name: b.name.clone(), weight: 0, source: b.source.clone() })
     }
+    // Listening starts first, so nothing that changes during the first look is missed.
+    let watch = start_watch(root)
     let f = Folder {
-        root, file, check: options.check, builtin, last_file, ids: Map.new(), layer: nothing(), show: live.Show {}
+        root, watch: move watch, file, check: options.check, builtin, last_file, ids: Map.new(), layer: nothing(), show: live.Show {}
         dirs: [Dir { name: "", up: ROOT, here: true, dirty: true }]
     }
-    // Listening starts first, so nothing that changes during the first look is missed.
-    f.watch = start_watch(f.root)
     let now = std.sys.Clock.now()
     f.beat = now + BEAT
     look(mut f, Job { dir: ROOT, deep: false }, now)
@@ -190,6 +190,11 @@ pub fn Folder.poll(mut f: Folder) -> Option<Update> needs { std.sys.Fs, std.sys.
     settle(mut f)
 }
 
+/// Listens with `watch` from now on.
+priv fn keep(mut f: Folder, move watch: Option<Watch>) needs { std.sys.Fs } {
+    if std.mem.replace(mut f.watch, move watch) is .Some(old) { end_watch(move old) }
+}
+
 priv fn listen(mut f: Folder, now: u64) needs { std.sys.Fs, Disk } {
     let paths: Vec<Touched> = []
     let beat = now >= f.beat
@@ -202,7 +207,7 @@ priv fn listen(mut f: Folder, now: u64) needs { std.sys.Fs, Disk } {
             // Look for it straight away.
             beat = true
         } else {
-            f.watch = .Some(move w)
+            keep(mut f, .Some(move w))
         }
         for t in paths {
             // A folder is "edited" whenever something in it is; that something has its own event.
@@ -212,7 +217,7 @@ priv fn listen(mut f: Folder, now: u64) needs { std.sys.Fs, Disk } {
         }
     }
     if beat && f.watch is .None {
-        f.watch = start_watch(f.root)
+        keep(mut f, start_watch(f.root))
         f.queue.push(Job { dir: ROOT, deep: true })
     }
     let i: u64 = 0

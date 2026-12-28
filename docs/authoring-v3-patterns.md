@@ -1,8 +1,9 @@
+> **Archived.** This page is not a supported reference. The current language is the [pattern grammar](spec-grammar-v4.md).
+
 # Authoring visual patterns
 
 Write one v3 pattern in a UTF-8 `.pattern` file. Comments start with `#`.
-Built-ins use this same language: the Blood version keeps each in a
-[file](../blood/lang/patterns) to copy and edit, and the C++ player has them in its
+Built-ins use this same language; see their
 [source](../src/trance/visual/builtin_patterns_v3.cpp).
 
 ```text
@@ -16,21 +17,6 @@ pattern my_flash for 512f {
 This selects a primary-theme image every 64 schedule frames and zooms it through
 that cut. Words change every 128 frames. Both schedules run together. `primary`
 and `secondary` are the two live theme sides; `runtime` chooses at effect firing.
-
-## Keep it safe and readable
-
-At the default 120 frames per second:
-
-- **Full-screen cuts: 21 frames (175 ms) or longer.** Faster ones can exceed three flashes a
-  second, the limit for photosensitive epilepsy. Counts scale with `global_fps`, so a program
-  at 240 needs 42. A last cut that its owner cuts short counts too: make the span a multiple
-  of the cadence.
-- **Fast passages: under 5 seconds,** then something held for a second or more.
-- **Pictures: 48 frames or more** to be understood and kept, 15 to be understood at all.
-- **Words: about 24 frames each** when a phrase is spelled out in order, 60 or more alone.
-- Default `caption` and `subtext` are too faint to read. Treat them as texture.
-
-Reasons and sources: [pattern design](pattern-design.md).
 
 ## Try a pattern
 
@@ -57,7 +43,7 @@ child's schedule:
 
 ```text
 pattern scene for 512f {
-  every 32f -> cut {
+  every 16f -> cut {
     image primary zoom (curve 0 -> 0.4) alpha (curve 0 -> 1 over scene)
   }
   spiral speed (curve 1 -> 4)
@@ -76,42 +62,6 @@ adding a wrapper then leaves the intended reference readable.
 A 64-frame cut displays progress 0 through 63/64. The final frame approaches a
 curve's endpoint without adding a frame to show exactly 1.
 
-## Let it be steered
-
-In the Blood version a pattern can name what may be changed while it plays:
-
-```text
-pattern drift for 512f {
-  input depth 0..1 = 0.3 glide 2s   # how far pictures come closer
-  input words 0..1 = 1              # how often a word shows
-  input cut 16..256 = 64            # frames each picture stays
-  every [cut]f { image primary zoom (curve 0 -> depth) }
-  every 32f { word secondary chance words }
-  spiral speed [1 + 4 * depth]
-}
-```
-
-Each input has a range, a default, and the time it takes to follow a change. Left
-alone, the pattern plays at its defaults. The show's `inputs`, a console, an agent
-or a script changes them by name, and one input can drive several things, as
-`depth` does here.
-
-- Use the bare name for a value, `[...]` for arithmetic: `[0.1 + depth / 2]`,
-  `[depth * this.progress]`.
-- Fade a picture with `alpha [NAME]`; make words come and go with `chance NAME`
-  or `show [NAME > 0.5]`.
-- `every [cut]f` changes from the next cut on; the one on screen finishes.
-- Give `glide 0s` only to switches. Anything seen moving looks better gliding.
-- Set the range to what still looks right, since nobody can leave it.
-
-The built-ins share names, so a script works with all of them: `depth`, `words`
-and `swirl` in every one; `cut` in `simple`, `sub_text`, `slow_flash` and
-`super_fast`; and `calm`, how rarely it stops for a hold, in `super_fast`.
-
-Save an edited pattern and it takes over in the middle of the cycle. See
-[inputs](spec-grammar-v3.md#inputs) for what carries over, and for what cannot be
-steered.
-
 ## Nest and sequence sections
 
 ```text
@@ -121,7 +71,7 @@ pattern slow_then_fast for 768f seq {
     spiral speed 2
   }
   pattern fast for 256f {
-    every 32f { image secondary zoom (curve 0 -> 0.5 over fast) }
+    every 8f { image secondary zoom (curve 0 -> 0.5 over fast) }
     spiral speed 4
   }
 }
@@ -136,32 +86,30 @@ For accelerating cuts:
 
 ```text
 pattern accelerate for 512f {
-  every ramp 64f -> 24f steps 12 ease early {
+  every ramp 32f -> 8f steps 32 ease early {
     image runtime zoom (curve 0 -> 0.4)
   }
 }
 ```
 
-The 12 cuts are scaled to fill 512 frames, so the shortest here is about 30 frames, not 24.
-Endpoints set relative duration shape; total duration divided by steps sets average cut
-length. Each cut has its own registers and counters: inside a ramp, `anim every 4th` means
-every fourth pass of the ramp, and `alternate` keeps separate state for each cut.
+The 32 cuts are scaled to fill 512 frames. Endpoints set relative duration shape;
+total duration divided by steps sets average cut length.
 
 ## Interrupt rapid cuts with a moving hold
 
 ```text
-pattern cuts_and_holds for 1920f {
-  burst period 24f chance 1/6 cooldown 72f duration 96f..192f {
+pattern cuts_and_holds for 2048f {
+  burst period 8f chance 1/12 cooldown 64f duration 64f..128f {
     base {
-      every 24f { image runtime zoom (curve 0.0625 -> 0.1875) }
+      every 8f { image runtime zoom (curve 0.0625 -> 0.1875) }
     }
     burst { image runtime zoom (curve 0.1 -> 0.7) anim }
   }
 }
 ```
 
-The base cuts every 24 frames. The burst selects one animation and moves it
-over its sampled 96–192-frame lifetime. An unavailable animation falls back to a
+The base cuts every eight frames. The burst selects one animation and moves it
+over its sampled 64–128-frame lifetime. An unavailable animation falls back to a
 still with the same motion. Returning to a branch restarts its child schedules;
 inactive branches do not select images or consume burst rolls.
 
@@ -171,10 +119,10 @@ For repeated cuts with one long burst envelope, name the branch:
 
 ```text
 pattern burst_envelope for 1024f {
-  burst period 32f chance 1/4 cooldown 32f duration 64f..128f {
-    base { every 32f { image primary } }
+  burst period 8f chance 1/4 cooldown 32f duration 64f..128f {
+    base { every 8f { image primary } }
     burst -> held {
-      every 32f { image secondary zoom (curve 0.1 -> 0.7 over held) }
+      every 8f { image secondary zoom (curve 0.1 -> 0.7 over held) }
     }
   }
 }
@@ -186,33 +134,31 @@ burst-body effects. Timed work belongs in `burst`, not `enter`. Fractional `env`
 works in sampled bursts; frame envelopes and ramps need a fixed duration. See
 the [burst reference](spec-grammar-v3.md#burst-phases).
 
-## Crossfade with image registers
+## Crossfade with two image lanes
 
 ```text
 pattern dissolve for 512f {
-  every 64f {
-    copy cur -> prev
-    draw prev zoom (curve 0.4 -> 0.8)
-    image secondary -> cur fade in zoom (curve 0 -> 0.4)
+  pattern back for 512f {
+    every 128f { image secondary zoom (curve 0 -> 0.8) }
+  }
+  pattern front for 512f {
+    every 128f offset 64f { image secondary fade inout zoom (curve 0 -> 0.8) }
   }
 }
 ```
 
-The old image draws first; the new one fades in above it. Initially `prev` is
-empty; thereafter each image continues its zoom after the copy. Registers belong
-to the nearest pattern, so siblings can each use `cur`. Cadences/burst branches
-share that scope. `scene.cur` can address an enclosing pattern's register.
-Text does not have equivalent copyable registers.
+Each pattern scope retains its own image. The opaque lower lane changes while
+covered; the upper changes while transparent. The first image appears opaque.
+Both lanes refresh on theme changes. Explicit image destinations, copy and draw
+statements have been removed; use a separate image scope for each retained image.
 
 ## Show, fade, and alternate
 
 ```text
 pattern accents for 512f {
-  every 64f {
-    image primary anim
-    image secondary -> still env in 8f hold 16f out 8f
-    word primary show 0f..32f
-  }
+  pattern motion for 512f { every 64f { image primary anim } }
+  pattern visit for 512f { every 64f { image secondary env in 8f hold 16f out 8f } }
+  every 64f { word primary show 0f..8f }
 }
 ```
 
@@ -220,8 +166,6 @@ The still rises, holds, falls, then stays transparent for half the cut. `fade
 inout` instead spans the whole cut. `show` gates visibility without delaying
 selection; use `show 0.5..1` for fractions or `show [this.frame < 8]` for raw math.
 Main word/line text supports visibility windows and zoom/origin, not alpha envelopes.
-`line` shows one half of a phrase at a time when the phrase came from a text file, because
-the loader breaks each line in two and `line` advances by those halves.
 
 `image alternate` flips sides each selection. `image alternate chance 0.25`
 selects every time but flips only on a chance hit. Statements have independent
@@ -242,8 +186,7 @@ pattern mantra_pulse for beats 16 {
 `beats N` and `locked` require a pulsed entrainment layer. They use a frame period
 computed when the program is parsed, not a live audio phase signal. At 60 schedule
 frames/s, an 8 Hz bed becomes an 8-frame cadence (7.5 events/s), so exact sync is
-not promised. A bed above about 5.7 Hz makes `every beats 1 { image … }` cut faster than
-the flash limit below. Plain frame counts work without a bed.
+not promised. Plain frame counts work without a bed.
 
 `audio` selects from the theme's audio pool. One dedicated slot plays grammar
 audio; the next selection replaces it. `loop` continues until replacement or

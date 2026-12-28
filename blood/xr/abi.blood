@@ -1,17 +1,17 @@
-/// The OpenXR 1.0 and Win32 surface this package uses: C layouts, constants and calls. `abi_tests` checks every
-/// size and offset against the Khronos headers.
+/// The OpenXR 1.0, loader and Win32 surface this package uses: C layouts, constants and calls. `abi_tests` checks
+/// every size and offset against the Khronos and Windows headers.
 namespace xr
 
 // Pinned: SteamVR builds that predate 1.1 reject the newer default, and nothing here needs it.
 const API_VERSION_1_0: u64 = 0x0001_0000_0000_003C
 
 const EVENT_UNAVAILABLE: i32 = 4
+const TIMEOUT_EXPIRED: i32 = 1
 const ERROR_FORM_FACTOR_UNAVAILABLE: i32 = -35
 
 const TYPE_EXTENSION_PROPERTIES: i32 = 2
 const TYPE_INSTANCE_CREATE_INFO: i32 = 3
 const TYPE_SYSTEM_GET_INFO: i32 = 4
-const TYPE_SYSTEM_PROPERTIES: i32 = 5
 const TYPE_SESSION_CREATE_INFO: i32 = 8
 const TYPE_SWAPCHAIN_CREATE_INFO: i32 = 9
 const TYPE_SESSION_BEGIN_INFO: i32 = 10
@@ -19,7 +19,6 @@ const TYPE_FRAME_END_INFO: i32 = 12
 const TYPE_EVENT_DATA_BUFFER: i32 = 16
 const TYPE_INSTANCE_LOSS_PENDING: i32 = 17
 const TYPE_SESSION_STATE_CHANGED: i32 = 18
-const TYPE_INSTANCE_PROPERTIES: i32 = 32
 const TYPE_FRAME_WAIT_INFO: i32 = 33
 const TYPE_COMPOSITION_LAYER_QUAD: i32 = 36
 const TYPE_REFERENCE_SPACE_CREATE_INFO: i32 = 37
@@ -54,16 +53,7 @@ struct InstanceCreateInfo {
 }
 
 @repr(C) @derive(Copy)
-struct InstanceProperties { kind: i32, pad: u32, next: u64, version: u64, name: [u8; 128] }
-
-@repr(C) @derive(Copy)
 struct SystemGetInfo { kind: i32, pad: u32, next: u64, form_factor: i32, pad2: u32 }
-
-@repr(C) @derive(Copy)
-struct SystemProperties {
-    kind: i32, pad: u32, next: u64, system: u64, vendor: u32, name: [u8; 256]
-    max_height: u32, max_width: u32, max_layers: u32, orientation: u32, position: u32
-}
 
 @repr(C) @derive(Copy)
 struct GraphicsRequirements { kind: i32, pad: u32, next: u64, min: u64, max: u64 }
@@ -126,13 +116,35 @@ struct Event {
     rest: [u8; 3976]
 }
 
+/// `XrNegotiateLoaderInfo` and `XrNegotiateRuntimeRequest`.
+@repr(C) @derive(Copy)
+struct LoaderInfo { kind: i32, version: u32, size: u64, min_interface: u32, max_interface: u32, min_api: u64, max_api: u64 }
+
+@repr(C) @derive(Copy)
+struct RuntimeRequest { kind: i32, version: u32, size: u64, interface: u32, pad: u32, api: u64, get_proc: u64 }
+
+/// `PROCESSENTRY32W`.
+@repr(C) @derive(Copy)
+struct ProcessEntry { size: u32, usage: u32, id: u32, pad: u32, heap: u64, module: u32, threads: u32, parent: u32, priority: i32, flags: u32, name: [u16; 260] }
+
 /// Win32 calls, and one typed op for each C signature called through a loaded address.
 pub extern service Native {
     @c_symbol("xr_probe_thread")
     priv fn probe_thread() -> std.ffi.CFn<fn(u64) -> u32>
     priv fn module_handle(name: std.ffi.CStr) -> u64 = "GetModuleHandleA"
     priv fn proc_address(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
-    priv fn load_library(name: std.ffi.CStr, reserved: u64, flags: u32) -> u64 = "LoadLibraryExA"
+    priv fn load_library(@ptr name: [u16], reserved: u64, flags: u32) -> u64 = "LoadLibraryExW"
+    priv fn free_library(module: u64) -> i32 = "FreeLibrary"
+    priv fn file_attributes(@ptr name: [u16]) -> u32 = "GetFileAttributesW"
+    priv fn full_path(@ptr path: [u16], most: u32, @ptr mut full: [u16], name: u64) -> u32 = "GetFullPathNameW"
+    priv fn create_file(@ptr name: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    priv fn read_file(file: u64, @ptr mut into: [u8], bytes: u32, mut got: u32, overlapped: u64) -> i32 = "ReadFile"
+    priv fn error_mode(mode: u32, old: u64) -> i32 = "SetThreadErrorMode"
+    priv fn snapshot(what: u32, process: u32) -> u64 = "CreateToolhelp32Snapshot"
+    priv fn first_process(all: u64, mut e: ProcessEntry) -> i32 = "Process32FirstW"
+    priv fn next_process(all: u64, mut e: ProcessEntry) -> i32 = "Process32NextW"
+    priv fn open_token(process: u64, access: u32, mut token: u64) -> i32 = "OpenProcessToken"
+    priv fn token_info(token: u64, kind: u32, into: u64, room: u32, mut size: u32) -> i32 = "GetTokenInformation"
     priv fn process_heap() -> u64 = "GetProcessHeap"
     priv fn heap_alloc(heap: u64, flags: u32, bytes: u64) -> u64 = "HeapAlloc"
     priv fn heap_free(heap: u64, flags: u32, at: u64) -> i32 = "HeapFree"
@@ -141,17 +153,15 @@ pub extern service Native {
     priv fn wait_for(h: u64, ms: u32) -> u32 = "WaitForSingleObject"
     priv fn lock(at: u64) = "AcquireSRWLockExclusive"
     priv fn unlock(at: u64) = "ReleaseSRWLockExclusive"
-    priv fn get_env(name: std.ffi.CStr, out: u64, size: u32) -> u32 = "GetEnvironmentVariableA"
-    priv fn set_env(name: std.ffi.CStr, value: std.ffi.CStr) -> i32 = "SetEnvironmentVariableA"
+    priv fn get_env(@ptr name: [u16], @ptr mut value: [u16], most: u32) -> u32 = "GetEnvironmentVariableW"
     priv fn last_error() -> u32 = "GetLastError"
-    priv fn reg_get(root: u64, key: std.ffi.CStr, value: std.ffi.CStr, flags: u32, kind: u64, data: u64, mut size: u32) -> i32 = "RegGetValueA"
+    priv fn reg_get(root: u64, @ptr key: [u16], @ptr value: [u16], flags: u32, kind: u64, @ptr mut data: [u16], mut size: u32) -> i32 = "RegGetValueW"
 
+    /// xrNegotiateLoaderRuntimeInterface.
+    @indirect priv fn negotiate(fp: u64, us: LoaderInfo, mut them: RuntimeRequest) -> i32
     @indirect priv fn get_proc(fp: u64, instance: u64, name: std.ffi.CStr, mut out: u64) -> i32
     @indirect priv fn create_instance(fp: u64, info: InstanceCreateInfo, mut out: u64) -> i32
-    @indirect priv fn instance_properties(fp: u64, instance: u64, mut out: InstanceProperties) -> i32
-    @indirect priv fn result_to_string(fp: u64, instance: u64, code: i32, @ptr mut out: [u8]) -> i32
     @indirect priv fn get_system(fp: u64, instance: u64, info: SystemGetInfo, mut out: u64) -> i32
-    @indirect priv fn system_properties(fp: u64, instance: u64, system: u64, mut out: SystemProperties) -> i32
     @indirect priv fn poll_event(fp: u64, instance: u64, mut e: Event) -> i32
     @indirect priv fn gl_requirements(fp: u64, instance: u64, system: u64, mut out: GraphicsRequirements) -> i32
     @indirect priv fn create_session(fp: u64, instance: u64, info: SessionCreateInfo, mut out: u64) -> i32
@@ -182,7 +192,7 @@ pub extern service Native {
     @indirect priv fn gl_error(fp: u64) -> u32
     @indirect priv fn gl_string(fp: u64, name: u32) -> Option<std.ffi.CStr>
     @indirect priv fn gl_gen(fp: u64, n: i32, mut id: u32)
-    @indirect priv fn gl_delete(fp: u64, n: i32, id: u32)
+    @indirect priv fn gl_delete(fp: u64, n: i32, @ptr ids: [u32])
     @indirect priv fn gl_bind(fp: u64, target: u32, id: u32)
     @indirect priv fn gl_attach(fp: u64, target: u32, slot: u32, kind: u32, texture: u32, level: i32)
     @indirect priv fn gl_u32(fp: u64, x: u32)
@@ -199,24 +209,6 @@ fn native_alloc(bytes: u64) -> u64 needs { Native } {
 
 fn native_free(at: u64) needs { Native } { let _ = Native.heap_free(Native.process_heap(), 0, at) }
 
-/// The text of a fixed C `char` array.
-fn c_text(bytes: [u8]) -> str {
-    let n = std.bytes.find_byte(bytes, 0, bytes.len(), 0)
-    std.text.from_utf8_lossy(bytes[0..n])
-}
-
 fn make_version(major: u64, minor: u64) -> u64 { ((major & 0xFFFF) << 48) | ((minor & 0xFFFF) << 32) }
 fn version_major(v: u64) -> u64 { v >> 48 }
 fn version_minor(v: u64) -> u64 { (v >> 32) & 0xFFFF }
-fn version_patch(v: u64) -> u64 { v & 0xFFFF_FFFF }
-
-/// The text for an `XrResult` when no instance is alive to ask.
-fn plain_result(code: i32) -> str {
-    match code {
-        -51 => "XR_ERROR_RUNTIME_UNAVAILABLE (no active OpenXR runtime)"
-        -4 => "XR_ERROR_API_VERSION_UNSUPPORTED"
-        -9 => "XR_ERROR_EXTENSION_NOT_PRESENT"
-        -2 => "XR_ERROR_RUNTIME_FAILURE"
-        _ => "$code"
-    }
-}

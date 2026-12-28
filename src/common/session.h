@@ -1,5 +1,6 @@
 #ifndef TRANCE_SRC_COMMON_SESSION_H
 #define TRANCE_SRC_COMMON_SESSION_H
+#include <cstdint>
 #include <map>
 #include <string>
 
@@ -14,6 +15,32 @@ namespace trance_pb
   class System;
   class Theme;
 }
+
+// One binaural bed preset. Numeric layers only.
+// role is a display label; nothing in the proto stores it.
+struct BedPresetLayer {
+  const char* role;
+  float center_hz;
+  float pulse_hz;
+  float amplitude_db;
+  float binaural_hz;
+};
+
+struct BedPreset {
+  const char* name;
+  const BedPresetLayer* layers;
+  int layer_count;
+};
+
+// Stable preset order, not sorted.
+int bed_preset_count();
+const BedPreset& bed_preset_at(int index);
+// nullptr when name is not one of the eight.
+const BedPreset* find_bed_preset(const std::string& name);
+// nullptr when the layers are empty or not an exact preset.
+const BedPreset* match_bed_preset(const trance_pb::Entrainment& entrainment);
+// Replaces layers. Does not write master_db.
+void apply_bed_preset(trance_pb::Entrainment& entrainment, const BedPreset& preset);
 
 // The stock binaural + isochronic bed every brand-new session gets
 // (set_default_program), exposed so the F2 Audio section's "Enable bed" can hand the
@@ -106,5 +133,14 @@ void validate_session(trance_pb::Session& session);
 // stickiness heuristic in director.cpp, which previously compared against a loose `120`
 // that only worked because it happened to equal this.
 constexpr unsigned int kAuthoringFps = 120;
+
+// Theme queue advance. The mode is its own setting: neither number turns it off.
+// Omitted session keys load as timed / these defaults, and validate clamps both
+// numbers. Seconds are active playback; chance is a percent per section change.
+constexpr uint32_t kDefaultThemeRotationSeconds = 20;
+constexpr uint32_t kMinThemeRotationSeconds = 1;
+constexpr uint32_t kMaxThemeRotationSeconds = 600;
+constexpr uint32_t kDefaultThemeRotationChance = 25;
+constexpr uint32_t kMaxThemeRotationChance = 100;
 
 #endif

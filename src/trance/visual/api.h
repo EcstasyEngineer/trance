@@ -4,6 +4,7 @@
 // per-frame animation-lane replay recording), which needs the complete type here.
 #include <common/media/image.h>
 #include <trance/media/font.h>
+#include <array>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -131,7 +132,6 @@ class VisualApiImpl : public VisualControl, public VisualRender
 public:
   VisualApiImpl(Director& director, ThemeBank& themes, const trance_pb::Session& session,
                 const trance_pb::System& system, uint32_t height_pixels);
-  void update();
 
   Image get_image(bool alternate = false,
                   bool* from_current_theme = nullptr) const override;
@@ -148,6 +148,10 @@ public:
   void change_subtext(bool alternate = false) override;
   void change_small_subtext(bool force = false, bool alternate = false) override;
   bool change_themes() override;
+  // Font and spiral shape, once, after a scheduled rotation has been accepted.
+  // Empty current font forces the font roll inside this one call. Pin
+  // reconciliation does not call this.
+  void reroll_font_and_spiral();
 
   void play_theme_audio(const std::string& path, bool loop) override;
   void stop_theme_audio() override;
@@ -194,17 +198,27 @@ private:
   // (each eye and the desktop mirror) drawing the same thing (spec trap 1, D4).
   Image pass_animation(bool alternate) const;
 
+  // The screenful of lines `_subtext` is broken into, kept until the text, the font or the
+  // size of the pass changes. Finding the breaks means measuring every glyph on screen.
+  struct SubtextLayout {
+    std::string font;
+    sf::Vector2f pixel;
+    float height = 0;
+    std::vector<std::string> lines;
+  };
+  const SubtextLayout& subtext_layout(const Font& font, float target_y) const;
+
   Director& _director;
   ThemeBank& _themes;
   FontCache _font_cache;
 
-  uint32_t _switch_themes;
   float _spiral;
   uint32_t _spiral_type;
   uint32_t _spiral_width;
   std::string _current_font;
   std::string _current_subfont;
   std::vector<std::string> _subtext;
+  mutable std::array<SubtextLayout, 2> _subtext_layouts;  // desktop, eye
   std::string _small_subtext;
   float _small_subtext_x;
   float _small_subtext_y;

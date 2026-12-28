@@ -24,7 +24,7 @@ test "a plain session loses nothing" {
     assert c.lost.is_empty() && c.files.len() == 1 && c.files[0].path == "show.json"
     let s = std.json.decode<live.Show>(c.files[0].text)?
     assert s.fps == 120 && s.zoom == 0.5 && s.spiral.a == "#FF96C832" && s.words.colour == "#FF96C8E0"
-    assert s.sound.bed.len() == 2 && s.sound.bed[1] == live.Tone { hz: 60.0, binaural: 3.0, pulse: 3.25, db: -6.0 }
+    assert s.sound.bed.len() == 2 && s.sound.bed[1] == live.Tone { hz: live.Pitch(60.0), binaural: live.Beat(3.0), pulse: live.Beat(3.25), db: live.Balance(-6.0) }
     assert s.themes.is_empty() && s.patterns.is_empty()
 }
 
@@ -78,6 +78,14 @@ test "what is not a session is refused" {
     let wrong = convert("{\"format\":\"trance-session\",\"first_playlist_item\":\"a\",\"playlist\":{\"a\":{\"subroutine\":[\"a\"]}},\"program_map\":{\"../../x\":{\"global_fps\":\"no\",\"enabled_theme\":{},\"entrainment\":{\"layer\":[1]},\"spiral_colour_a\":\"red\",\"visual_type\":[[]]}, \"CON\":{}}}", BUILTINS)?
     assert wrong.files.len() == 2 && wrong.files[0].path == "show.json" && !wrong.files[1].path.contains("/")
     for f in wrong.files { assert (try std.json.decode<live.Show>(f.text)) is .Ok(_) }
+}
+
+test "tones an old program had out of range come across as near as a show allows" {
+    let c = convert("{\"format\":\"trance-session\",\"first_playlist_item\":\"a\",\"playlist\":{\"a\":{\"standard\":{\"program\":\"p\"}}},\"program_map\":{\"p\":{\"entrainment\":{\"master_db\":3,\"layer\":[{\"center_hz\":1500,\"binaural_hz\":-2,\"pulse_hz\":99,\"amplitude_db\":6},{\"center_hz\":4}]}}}}", BUILTINS)?
+    let s = std.json.decode<live.Show>(c.files[0].text)?
+    assert std.text.join(c.lost, "\n").contains("too low to hear")
+    assert s.sound.bed_db == -6.0 && s.sound.bed.len() == 1
+    assert s.sound.bed[0] == live.Tone { hz: live.Pitch(1000.0), binaural: live.Beat(0.0), pulse: live.Beat(40.0), db: live.Balance(0.0) }
 }
 
 test "file names for programs" {

@@ -1,0 +1,14 @@
+# One picture at a time, coming closer. Every third one moves.
+# Two themes (folders of pictures and words) are on stage. `new theme` drops theme 1, makes theme 2 the new theme 1 and
+# brings in another as theme 2.
+pattern simple for 17.07s {
+  input depth 0..0.9 = 0.5                    # how close pictures come
+  input words 0..1 = 1                        # how often words show: 0 is never, 1 is always
+  input swirl 0..8 = 3                        # how fast the spiral turns
+  input picture_time 0.13s..2.13s = 0.53s     # how long each picture stays
+
+  new theme chance 0.75
+  every picture_time { image from either theme zoom 0 -> depth anim every 3rd }
+  every 0.27s { caption from theme 1 chance words }     # small and faint, somewhere on screen
+  spiral speed swirl
+}

@@ -1,0 +1,18 @@
+# Pictures melt into one another, and both keep coming closer while they do.
+# Two themes (folders of pictures and words) are on stage. `new theme` drops theme 1, makes theme 2 the new theme 1 and
+# brings in another as theme 2.
+pattern flash_text for 8.53s {
+  input depth 0..0.9 = 0.8     # how close pictures come; near 0.9 they break up into tiles
+  input words 0..1 = 1         # how often words show: 0 is never, 1 is always
+  input swirl 0..8 = 2         # how fast the spiral turns
+
+  new theme chance 0.75
+  every 0.53s {
+    copy top as under                                           # the old picture goes underneath
+    draw under zoom [depth / 2] -> depth                        # and comes the second half of the way
+    image from theme 2 as top fade in zoom 0 -> [depth / 2]     # a new one fades in over it
+    word from theme 2 chance words
+  }
+  every 0.27s { caption from theme 1 chance words }     # small and faint, somewhere on screen
+  spiral speed swirl
+}

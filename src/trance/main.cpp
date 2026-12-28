@@ -5,6 +5,7 @@
 #include <common/session_legacy.h>
 #include <common/util.h>
 #include <trance/director.h>
+#include <trance/frame_pacer.h>
 #include <trance/media/audio.h>
 #include <trance/net/command_channel.h>
 #include <trance/net/command_protocol.h>
@@ -20,11 +21,15 @@
 #include <trance/visual/builtin_visuals.h>
 #include <trance/visual/cyclers.h>
 #include <trance/visual/pattern_compiler.h>
-#include <trance/visual/pattern_parser_v3.h>
+#include <trance/visual/pattern_parser.h>
+#include <trance/visual/pattern_preview.h>
 #include <trance/visual/render_eval.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+
 #include <csignal>
 #include <filesystem>
 #include <fstream>
@@ -75,12 +80,13 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 
 // Overlay mode: the window is click-through by design, so it can never receive its
 // own in-window input (the Escape/F2 panel toggle in handle_events() below never
-// arrives, nor does the window close button). The out-of-window escapes are
-// SystemControl (global Shift+F11 hide-everything toggle + Windows tray icon, whose
-// Quit item is the quit path), the command channel, and SIGINT/SIGTERM -- the signals
-// handled here as a clean flag flip (running = false), not abort/terminate, so the
-// async thread/audio/window all still tear down via the normal play_session() exit
-// path.
+// arrives, nor does the window close button). The user-facing ways out are
+// SystemControl: global Shift+F11 (hide, pause, mute) and the Windows tray (Quit,
+// or Show control panel). The command channel can also disengage the overlay.
+// SIGINT/SIGTERM are not that control. If a console delivers one while the overlay
+// started visible, the handler flips this flag so teardown still goes through
+// play_session() instead of aborting mid-frame. It does not hide, and it does not
+// restore the panel.
 std::atomic<bool> g_overlay_stop_requested = false;
 
 extern "C" void overlay_signal_handler(int)
@@ -91,10 +97,14 @@ extern "C" void overlay_signal_handler(int)
 static const std::string bad_alloc = "OUT OF MEMORY! TRY REDUCING USAGE IN SETTINGS...";
 static const uint32_t async_millis = 10;
 
-std::thread run_async_thread(std::atomic<bool>& running, ThemeBank& bank)
+std::thread run_async_thread(std::atomic<bool>& running, ThemeBank& bank,
+                             sf::Context& upload_context)
 {
   // Run the asynchronous load/unload thread.
   return std::thread{[&] {
+    if (upload_context.setActive(true)) {
+      bank.begin_loader_uploads();
+    }
     while (running) {
       try {
         bank.async_update();
@@ -105,12 +115,31 @@ std::thread run_async_thread(std::atomic<bool>& running, ThemeBank& bank)
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(async_millis));
     }
+    (void) upload_context.setActive(false);
   }};
 }
 
 void show_control_panel(CommandRuntimeState& state, AppUi* app_ui);
 
-void handle_events(std::atomic<bool>& running, sf::RenderWindow& window, Director& director,
+// Requested mute is what the user asked for (`--muted`, M, F2, `mute on|off`).
+// Effective mute is what is audible: hidden forces silence without overwriting
+// the request, so `show` restores the request rather than the forced mute.
+void apply_effective_mute(CommandRuntimeState& state, Audio& audio)
+{
+  const bool effective = state.hidden || state.requested_mute;
+  if (audio.Muted() != effective) {
+    audio.ToggleMute();
+  }
+}
+
+void set_requested_mute(CommandRuntimeState& state, Audio& audio, bool muted)
+{
+  state.requested_mute = muted;
+  apply_effective_mute(state, audio);
+}
+
+// Returns whether any event arrived, i.e. whether the window might need repainting.
+bool handle_events(std::atomic<bool>& running, sf::RenderWindow& window, Director& director,
                    Audio& audio, AppUi* app_ui, CommandRuntimeState& state)
 {
   // TRAP 7 OBSERVATION POINT (docs/spec-xr-unified.md). Dragging or resizing the window by
@@ -131,7 +160,9 @@ void handle_events(std::atomic<bool>& running, sf::RenderWindow& window, Directo
   // path. Whichever is chosen should be chosen from the measurement, not from this
   // comment. Note also that this only affects a WINDOWED run: the default (and the
   // overlay) is borderless fullscreen, which has no drag handles at all.
+  bool any = false;
   while (const std::optional event = window.pollEvent()) {
+    any = true;
     // ImGui gets first look at input so clicks/typing inside its panels don't also
     // fall through to the F-key/Escape handling below. Null only when the ImGui backend
     // failed to initialise; in overlay mode the click-through window simply never
@@ -170,12 +201,13 @@ void handle_events(std::atomic<bool>& running, sf::RenderWindow& window, Directo
       }
     }
     if (key_pressed && key_pressed->code == sf::Keyboard::Key::M) {
-      audio.ToggleMute();
+      set_requested_mute(state, audio, !state.requested_mute);
     }
     if (const auto* resized = event->getIf<sf::Event::Resized>()) {
       glViewport(0, 0, resized->size.x, resized->size.y);
     }
   }
+  return any;
 }
 
 // Command dispatch threading (docs/spec-mcp-ambient-daemon.md sec 2): CommandChannel's
@@ -283,8 +315,9 @@ std::string execute_command(const command_protocol::ParsedCommand& cmd, Director
   case Verb::kHide:
   case Verb::kShow:
     // Silent-running primitive (spec sec 4): idempotent -- both verbs just write the
-    // hidden intent; the apply seam in the main loop hides/shows the window, stashes/
-    // restores mute, and no-ops when the state already matches. Hiding blanks the
+    // hidden intent; the apply seam in the main loop hides/shows the window, applies
+    // effective mute (hidden or the user's requested mute), and no-ops when the state
+    // already matches. Hiding blanks the
     // headset too, via the layerless frames the paused/hidden render path submits.
     state.hidden = cmd.verb == Verb::kHide;
     return command_protocol::format_ok();
@@ -469,7 +502,8 @@ std::string execute_command(const command_protocol::ParsedCommand& cmd, Director
                       .count();
     std::ostringstream out;
     out << "visual=" << director.status_visual_name() << " bed="
-        << (director.status_bed_active() ? "on" : "off") << " muted="
+        << (director.status_bed_active() ? "on" : "off") << " bed_muted="
+        << (audio.bed_muted() ? "on" : "off") << " muted="
         << (audio.Muted() ? "on" : "off") << " overlay="
         << (state.overlay_on ? "on" : "off") << " hidden="
         << (state.hidden ? "on" : "off") << " uptime=" << uptime
@@ -498,6 +532,7 @@ std::string execute_command(const command_protocol::ParsedCommand& cmd, Director
     out << " text="
         << (themes.pinned_text().empty() ? std::string{"theme"}
                                          : "pinned:" + std::to_string(themes.pinned_text().size()));
+    out << " " << themes.rotation_status();
     return command_protocol::format_ok(out.str());
   }
   case Verb::kUiOn:
@@ -524,12 +559,17 @@ std::string execute_command(const command_protocol::ParsedCommand& cmd, Director
   case Verb::kMuteOff: {
     // Set-to-state over the same toggle the M key / F2 checkbox drive, so the verb
     // is idempotent and the surfaces can never disagree.
-    const bool want = cmd.verb == Verb::kMuteOn;
-    if (audio.Muted() != want) {
-      audio.ToggleMute();
-    }
+    set_requested_mute(state, audio, cmd.verb == Verb::kMuteOn);
     return command_protocol::format_ok();
   }
+  case Verb::kBedMuteOn:
+  case Verb::kBedMuteOff:
+    // Bed only. Does not clear the program and does not mute theme audio.
+    audio.set_bed_muted(cmd.verb == Verb::kBedMuteOn);
+    return command_protocol::format_ok();
+  case Verb::kAdvance:
+    themes.request_advance();
+    return command_protocol::format_ok("theme advance requested");
   case Verb::kBedOn: {
     auto* program = active_program();
     if (!program) {
@@ -651,6 +691,42 @@ std::string execute_command(const command_protocol::ParsedCommand& cmd, Director
     apply_program_change();
     return command_protocol::format_ok();
   }
+  case Verb::kBedPresets: {
+    std::ostringstream out;
+    out << "presets=";
+    for (int i = 0; i < bed_preset_count(); ++i) {
+      if (i) {
+        out << ",";
+      }
+      out << bed_preset_at(i).name;
+    }
+    return command_protocol::format_ok(out.str());
+  }
+  case Verb::kBedPreset: {
+    auto* program = active_program();
+    if (!program) {
+      return command_protocol::format_err("bed: no active session program");
+    }
+    const BedPreset* preset = find_bed_preset(cmd.value);
+    if (!preset) {
+      std::ostringstream err;
+      err << "bed preset: unknown preset: " << cmd.value << " (";
+      for (int i = 0; i < bed_preset_count(); ++i) {
+        if (i) {
+          err << ", ";
+        }
+        err << bed_preset_at(i).name;
+      }
+      err << ")";
+      return command_protocol::format_err(err.str());
+    }
+    // Same overwrite as the F2 combo: layers only. master_db is not written,
+    // including the 0-means-default sentinel on a bed that was off.
+    apply_bed_preset(*program->mutable_entrainment(), *preset);
+    apply_program_change();
+    return command_protocol::format_ok("preset=" + std::string(preset->name) +
+                                       " layers=" + std::to_string(preset->layer_count));
+  }
   case Verb::kUnknown:
     break;
   }
@@ -660,20 +736,23 @@ std::string execute_command(const command_protocol::ParsedCommand& cmd, Director
 // Drains every line CommandChannel has received since the last frame, parses + dispatches
 // each one, and replies exactly once per command -- spec sec 3 ("always exactly one line
 // back per command line in"). Render-thread only (see CommandRuntimeState comment above).
-void handle_commands(CommandChannel& channel, Director& director, Audio& audio,
+// Returns whether there were any.
+bool handle_commands(CommandChannel& channel, Director& director, Audio& audio,
                      ThemeBank& themes, const ScreenRenderer& renderer, AppUi* app_ui,
                      CommandRuntimeState& state,
                      const std::chrono::steady_clock::time_point& start_time,
                      const std::function<trance_pb::Program*()>& active_program,
                      const std::function<void()>& apply_program_change)
 {
-  for (const auto& command : channel.drain()) {
+  const auto commands = channel.drain();
+  for (const auto& command : commands) {
     auto parsed = command_protocol::parse_command(command.line);
     auto reply = execute_command(parsed, director, audio, themes, renderer, app_ui,
                                  state, start_time,
                                  active_program, apply_program_change);
     channel.reply(command.conn_id, reply);
   }
+  return !commands.empty();
 }
 
 // `session` is non-const (and `session_path`/`sidecar` are threaded through) for the F2
@@ -720,16 +799,18 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
   // Seed the live overlay state from the startup flags so `status` reports --overlay
   // mode correctly and the first runtime toggle diffs against reality (see the apply
   // seam in the main loop below).
-  command_state.overlay_on = overlay.enabled;
+  // --mcp / --hidden disengages a startup overlay. The hide seam will not run
+  // (hidden already matches hidden_applied), so the intent starts clear and the
+  // hints are removed once the window exists.
+  command_state.overlay_on = overlay.enabled && !start_hidden;
   command_state.overlay_opacity = overlay.opacity;
-  // --hidden: seed the hide INTENT only (#58). hidden_applied below starts false either
-  // way, so the first loop iteration runs the ordinary hide seam -- one code path for the
-  // flag and the verb, and the flag inherits every fix the seam ever gets. What the flag
-  // additionally does is keep the window from ever being MAPPED (the renderer below), so
-  // there is no frame of fullscreen player between window creation and that first seam
-  // pass; the seam's own setVisible(false) is then a no-op and the rest of its work
-  // (pause, mute, collapse the panel) is what actually runs.
+  // --hidden and --mcp: seed the hide intent. hidden_applied starts equal to this,
+  // so the first seam does not run a second hide and does not treat the startup
+  // mute as something `show` should restore. An immediate `show` in the first
+  // command drain (hidden false, applied true) takes the show branch and maps
+  // the window. --muted is the requested mute and survives that show.
   command_state.hidden = start_hidden;
+  command_state.requested_mute = start_muted;
   const auto command_start_time = std::chrono::steady_clock::now();
 
   PlaylistRunner playlist{session, variables};
@@ -750,14 +831,24 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
   // theme_tiers: how each pool splits into own-vs-inherited content, so selection can
   // honour the rotation weights inside an inherited pool instead of sampling by raw file
   // count. Empty for a session with no inheritance, which is the flat behaviour.
+  const auto display = sf::VideoMode::getDesktopMode().size;
+  ThemeLoadOptions load_options;
+  load_options.initial_images = 2;
+  load_options.display_width = std::max(1920u, display.x);
+  load_options.display_height = std::max(1080u, display.y);
   auto theme_bank =
-      std::make_unique<ThemeBank>(root_path, session, system, program(), sidecar.theme_tiers);
+      std::make_unique<ThemeBank>(root_path, session, system, program(), sidecar.theme_tiers,
+                                  sidecar.text_tiers, sidecar.animation_tiers, sidecar.audio_tiers,
+                                  load_options);
 
   // One renderer, always: the window and its GL context exist on every run
   // (docs/spec-xr-unified.md sec 1). A headset is an OUTPUT attached to that same
   // context, never a replacement for it -- there is no VR mode, no renderer selection and
   // no configuration item (D2).
   std::unique_ptr<ScreenRenderer> renderer{new ScreenRenderer{system, overlay, start_hidden}};
+  if (start_hidden && overlay.enabled) {
+    clear_overlay_hints(renderer->window().getNativeHandle(), false);
+  }
   // NOTHING is attached here, and nothing is decided here either (spec phase 4): the
   // renderer's own update() runs a background probe every 5 s for the whole run, so a
   // headset plugged in, or a Link started, ten minutes from now attaches without a
@@ -770,13 +861,6 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
   // theme-audio verbs relay through it) and must not outlive it. Audio itself has no
   // window/GL dependency, so it is free to come first.
   Audio audio{root_path};
-  // --muted: the global mute, engaged before anything is audible. Deliberately NOT the
-  // hide seam's mute -- that one is stashed/restored around a hide, so a later `show`
-  // would release it. This one is the same state `mute on` sets, so it survives a show
-  // (and the seam's stash, taken at hide time, records it as the state to come back to).
-  if (start_muted && !audio.Muted()) {
-    audio.ToggleMute();
-  }
   Director director{session, system, *theme_bank, program(), *renderer, audio};
   if (visual_override) {
     visual_override(director);
@@ -786,12 +870,12 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
   // (see overlay_signal_handler above) -- the ways out all live outside the window:
   // SystemControl's tray icon (Quit / Show control panel), the global Shift+F11
   // hide-everything toggle, the command channel, or signals.
-  if (overlay.enabled) {
+  if (overlay.enabled && !start_hidden) {
     g_overlay_stop_requested = false;
     std::signal(SIGINT, overlay_signal_handler);
     std::signal(SIGTERM, overlay_signal_handler);
-    std::cout << "overlay mode: quit with the tray icon (Windows) or Ctrl+C; Shift+F11 "
-                 "hides everything (press again to restore)"
+    std::cout << "overlay mode: tray icon to quit (Windows); Shift+F11 hides "
+                 "everything (press again to restore)"
               << std::endl;
   }
 
@@ -826,6 +910,12 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
     theme_bank->set_program(program());
     director.set_program(program());
     audio.SetEntrainment(program().entrainment());
+    // Configure starts a stream that was not already playing. A hidden or
+    // explicit pause must still be silent after a bed edit; show resumes only
+    // when the pause flag is clear.
+    if (command_state.hidden || command_state.paused) {
+      audio.PauseAll();
+    }
   };
 
   std::unique_ptr<AppUi> app_ui;
@@ -862,16 +952,32 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
   SystemControl system_control;
 
   std::atomic<bool> running = true;
-  auto async_thread = run_async_thread(running, *theme_bank);
+  // The loader thread uploads textures through this context, which shares them with the
+  // window's like every SFML context. It is created here because it owns a hidden window,
+  // which on Windows needs a thread that handles messages.
+  sf::Context upload_context;
+  if (!upload_context.setActive(false) || !renderer->window().setActive(true)) {
+    std::cerr << "couldn't restore the window's OpenGL context" << std::endl;
+  }
+  auto async_thread = run_async_thread(running, *theme_bank, upload_context);
+  // Mute and pause before the first audible call. SetEntrainment can start a
+  // stream that PauseAll had already stopped, so pause again afterwards.
+  apply_effective_mute(command_state, audio);
+  if (start_hidden) {
+    audio.PauseAll();
+  }
   audio.TriggerEvents(playlist.current());
   audio.SetEntrainment(program().entrainment());
+  if (start_hidden) {
+    audio.PauseAll();
+  }
   std::cerr << "playlist: " << session.first_playlist_item() << '\n';
 
   // Live overlay: what's actually applied to the window right now, seeded from the
   // startup flags. The `overlay` verbs and the F2 UI's Overlay section only write
   // command_state; the apply seam in the loop below diffs against these two and pushes
   // any change onto the native window.
-  bool overlay_applied = overlay.enabled;
+  bool overlay_applied = overlay.enabled && !start_hidden;
   float overlay_opacity_applied = overlay.opacity;
   // One-shot "re-run apply_overlay_hints even though nothing changed", consumed by the
   // overlay seam. Seeded from --overlay because ScreenRenderer's constructor applies the
@@ -881,34 +987,47 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
   // the stored opacity already equals the intended one). Re-asserting once on the first
   // loop iteration closes that gap; the hide seam re-arms it for the same reason after a
   // restore (#39).
-  bool overlay_reassert_pending = overlay.enabled;
-  // Hide-everything: what's actually applied to the window right now, plus the mute
-  // state stashed at hide time so a `show` restores what the user had (not defaults).
-  // Same diff-against-intent pattern as the overlay pair above. Pause needs no stash:
+  bool overlay_reassert_pending = overlay.enabled && !start_hidden;
+  // Hide-everything: what's actually applied to the window right now. Mute restore
+  // is command_state.requested_mute, not whatever silence the hide forced. Pause
+  // needs no stash:
   // hiding leaves command_state.paused untouched as the user's pause INTENT (the frame
   // drain below idles on paused-OR-hidden), so pause/resume commanded while hidden --
   // or batched in the same drain as `show` -- survives the restore.
-  bool hidden_applied = false;
-  bool pre_hide_muted = false;
+  bool hidden_applied = start_hidden;
   // Set by the seam's show branch: the restored window's back buffer is stale
   // (nothing rendered while hidden), so force one composited frame this iteration
   // even if playback stays paused -- un-hide must never present a black/stale frame.
   bool show_fresh_frame = false;
+  // One content tick when a show makes the window presentable again, including
+  // a show that stays paused. Separate from show_fresh_frame, which stays set
+  // until a desktop pass actually presents and would otherwise keep advancing
+  // a minimized headset session.
+  bool activate_playback = false;
+  // When a paused window with the panel closed is next repainted unprompted.
+  auto next_still_repaint = std::chrono::steady_clock::now();
+  // Frame-budget warning. Late is sticky until a content frame fits again, and the
+  // stderr line repeats at most once a second.
+  bool frame_late = false;
+  // When the last playing frame was presented. Unset across a pause, a hide or an
+  // iteration that drew nothing, so the time spent there is not a late frame.
+  std::optional<std::chrono::steady_clock::time_point> presented_at;
+  auto frame_late_log = std::chrono::steady_clock::now();
 
   try {
-    double elapsed_frames_residual = 0;
+    FramePacer pacer;
     // Playback seconds elapsed since the last presented frame -- the render-mutation
     // epoch's input (trap 1). Reset every time a frame is rendered.
     double pending_render_seconds = 0.;
-    std::chrono::high_resolution_clock clock;
-    // One clock: wall time. (There used to be a second, synthetic one that derived the
-    // time from the encoded frame count so a video export could run faster or slower
-    // than realtime; the export path is gone and playback is always wall-clock paced.)
-    auto clock_time = [&] {
-      return std::chrono::duration_cast<std::chrono::milliseconds>(clock.now().time_since_epoch())
+    // One clock: real time, from a clock nobody can set. Whole milliseconds are enough for
+    // the playlist and theme rotation but not for pacing, where a frame is 16.7 of them.
+    using PlaybackClock = std::chrono::steady_clock;
+    auto to_ms = [](PlaybackClock::time_point time) {
+      return std::chrono::duration_cast<std::chrono::milliseconds>(time.time_since_epoch())
           .count();
     };
-    auto last_clock_time = clock_time();
+    auto clock_time = [&] { return to_ms(PlaybackClock::now()); };
+    auto last_time = PlaybackClock::now();
     playlist.start(clock_time());
     // Side effects per newly-entered playlist item: audio events, the program push
     // into ThemeBank/Director, entrainment refresh. The runner owns only the
@@ -916,9 +1035,7 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
     auto on_playlist_enter = [&](const std::string& name, const trance_pb::PlaylistItem& item) {
       audio.TriggerEvents(item);
       std::cerr << "playlist: " << name << '\n';
-      theme_bank->set_program(program());
-      director.set_program(program());
-      audio.SetEntrainment(program().entrainment());
+      on_program_change();
     };
 
     while (running && !g_overlay_stop_requested) {
@@ -926,20 +1043,27 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
       // still true; it is flipped after the loop so the async ThemeBank thread's
       // `while (running)` loop terminates and the join at the bottom of
       // play_session is bounded.)
-      handle_events(running, renderer->window(), director, audio, app_ui.get(),
-                    command_state);
+      // The wall-clock delta below belongs to the state that was already in
+      // effect, not to commands drained in this iteration. A show/resume must
+      // not be credited the hidden/paused time before it, and a hide/pause must
+      // not discard the active time before it.
+      const bool was_playing = !command_state.paused && !command_state.hidden;
+      // Anything that could have changed a still picture; see `repaint` below.
+      bool activity = handle_events(running, renderer->window(), director, audio,
+                                    app_ui.get(), command_state);
       // Command channel: parse + dispatch every line received since last frame, right
       // after handle_events (spec sec 3: "Parse + dispatch happens in the drain loop --
       // main.cpp's per-frame loop, right after handle_events").
       if (command_channel) {
-        handle_commands(*command_channel, director, audio, *theme_bank, *renderer,
-                        app_ui.get(), command_state, command_start_time,
-                        active_program, on_program_change);
+        activity |= handle_commands(*command_channel, director, audio, *theme_bank, *renderer,
+                                    app_ui.get(), command_state, command_start_time,
+                                    active_program, on_program_change);
       }
       // MCP tool calls: identical parse + dispatch, reply routed back as the JSON-RPC
       // tool result. Drained at the same point for the same reason (spec sec 3).
       if (mcp) {
         for (const auto& command : mcp->drain()) {
+          activity = true;
           auto parsed = command_protocol::parse_command(command.line);
           auto reply = execute_command(parsed, director, audio, *theme_bank, *renderer,
                                        app_ui.get(), command_state,
@@ -957,6 +1081,7 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
       // thread like the command mailbox above; both funnel into the same
       // CommandRuntimeState, and the apply seam below reconciles the window once.
       for (auto request : system_control.drain()) {
+        activity = true;
         switch (request) {
         case ControlRequest::kSafety:
           // Global hide-everything toggle (Shift+F11): only flips the intent; the
@@ -993,14 +1118,29 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
           break;
         case ControlRequest::kOverlayOpacityUp:
         case ControlRequest::kOverlayOpacityDown:
-          // Tray opacity nudge: 0.1 steps through the same clamp the
-          // `overlay opacity` verb uses; the overlay apply seam pushes it live.
-          command_state.overlay_opacity = command_protocol::clamp01(
-              command_state.overlay_opacity +
-              (request == ControlRequest::kOverlayOpacityUp ? 0.1f : -0.1f));
+        case ControlRequest::kOverlayOpacityUpLarge:
+        case ControlRequest::kOverlayOpacityDownLarge: {
+          // Tray opacity nudge. + / - are one step, ++ / -- are two. The menu
+          // shows the same landing percent this clamp produces.
+          float step = kTrayOpacityStep;
+          if (request == ControlRequest::kOverlayOpacityDown ||
+              request == ControlRequest::kOverlayOpacityDownLarge) {
+            step = -step;
+          }
+          if (request == ControlRequest::kOverlayOpacityUpLarge ||
+              request == ControlRequest::kOverlayOpacityDownLarge) {
+            step *= 2.f;
+          }
+          command_state.overlay_opacity =
+              command_protocol::clamp01(command_state.overlay_opacity + step);
           break;
+        }
         case ControlRequest::kPlayPauseToggle:
           set_paused(command_state, audio, !command_state.paused);
+          break;
+        case ControlRequest::kBedMute:
+        case ControlRequest::kBedUnmute:
+          audio.set_bed_muted(request == ControlRequest::kBedMute);
           break;
         case ControlRequest::kShowUi:
           show_control_panel(command_state, app_ui.get());
@@ -1017,9 +1157,6 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
       // click-through state can survive a hide/restore cycle.
       if (command_state.hidden != hidden_applied) {
         if (command_state.hidden) {
-          // Stash mute so `show` restores what the user had, not defaults. (Pause
-          // deliberately not stashed -- see the pre_hide_muted declaration above.)
-          pre_hide_muted = audio.Muted();
           command_state.overlay_on = false;
           // Clear the click-through hints BEFORE setVisible(false): on X11 the
           // _NET_WM_STATE remove ClientMessage is only honoured for MAPPED windows
@@ -1036,9 +1173,7 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
           // records intent while hidden): hidden means idle regardless of the
           // paused flag.
           audio.PauseAll();
-          if (!audio.Muted()) {
-            audio.ToggleMute();
-          }
+          apply_effective_mute(command_state, audio);
           // Same rationale as the overlay-engage collapse below: never leave the
           // panel logically open on a window that can't deliver it input.
           if (app_ui) {
@@ -1050,9 +1185,7 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
           renderer->window().setVisible(false);
         } else {
           renderer->window().setVisible(true);
-          if (audio.Muted() != pre_hide_muted) {
-            audio.ToggleMute();
-          }
+          apply_effective_mute(command_state, audio);
           // Resume iff the CURRENT pause intent says play: that's the pre-hide
           // state unless the user explicitly paused/resumed while hidden (or in
           // this very drain batch alongside `show`), in which case their last
@@ -1061,6 +1194,7 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
             audio.ResumeAll();
           }
           show_fresh_frame = true;
+          activate_playback = true;
           // The window was just re-mapped: same DWM re-evaluation risk as the startup
           // path, so make the overlay seam re-assert its hints rather than trust
           // overlay_applied. Only when the overlay is actually engaged -- re-clearing
@@ -1071,6 +1205,18 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
           command_state.focus_requested = true;
         }
         hidden_applied = command_state.hidden;
+      }
+      // Mute verbs apply against hidden as it changes mid-batch. show / mute off /
+      // hide can finish hidden without taking the seam (it already matched), and
+      // the unmute from the middle of the batch would otherwise stick.
+      apply_effective_mute(command_state, audio);
+      // Same class of batch: hide, bed on, show pauses inside the bed callback
+      // while hidden is briefly true, then the seam no-ops because hidden ends
+      // where it started. Pause and resume follow the flags that survived.
+      if (command_state.hidden || command_state.paused) {
+        audio.PauseAll();
+      } else {
+        audio.ResumeAll();
       }
       // Live overlay apply seam: the single reconcile point for the
       // `overlay on|off|opacity` verbs, the F2 UI's Overlay section, and the
@@ -1139,23 +1285,20 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
       // checkmarks/label never reflect a half-applied frame (the hide seam mutates
       // overlay_on above; mirroring before it would briefly report pre-seam values).
       system_control.set_status(command_state.overlay_on, command_state.paused,
-                                command_state.hidden);
+                                command_state.hidden, command_state.overlay_opacity,
+                                audio.bed_muted());
       // The F2 panel's "Quit trance" button (set during last frame's app_ui->update):
       // same clean exit as the window close button and the tray's Quit item.
       if (app_ui && app_ui->quit_requested()) {
         running = false;
       }
 
-      // TODO: should sleep rather than spinning.
-      uint32_t frames_this_loop = 0;
-      auto t = clock_time();
-      auto elapsed_ms = t - last_clock_time;
-      last_clock_time = t;
-      elapsed_frames_residual += double(program().global_fps()) * double(elapsed_ms) / 1000.;
-      while (elapsed_frames_residual >= 1.) {
-        --elapsed_frames_residual;
-        ++frames_this_loop;
-      }
+      const auto t = PlaybackClock::now();
+      const auto elapsed_ms = to_ms(t) - to_ms(last_time);
+      const double elapsed_seconds = std::chrono::duration<double>(t - last_time).count();
+      last_time = t;
+      uint32_t frames_this_loop =
+          was_playing ? pacer.advance(elapsed_seconds, program().global_fps()) : 0;
       // (No inline theme_bank->async_update() pumping here: run_async_thread above owns
       // loading/unloading on its own thread. The export path used to drive it from this
       // loop instead, because it had no async thread of its own.)
@@ -1166,39 +1309,69 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
       // Hidden counts as paused for every playback purpose (silent running: nothing
       // may advance under the invisible window) WITHOUT touching the user's explicit
       // paused intent, which the hide seam's show branch consults on restore.
+      // was_playing is that state for THIS delta. playback_paused is the state
+      // after the drain: the frame we present, and the idle sleep, follow it.
       const bool playback_paused = command_state.paused || command_state.hidden;
-      if (playback_paused) {
+      if (!was_playing) {
         playlist.freeze(elapsed_ms);
       }
       // The same freeze, for the render-time accumulating state (spiral phase, warp time
       // base): the render-mutation epoch advances by PLAYBACK elapsed time
       // (docs/spec-xr-unified.md trap 1), so bank this iteration's wall-clock delta --
-      // nothing at all while paused or hidden -- and hand the whole bank to the next
-      // frame that actually renders. Banked rather than taken straight from elapsed_ms
-      // because iterations that render nothing still consume time: dropping theirs would
-      // slow the spiral down in exactly the configurations that repaint least often.
-      if (!playback_paused) {
-        pending_render_seconds += double(elapsed_ms) / 1000.;
+      // nothing at all while that delta was paused or hidden -- and hand the whole bank
+      // to the next frame that actually renders. Banked rather than taken straight from
+      // elapsed_ms because iterations that render nothing still consume time: dropping
+      // theirs would slow the spiral down in exactly the configurations that repaint
+      // least often.
+      if (was_playing) {
+        pending_render_seconds += FramePacer::clamp_step(elapsed_seconds);
+        // Active-playback seconds, not content ticks. Hidden and paused freeze it,
+        // and global_fps does not stretch it. Director::update consumes "due".
+        theme_bank->advance_rotation_ms(static_cast<uint64_t>(std::max<int64_t>(0, elapsed_ms)));
       }
 
       playlist.advance(clock_time(), on_playlist_enter);
+      // A pin reconciliation attempted this iteration suppresses the scheduled
+      // rotation even when the swap itself is still waiting on the cache.
+      bool allow_theme_rotation = true;
       if (theme_bank->swaps_to_match_theme()) {
-        // Fire-and-forget by design: a swap that isn't ready simply doesn't happen this
-        // frame; the next matching call retries. Nothing needs the success bool.
+        allow_theme_rotation = false;
         theme_bank->change_themes();
       }
 
       bool update = false;
+      const uint32_t content_frames = frames_this_loop;
+      const auto update_began = std::chrono::steady_clock::now();
       // `pause`/`stop`: freeze the current frame -- program state retained (spec sec 4)
       // -- by simply not draining frames_this_loop while paused. The window still repaints
       // the last frame every iteration below (event-driven), so a paused process stays
       // visibly alive, it just stops advancing.
-      while (!playback_paused && frames_this_loop > 0) {
+      if (was_playing) {
+        while (frames_this_loop > 0) {
+          update = true;
+          --frames_this_loop;
+          director.update(allow_theme_rotation);
+          allow_theme_rotation = false;
+          theme_bank->advance_frames();
+        }
+      } else if (!playback_paused || activate_playback) {
+        // The time above belonged to the pause or the hide, so it bought no
+        // ticks. One update still has to run: a pattern forced
+        // while hidden starts inactive, and the fresh frame below would
+        // otherwise present that empty visual. The flag is one iteration, so
+        // a show that stays paused does not keep advancing.
         update = true;
-        --frames_this_loop;
-        director.update();
+        activate_playback = false;
+        director.update(allow_theme_rotation);
+        allow_theme_rotation = false;
         theme_bank->advance_frames();
       }
+      const double update_ms =
+          was_playing && content_frames > 0
+              ? std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
+                                                          update_began)
+                    .count()
+              : 0;
       // The renderer's event pump must keep running even when no visual frame is
       // due (paused, or between frames): OpenXR's READY/STOPPING handshake is
       // spec-mandatory, so stalling it while paused leaves the runtime waiting
@@ -1210,7 +1383,8 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
         renderer->update();
       }
       // With a live UI the window redraws every loop iteration (the panels must stay
-      // responsive even when no visual frame elapsed / playback is paused); otherwise
+      // responsive even when no visual frame elapsed / playback is paused, and spiral and
+      // warp move in real time, so they are smooth above global_fps); otherwise
       // keep the only-on-update behaviour. ImGui's frame starts here and the
       // renderer's pre-display hook draws it inside director.render(), between the
       // scene draw and the buffer swap -- exactly one display() per iteration (a
@@ -1242,8 +1416,16 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
       // only the hook inside that pass can consume it (trap 15).
       const bool desktop_pass =
           renderer->desktop_pass_due(!command_state.screenshot_path.empty());
-      const bool do_render = update || (app_ui != nullptr && !command_state.hidden) ||
-          show_fresh_frame || !command_state.screenshot_path.empty();
+      //
+      // Paused with the panel closed, every repaint would be the same picture, so input,
+      // commands and state changes repaint at once and otherwise a slow timer does. The
+      // timer covers what nothing announces: a window uncovered without a compositor, or
+      // an image that finishes loading for the frozen frame.
+      const bool still = playback_paused && !was_playing && app_ui && !app_ui->visible();
+      const bool repaint = app_ui != nullptr && !command_state.hidden &&
+          (!still || activity || t >= next_still_repaint);
+      const bool do_render = update || repaint || show_fresh_frame ||
+          !command_state.screenshot_path.empty();
       if (app_ui && do_render && desktop_pass) {
         app_ui->update(renderer->window(), ui_clock.restart(), director, audio, *theme_bank);
       } else if (app_ui && !desktop_pass) {
@@ -1253,6 +1435,9 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
         // would otherwise expire in a single frame after a long minimize.
         ui_clock.restart();
       }
+      if (!do_render) {
+        presented_at.reset();
+      }
       if (do_render) {
         // playback_paused is the `blank` flag: with the F2 panel existing on every run,
         // a paused iteration still takes the full render path (do_render stays true so
@@ -1261,6 +1446,53 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
         // off whether a render happened (trap 9).
         director.render(pending_render_seconds, playback_paused);
         pending_render_seconds = 0.;
+        next_still_repaint = t + std::chrono::milliseconds(100);
+        const auto now = std::chrono::steady_clock::now();
+        // Time since the previous frame reached the screen. The only measure that sees a
+        // stall outside the tick and the draw, or on a driver without GPU timers.
+        const double gap_ms = presented_at
+            ? std::chrono::duration<double, std::milli>(now - *presented_at).count()
+            : 0;
+        presented_at.reset();
+        if (was_playing && !playback_paused) {
+          presented_at = now;
+        }
+        if (was_playing && content_frames > 0 && app_ui) {
+          // Two pipelines, each held to half a frame, so the frame still fits when the
+          // GPU cannot start until the CPU is done. Presentation waits are in neither,
+          // so a missed refresh is caught by the gap instead.
+          const double draw_ms = renderer->last_draw_ms();
+          const double cpu_ms = update_ms + draw_ms;
+          const double gpu_ms = renderer->last_gpu_ms();
+          const uint32_t fps = program().global_fps();
+          if (fps) {
+            const auto over = [&](double period_ms) {
+              return std::max(cpu_ms, gpu_ms) > period_ms * 0.5 || gap_ms > period_ms * 1.5;
+            };
+            double budget_ms = 1000.0 / double(fps);
+            bool late = over(budget_ms);
+            if (late) {
+              // global_fps can exceed what the output shows (120 is the authoring rate).
+              // A frame only has to be ready for the next refresh.
+              budget_ms = std::max(budget_ms, renderer->present_period_ms());
+              late = over(budget_ms);
+            }
+            app_ui->note_frame_late(late, cpu_ms, gpu_ms, gap_ms, budget_ms);
+            if (!late) {
+              frame_late = false;
+            } else {
+              if (!frame_late || now - frame_late_log >= std::chrono::seconds(1)) {
+                std::cerr << "frame: late tick_ms=" << std::llround(update_ms)
+                          << " draw_ms=" << std::llround(draw_ms)
+                          << " gpu_ms=" << std::llround(gpu_ms)
+                          << " gap_ms=" << std::llround(gap_ms)
+                          << " budget_ms=" << std::llround(budget_ms) << std::endl;
+                frame_late_log = now;
+              }
+              frame_late = true;
+            }
+          }
+        }
         if (desktop_pass) {
           // Only a desktop pass repaints the window, so only a desktop pass settles the
           // debt. A minimized frame rendered the eyes and nothing else; whenever the
@@ -1268,7 +1500,7 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
           show_fresh_frame = false;
         }
       } else if (!renderer->render_idle(playback_paused)) {
-        // Nothing was drawn this iteration -- hidden, or a run whose ImGui init failed
+        // Nothing was drawn this iteration -- hidden, paused, or a run whose ImGui init failed
         // and whose visual frame isn't due yet. render_idle() runs on EVERY such
         // iteration, not just the paused ones: the VR frame loop is a handshake with the
         // runtime, and it must not be coupled to the visual tick rate. do_render only
@@ -1292,8 +1524,7 @@ void play_session(const std::string& root_path, trance_pb::Session& session,
         // means the XR output did its own frame pacing (xrWaitFrame blocks to the
         // runtime's cadence), so adding a sleep on top would fight it. Where it returns
         // false -- no headset attached, or attached with the session not running -- only
-        // the paused/hidden case sleeps; unpaused between-frames timing is the
-        // longstanding TODO above, and 10ms granularity would jitter it.
+        // the paused/hidden case sleeps; 10ms granularity would jitter playback.
         if (playback_paused) {
           std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
@@ -1390,19 +1621,19 @@ int export_archive(const std::string& session_path, const std::string& archive_p
 DEFINE_string(export_archive, "", "export archive to this path");
 DEFINE_string(variables, "", "semicolon-separated list of key=value variable assignments");
 DEFINE_string(visual, "",
-              "force every visual selection to this one built-in (by its v3 name: accelerate, "
-              "slow_flash, sub_text, flash_text, simple, super_parallel, animation, super_fast).");
+              "force every visual selection to this one built-in (by name: accelerate, "
+              "slow_flash, sub_text, flash_text, parallel, super_parallel, animation, super_fast).");
 DEFINE_string(pattern, "",
-              "force every visual selection to a single v3 pattern loaded from this source file "
+              "play this pattern file for every visual selection "
               "(parsed the same way as a program's custom_visual_pattern). Themes still come from "
               "the session/program as normal -- only the visual schedule is overridden. Mutually "
               "exclusive with --visual.");
 DEFINE_bool(overlay, false,
-           "v0 overlay click-through mode: borderless fullscreen always-on-top "
+           "Click-through overlay: borderless fullscreen always-on-top "
            "window, translucent, with input passing through to the desktop beneath. "
            "Whole-window opacity only (see --overlay_opacity). The window can't receive "
-           "its own input; quit with the tray icon (Windows) or Ctrl+C, or hide "
-           "everything with Shift+F11 (global hide/show toggle).");
+           "its own input. Quit from the tray icon (Windows). Shift+F11 hides "
+           "everything (press again to restore).");
 DEFINE_double(overlay_opacity, 0.35,
              "overlay window opacity, 0 (fully transparent) to 1 (fully opaque). Only "
              "meaningful with --overlay.");
@@ -1412,6 +1643,11 @@ DEFINE_bool(lint, false,
             "evaluate the lowered render exprs, print per-pattern results and exit "
             "nonzero on any failure. No window, no GL, no audio. Loading a legacy "
             ".session here auto-migrates it to JSON exactly as playback would.");
+DEFINE_uint32(preview_frames, 0,
+              "run the --pattern file for this many frames (up to 100000), print every "
+              "effect and draw as text, and exit. Uses the real parser, clocks and render "
+              "evaluation with placeholder media. No window, no GL, no audio.");
+DEFINE_uint32(preview_seed, 0, "random seed for --preview_frames; equal seeds repeat exactly");
 DEFINE_int32(command_port, 0,
             "command channel (docs/spec-mcp-ambient-daemon.md): TCP port to bind on "
             "127.0.0.1 for the localhost line-protocol control socket (pause/resume, "
@@ -1425,13 +1661,13 @@ DEFINE_bool(mcp, false,
             "stdin/stdout, for launch BY an MCP host (Claude Desktop / Claude Code -- "
             "see docs/mcp-install.md). Tools map 1:1 onto the command-channel verbs. "
             "stdout becomes the JSON-RPC transport (all logging moves to stderr), and "
-            "trance exits when the host closes stdin. No socket, no sidecar process.");
+            "trance exits when the host closes stdin. No socket, no sidecar process. "
+            "Implies --hidden: paused, muted, window never mapped, regardless of other "
+            "flags. `show` releases that startup mute. There is no system.json switch.");
 DEFINE_bool(hidden, false,
             "start in silent running: window never mapped, playback paused, audio muted, "
             "process alive -- the startup form of the `hide` verb, released by `show`. "
-            "Exists because a control host owns the process lifecycle (--mcp launches us "
-            "on connect), so without this the fullscreen player appears before any tool "
-            "call could hide it. Independent of --mcp; also useful with --command_port.");
+            "Also implied by --mcp. Useful on its own with --command_port.");
 DEFINE_bool(muted, false,
             "start with the global mute engaged (the M key / `mute on` state). Distinct "
             "from --hidden's mute, which `show` releases: this one survives a show, so "
@@ -1498,7 +1734,7 @@ namespace
 
   bool lint_pattern(const std::string& label, const std::string& source, uint32_t locked)
   {
-    auto pr = patternv3::parse(source, locked);
+    auto pr = pattern::parse_source(source, locked);
     if (!pr.ok) {
       std::cout << "FAIL  " << label << ": " << pr.error << std::endl;
       return false;
@@ -1549,7 +1785,7 @@ namespace
     bool ok = true;
     for (const auto& visual : builtin_visuals()) {
       if (!lint_pattern(std::string{"builtin "} + visual.name,
-                        builtin::pattern_source_v3(visual.type), 0)) {
+                        builtin::pattern_source_v4(visual.type), 0)) {
         ok = false;
       }
     }
@@ -1620,6 +1856,14 @@ int main(int argc, char** argv)
   }
   if (FLAGS_lint) {
     return run_lint(argc, argv);
+  }
+  if (FLAGS_preview_frames) {
+    if (FLAGS_pattern.empty() || FLAGS_preview_frames > 100000) {
+      std::cerr << "error: --preview_frames needs --pattern and at most 100000 frames"
+                << std::endl;
+      return 1;
+    }
+    return pattern::preview(read_file(FLAGS_pattern), FLAGS_preview_frames, FLAGS_preview_seed);
   }
   OverlayConfig overlay;
   overlay.enabled = FLAGS_overlay;
@@ -1752,8 +1996,11 @@ int main(int argc, char** argv)
       }
     };
   }
+  // --mcp is the silent background start. --hidden remains for a socket-only host.
+  // --muted is the separate mute that `show` does not release.
+  const bool start_hidden = FLAGS_hidden || FLAGS_mcp;
   play_session(root_path, session, session_path, sidecar, system, system_path, variables,
-              visual_override, overlay, uint16_t(FLAGS_command_port), FLAGS_mcp, FLAGS_hidden,
+              visual_override, overlay, uint16_t(FLAGS_command_port), FLAGS_mcp, start_hidden,
               FLAGS_muted);
   return 0;
 }

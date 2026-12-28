@@ -835,6 +835,28 @@ namespace
   // #36: "if it's in the folder, that's the content" -- no extension allowlist. An unknown
   // extension becomes an image (the decode layer marks a bad file dead once), while session
   // machinery and dotfiles are still skipped explicitly.
+  // A symlinked file belongs to the folder that lists it. Resolving it to its target used
+  // to produce a path outside the theme, and cost a disk lookup per path component of
+  // every file in the library at every start.
+  void test_scan_keeps_symlinked_files_in_their_folder()
+  {
+    auto root = make_scan_session("scan_symlink");
+    write_file(root / "elsewhere" / "target.png", "x");
+    std::error_code ec;
+    std::filesystem::create_symlink(root / "elsewhere" / "target.png",
+                                    root / "media" / "nested" / "link.png", ec);
+    if (ec) {
+      std::cout << "  skip  symlinks unavailable: " << ec.message() << "\n";
+      return;
+    }
+    SessionJsonSidecar sidecar;
+    auto session = load_session((root / "s.session.json").string(), sidecar);
+    check(session.theme_map().count("media/nested") == 1, "nested folder is discovered");
+    const auto& images = session.theme_map().at("media/nested").image_path();
+    check(std::find(images.begin(), images.end(), "media/nested/link.png") != images.end(),
+          "a symlinked file is listed under its own folder");
+  }
+
   void test_scan_does_not_filter_on_extension()
   {
     auto root = make_scan_session("scan_no_filter");
@@ -1197,6 +1219,8 @@ variable_map {
               program.visual_type(0).type() == trance_pb::Program::SUPER_FAST,
           "legacy VisualType enum survives");
     check(program.global_fps() == 120, "legacy global_fps survives");
+    check(program.theme_rotation_seconds() == kDefaultThemeRotationSeconds,
+          "legacy programs with no rotation field load the default, not off");
     check(std::abs(program.zoom_intensity() - 0.5f) < 1e-6f, "legacy zoom_intensity survives");
     check(program.has_spiral_colour_a() && std::abs(program.spiral_colour_a().g() - 0.5f) < 1e-6f,
           "legacy colour survives with presence");
@@ -1297,6 +1321,112 @@ variable_map {
     check(openxr_threw, "fork-added enum value OPENXR is rejected by the importer");
   }
 
+  void test_theme_rotation_seconds()
+  {
+    auto root = scratch_root() / "rotation";
+    std::filesystem::remove_all(root);
+    write_file(root / "s.session.json", R"json({
+      "format": "trance-session", "format_version": 1,
+      "first_playlist_item": "main",
+      "playlist": { "main": { "standard": { "program": "p" } } },
+      "program_map": { "p": { "global_fps": 120 } }
+    })json");
+    SessionJsonSidecar sidecar;
+    auto session = load_session_json((root / "s.session.json").string(), root.string(), sidecar);
+    check(session.program_map().at("p").theme_rotation_seconds() == kDefaultThemeRotationSeconds,
+          "omitted theme_rotation_seconds loads as 20");
+
+    const auto load = [&](const std::string& name, const std::string& keys) {
+      write_file(root / name, R"json({
+        "format": "trance-session", "format_version": 1,
+        "first_playlist_item": "main",
+        "playlist": { "main": { "standard": { "program": "p" } } },
+        "program_map": { "p": { )json" + keys + " } } }");
+      SessionJsonSidecar loaded_sidecar;
+      return load_session_json((root / name).string(), root.string(), loaded_sidecar);
+    };
+    const auto is = [&](const trance_pb::Session& loaded, trance_pb::Program::ThemeRotationMode mode,
+                        uint32_t seconds, uint32_t chance) {
+      const auto& p = loaded.program_map().at("p");
+      return p.theme_rotation_mode() == mode && p.theme_rotation_seconds() == seconds &&
+          p.theme_rotation_chance() == chance;
+    };
+    const auto resave = [&](const trance_pb::Session& loaded) {
+      SessionJsonSidecar saved_sidecar;
+      save_session_json(loaded, (root / "resaved.session.json").string(), root.string(),
+                        saved_sidecar);
+      SessionJsonSidecar loaded_sidecar;
+      return load_session_json((root / "resaved.session.json").string(), root.string(),
+                               loaded_sidecar);
+    };
+    const auto timed = trance_pb::Program_ThemeRotationMode_TIMED;
+    const auto chance = trance_pb::Program_ThemeRotationMode_CHANCE;
+    const auto off_mode = trance_pb::Program_ThemeRotationMode_OFF;
+    check(is(session, timed, 20, kDefaultThemeRotationChance), "omitted keys are timed at 20s");
+    check(is(load("old.session.json", R"("theme_rotation_seconds": 45)"), timed, 45, 25),
+          "a file from before the mode keeps its interval");
+    const auto off = load("off.session.json", R"("theme_rotation_seconds": 0)");
+    check(is(off, off_mode, 20, 25), "a file from before the mode with 0 seconds stays off");
+    check(is(resave(off), off_mode, 20, 25), "migrated off saves and loads back as off");
+    check(is(load("zero.session.json",
+                  R"("theme_rotation_mode": "timed", "theme_rotation_seconds": 0)"),
+             timed, 1, 25),
+          "with an explicit mode, 0 seconds clamps to 1 and is not off");
+    const auto rolled = load("chance.session.json",
+                             R"("theme_rotation_mode": "chance", "theme_rotation_seconds": 33,
+                                "theme_rotation_chance": 0)");
+    check(is(rolled, chance, 33, 0) && is(resave(rolled), chance, 33, 0),
+          "chance at 0 percent round-trips as chance and keeps the seconds");
+    check(is(load("over.session.json",
+                  R"("theme_rotation_mode": "chance", "theme_rotation_chance": 4294967296)"),
+             chance, 20, 100),
+          "theme_rotation_chance clamps to 100");
+    bool unknown_mode = false;
+    try {
+      load("mode.session.json", R"("theme_rotation_mode": "sometimes")");
+    } catch (const std::exception&) {
+      unknown_mode = true;
+    }
+    check(unknown_mode, "an unknown theme_rotation_mode is a loader error");
+
+    write_file(root / "high.session.json", R"json({
+      "format": "trance-session", "format_version": 1,
+      "first_playlist_item": "main",
+      "playlist": { "main": { "standard": { "program": "p" } } },
+      "program_map": { "p": { "theme_rotation_seconds": 900 } }
+    })json");
+    SessionJsonSidecar high_sidecar;
+    auto high = load_session_json((root / "high.session.json").string(), root.string(), high_sidecar);
+    check(high.program_map().at("p").theme_rotation_seconds() == kMaxThemeRotationSeconds,
+          "theme_rotation_seconds clamps to 600");
+
+    write_file(root / "wide.session.json", R"json({
+      "format": "trance-session", "format_version": 1,
+      "first_playlist_item": "main",
+      "playlist": { "main": { "standard": { "program": "p" } } },
+      "program_map": { "p": { "theme_rotation_seconds": 4294967296 } }
+    })json");
+    SessionJsonSidecar wide_sidecar;
+    auto wide = load_session_json((root / "wide.session.json").string(), root.string(), wide_sidecar);
+    check(wide.program_map().at("p").theme_rotation_seconds() == kMaxThemeRotationSeconds,
+          "theme_rotation_seconds above uint32 max clamps to 600");
+
+    write_file(root / "bad.session.json", R"json({
+      "format": "trance-session", "format_version": 1,
+      "first_playlist_item": "main",
+      "playlist": { "main": { "standard": { "program": "p" } } },
+      "program_map": { "p": { "theme_rotation_seconds": 1.5 } }
+    })json");
+    bool rejected = false;
+    try {
+      SessionJsonSidecar bad_sidecar;
+      load_session_json((root / "bad.session.json").string(), root.string(), bad_sidecar);
+    } catch (const std::exception&) {
+      rejected = true;
+    }
+    check(rejected, "a fractional theme_rotation_seconds is a loader error");
+  }
+
 } // namespace
 
 int main()
@@ -1325,6 +1455,7 @@ int main()
   test_archive_includes_scan_derived_media();
   test_scan_theme_saves_as_scan_key_only();
   test_scan_theme_includes_text_and_audio();
+  test_scan_keeps_symlinked_files_in_their_folder();
   test_scan_does_not_filter_on_extension();
   test_scan_excludes_junk_files();
   test_migration_does_not_adopt_an_empty_folder();
@@ -1332,6 +1463,7 @@ int main()
   test_bootstrap_root_junk_preserves_scan_themes();
   test_bootstrap_scan_writes_scan_themes();
   test_bootstrap_root_files_are_their_own_theme();
+  test_theme_rotation_seconds();
 
   if (g_fail) {
     std::cout << g_fail << " check(s) failed\n";
