@@ -72,20 +72,29 @@ test "a rest is not a late frame" {
 }
 
 test "a window that is resized or moved loses no time" {
-    // Dragging the edge has the display asked for its rate again and again; and another display may answer something else.
-    for other in [60u32, 144] {
-        let b = Beat.new(60)
-        let at: u64 = 1_000_000_000
-        let sum: u64 = 0
-        for i in 0..600u64 {
-            if i % 3 == 1 { b.tune(if i % 2 == 0 { 60 } else { other }) }
+    // Dragging the edge has the display asked for its rate again and again.
+    let b = Beat.new(60)
+    let at: u64 = 1_000_000_000
+    let sum: u64 = 0
+    for i in 0..600u64 {
+        if i % 3 == 1 { b.tune(60) }
+        sum += b.step(at)
+        at += 16_666_667
+    }
+    assert sum.to_f64() / 1.0e9 > 9.9 && sum.to_f64() / 1.0e9 < 10.1
+    // Another display, whose frames come at its own rate from then on.
+    for hz in [144u64, 60, 144, 60] {
+        b.tune(hz.to_u32())
+        sum = 0
+        for _ in 0..hz {
             sum += b.step(at)
-            at += 16_666_667
+            at += 1_000_000_000 / hz
         }
-        assert sum.to_f64() / 1.0e9 > 9.8 && sum.to_f64() / 1.0e9 < 10.2
+        // But for a frame or two while it changes.
+        assert (sum.to_f64() / 1.0e9 - 1.0).abs() < 2.0 / 60.0
     }
     // The delays that were counted stay, and so does the rhythm that was found.
-    let b = Beat.new(60)
+    b = Beat.new(60)
     for i in 0..600u64 { let _ = b.step(1_000_000_000 + i * 16_683_350) }
     let usual = b.usual
     b.tune(60)
