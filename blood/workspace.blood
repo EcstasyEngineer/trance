@@ -1,8 +1,8 @@
 Workspace {
     members: [
         "core", "live", "stage",
-        "lang", "sched", "visual", "show", "themes", "media", "webm", "vp8", "vp9", "sound", "decode", "entrain",
-        "render", "glyphs", "flash", "wire", "ctl", "menu", "app",
+        "lang", "sched", "visual", "show", "themes", "media", "webm", "vp8", "vp9", "sound", "entrain",
+        "render", "glyphs", "flash", "wire", "ctl", "menu",
         "session", "legacy", "archive", "playlist", "net", "panel", "xr",
     ]
 }
