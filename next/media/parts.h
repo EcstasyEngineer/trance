@@ -45,19 +45,28 @@ void shrink_whole(const uint8_t* rgba, size_t w, size_t h, uint8_t* out, Size to
 Still shrink_whole(Still s, uint32_t max_side);
 
 // Where decoders put rows, top first: each into `row()`, then `next()`. A picture larger than wanted is averaged by area as its rows
-// come, so the full size is never in memory. A row may be written up to 64 bytes past its end.
+// come, so the full size is never in memory; and one that has to be turned is turned some rows at a time, so that it is never there
+// twice. `way` is as in EXIF. A row may be written up to 64 bytes past its end.
 class Canvas {
 public:
-    Canvas(size_t w, size_t h, uint32_t max_side, size_t memory);
-    uint8_t* row() { return buf_.empty() ? out_.data() + done_ * w_ * 4 : buf_.data(); }
+    Canvas(size_t w, size_t h, uint32_t max_side, size_t memory, uint32_t way = 1);
+    uint8_t* row() { return buf_.empty() ? place() : buf_.data(); }
     void next();
     // Whatever never came is transparent.
     Still finish();
 
 private:
+    // Where the next finished row goes.
+    uint8_t* place() { return band_.empty() ? out_.data() + done_ * to_.w * 4 : band_.data() + done_ % BAND * to_.w * 4; }
+    void finished();
+    static constexpr size_t BAND = 16;
+
     size_t w_, h_, y_ = 0, done_ = 0;
+    uint32_t way_;
     Size to_;
     Buffer out_;
+    // Only for turning.
+    Buffer band_;
     // Only for shrinking.
     Buffer buf_;
     std::vector<float> line_, sums_;
@@ -67,6 +76,8 @@ private:
 uint32_t exif_orientation(Bytes d);
 // Undoes it: 2 to 4 flip, 5 to 8 also swap the axes.
 Still upright(Still s, uint32_t way);
+// The same for `count` rows of a `w` by `h` picture, from row `first` on, into `out`.
+void turn_rows(const uint8_t* rows, size_t first, size_t count, size_t w, size_t h, uint32_t way, uint8_t* out);
 
 // Bits from the low end first, as DEFLATE and lossless WebP pack them. Past the end come zeros.
 struct Bits {
@@ -161,7 +172,7 @@ extern const uint16_t LENGTHS[29];
 // The order in which DEFLATE gives the lengths of the code for lengths.
 extern const uint8_t LENGTH_ORDER[19];
 
-Still jpeg(Bytes d, const Wish& wish);
+Still jpeg(Buffer& file, const Wish& wish);
 Still png_still(std::span<uint8_t> d, const Wish& wish);
 Still gif_still(Bytes d, const Wish& wish);
 Still webp(Bytes d, const Wish& wish);

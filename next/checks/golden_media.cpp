@@ -46,7 +46,10 @@ Error why;
 
 std::optional<Still> load(File file, uint32_t side = media::MAX_SIDE, size_t memory = size_t{1} << 30, bool loose = false) {
     why = {};
-    return media::load(file, Wish{[side](uint32_t, uint32_t) { return side; }, loose, memory}, why);
+    // Exactly as long, so that a sanitizer sees whoever reads on.
+    Buffer bytes(file.size());
+    std::copy(file.begin(), file.end(), bytes.data());
+    return media::load(std::move(bytes), Wish{[side](uint32_t, uint32_t) { return side; }, loose, memory}, why);
 }
 
 size_t bytes(const Still& s) { return size_t{s.width} * s.height * 4; }
@@ -169,7 +172,7 @@ std::optional<Gif> opened(const File& file, uint32_t side = media::MAX_SIDE, siz
 void gifs(const std::vector<Sample>& all) {
     const File file = moving();
     auto g = opened(file);
-    holds("a GIF opens", g && g->width() == 2 && g->height() == 2 && g->at_least() == 4);
+    holds("a GIF opens", g && g->width() == 2 && g->height() == 2 && g->about() == 4);
     if (!g) return;
     string got;
     for (int round = 0; round < 2; ++round, g->reset()) {
@@ -271,6 +274,39 @@ void hostile(const std::vector<Sample>& all) {
     holds("a progressive JPEG is gone over only so many times, and shows what there was", m && m->width == 100);
 }
 
+// Every way a camera can be held, of a b c over d e f, and of a picture of many rows, shrunk and not.
+void turning() {
+    const char* stored[8] = {"abcdef", "cbafed", "fedcba", "defabc", "adbecf", "cfbead", "fcebda", "daebfc"};
+    const File whole = picture(50, 37);
+    for (uint32_t way = 1; way <= 8; ++way) {
+        // An eXIf chunk that says so, after the first chunk of the PNG.
+        const auto held = [&](uint32_t w, uint32_t h, const File& rgba) {
+            File png = media::png(w, h, rgba);
+            const File chunk = {0, 0, 0, 26, 'e', 'X', 'I', 'f', 'I', 'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, static_cast<uint8_t>(way), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+            png.insert(png.begin() + 33, chunk.begin(), chunk.end());
+            return png;
+        };
+        File six;
+        for (const char* c = stored[way - 1]; *c; ++c) six.insert(six.end(), {static_cast<uint8_t>(*c), 0, 0, 255});
+        const auto s = load(way < 5 ? held(3, 2, six) : held(2, 3, six));
+        string got;
+        for (int i = 0; s && s->width == 3 && i < 6; ++i) got += static_cast<char>(s->rgba[static_cast<size_t>(i) * 4]);
+        compare("orientation " + number(way) + " is undone", got, "abcdef");
+        // Turned as `way` says and then back again, by the way that undoes it.
+        const auto once = load(held(50, 37, whole)), small = load(held(50, 37, whole), 25);
+        const bool turned = way > 4;
+        bool good = once && small && once->width == (turned ? 37u : 50u) && small->width == (turned ? 19u : 25u) && small->height == (turned ? 25u : 19u);
+        for (uint32_t y = 0; good && y < 37; ++y) {
+            for (uint32_t x = 0; x < 50; ++x) {
+                const bool fx = way == 2 || way == 3 || way == 7 || way == 8, fy = way == 3 || way == 4 || way == 6 || way == 7;
+                const uint32_t a = fx ? 49 - x : x, b = fy ? 36 - y : y, tx = turned ? b : a, ty = turned ? a : b;
+                good &= std::memcmp(once->rgba.data() + (size_t{ty} * once->width + tx) * 4, &whole[(size_t{y} * 50 + x) * 4], 4) == 0;
+            }
+        }
+        holds("a larger one too, " + number(way), good);
+    }
+}
+
 void damage(const std::vector<Sample>& all) {
     core::Rng rng(11);
     bool good = true;
@@ -297,6 +333,7 @@ void check(const string& folder) {
     const auto all = samples(folder);
     stills(all);
     gifs(all);
+    turning();
     hostile(all);
     damage(all);
 }

@@ -184,7 +184,7 @@ private:
         why = {"cannot be read", true};
         if (!file.read(0, bytes.size(), bytes.data())) return false;
         media::Error e;
-        auto s = media::load({bytes.data(), bytes.size()}, {[&](uint32_t w, uint32_t h) { return j.fit.side(w, h); }, true, desk_.memory}, e);
+        auto s = media::load(std::move(bytes), {[&](uint32_t w, uint32_t h) { return j.fit.side(w, h); }, true, desk_.memory}, e);
         if (s) return out = std::move(*s), true;
         why = {e.text(), false};
         return false;
@@ -212,7 +212,7 @@ private:
             media::Error e;
             s.gif = media::Gif::open(s.file.size(), {[&](uint32_t w, uint32_t h) { return s.fit.side(w, h); }, false, desk_.memory}, fetch, e);
             why = {e.text(), false};
-            if (s.gif) s.count = s.gif->at_least();
+            if (s.gif) s.count = s.gif->about();
             return s.gif.has_value();
         }
         webm::Fault fault;
