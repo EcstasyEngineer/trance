@@ -87,7 +87,7 @@ priv fn decode_block(
                         if count > 0 {
                             any_coefs = true
                             add_residual(
-                                mut s.coef, mut s.half, tx, if s.h.lossless { 4 } else { sines }, seen, mut out.planes[plane], at
+                                mut s.coef, mut s.half, mut s.work, tx, if s.h.lossless { 4 } else { sines }, seen, mut out.planes[plane], at
                                 stride
                             )
                         }

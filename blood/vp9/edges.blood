@@ -163,8 +163,8 @@ fn filter_row(mut s: State, mut out: Frame, row: i32) {
         for y in 0..8u64 { for x in 0..8u64 { turned[x * 8 + y] = m.level[y * 8 + x] } }
         let left = [flip(m.left[0]), flip(m.left[1]), flip(m.left[2]), flip(m.inner)]
         let above = [m.above[0], m.above[1], m.above[2], m.inner]
-        upright(mut out.planes[0], at, out.strides[0], left, turned, 8, sharp, mut s.lines)
-        level(mut out.planes[0], at, out.strides[0], above, m.level, 8, sharp)
+        upright(mut out.planes[0], at, out.strides[0], left, turned, 8, sharp, mut s.lines, mut s.work)
+        level(mut out.planes[0], at, out.strides[0], above, m.level, 8, sharp, mut s.work)
         let uv_at = (row * 32).to_u64() * out.strides[1] + (sb * 32).to_u64()
         let uv_level = [0u8; 64]
         let uv_turned = [0u8; 64]
@@ -177,8 +177,8 @@ fn filter_row(mut s: State, mut out: Frame, row: i32) {
         left = [flip(spread(m.uv_left[0])), flip(spread(m.uv_left[1])), flip(spread(m.uv_left[2])), flip(spread(m.uv_inner))]
         above = [spread(m.uv_above[0]), spread(m.uv_above[1]), spread(m.uv_above[2]), spread(level_inner)]
         for plane in 1..3u64 {
-            upright(mut out.planes[plane], uv_at, out.strides[plane], left, uv_turned, 4, sharp, mut s.lines)
-            level(mut out.planes[plane], uv_at, out.strides[plane], above, uv_level, 4, sharp)
+            upright(mut out.planes[plane], uv_at, out.strides[plane], left, uv_turned, 4, sharp, mut s.lines, mut s.work)
+            level(mut out.planes[plane], uv_at, out.strides[plane], above, uv_level, 4, sharp, mut s.work)
         }
     }
 }
@@ -205,7 +205,7 @@ priv fn flip(v: u64) -> u64 {
 /// The edges between columns: for each, 32 rows are turned into lines, smoothed and turned back. `sets` and `levels` go
 /// down columns first.
 @inline(never) @overflow(wrap)
-priv fn upright(mut out: [u8], at: u64, stride: u64, sets: [u64; 4], levels: [u8; 64], n: u64, sharp: Sharp, mut lines: [u8; 512]) {
+priv fn upright(mut out: [u8], at: u64, stride: u64, sets: [u64; 4], levels: [u8; 64], n: u64, sharp: Sharp, mut lines: [u8; 512], mut work: Work) {
     for x in 0..n {
         let y: u64 = 0
         while y < n {
@@ -218,16 +218,16 @@ priv fn upright(mut out: [u8], at: u64, stride: u64, sets: [u64; 4], levels: [u8
             let q = at + y * 8 * stride + x * 8
             if sixteen != 0 {
                 turn_in16(out, q - 8, stride, mut lines)
-                let changed = smooth(mut lines, 256, 32, four, eight, sixteen, l, sharp)
+                let changed = smooth(mut lines, 256, 32, four, eight, sixteen, l, sharp, mut work)
                 if changed == 7 { turn_out16(mut out, q - 8, stride, lines) }
                 else if changed > 0 { turn_out8(mut out, q - 4, stride, lines) }
             } else if four | eight != 0 {
                 turn_in8(out, q - 4, stride, mut lines)
-                if smooth(mut lines, 256, 32, four, eight, 0, l, sharp) > 0 { turn_out8(mut out, q - 4, stride, lines) }
+                if smooth(mut lines, 256, 32, four, eight, 0, l, sharp, mut work) > 0 { turn_out8(mut out, q - 4, stride, lines) }
             }
             if inner != 0 {
                 turn_in8(out, q, stride, mut lines)
-                if smooth(mut lines, 256, 32, inner, 0, 0, l, sharp) > 0 { turn_out8(mut out, q, stride, lines) }
+                if smooth(mut lines, 256, 32, inner, 0, 0, l, sharp, mut work) > 0 { turn_out8(mut out, q, stride, lines) }
             }
             y += 4
         }
@@ -236,7 +236,7 @@ priv fn upright(mut out: [u8], at: u64, stride: u64, sets: [u64; 4], levels: [u8
 
 /// The edges between rows, 32 pixels at a time.
 @inline(never) @overflow(wrap)
-priv fn level(mut out: [u8], at: u64, stride: u64, sets: [u64; 4], levels: [u8; 64], n: u64, sharp: Sharp) {
+priv fn level(mut out: [u8], at: u64, stride: u64, sets: [u64; 4], levels: [u8; 64], n: u64, sharp: Sharp, mut work: Work) {
     for y in 0..n {
         let x: u64 = 0
         while x < n {
@@ -247,8 +247,8 @@ priv fn level(mut out: [u8], at: u64, stride: u64, sets: [u64; 4], levels: [u8; 
             let inner = (sets[3] >> i).to_u32() & 15
             let l = std.bytes.load_u32_le(levels, i.to_u64())
             let q = at + y * 8 * stride + x * 8
-            if four | eight | sixteen != 0 { let _ = smooth(mut out, q, stride, four, eight, sixteen, l, sharp) }
-            if inner != 0 { let _ = smooth(mut out, q + 4 * stride, stride, inner, 0, 0, l, sharp) }
+            if four | eight | sixteen != 0 { let _ = smooth(mut out, q, stride, four, eight, sixteen, l, sharp, mut work) }
+            if inner != 0 { let _ = smooth(mut out, q + 4 * stride, stride, inner, 0, 0, l, sharp, mut work) }
             x += 4
         }
     }
@@ -540,7 +540,10 @@ priv fn wider(m: simd<u8, 32>, a: simd<u8, 32>, b: simd<u8, 32>, then: simd<u8, 
 /// for each 8 pixels says where to change up to 2, 3 or 7 pixels on either side; `levels` has a byte for each. The answer
 /// is how many were changed at most.
 @inline(never) @overflow(wrap)
-priv fn smooth(mut out: [u8], at: u64, step: u64, four: u32, eight: u32, sixteen: u32, levels: u32, sharp: Sharp) -> u64 {
+priv fn smooth(
+    mut out: [u8], at: u64, step: u64, four: u32, eight: u32, sixteen: u32, levels: u32, sharp: Sharp
+    mut work: Work
+) -> u64 {
     let p3 = std.simd.u8x32.load(out, at - 4 * step)
     let p2 = std.simd.u8x32.load(out, at - 3 * step)
     let p1 = std.simd.u8x32.load(out, at - 2 * step)
@@ -662,7 +665,7 @@ priv fn smooth(mut out: [u8], at: u64, step: u64, four: u32, eight: u32, sixteen
         mean(s, t, 3) { v => std.simd.u8x32.store(std.simd.u8x32.select(flat, v, q2), mut out, at + 2 * step) }
     }
     if very.any() {
-        smooth_far(mut out, at, step, very, [p3, p2, p1, p0, q0, q1, q2, q3])
+        smooth_far(mut out, at, step, very, [p3, p2, p1, p0, q0, q1, q2, q3], mut work)
         changed = 7
     }
     changed
@@ -671,29 +674,27 @@ priv fn smooth(mut out: [u8], at: u64, step: u64, four: u32, eight: u32, sixteen
 /// Replaces seven lines on either side with means over as many each way, the pixel itself counting twice and the outermost
 /// line repeating. `v` has the inner eight as they were.
 @inline(never) @overflow(wrap)
-priv fn smooth_far(mut out: [u8], at: u64, step: u64, on: simd<bool, 32>, v: [simd<u8, 32>; 8]) {
-    let x = [std.simd.i16x16.splat(0); 16]
-    let y = [std.simd.i16x16.splat(0); 16]
+priv fn smooth_far(mut out: [u8], at: u64, step: u64, on: simd<bool, 32>, v: [simd<u8, 32>; 8], mut work: Work) {
     let from = at - 8 * step
     for k in 0..16u64 {
         let l = if k >= 4 && k < 12 { v[k - 4] } else { std.simd.u8x32.load(out, from + k * step) }
         split(l) { e, o =>
-            x[k] = e
-            y[k] = o
+            work.x[k] = e
+            work.y[k] = o
         }
     }
-    let s = std.simd.i16x16.splat(8) + (x[0] << std.simd.i16x16.splat(3)) - x[0]
-    let t = std.simd.i16x16.splat(8) + (y[0] << std.simd.i16x16.splat(3)) - y[0]
-    s = s + x[1] + x[1] + x[2] + x[3] + x[4] + x[5] + x[6] + x[7] + x[8]
-    t = t + y[1] + y[1] + y[2] + y[3] + y[4] + y[5] + y[6] + y[7] + y[8]
+    let s = std.simd.i16x16.splat(8) + (work.x[0] << std.simd.i16x16.splat(3)) - work.x[0]
+    let t = std.simd.i16x16.splat(8) + (work.y[0] << std.simd.i16x16.splat(3)) - work.y[0]
+    s = s + work.x[1] + work.x[1] + work.x[2] + work.x[3] + work.x[4] + work.x[5] + work.x[6] + work.x[7] + work.x[8]
+    t = t + work.y[1] + work.y[1] + work.y[2] + work.y[3] + work.y[4] + work.y[5] + work.y[6] + work.y[7] + work.y[8]
     let k: u64 = 1
     loop {
         mean(s, t, 4) { m => blend(on, m, mut out, from + k * step) { => () } }
         if k == 14 { return }
         let old = if k > 7 { k - 7 } else { 0 }
         let new = if k < 7 { k + 8 } else { 15 }
-        s = s - x[old] - x[k] + x[k + 1] + x[new]
-        t = t - y[old] - y[k] + y[k + 1] + y[new]
+        s = s - work.x[old] - work.x[k] + work.x[k + 1] + work.x[new]
+        t = t - work.y[old] - work.y[k] + work.y[k + 1] + work.y[new]
         k += 1
     }
 }

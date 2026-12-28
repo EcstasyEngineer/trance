@@ -120,6 +120,7 @@ struct State {
     coef: [i16; 1024] = [0; 1024]
     cache: [u8; 1024] = [0; 1024]
     half: [i16; 1024] = [0; 1024]
+    work: Work = Work {}
     tables: Tables = Tables {}
     filters: Filters = Filters {}
     /// An edge between columns, turned.

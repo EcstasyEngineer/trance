@@ -16,6 +16,12 @@ priv const COS: [i32; 32] = [
     6270, 5520, 4756, 3981, 3196, 2404, 1606, 804,
 ]
 
+/// Working space for lines of sixteen. It is kept because clearing it every time would show.
+struct Work {
+    x: [simd<i16, 16>; 32] = [std.simd.i16x16.splat(0); 32]
+    y: [simd<i16, 16>; 16] = [std.simd.i16x16.splat(0); 16]
+}
+
 /// Sixteen sums in 32 bits: those of even lanes, and of odd ones.
 @derive(Copy)
 priv struct Wide { even: simd<i32, 8>, odd: simd<i32, 8> }
@@ -769,10 +775,11 @@ priv fn turn16(mut x: [simd<i16, 16>; 32], from: u64, mut half: [i16; 1024], at:
 
 /// Adds the picture the coefficients stand for to `out`, and clears them. `seen` has every bit that was set in the place of
 /// any coefficient, which bounds the part that can be other than 0. `kind` is 1 for sines down the columns, 2 along the
-/// rows, 3 for both, 4 for the lossless transform. `half` is working space.
+/// rows, 3 for both, 4 for the lossless transform. `half` and `work` are working space.
 @overflow(wrap)
 fn add_residual(
-    mut coef: [i16; 1024], mut half: [i16; 1024], tx: u32, kind: u32, seen: u32, mut out: [u8], at: u64, stride: u64
+    mut coef: [i16; 1024], mut half: [i16; 1024], mut work: Work, tx: u32, kind: u32, seen: u32, mut out: [u8], at: u64
+    stride: u64
 ) {
     if seen == 0 && kind == 0 {
         // Only the first coefficient: the same change everywhere.
@@ -780,9 +787,9 @@ fn add_residual(
         coef[0] = 0
         let shift: i32 = if tx == 0 { 4 } else if tx == 1 { 5 } else { 6 }
         add_flat(mut out, at, stride, 4u64 << tx, (d + ((1i32 << shift) >> 1)) >> shift)
-    } else if tx == 0 { add4(mut coef, kind, mut out, at, stride) }
-    else if tx == 1 { add8(mut coef, kind, mut out, at, stride) }
-    else { add_large(mut coef, mut half, tx, kind, seen, mut out, at, stride) }
+    } else if tx == 0 { add4(mut coef, mut work.x, kind, mut out, at, stride) }
+    else if tx == 1 { add8(mut coef, mut work.x, kind, mut out, at, stride) }
+    else { add_large(mut coef, mut half, mut work.x, tx, kind, seen, mut out, at, stride) }
 }
 
 /// Adds `d` to a square of `n` pixels.
@@ -885,8 +892,7 @@ priv fn pass4(mut x: [simd<i16, 16>; 32], kind: u32, shift: i16) {
 }
 
 @inline(never) @overflow(wrap)
-priv fn add4(mut coef: [i16; 1024], kind: u32, mut out: [u8], at: u64, stride: u64) {
-    let x = [none(); 32]
+priv fn add4(mut coef: [i16; 1024], mut x: [simd<i16, 16>; 32], kind: u32, mut out: [u8], at: u64, stride: u64) {
     // The lanes past the first four hold the rows after, and go along for nothing.
     for i in 0..4u64 { x[i] = std.simd.i16x16.load_slice(coef, i * 4) }
     std.simd.i16x16.store_slice(none(), mut coef, 0)
@@ -932,8 +938,7 @@ priv fn pass8(mut x: [simd<i16, 16>; 32], sine: bool) {
 }
 
 @inline(never) @overflow(wrap)
-priv fn add8(mut coef: [i16; 1024], kind: u32, mut out: [u8], at: u64, stride: u64) {
-    let x = [none(); 32]
+priv fn add8(mut coef: [i16; 1024], mut x: [simd<i16, 16>; 32], kind: u32, mut out: [u8], at: u64, stride: u64) {
     // The upper lanes hold the row after, and go along for nothing.
     for i in 0..8u64 { x[i] = std.simd.i16x16.load_slice(coef, i * 8) }
     for i in 0..4u64 { std.simd.i16x16.store_slice(none(), mut coef, i * 16) }
@@ -948,13 +953,13 @@ priv fn add8(mut coef: [i16; 1024], kind: u32, mut out: [u8], at: u64, stride: u
 /// 16x16 and 32x32, sixteen lines at a time.
 @inline(never) @overflow(wrap)
 priv fn add_large(
-    mut coef: [i16; 1024], mut half: [i16; 1024], tx: u32, kind: u32, seen: u32, mut out: [u8], at: u64, stride: u64
+    mut coef: [i16; 1024], mut half: [i16; 1024], mut x: [simd<i16, 16>; 32], tx: u32, kind: u32, seen: u32, mut out: [u8], at: u64
+    stride: u64
 ) {
     let n = 4u64 << tx
     let bits = 2 + tx
     let rows = span(seen & (n.to_u32() - 1))
     let cols = span(seen >> bits & (n.to_u32() - 1))
-    let x = [none(); 32]
     let g: u64 = 0
     while g < rows {
         for k in 0..n {

@@ -359,14 +359,7 @@ priv fn read_inter(
     b.refs = read_refs(mut s, data, mut r, b.segment, used, above, left)
     let count: u64 = if b.paired() { 2 } else { 1 }
     for i in 0..count { if !s.links[b.refs[i].to_u64()].usable { fail .Damaged } }
-    // The best guesses for each reference: nearest and near.
-    let best = [[Mv {}; 2]; 2]
-    let context: u32 = 0
-    for i in 0..count {
-        let found = find_mvs(s, p, b.refs[i], .None)
-        best[i] = [settle(found.0[0], s.h.high_precision), settle(found.0[1], s.h.high_precision)]
-        if i == 0 { context = found.1 }
-    }
+    let context = mode_context(s, p)
     if used & 8 != 0 {
         if p.size < 3 { fail .Damaged }
         b.mode = 12
@@ -384,9 +377,12 @@ priv fn read_inter(
     if p.size >= 3 {
         let mv = [Mv {}; 2]
         for i in 0..count {
-            if b.mode == 10 { mv[i] = best[i][0] }
-            if b.mode == 11 { mv[i] = best[i][1] }
-            if b.mode == 13 { mv[i] = read_mv(mut s, data, mut r, best[i][0])? }
+            // Looking around takes time, so only for what the mode needs.
+            if b.mode == 12 { continue }
+            let near = b.mode == 11
+            let best = find_mvs(s, p, b.refs[i], .None, if near { 2 } else { 1 })
+            mv[i] = settle(if near { best[1] } else { best[0] }, s.h.high_precision)
+            if b.mode == 13 { mv[i] = read_mv(mut s, data, mut r, mv[i])? }
         }
         b.mvs = [mv; 4]
         b.modes = [0; 4]
@@ -394,6 +390,8 @@ priv fn read_inter(
     }
     let wide = WIDE[p.size].to_u64() + 1
     let high = HIGH[p.size].to_u64() + 1
+    let best = [Mv {}; 2]
+    for i in 0..count { best[i] = settle(find_mvs(s, p, b.refs[i], .None, 1)[0], s.h.high_precision) }
     let y: u64 = 0
     while y < 2 {
         let x: u64 = 0
@@ -402,11 +400,8 @@ priv fn read_inter(
             b.mode = read_inter_mode(mut s, data, mut r, context)
             let mv = [Mv {}; 2]
             for i in 0..count {
-                if b.mode == 10 || b.mode == 11 {
-                    let two = quarter_mvs(s, p, b, i, q)
-                    mv[i] = if b.mode == 10 { two[0] } else { two[1] }
-                }
-                if b.mode == 13 { mv[i] = read_mv(mut s, data, mut r, best[i][0])? }
+                if b.mode == 10 || b.mode == 11 { mv[i] = quarter_mv(s, p, b, i, q, b.mode == 11) }
+                if b.mode == 13 { mv[i] = read_mv(mut s, data, mut r, best[i])? }
             }
             for i in y..y + high { for j in x..x + wide { b.mvs[i * 2 + j] = mv } }
             x += wide

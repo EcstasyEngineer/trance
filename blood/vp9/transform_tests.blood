@@ -39,7 +39,8 @@ test "every transform is close to its definition" {
             }
             let out = [128u8; 1072]
             let half = [0i16; 1024]
-            add_residual(mut coef, mut half, tx, kind, seen, mut out, 0, n)
+            let work = Work {}
+            add_residual(mut coef, mut half, mut work, tx, kind, seen, mut out, 0, n)
             let scale: f64 = if tx == 0 { 16.0 } else if tx == 1 { 32.0 } else { 64.0 }
             let worst: f64 = 0.0
             for y in 0..n {
