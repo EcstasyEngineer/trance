@@ -308,8 +308,8 @@ priv fn turned(mut t: [u8; 2048], from: u64, to: u64, done: () -> ()) {
 
 @inline(never) @overflow(wrap)
 priv fn turn(mut t: [u8; 2048], from: u64, to: u64) {
-    let ended = false
-    turned(mut t, from, to) { ended = true }
+    let _done = false
+    turned(mut t, from, to) { _done = true }
 }
 
 /// The four places in a picture where a macroblock's rows start: luma rows 0 and 8, then each chroma plane.
@@ -321,7 +321,7 @@ priv struct Corner { y: u64, u: u64, v: u64, stride: u64 }
 priv fn filter_left(mut p: [u8], c: Corner, f: Force, mut t: [u8; 2048]) {
     if p.len() < 16 { return }
     let last = p.len() - 16
-    let ended = false
+    let _done = false
     let y = c.y - 4
     let u = c.u - 4
     let v = c.v - 4
@@ -335,11 +335,11 @@ priv fn filter_left(mut p: [u8], c: Corner, f: Force, mut t: [u8; 2048]) {
         v += c.stride
         at += 32
     }
-    turned(mut t, NEAR, 0) { ended = true }
+    turned(mut t, NEAR, 0) { _done = true }
     let moved = false
     if f.simple { moved = edges_simple(mut t, Smoothing { thick: f }, true, false) } else { thick_lines(mut t, f) { m => moved = m } }
     if !moved { return }
-    turned(mut t, 0, NEAR) { ended = true }
+    turned(mut t, 0, NEAR) { _done = true }
     y = c.y - 4
     u = c.u - 4
     at = 0
@@ -360,11 +360,11 @@ priv fn filter_left(mut p: [u8], c: Corner, f: Force, mut t: [u8; 2048]) {
 /// Filters the upper edge of a macroblock alone.
 @inline(never) @overflow(wrap)
 priv fn filter_top(mut p: [u8], c: Corner, f: Force, mut t: [u8; 2048]) {
-    let ended = false
-    gathered(p, c, 0, 8, mut t) { ended = true }
+    let _done = false
+    gathered(p, c, 0, 8, mut t) { _done = true }
     let moved = false
     if f.simple { moved = edges_simple(mut t, Smoothing { thick: f }, true, false) } else { thick_lines(mut t, f) { m => moved = m } }
-    if moved { scattered(mut p, c, 1, 7, mut t) { ended = true } }
+    if moved { scattered(mut p, c, 1, 7, mut t) { _done = true } }
 }
 
 /// Reads the whole macroblock and 4 columns left of it. Lines 12 to 15 hold luma columns 8 to 11, then 12 to 15, which also
@@ -476,8 +476,8 @@ priv fn gathered(p: [u8], c: Corner, from: u64, to: u64, mut t: [u8; 2048], done
 
 @inline(never) @overflow(wrap)
 priv fn gather(p: [u8], c: Corner, from: u64, to: u64, mut t: [u8; 2048]) {
-    let ended = false
-    gathered(p, c, from, to, mut t) { ended = true }
+    let _done = false
+    gathered(p, c, from, to, mut t) { _done = true }
 }
 
 /// Writes lines `from` up to `to` of the strip back.
@@ -508,8 +508,8 @@ priv fn scattered(mut p: [u8], c: Corner, from: u64, to: u64, mut t: [u8; 2048],
 
 @inline(never) @overflow(wrap)
 priv fn scatter(mut p: [u8], c: Corner, from: u64, to: u64, mut t: [u8; 2048]) {
-    let ended = false
-    scattered(mut p, c, from, to, mut t) { ended = true }
+    let _done = false
+    scattered(mut p, c, from, to, mut t) { _done = true }
 }
 
 /// How a macroblock of one level is filtered: at its outer edges, and between its own blocks.
@@ -568,7 +568,7 @@ priv fn edges_simple(mut t: [u8; 2048], s: Smoothing, outer: bool, inside: bool)
 }
 
 /// Filters one macroblock.
-@inline(never) @overflow(wrap)
+@inline(never)
 priv fn filter_block(mut p: [u8], c: Corner, first_col: bool, first_row: bool, s: Smoothing, inside: bool, mut t: [u8; 2048]) {
     let above: u64 = if first_row { 4 } else { 0 }
     if !inside {

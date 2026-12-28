@@ -227,4 +227,5 @@ test "blocks fetched from anywhere match the definition" (seed: u64) {
             if out[i] != want { assert out[i] == want }
         }
     }
+    assert words.len() == 4096
 }

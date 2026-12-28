@@ -143,7 +143,7 @@ priv const MV_DEFAULT: [u8; 38] = [
 priv const ZIGZAG: [u8; 16] = [0, 1, 16, 32, 17, 2, 3, 18, 33, 48, 49, 34, 19, 35, 50, 51]
 /// Where the probabilities for the coefficient at each position start.
 priv const BAND: [u16; 16] = [0, 33, 66, 99, 198, 132, 165, 198, 198, 198, 198, 198, 198, 198, 198, 231]
-/// The probabilities of the extra bits of the token categories, each ended by 0: at 0 for 5 and 6, at 2 for 7 to 10, then
+/// The probabilities of the extra bits of the token categories, each _done by 0: at 0 for 5 and 6, at 2 for 7 to 10, then
 /// from 5, 12 apart, for the four larger ones.
 priv const EXTRA: [u8; 64] = [
     159, 0, 165, 145, 0,

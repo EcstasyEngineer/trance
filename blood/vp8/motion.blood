@@ -37,7 +37,6 @@ priv struct Shape {
 }
 
 /// What stays the same for a whole frame.
-@derive(Copy)
 priv struct Layout {
     luma: Plane = Plane {}
     chroma: Plane = Plane {}
@@ -110,14 +109,14 @@ priv fn across(from: [u8], at: u64, gap: u64, step: u64, count: u64, f: u64, out
 
 @inline(never) @overflow(wrap)
 priv fn across_six(from: [u8], at: u64, gap: u64, step: u64, count: u64, f: u64, mut words: [u8; 4096]) {
-    let ended = false
-    across(from, at, gap, step, count, f, true, mut words) { ended = true }
+    let _done = false
+    across(from, at, gap, step, count, f, true, mut words) { _done = true }
 }
 
 @inline(never) @overflow(wrap)
 priv fn across_four(from: [u8], at: u64, gap: u64, step: u64, count: u64, f: u64, mut words: [u8; 4096]) {
-    let ended = false
-    across(from, at, gap, step, count, f, false, mut words) { ended = true }
+    let _done = false
+    across(from, at, gap, step, count, f, false, mut words) { _done = true }
 }
 
 /// Puts the pixels in `words` as they are.
@@ -191,14 +190,14 @@ priv fn down(words: [u8; 4096], s: Shape, taps: [i16], f: u64, outer: bool, mut 
 
 @inline(never) @overflow(wrap)
 priv fn down_six(words: [u8; 4096], s: Shape, taps: [i16], f: u64, mut out: [u8], to: u64) {
-    let ended = false
-    down(words, s, taps, f, true, mut out, to) { ended = true }
+    let _done = false
+    down(words, s, taps, f, true, mut out, to) { _done = true }
 }
 
 @inline(never) @overflow(wrap)
 priv fn down_four(words: [u8; 4096], s: Shape, taps: [i16], f: u64, mut out: [u8], to: u64) {
-    let ended = false
-    down(words, s, taps, f, false, mut out, to) { ended = true }
+    let _done = false
+    down(words, s, taps, f, false, mut out, to) { _done = true }
 }
 
 @inline(never) @overflow(wrap)

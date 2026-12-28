@@ -68,21 +68,21 @@ priv fn component(mut b: Bits, p: [u8]) -> i16 {
     let odds = p[..19]
     let s = b.state
     let data = b.data
-    let filled = false
+    let _done = false
     let set = false
     let n: i32 = 0
-    if s.have < 32 { refill(data, mut s) { filled = true } }
+    if s.have < 32 { refill(data, mut s) { _done = true } }
     decide(mut s, odds[0]) { v => set = v }
     if set {
         // Bits 0 to 2, then 9 down to 4, then bit 3, which is sure to be 1 if no higher one is.
         let i: u64 = 0
         while i < 9 {
             let bit = (0x4567_8921_0u64 >> (i * 4)) & 15
-            if s.have < 8 { refill(data, mut s) { filled = true } }
+            if s.have < 8 { refill(data, mut s) { _done = true } }
             decide(mut s, odds[9 + bit]) { v => if v { n |= 1i32 << bit.to_i32() } }
             i += 1
         }
-        if s.have < 16 { refill(data, mut s) { filled = true } }
+        if s.have < 16 { refill(data, mut s) { _done = true } }
         if n & 0xfff0 == 0 { n += 8 } else { decide(mut s, odds[12]) { v => if v { n += 8 } } }
     } else {
         // Three choices down a tree of 7.
@@ -93,7 +93,7 @@ priv fn component(mut b: Bits, p: [u8]) -> i16 {
         n = (i - 8).to_i32()
     }
     if n != 0 {
-        if s.have < 8 { refill(data, mut s) { filled = true } }
+        if s.have < 8 { refill(data, mut s) { _done = true } }
         decide(mut s, odds[1]) { v => if v { n = -n } }
     }
     b.state = s
@@ -200,9 +200,9 @@ priv fn modes(
     let m = Block { segment }
     let s = b.state
     let data = b.data
-    let filled = false
+    let _done = false
     let set = false
-    if s.have < 48 { refill(data, mut s) { filled = true } }
+    if s.have < 48 { refill(data, mut s) { _done = true } }
     if h.segments {
         decide(mut s, segment_tree[0]) { v => set = v }
         m.segment = if set { 2 } else { 0 }
@@ -212,12 +212,12 @@ priv fn modes(
     set = false
     if !h.key { decide(mut s, h.inter) { v => set = v } }
     if set {
-        if s.have < 24 { refill(data, mut s) { filled = true } }
+        if s.have < 24 { refill(data, mut s) { _done = true } }
         m.source = 1
         decide(mut s, h.last) { v => set = v }
         if set { decide(mut s, h.golden) { v => m.source = if v { 3 } else { 2 } } }
         let g = guess(above, left, corner, h.flipped[m.source.to_u64() & 3], h.flipped)
-        if s.have < 32 { refill(data, mut s) { filled = true } }
+        if s.have < 32 { refill(data, mut s) { _done = true } }
         // Each choice is only made if the one before says so.
         m.mode = .Zero
         decide(mut s, MOTION[(g.counts[0] & 7).to_u64() * 4]) { v => set = v }

@@ -1,7 +1,9 @@
 /// Vector steps that Blood has no names for, spelled so that LLVM finds the one instruction each stands for.
 ///
 /// They hand their result to a closure because Blood splices an `@inline` function that takes one into its caller even
-/// when building for size, where `@inline(always)` is ignored.
+/// when building for size, where `@inline(always)` is ignored. The closure has to use something of the caller's, or it becomes
+/// a plain function and nothing is spliced; that is all the `_done` flags here are for. An array handed to such a function
+/// is copied unless it is `mut`.
 namespace vp8
 
 /// Sums of neighbouring products, `a[2i] * b[2i] + a[2i + 1] * b[2i + 1]`, held to an i16: `vpmaddubsw`. LLVM finds it only

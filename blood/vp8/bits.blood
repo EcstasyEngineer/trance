@@ -63,8 +63,8 @@ priv fn decide(mut s: Place, p: u8, then: bool -> ()) {
 priv fn next(data: [u8], mut state: Place, p: u8) -> bool {
     let s = state
     let set = false
-    let filled = false
-    if s.have < 8 { refill(data, mut s) { filled = true } }
+    let _done = false
+    if s.have < 8 { refill(data, mut s) { _done = true } }
     decide(mut s, p) { b => set = b }
     state = s
     set
@@ -98,10 +98,10 @@ priv fn signed(mut b: Bits, bits: u32) -> i32 {
 @inline(never) @overflow(wrap)
 priv fn walk(mut b: Bits, tree: [i8], p: [u8]) -> u8 {
     let s = b.state
-    let filled = false
+    let _done = false
     let i: i8 = 0
     while true {
-        if s.have < 8 { refill(b.data, mut s) { filled = true } }
+        if s.have < 8 { refill(b.data, mut s) { _done = true } }
         decide(mut s, p[(i >> 1).to_u64()]) { set => i = tree[i.to_u64() + (if set { 1 } else { 0 })] }
         if i <= 0 { break }
     }
@@ -139,7 +139,7 @@ priv fn coefficients(
         dc = steps.average[0]
         ac = steps.average[1]
     }
-    let filled = false
+    let _done = false
     while j < 25 {
         if j == 1 && averaged {
             kind = 0
@@ -156,7 +156,7 @@ priv fn coefficients(
         let n = first
         let p = (kind + n * 64 + (above[x] + left[y]).to_u64() * 16) & 4080
         let set = false
-        if s.have < 32 { refill(data, mut s) { filled = true } }
+        if s.have < 32 { refill(data, mut s) { _done = true } }
         decide(mut s, odds[p]) { b => set = b }
         if set {
             let base = BLOCK_AT[j & 31].to_u64()
@@ -166,7 +166,7 @@ priv fn coefficients(
                     n += 1
                     if n == 16 { break }
                     p = (kind + n * 64) & 4080
-                    if s.have < 32 { refill(data, mut s) { filled = true } }
+                    if s.have < 32 { refill(data, mut s) { _done = true } }
                     continue
                 }
                 let v: i32 = 1
@@ -188,7 +188,7 @@ priv fn coefficients(
                 n += 1
                 if n == 16 { break }
                 p = (kind + n * 64 + after) & 4080
-                if s.have < 32 { refill(data, mut s) { filled = true } }
+                if s.have < 32 { refill(data, mut s) { _done = true } }
                 decide(mut s, odds[p]) { b => set = b }
                 if !set { break }
             }
@@ -210,10 +210,10 @@ priv fn coefficients(
 /// A coefficient of 2 or more.
 @inline @overflow(wrap)
 priv fn large(data: [u8], mut s: Place, odds: [u8; 4096], p: u64, then: i32 -> ()) {
-    let filled = false
+    let _done = false
     let v: i32 = 2
     let set = false
-    if s.have < 48 { refill(data, mut s) { filled = true } }
+    if s.have < 48 { refill(data, mut s) { _done = true } }
     decide(mut s, odds[p + 3]) { b => set = b }
     if !set {
         decide(mut s, odds[p + 4]) { b => set = b }
@@ -240,12 +240,12 @@ priv fn large(data: [u8], mut s: Place, odds: [u8; 4096], p: u64, then: i32 -> (
         while true {
             let odd = EXTRA[i & 63]
             if odd == 0 { break }
-            if s.have < 8 { refill(data, mut s) { filled = true } }
+            if s.have < 8 { refill(data, mut s) { _done = true } }
             decide(mut s, odd) { b => extra = extra * 2 + (if b { 1 } else { 0 }) }
             i += 1
         }
         v += extra
     }
-    if s.have < 32 { refill(data, mut s) { filled = true } }
+    if s.have < 32 { refill(data, mut s) { _done = true } }
     then(v)
 }
