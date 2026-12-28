@@ -1,9 +1,10 @@
-// Keeps what a window shows in step with the page. The window itself is the only copy of the picture: what scrolled is moved inside of it,
-// which Windows does with next to no work, and only what is different is drawn, by the processor.
+// Keeps what a window shows in step with the page. The window itself is the only copy of the picture. Windows moves what scrolled inside of
+// it and fills what is plain, both with next to no work; only letters, corners and controls are drawn, by the processor.
 #pragma once
 
 #include <Windows.h>
 #include <d2d1.h>
+#include <wincodec.h>
 
 #include "menu/ui.h"
 
@@ -14,7 +15,8 @@ public:
     explicit Surface(Texts& texts) : painter_(texts) {}
     ~Surface() { rest(); }
     Surface(const Surface&) = delete;
-    bool open(bool clear);
+    // With `clear` letters are smoothed as Windows is set. With `simple` all of a part is drawn, for tests to compare with.
+    bool open(bool clear, bool simple = false);
 
     // Draws the scene into `to`, which still shows what was drawn last, but for what `lost` names. `redo` gets what is lost now, such as
     // what a move should have brought in from beyond the edge of the screen; it may be none.
@@ -27,18 +29,18 @@ public:
     std::uint64_t drawn() const { return drawn_; }
 
 private:
-    bool parts(HDC to, const std::vector<Pixels>& from, int w, int h);
-    // Room above and below a part for lines of text that the edge of the scrolled page cuts through.
-    int above(const Pixels& p) const { return p.t == shown_.view.t || p.b == shown_.view.b ? static_cast<int>(48 * scale_) : 0; }
+    bool ready(HDC to, const Pixels& all);
     Painter painter_;
     Drawing shown_;
+    Pieces pieces_;
     Com<ID2D1Factory> factory_;
-    Com<ID2D1DCRenderTarget> target_;
+    Com<ID2D1RenderTarget> target_;
+    // As large as the window, so that everything is drawn where it is; Direct2D and GDI see the same memory.
     HDC memory_ = nullptr;
     HGDIOBJ was_ = nullptr;
-    int w_ = 0, h_ = 0;
+    Pixels size_;
     float scale_ = 1;
-    bool whole_ = true, clear_ = true;
+    bool whole_ = true, clear_ = true, simple_ = false;
     std::uint64_t drawn_ = 0;
 };
 

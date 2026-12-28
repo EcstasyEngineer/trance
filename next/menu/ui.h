@@ -234,6 +234,10 @@ struct Drawing {
         float radius = 0, w = 0;
         std::uint32_t text = 0, text_n = 0;
         Picture picture;
+        // The pixels inside of `marks` that it covers wholly with `color`, if it does. For one with round corners that is all but them and
+        // its edges, given as what is left when `corner` pixels are taken off sideways or upright.
+        Pixels solid;
+        int corner = 0;
         // Where it leaves a mark, and what it is: the same number means the same marks, but for how far the page is scrolled.
         Pixels marks;
         std::uint64_t what = 0;
@@ -251,8 +255,17 @@ struct Change {
     std::vector<Pixels> parts;
 };
 Change change(const Drawing& from, const Drawing& to, const Pixels& all);
-// `part`, larger by the texts it would cut through: Direct2D draws a word differently that reaches out of its target.
-Pixels with_words(const Drawing& d, Pixels part, const Pixels& all);
+
+// A part of a drawing, taken apart: plain rectangles, to be filled in this order, and then what is over them and has to be drawn.
+struct Pieces {
+    struct Plain {
+        Pixels at;
+        Color color;
+    };
+    std::vector<Plain> plain;
+    std::vector<Pixels> drawn;
+};
+void take_apart(const Drawing& d, const Pixels& part, Pieces& into);
 
 // Notes down what is drawn, and then draws all of it or a part.
 class Painter {
@@ -274,15 +287,15 @@ public:
 
     // Forgets what belongs to a target. Call it when that is gone.
     void drop();
-    // Draws what shows in `part` at the left of `to`, `y` pixels from its top, between BeginDraw and EndDraw.
-    void play(const Drawing& d, ID2D1RenderTarget* to, const Pixels& part, int y = 0);
+    // Draws what shows in `part`, where it is, between BeginDraw and EndDraw.
+    void play(const Drawing& d, ID2D1RenderTarget* to, const Pixels& part);
     Texts& texts;
 
 private:
     void ink(Color c);
     Rect settled(const Rect& r) const;
     void add(Drawing::Step s, const Rect& marks);
-    void draw(const Drawing& d, const Drawing::Step& s, const Rect& at);
+    void draw(const Drawing& d, const Drawing::Step& s);
     struct Clip {
         Rect own, all;
         bool page;

@@ -207,13 +207,66 @@ Change change(const Drawing& from, const Drawing& to, const Pixels& all) {
     return c;
 }
 
-Pixels with_words(const Drawing& d, Pixels part, const Pixels& all) {
-    for (Pixels before{}; !(before == part);) {
-        before = part;
-        for (const Drawing::Step& s : d.steps)
-            if (s.kind == Drawing::Step::Kind::Text && !s.marks.cut(part).empty()) part = part.with(s.marks).cut(all);
+// Whether the part is covered wholly by a step that is one plain colour there.
+static bool covers(const Drawing::Step& s, const Pixels& p) {
+    const Pixels& c = s.solid;
+    if (p.l < c.l || p.t < c.t || p.r > c.r || p.b > c.b) return false;
+    return s.corner == 0 || (p.l >= c.l + s.corner && p.r <= c.r - s.corner) || (p.t >= c.t + s.corner && p.b <= c.b - s.corner);
+}
+
+void take_apart(const Drawing& d, const Pixels& part, Pieces& into) {
+    // Squares, each either plain or not. Larger ones draw too much around small things, smaller ones are more work to count.
+    constexpr int SIDE = 24;
+    const int w = (part.r - part.l + SIDE - 1) / SIDE, h = (part.b - part.t + SIDE - 1) / SIDE;
+    if (w <= 0 || h <= 0) return;
+    std::vector<std::uint8_t> busy(static_cast<size_t>(w) * static_cast<size_t>(h));
+    std::vector<Pieces::Plain> plain;
+    const auto square = [&](int x, int y) { return Pixels{part.l + x * SIDE, part.t + y * SIDE, std::min(part.l + (x + 1) * SIDE, part.r), std::min(part.t + (y + 1) * SIDE, part.b)}; };
+    for (const Drawing::Step& s : d.steps) {
+        const Pixels m = s.marks.cut(part);
+        if (m.empty()) continue;
+        const int x0 = (m.l - part.l) / SIDE, x1 = (m.r - part.l - 1) / SIDE, y0 = (m.t - part.t) / SIDE, y1 = (m.b - part.t - 1) / SIDE;
+        const bool line = s.kind == Drawing::Step::Kind::Fill && s.solid.b - s.solid.t < 4 && !s.solid.empty();
+        for (int y = y0; y <= y1; ++y) {
+            for (int x = x0; x <= x1; ++x) {
+                std::uint8_t& is = busy[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)];
+                const Pixels q = square(x, y);
+                if (s.kind != Drawing::Step::Kind::Fill) is = 1;
+                // Whatever was there is covered.
+                else if (covers(s, q)) is = 0;
+                else if (!line || q.l < s.solid.l || q.r > s.solid.r) is = 1;
+            }
+        }
+        if (s.kind != Drawing::Step::Kind::Fill || s.solid.empty()) continue;
+        const Pixels wide{s.solid.l, s.solid.t + s.corner, s.solid.r, s.solid.b - s.corner}, tall{s.solid.l + s.corner, s.solid.t, s.solid.r - s.corner, s.solid.b};
+        if (const Pixels p = wide.cut(part); !p.empty()) plain.push_back({p, s.color});
+        if (const Pixels p = tall.cut(part); s.corner > 0 && !p.empty()) plain.push_back({p, s.color});
     }
-    return part;
+    // Rows of busy squares, and rows that are alike as one.
+    std::vector<Pixels> open;
+    for (int y = 0; y < h; ++y) {
+        std::vector<Pixels> now;
+        for (int x = 0; x < w; ++x) {
+            if (!busy[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)]) continue;
+            Pixels run = square(x, y);
+            int empty = 0;
+            for (int i = x + 1; i < w && empty < 3; ++i) {
+                if (busy[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(i)]) run.r = square(i, y).r, x = i, empty = 0;
+                else ++empty;
+            }
+            now.push_back(run);
+        }
+        for (Pixels& run : now) {
+            const auto above = std::find_if(open.begin(), open.end(), [&](const Pixels& o) { return o.b == run.t && std::abs(o.l - run.l) <= 2 * SIDE && std::abs(o.r - run.r) <= 2 * SIDE; });
+            if (above == open.end()) continue;
+            run = run.with(*above);
+            open.erase(above);
+        }
+        into.drawn.insert(into.drawn.end(), open.begin(), open.end());
+        open = std::move(now);
+    }
+    into.drawn.insert(into.drawn.end(), open.begin(), open.end());
+    into.plain.insert(into.plain.end(), plain.begin(), plain.end());
 }
 
 Painter::Painter(Texts& t) : texts(t) {}
@@ -261,6 +314,22 @@ void Painter::add(Drawing::Step s, const Rect& marks) {
     s.marks = {static_cast<int>(std::floor(m.x * scale_)) - 1, static_cast<int>(std::floor(m.y * scale_)) - 1, static_cast<int>(std::ceil(m.right() * scale_)) + 1, static_cast<int>(std::ceil(m.bottom() * scale_)) + 1};
     s.moves = moves_;
     if (moves_) s.marks = s.marks.cut(d_.view);
+    if (s.kind == Drawing::Step::Kind::Fill) {
+        // Thin lines are whole pixels upright: see `draw`.
+        const bool thin = s.at.h < 2 && s.radius == 0;
+        const int top = static_cast<int>(std::lround(s.at.y * scale_));
+        s.solid = {static_cast<int>(std::ceil(s.at.x * scale_)), thin ? top : static_cast<int>(std::ceil(s.at.y * scale_)), static_cast<int>(std::floor(s.at.right() * scale_)),
+                   thin ? top + std::max(static_cast<int>(std::lround(s.at.h * scale_)), 1) : static_cast<int>(std::floor(s.at.bottom() * scale_))};
+        s.corner = static_cast<int>(std::ceil(s.radius * scale_));
+        if (s.clip.w >= 0) {
+            const auto px = [&](float x) { return static_cast<int>(std::lround(x * scale_)); };
+            const Pixels c{px(s.clip.x), px(s.clip.y), px(s.clip.right()), px(s.clip.bottom())};
+            // Cut corners are not where they seem to be: only the middle is sure.
+            if (s.corner > 0 && !(s.solid.cut(c) == s.solid)) s.solid = Pixels{s.solid.l, s.solid.t + s.corner, s.solid.r, s.solid.b - s.corner}, s.corner = 0;
+            s.solid = s.solid.cut(c);
+        }
+        if (s.solid.r - s.solid.l < 2 * s.corner || s.solid.b - s.solid.t < 2 * s.corner) s.solid = {}, s.corner = 0;
+    }
     Sum sum;
     sum.add(static_cast<std::uint64_t>(s.kind) | static_cast<std::uint64_t>(s.wrap) << 8 | static_cast<std::uint64_t>(s.cut) << 9 | static_cast<std::uint64_t>(s.font.face) << 16 | static_cast<std::uint64_t>(s.font.align) << 24 |
             static_cast<std::uint64_t>(moves_) << 32);
@@ -336,14 +405,11 @@ void Painter::ink(Color c) {
     else brush_->SetColor(color);
 }
 
-void Painter::play(const Drawing& d, ID2D1RenderTarget* to, const Pixels& part, int y) {
+void Painter::play(const Drawing& d, ID2D1RenderTarget* to, const Pixels& part) {
     if (to_ != to) drop();
     to_ = to;
     ++turn_;
-    // Added to every place rather than set as a transform, with which Direct2D puts letters on other pixels.
-    const float dx = -static_cast<float>(part.l) / scale_, dy = static_cast<float>(y - part.t) / scale_;
-    const auto there = [&](Rect r) { return Rect{r.x + dx, r.y + dy, r.w, r.h}; };
-    const Rect own{0, static_cast<float>(y) / scale_, static_cast<float>(part.r - part.l) / scale_, static_cast<float>(part.b - part.t) / scale_};
+    const Rect own{static_cast<float>(part.l) / scale_, static_cast<float>(part.t) / scale_, static_cast<float>(part.r - part.l) / scale_, static_cast<float>(part.b - part.t) / scale_};
     to->PushAxisAlignedClip(rect_of(own), D2D1_ANTIALIAS_MODE_ALIASED);
     Rect clip{};
     bool clipped = false;
@@ -354,16 +420,17 @@ void Painter::play(const Drawing& d, ID2D1RenderTarget* to, const Pixels& part, 
             if (clipped) to->PopAxisAlignedClip();
             clip = s.clip;
             clipped = wants;
-            if (wants) to->PushAxisAlignedClip(rect_of(there(clip)), D2D1_ANTIALIAS_MODE_ALIASED);
+            if (wants) to->PushAxisAlignedClip(rect_of(clip), D2D1_ANTIALIAS_MODE_ALIASED);
         }
-        draw(d, s, there(s.at));
+        draw(d, s);
     }
     if (clipped) to->PopAxisAlignedClip();
     to->PopAxisAlignedClip();
     std::erase_if(pictures_, [&](const auto& p) { return turn_ - p.second.second > 200; });
 }
 
-void Painter::draw(const Drawing& d, const Drawing::Step& s, const Rect& r) {
+void Painter::draw(const Drawing& d, const Drawing::Step& s) {
+    const Rect& r = s.at;
     if (s.kind == Drawing::Step::Kind::Picture) {
         const Picture& p = s.picture;
         auto& [bitmap, used] = pictures_[p.rev];

@@ -1086,7 +1086,7 @@ TEST("drawing only what changed gives the same picture as drawing all of it") {
             }
         } kept(all.r, all.b), fresh(all.r, all.b);
         ui::Surface partial(b.texts), whole(b.texts);
-        CHECK(partial.open(true) && whole.open(true));
+        CHECK(partial.open(true) && whole.open(true, true));
         std::mt19937 random(static_cast<unsigned>(scale * 100));
         const auto some = [&](float most) { return static_cast<float>(random() % 1000) / 1000 * most; };
         int wrong = 0;
@@ -1170,10 +1170,16 @@ int wmain(int count, wchar_t** args) {
         fake::Player f = fake::sample(300);
         fake::Memory disk;
         fake::furnish(disk);
-        int closed = 0;
+        bool closed = false;
         Booth b({.remote = count > 2, .read = fake::read, .disk = &disk});
         b.show(true);
-        while (!closed) attend(b, f, closed, [&] { return closed > 0; });
+        while (!closed) {
+            WaitForSingleObject(b.asked(), INFINITE);
+            while (auto note = b.next()) {
+                if (note->question) b.answer(note->id, f.answer(*note->question));
+                else closed = true;
+            }
+        }
         return 0;
     }
     return check::run();
