@@ -1,0 +1,100 @@
+/// What the threads say to each other. One draws and never waits; one keeps the folder; one, the desk, answers the tray, the
+/// menus and programs from outside; and one works on the pictures that somebody asked for.
+namespace trance
+
+/// To the one that draws.
+enum ToStage {
+    /// Another folder from here on.
+    Folder { root: str }
+    /// What is different in the folder and the settings. Inputs take `over` seconds.
+    Found { update: show.Update, show: Option<live.Show>, patterns: Option<Vec<engine.Entry>>, over: live.Seconds, bare: bool }
+    /// The folder that the program was started with cannot be opened.
+    Refused { why: str }
+    /// `book` says for which folder.
+    Opened { book: u32, pattern: engine.Opened }
+    /// Nothing to be seen or heard, or no longer.
+    Hide { on: bool }
+    /// A pattern that is not the show's, and an end to it.
+    Play { source: str }
+    Release
+    Next
+    /// Asks for a `Seen`.
+    Look
+    /// The picture on screen, at most `side` pixels wide and high, for whoever asked, or into the file at `path` and as large as
+    /// it is.
+    Picture { side: u32, path: str }
+    /// It has been copied.
+    Took { back: stage.ReadBack }
+    Quit
+}
+
+/// To the one that keeps the folder. The first five are answered, in turn, by `ToDesk.Said`.
+enum ToKeeper {
+    Change { patch: std.json.Value, over: live.Seconds }
+    Save
+    Reset
+    Read { pattern: str }
+    Open { folder: str }
+    /// The one that draws needs a pattern: the show's own, or this text.
+    Pattern { book: u32, order: engine.Order, source: Option<str> }
+}
+
+/// To the desk.
+enum ToDesk {
+    Menus
+    Pause
+    Mute
+    Said(live.Reply)
+    Folder(Facts)
+    Seen(Seen)
+    /// A picture as a PNG, or nothing if there is none.
+    Drawn(Vec<u8>)
+    /// What came of writing one to a file.
+    Written(live.Reply)
+    Stop
+}
+
+/// To the one for pictures.
+struct Shot { pixels: Pixels, width: u32, height: u32, path: str }
+
+/// Bottom row first where they come straight from the graphics card.
+enum Pixels { Back(stage.ReadBack), Here(Vec<u8>), None }
+
+/// What the folder and the settings are, for `live.Reply.Look`.
+struct Facts {
+    folder: str = ""
+    show: live.Show = live.Show {}
+    themes: Vec<str> = []
+    patterns: Vec<str> = []
+    changed: bool = false
+    notes: Vec<live.Note> = []
+}
+
+/// What is on screen, for the same.
+@derive(Eq)
+struct Seen {
+    pattern: str = ""
+    held: bool = false
+    themes: Vec<str> = []
+    loading: bool = false
+    headset: str = ""
+    late: u64 = 0
+    inputs: Vec<live.Input> = []
+    /// Files that could not be shown.
+    notes: Vec<live.Note> = []
+}
+
+fn refusal(why: str) -> live.Reply { .Error { why: live.Note { text: why.clone() } } }
+
+/// Both together. `hidden` is not in the settings, so that it is never saved, and `troubles` are the desk's own.
+fn answer(f: Facts, s: Seen, hidden: bool, troubles: Vec<str>) -> live.Reply {
+    let settings = f.show.clone()
+    if hidden { settings.screen = .Hidden }
+    let notes = f.notes.clone()
+    notes.append_cloned(s.notes)
+    for t in troubles { notes.push(live.Note { text: t.clone() }) }
+    .Look { show: move settings, now: live.Now {
+        folder: f.folder.clone(), pattern: s.pattern.clone(), held: s.held, themes: s.themes.clone(), loading: s.loading, headset: s.headset.clone(), late: s.late
+        found_themes: f.themes.clone(), found_patterns: f.patterns.clone(), inputs: s.inputs.clone(), changed: f.changed, notes: move notes
+    } }
+}

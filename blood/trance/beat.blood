@@ -1,0 +1,81 @@
+/// The rhythm of the display: how much time each frame stands for, which frames came late, and when to wait because nothing
+/// else does.
+namespace trance
+
+/// `present` returns early or late by a little, and may be some frames ahead of the display. So a frame is given the time of a
+/// whole number of refreshes, which is what will be seen, and one that comes late counts only if it is not made up for at once.
+@derive(Copy)
+struct Beat {
+    /// Seconds a refresh takes, as Windows says, in whole hertz.
+    said: f64
+    /// Seconds from one frame to the next, as they come.
+    usual: f64
+    /// When the last frame began, in ns; 0 before the first and after a rest.
+    last: u64 = 0
+    owed: f64 = 0.0
+    /// Refreshes that have passed for each frame drawn, less one, summed up; the least it was; and for how many frames it has
+    /// been clearly over that.
+    drift: f64 = 0.0
+    least: f64 = 0.0
+    over: u32 = 0
+    /// Frames ahead of the clock.
+    ahead: f64 = 0.0
+    late: u64 = 0
+}
+
+/// Frames that may wait in the driver's queue.
+priv const QUEUE: f64 = 3.0
+/// Frames after which a delay has not been made up for.
+priv const SETTLED: u32 = 6
+
+fn Beat.new(hz: u32) -> Beat {
+    let said = 1.0 / (if hz == 0 { 60 } else { hz }).to_f64()
+    Beat { said, usual: said }
+}
+
+/// The window is on another display, or a headset sets the pace now.
+fn Beat.tune(mut b: Beat, hz: u32) { b = Beat { late: b.late, ..Beat.new(hz) } }
+
+/// Playing was interrupted: the time until the next frame does not count.
+fn Beat.rest(mut b: Beat) { b.last = 0 }
+
+/// Seconds a refresh really takes. If frames come at half the display's rate or less, it is still the display's.
+fn Beat.period(b: Beat) -> f64 {
+    let many = std.num.max((b.usual / b.said).round(), 1.0)
+    if (b.usual / b.said / many - 1.0).abs() < 0.03 { b.usual / many } else { b.usual }
+}
+
+/// A frame begins at `now`. Gives the time that it stands for, in ns.
+fn Beat.step(mut b: Beat, now: u64) -> u64 {
+    if b.last == 0 || now <= b.last {
+        b.last = now
+        b.owed = 0.0
+        b.least = b.drift
+        b.over = 0
+        b.ahead = 0.0
+        return 0
+    }
+    let seconds = (now - b.last).to_f64() / 1.0e9
+    b.last = now
+    b.usual += (std.num.clamp(seconds, 0.5 * b.usual, 1.5 * b.usual) - b.usual) / 60.0
+    let period = b.period()
+    let took = seconds / period
+    b.ahead = std.num.clamp(b.ahead + 1.0 - seconds / (b.said * 0.98), 0.0, QUEUE + 1.0)
+    b.drift += took - 1.0
+    b.least = std.num.min(b.least + 0.002, b.drift)
+    b.over = if b.drift - b.least > 0.7 { b.over + 1 } else { 0 }
+    if b.over == SETTLED {
+        b.late += std.num.max((b.drift - b.least).round(), 1.0).to_u64()
+        b.least = b.drift
+        b.over = 0
+    }
+    b.owed += seconds
+    let whole = (b.owed / period).round()
+    // What is left over is jitter. It must not add up, or it would flip a frame back and forth.
+    b.owed = if whole == 1.0 { (b.owed - period) * 0.98 } else { 0.0 }
+    (whole * period * 1.0e9).to_u64()
+}
+
+/// How long to wait before the next frame, in ns. Nothing, as long as the display holds the frames up; one that sleeps, or a
+/// window that nobody can see, does not.
+fn Beat.spare(b: Beat) -> u64 { if b.ahead > QUEUE { ((b.ahead - QUEUE) * b.said * 0.98 * 1.0e9).to_u64() } else { 0 } }

@@ -167,6 +167,38 @@ test "the overlay goes on over a pixel of overscan and comes off exactly" {
 }
 
 @target(os: "windows")
+test "a window gets its frame and loses it again, also around an overlay" {
+    provide { std.Unsafe } { provide { Win32, WglCall, std.sys.Host } {
+        let s = hidden(.Fullscreen)?
+        let hwnd = s.window().hwnd
+        let m = monitor_rect(hwnd)
+        assert s.refresh_hz() > 0
+        let whole = s.size()
+        let style = Win32.get_long(hwnd, GWL_STYLE)
+        let w = Wanted { windowed: .Some(true) }
+        let _ = s.reconcile(mut w)
+        let framed = NO_RECT
+        let _ = Win32.window_rect(hwnd, mut framed)
+        assert Win32.get_long(hwnd, GWL_STYLE) & 0x00C0_0000 == 0x00C0_0000 && framed.width() < m.width()
+        w.overlay = true
+        assert s.reconcile(mut w).engaged
+        let over = NO_RECT
+        let _ = Win32.window_rect(hwnd, mut over)
+        assert over.width() == m.width() + 2 && Win32.get_long(hwnd, GWL_STYLE) == style
+        w.overlay = false
+        let _ = s.reconcile(mut w)
+        let back = NO_RECT
+        let _ = Win32.window_rect(hwnd, mut back)
+        assert back == framed && !s.overlaid()
+        w.windowed = .Some(false)
+        let _ = s.reconcile(mut w)
+        assert s.size() == whole && Win32.get_long(hwnd, GWL_STYLE) == style && Win32.is_visible(hwnd) == 0
+        assert s.reconcile(mut w) == Change {}
+        s.close()
+    } }
+}
+
+@target(os: "windows")
 test "hiding takes the overlay off" {
     provide { std.Unsafe } { provide { Win32, WglCall, std.sys.Host } {
         let s = hidden(.Windowed { width: 300, height: 200 })?

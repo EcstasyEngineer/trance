@@ -47,7 +47,9 @@ struct TrackMouse { size: u32, flags: u32, hwnd: u64, hover: u32, pad: u32 }
 @repr(C) @derive(Copy)
 struct NotifyIcon { size: u32, pad: u32, hwnd: u64, id: u32, flags: u32, message: u32, pad2: u32, icon: u64, tip: [u8; 64] }
 
-pub extern service Win32 {
+/// Any thread may call these. What a window is told goes to the thread that made it, and so does everything it hears, so a `Screen`
+/// stays where it was opened; the tray has a thread of its own and is asked from whichever one likes.
+pub shareable extern service Win32 {
     @c_symbol("stage_wndproc")
     priv fn wndproc_address() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>
     @c_symbol("stage_tray_wndproc")
@@ -93,6 +95,8 @@ pub extern service Win32 {
     priv fn system_metric(index: i32) -> i32 = "GetSystemMetrics"
     priv fn system_rect(action: u32, param: u32, mut r: Rect, flags: u32) -> i32 = "SystemParametersInfoA"
     priv fn display_settings(device: u64, mode: u32, @ptr mut out: [u8]) -> i32 = "EnumDisplaySettingsW"
+    priv fn display_settings_of(@ptr device: [u16], mode: u32, @ptr mut out: [u8]) -> i32 = "EnumDisplaySettingsW"
+    priv fn monitor_name(monitor: u64, @ptr mut info: [u8]) -> i32 = "GetMonitorInfoA"
     priv fn monitor_of(hwnd: u64, fallback: u32) -> u64 = "MonitorFromWindow"
     priv fn monitor_info(monitor: u64, mut info: MonitorInfo) -> i32 = "GetMonitorInfoA"
     /// These two take the address a message carries, so no raw pointer is read or written in Blood.

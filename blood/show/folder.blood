@@ -164,7 +164,15 @@ pub fn Folder.show(f: Folder) -> view live.Show { f.show }
 pub fn Folder.notes(f: Folder) -> view Vec<str> { f.notes }
 pub fn Folder.root(f: Folder) -> view str { f.root }
 /// Whether there is anything for `save` to write or `reset` to drop.
-pub fn Folder.changed(f: Folder) -> bool { f.layer is .Object { keys, .. } && keys.len() > 0 }
+pub fn Folder.changed(f: Folder) -> bool { says_something(f.layer) }
+
+/// A `null` only says that the file's value counts, so a layer of nothing else changes nothing.
+priv fn says_something(v: std.json.Value) -> bool {
+    if v is .Null { return false }
+    let .Object { values, .. } = v else { return true }
+    for i in 0..values.len() { if says_something(values[i]) { return true } }
+    false
+}
 
 /// Hears what changed on disk, looks where needed for a few milliseconds, and says what is different.
 pub fn Folder.poll(mut f: Folder) -> Option<Update> needs { std.sys.Fs, std.sys.Clock, Disk } {

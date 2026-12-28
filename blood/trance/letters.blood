@@ -1,0 +1,147 @@
+/// The words on screen. Fonts are read and letters drawn by a task of their own; here they are only put side by side, once for
+/// each new text. Until everything a text needs is there, the one before it stays.
+namespace trance
+
+/// As in the C++. Each takes some megabytes of letters on the graphics card.
+priv const FONTS: u32 = 8
+
+struct Letters {
+    priv cache: glyphs.FontCache
+    priv quads: Vec<glyphs.Vertex> = []
+    /// The stamps of what is laid out, or for the rows, of what can be.
+    priv title: Option<u64> = .None
+    priv caption: Option<u64> = .None
+    priv rows: Option<u64> = .None
+    /// The alphabet of every font is there.
+    priv complete: bool = false
+    /// What is said about a show with nothing in it, and with which font.
+    priv notice: render.Run = render.Run.new()
+    priv noticed: str = ""
+    priv plain: str
+    /// Jobs that have not come back, and how many of those were for the show before.
+    priv away: u64 = 0
+    priv stale: u64 = 0
+    /// Longest time spent on laying text out in one frame, in ns.
+    worst: u64 = 0
+}
+
+/// `height` is that of the largest output, and `plain` the font for what trance itself has to say.
+fn Letters.new(root: str, height: u32, plain: str, stale: u64 = 0) -> Letters { Letters { cache: glyphs.FontCache.open(root, height, FONTS), plain: plain.clone(), away: stale, stale } }
+
+/// Letters for one text, whose quads are centred on the middle of it.
+priv fn shape(mut f: glyphs.Font, text: str, px: u32, atlas: u64, mut quads: Vec<glyphs.Vertex>, mut run: render.Run) {
+    quads.clear()
+    let size = f.quads(text, px, mut quads)
+    if quads.is_empty() { return }
+    run.atlas = atlas
+    run.width = size.x
+    run.height = size.y
+    for q in quads { run.corners.push(stage.Corner { x: q.x, y: q.y, u: q.u, v: q.v }) }
+}
+
+priv fn atlas_of(font: u64, large: bool) -> u64 { font * 2 + if large { 1u64 } else { 0u64 } }
+
+/// Sends the letters that have been drawn since the last time.
+priv fn Letters.send(mut l: Letters, at: u64, mut r: render.Renderer) needs { stage.Gl11, stage.GlCall } {
+    let id = l.cache.fonts[at].id
+    for large in [true, false] {
+        let (size, patches) = l.cache.fonts[at].patches(if large { l.cache.large } else { l.cache.small })
+        for p in patches { let _ = try r.set_atlas(render.Atlas { id: atlas_of(id, large), size, x: p.x, y: p.y, w: p.w, h: p.h }, p.alpha) }
+    }
+}
+
+/// Once a frame, outside of a pass. True when a text has changed on screen.
+fn Letters.turn(mut l: Letters, s: engine.Scene<themes.Bank>, mut r: render.Renderer, jobs: std.sync.Channel<glyphs.Job>, done: std.sync.Channel<glyphs.Job>) -> bool needs { stage.Gl11, stage.GlCall } {
+    let began = std.perf.now_ns()
+    let news = false
+    while done.try_recv().ok() is .Some(job) {
+        l.away -= 1
+        if l.stale > 0 { l.stale -= 1; continue }
+        l.cache.finish(move job)
+        l.complete = false
+    }
+    for id in l.cache.evicted {
+        r.drop_atlas(atlas_of(id, true))
+        r.drop_atlas(atlas_of(id, false))
+    }
+    l.cache.evicted.clear()
+    let (large, small) = (l.cache.large, l.cache.small)
+    if l.title != .Some(s.title_stamp) && !s.font.is_empty() && l.cache.choose(s.font) && l.cache.ready(s.title, large) {
+        let id = atlas_of(l.cache.fonts[0].id, true)
+        r.layout_title(s.title_stamp, s.title) { text, mut run => shape(mut l.cache.fonts[0], text, large, id, mut l.quads, mut run) }
+        l.title = .Some(s.title_stamp)
+        news = true
+    }
+    if (l.caption != .Some(s.caption_stamp) || l.rows != .Some(s.rows_stamp)) && !s.small_font.is_empty() && l.cache.choose(s.small_font) {
+        if l.caption != .Some(s.caption_stamp) && l.cache.ready(s.caption, small) {
+            let id = atlas_of(l.cache.fonts[0].id, false)
+            r.layout_small(s.caption_stamp, s.caption) { text, mut run => shape(mut l.cache.fonts[0], text, small, id, mut l.quads, mut run) }
+            l.caption = .Some(s.caption_stamp)
+            news = true
+        }
+        if l.rows != .Some(s.rows_stamp) {
+            let all = true
+            for row in s.rows() { all = l.cache.ready(row, small) && all }
+            if all { l.rows = .Some(s.rows_stamp); news = true }
+        }
+    }
+    if !l.complete { l.complete = l.cache.idle() }
+    for i in 0..l.cache.fonts.len() { l.send(i, mut r) }
+    for job in move std.mem.take(mut l.cache.jobs) { l.away += 1; let _ = jobs.send(move job) }
+    l.worst = std.num.max(l.worst, std.perf.now_ns() - began)
+    news
+}
+
+/// Lays the rows out for the pass that has begun, if they are new or its size is another.
+fn Letters.rows(mut l: Letters, s: engine.Scene<themes.Bank>, mut r: render.Renderer) needs { stage.Gl11, stage.GlCall } {
+    if l.rows != .Some(s.rows_stamp) || !s.commands.any({ c => c is .Subtext { .. } }) || !l.cache.choose(s.small_font) { return }
+    let began = std.perf.now_ns()
+    let small = l.cache.small
+    let id = atlas_of(l.cache.fonts[0].id, false)
+    r.layout_subtext(s.rows_stamp, s.rows()) { text, mut run => shape(mut l.cache.fonts[0], text, small, id, mut l.quads, mut run) }
+    l.worst = std.num.max(l.worst, std.perf.now_ns() - began)
+}
+
+/// Writes `text` across the middle of the pass that has begun, as soon as its letters are there.
+fn Letters.say(mut l: Letters, text: str, mut r: render.Renderer) needs { stage.Gl11, stage.GlCall } {
+    if l.noticed != text {
+        let px = l.cache.small
+        if !l.cache.choose(l.plain) || !l.cache.ready(text, px) { return }
+        l.notice.reset()
+        let id = atlas_of(l.cache.fonts[0].id, false)
+        shape(mut l.cache.fonts[0], text, px, id, mut l.quads, mut l.notice)
+        l.noticed = text.clone()
+    }
+    let v = r.view()
+    if l.notice.width == 0.0 { return }
+    let scale = std.f32.min(0.8 * v.width.to_f32() / l.notice.width, v.height.to_f32() / 24.0 / l.cache.small.to_f32())
+    let run = render.Run { atlas: l.notice.atlas, width: 0.0, height: 0.0, corners: [
+        stage.Corner { x: c.x * scale + v.width.to_f32() / 2.0, y: c.y * scale + v.height.to_f32() / 2.0, u: c.u, v: c.v } for c in l.notice.corners
+    ] }
+    r.draw_overlay(run, core.Colour { r: 0.75, g: 0.75, b: 0.75, a: 1.0 })
+}
+
+/// The notice waits for letters that are still being drawn.
+fn Letters.waits(l: Letters, text: str) -> bool { l.noticed != text }
+
+/// Lets go of everything on the graphics card, for a show in another folder. Gives how many jobs have not come back.
+fn Letters.clear(move l: Letters, mut r: render.Renderer) -> u64 needs { stage.Gl11 } {
+    for f in l.cache.fonts {
+        r.drop_atlas(atlas_of(f.id, true))
+        r.drop_atlas(atlas_of(f.id, false))
+    }
+    for id in l.cache.evicted {
+        r.drop_atlas(atlas_of(id, true))
+        r.drop_atlas(atlas_of(id, false))
+    }
+    l.away
+}
+
+/// The task that reads fonts and draws letters, until `jobs` is closed. `root` comes with each new show.
+fn draw_letters(roots: std.sync.Channel<str>, jobs: std.sync.Channel<glyphs.Job>, done: std.sync.Channel<glyphs.Job>) needs { std.sys.Fs } {
+    let root = ""
+    while (try jobs.recv()).ok() is .Some(job) {
+        while roots.try_recv().ok() is .Some(next) { root = move next }
+        let _ = done.send(job.run(root))
+    }
+}

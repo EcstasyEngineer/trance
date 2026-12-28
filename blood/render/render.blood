@@ -174,6 +174,13 @@ pub fn Renderer.reclaim<L: core.Lender>(mut r: Renderer, porter: Porter, mut len
     r.pictures.lent.is_empty_linear()
 }
 
+/// Drops every picture. After `reclaim`, when the next lender takes over.
+pub fn Renderer.clear(mut r: Renderer) needs { stage.Gl11 } {
+    r.texture = 0
+    let all = [t.id for t in r.pictures.live]
+    for id in all { r.pictures.drop(r.gl, id) }
+}
+
 /// Bytes of all its textures for pictures.
 pub fn Renderer.texture_bytes(r: Renderer) -> u64 {
     let sum: u64 = 0

@@ -1,0 +1,492 @@
+/// The thread that draws. It owns the window, the engine and everything on the graphics card, and it never waits for anything
+/// but the display: what takes time is asked of another thread, and until it comes what is there stays on screen.
+namespace trance
+
+/// How the program was started; the probe starts it in other ways than `main`.
+struct Setup {
+    path: str
+    how: Manner = Manner {}
+    began: u64
+    /// Memory of the computer, in bytes.
+    ram: u64
+    /// Draw into a picture of this size and never show a window.
+    canvas: Option<(u32, u32)> = .None
+    mute: bool = false
+    /// End after so many seconds, or never.
+    seconds: u64 = 0
+}
+
+/// How long the window waits for the settings, which say what kind it is.
+priv const SETTINGS_NS: u64 = 1_000_000_000
+/// How long a loop with nothing to draw listens for something new.
+priv const STILL_NS: u64 = 8_000_000
+/// Frames after which a picture has come back from the graphics card.
+priv const BACK: u32 = 4
+/// As in the C++. Only a headset shows it.
+priv const EYE_SPACING: f32 = 0.0625
+/// Nothing new comes by itself, but a display that was off, or a driver that started anew, may have lost what was on it.
+priv const AGAIN_NS: u64 = 1_000_000_000
+
+/// For the probe, and for whoever looks for what made a frame late.
+struct Figures {
+    /// Nanoseconds from the start until the window was there, and until the first picture was drawn.
+    window: u64 = 0
+    picture: u64 = 0
+    frames: u64 = 0
+    /// Work of each frame, but for `present`, in microseconds; only if `keep`.
+    keep: bool = false
+    work: Vec<u32> = []
+    worst: u64 = 0
+    worst_at: str = ""
+    late: u64 = 0
+    missing: u64 = 0
+    /// Longest time spent on laying text out in one frame, in ns, and bytes of pictures on the graphics card at the end.
+    text: u64 = 0
+    graphics: u64 = 0
+}
+
+/// A picture that somebody asked for, on its way back.
+priv struct Coming { back: stage.ReadBack, width: u32, height: u32, path: str, left: u32 }
+
+/// All of the show that is not on the graphics card.
+struct Play {
+    e: engine.Engine<themes.Bank>
+    show: live.Show = live.Show {}
+    /// The settings are known.
+    known: bool = false
+    /// Nothing to be seen or heard, whatever the settings say.
+    away: bool
+    quit: bool = false
+    refused: str = ""
+    /// Counts the folders, so that a pattern from the last one is not taken for one of this.
+    book: u32 = 0
+    /// Another folder waits until the last one's pictures are back.
+    next: Option<str> = .None
+    /// There is nothing in the folder to show.
+    bare: bool = false
+    /// Frames to draw though nothing moves.
+    draws: u32 = 3
+    /// The sound has to be told.
+    voice: bool = false
+    look: bool = false
+    shots: Vec<(u32, str)> = []
+    took: Vec<stage.ReadBack> = []
+    figures: Figures = Figures {}
+}
+
+fn Play.unseen(p: Play) -> bool { p.away || p.show.screen == .Hidden }
+priv fn Play.still(p: Play) -> bool { p.show.paused || p.unseen() }
+
+/// Something from the other threads.
+priv fn Play.take(mut p: Play, move m: ToStage, keeper: std.sync.Channel<ToKeeper>) {
+    p.draws = std.num.max(p.draws, 2)
+    match move m {
+        .Folder { root } => p.next = .Some(root)
+        .Found { update, show: settings, patterns, over, bare } => {
+            if move settings is .Some(s) {
+                p.show = move s
+                p.known = true
+                p.voice = true
+                p.follow(over)
+            }
+            if move patterns is .Some(all) { p.e.patterns(move all) }
+            p.bare = bare
+            p.e.scene.bank.apply(move update)
+        }
+        .Refused { why } => { p.refused = why; p.quit = true }
+        .Opened { book, pattern } => if book == p.book { p.e.take(move pattern) }
+        .Hide { on } => {
+            p.away = on
+            p.voice = true
+            p.follow(live.GLIDE)
+        }
+        .Play { source } => {
+            let order = p.e.play()
+            let _ = keeper.send(.Pattern { book: p.book, order, source: .Some(source) })
+        }
+        .Release => p.e.release()
+        .Next => p.e.next_themes()
+        .Look => p.look = true
+        .Picture { side, path } => p.shots.push((side, path))
+        .Took { back } => p.took.push(move back)
+        .Quit => p.quit = true
+    }
+}
+
+/// The engine holds still for `screen` as well.
+priv fn Play.follow(mut p: Play, over: live.Seconds) {
+    if !p.away { p.e.apply(p.show, over); return }
+    let own = std.mem.replace(mut p.show.screen, live.Screen.Hidden)
+    p.e.apply(p.show, over)
+    p.show.screen = move own
+}
+
+/// What to say instead of pictures, or nothing.
+priv fn Play.notice(p: Play) -> str {
+    if !p.known || !p.e.scene.bank.names().is_empty() { return "" }
+    if p.bare { return "There are no pictures or films in this folder yet. Put some in, and they will play." }
+    if p.e.scene.bank.note_count() > 0 { return "Nothing in this folder can be shown. The menus say why: press F2." }
+    ""
+}
+
+priv fn seen_of(p: Play, late: u64, headset: xr.Status) -> Seen {
+    let names = p.e.scene.bank.names()
+    names.truncate(2)
+    if names.len() == 2 && names[0] == names[1] { names.truncate(1) }
+    Seen {
+        pattern: p.e.pattern(), held: p.e.holding(), themes: move names, loading: p.e.loading(), late, inputs: p.e.inputs(), notes: p.e.scene.bank.notes()
+        headset: match headset { .None => "", .Ready => "A headset is ready", .Showing => "The headset is showing it too", .Stopped { reason } => "The headset stopped: $reason" }
+    }
+}
+
+priv fn new_bank(root: str, size: (u32, u32), memory: themes.Memory, plain: str, seed: u64, after: u64) -> themes.Bank {
+    themes.Bank.new(themes.Options { root: root.clone(), width: size.0, height: size.1, memory, system_font: plain.clone(), seed, after })
+}
+
+/// The ends of the lines to the other threads.
+struct Lines {
+    play: view std.sync.Channel<ToStage>
+    keeper: view std.sync.Channel<ToKeeper>
+    desk: view std.sync.Channel<ToDesk>
+    shots: view std.sync.Channel<Shot>
+    roots: view std.sync.Channel<str>
+    jobs: view std.sync.Channel<glyphs.Job>
+    letters: view std.sync.Channel<glyphs.Job>
+}
+
+/// What stays the same for as long as the program runs.
+priv struct Place { size: (u32, u32), memory: themes.Memory, plain: str, seed: u64 }
+
+priv fn window_words(e: stage.Error) -> str {
+    match e {
+        .Window => "Windows could not make a window."
+        .PixelFormat | .Context => "The graphics driver does not offer OpenGL. Installing the driver from the maker of the graphics card usually helps."
+        .MissingGl { name } => "The graphics driver is too old: it does not have $name. Installing the driver from the maker of the graphics card usually helps."
+        .Shader { log } => "The graphics driver refused a shader. It said:\n$log"
+    }
+}
+
+/// Plays until somebody ends it. Gives why it could not, or nothing.
+fn perform(o: Setup, lines: Lines, voice: sound.Sound, mut figures: Figures) -> str needs {
+    stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, themes.Os, xr.Native, std.Unsafe, show.Disk, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio
+} {
+    themes.hurry()
+    let (wide, high) = stage.desktop_size()
+    let place = Place {
+        size: o.canvas ?? (wide.to_u32(), high.to_u32()), memory: themes.Memory.of(o.ram), seed: std.sys.Clock.now() ^ o.began
+        plain: themes.system_font({ path => show.Disk.there(path) })
+    }
+    let loader = themes.Loader.start() catch { themes.NoThreads {} => return "Windows would not start any more threads." }
+    let p = Play { e: engine.Engine.new(new_bank("", place.size, place.memory, place.plain, place.seed, 0), place.seed), away: o.how.hidden }
+    p.figures.keep = figures.keep
+    // Making a window takes longer than reading the first pictures, so those are begun before.
+    let until = std.perf.now_ns() + 60_000_000
+    while std.perf.now_ns() < until && !p.quit && p.e.scene.bank.names().is_empty() && !p.bare {
+        p.listen(1_000_000, lines, mut loader, place)
+    }
+    let why = if p.quit { "" } else { on_stage(o, lines, voice, mut p, mut loader, place) }
+    if !p.refused.is_empty() { why = p.refused.clone() }
+    figures = move p.figures
+    loader.close(move p.e.scene.bank)
+    why
+}
+
+/// For the time before there is anything to draw on.
+priv fn Play.listen(mut p: Play, ns: u64, lines: Lines, mut loader: themes.Loader, place: Place) needs { themes.Os, std.sys.Clock } {
+    if (move lines.play.recv_timeout(ns)).ok() is .Some(m) { p.take(move m, lines.keeper) }
+    if std.Option.take(mut p.next) is .Some(root) { p.move_to(root, lines, mut loader, place) }
+    p.e.scene.bank.update(ns)
+    loader.turn(mut p.e.scene.bank)
+}
+
+/// Starts on another folder. Nothing of the last one may be on its way to the graphics card.
+priv fn Play.move_to(mut p: Play, root: str, lines: Lines, mut loader: themes.Loader, place: Place) needs { themes.Os } {
+    // Without threads for a new one the old one stays, and is told of the new files as if they were its own.
+    let new = themes.Loader.start() catch { themes.NoThreads {} => return }
+    let bank = new_bank(root, place.size, place.memory, place.plain, place.seed, p.e.scene.bank.last_id())
+    let old = std.mem.replace(mut p.e, engine.Engine.new(move bank, place.seed + p.book.to_u64() + 1))
+    std.mem.replace(mut loader, move new).close(move old.scene.bank, 0)
+    p.book += 1
+    p.show = live.Show {}
+    p.known = false
+    p.bare = false
+    let _ = lines.roots.send(root.clone())
+}
+
+/// Opens the window and plays in it. Everything the renderer was lent is back when this returns.
+priv fn on_stage(o: Setup, lines: Lines, voice: sound.Sound, mut p: Play, mut loader: themes.Loader, place: Place) -> str needs {
+    stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, themes.Os, xr.Native, std.Unsafe, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio
+} {
+    let unmapped = o.canvas is .Some(_)
+    let screen = stage.Screen.open(c"trance", stage.Options { mode: .Fullscreen, unmapped, grab_cursor: false }) catch { e => return window_words(e) }
+    defer screen.close()
+    let until = std.perf.now_ns() + SETTINGS_NS
+    while !p.known && !p.quit && std.perf.now_ns() < until { p.listen(2_000_000, lines, mut loader, place) }
+    if p.quit { return "" }
+    let w = stage.Wanted {}
+    p.arrange(mut w)
+    let _ = screen.reconcile(mut w)
+    if !w.hidden {
+        // Black, until there is more.
+        stage.Gl11.clear_color(0.0, 0.0, 0.0, 0.0)
+        stage.Gl11.clear(stage.COLOR_BUFFER_BIT)
+        screen.present()
+        screen.show()
+        // Windows may ignore what a window asks for before it was ever shown.
+        w.reassert = w.overlay
+        w.focus = true
+    }
+    p.figures.window = std.perf.now_ns() - o.began
+    let gl = stage.load_gl() catch { e => return window_words(e) }
+    let memory = themes.Memory.of(o.ram, stage.video_memory())
+    p.e.scene.bank.limit_to(memory)
+    let place = Place { memory, size: place.size, plain: place.plain.clone(), seed: place.seed }
+    let porter = render.Porter.new()
+    let r = render.Renderer.new(gl, porter) catch { e => {
+        porter.drop()
+        return window_words(e)
+    } }
+    let orders = porter.orders()
+    let answers = porter.answers()
+    scope {
+        let carrier = fork { render.carry(orders, answers) }
+        let headset = xr.Headset.new(std.sys.Clock.now())
+        run(o, lines, voice, porter, gl, mut r, mut p, mut loader, mut screen, mut headset, mut w, place)
+        // Nobody should have to look at a picture that stands still while everything is put away.
+        if !p.unseen() { screen.hide() }
+        headset.close()
+        porter.close()
+        std.tasks.Task.join_ok(move carrier)
+    }
+    r.close(move porter, mut p.e.scene.bank)
+    ""
+}
+
+/// What the window should be.
+priv fn Play.arrange(p: Play, mut w: stage.Wanted) {
+    w.hidden = p.unseen()
+    w.overlay = !w.hidden && p.show.screen == .Overlay
+    if !w.hidden { w.windowed = .Some(p.show.screen == .Window) }
+    let opacity: f32 = p.show.opacity
+    w.opacity = opacity
+}
+
+/// One picture of the show in `target`.
+priv fn paint(target: render.Target, notice: str, mut r: render.Renderer, mut letters: Letters, scene: engine.Scene<themes.Bank>) needs { stage.Gl11, stage.GlCall } {
+    r.begin_pass(target)
+    letters.rows(scene, mut r)
+    r.play(scene.commands)
+    if !notice.is_empty() { letters.say(notice, mut r) }
+    r.end_pass()
+}
+
+/// `w` by `h` made smaller so that neither side is over `most`.
+fn fitted(w: u32, h: u32, most: u32) -> (u32, u32) {
+    if w <= most && h <= most { return (w, h) }
+    let long = std.num.max(w, h).to_u64()
+    (std.num.max(w.to_u64() * most.to_u64() / long, 1).to_u32(), std.num.max(h.to_u64() * most.to_u64() / long, 1).to_u32())
+}
+
+priv fn run(
+    o: Setup, lines: Lines, voice: sound.Sound, porter: render.Porter, gl: stage.Gl, mut r: render.Renderer, mut p: Play, mut loader: themes.Loader
+    mut screen: stage.Screen, mut headset: xr.Headset, mut w: stage.Wanted, place: Place
+) needs { stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, themes.Os, xr.Native, std.Unsafe, std.sys.Clock, std.sys.Stdio } {
+    let letters = Letters.new("", place.size.1, place.plain)
+    let beat = Beat.new(if o.canvas is .Some(_) { stage.refresh_hz() } else { screen.refresh_hz() })
+    // Small pictures for remotes are drawn here. Made now, because making it asks OpenGL, which waits.
+    let small = r.canvas(wire.LARGEST_PICTURE, wire.LARGEST_PICTURE)
+    let own: Option<render.Canvas> = if o.canvas is .Some((x, y)) { r.canvas(x, y) } else { .None }
+    let size = o.canvas ?? screen.size()
+    let ids: Vec<u64> = Vec.with_capacity(256)
+    let gone: Vec<u64> = Vec.with_capacity(64)
+    let coming: Vec<Coming> = []
+    let paced = false
+    let last = std.perf.now_ns()
+    let drawn = last
+    let notice = ""
+    while !p.quit {
+        let spare = beat.spare()
+        if spare > 0 { std.sys.Clock.sleep(std.time.Duration { ns: spare.to_i64() }) }
+        let began = std.perf.now_ns()
+        if o.seconds > 0 && began - o.began > o.seconds * 1_000_000_000 { break }
+
+        while screen.poll() is .Some(event) {
+            match event {
+                .Close => p.quit = true
+                .Resized { width, height } => {
+                    if o.canvas is .None { size = (width, height) }
+                    beat.tune(screen.refresh_hz())
+                    p.draws = 3
+                }
+                .KeyDown { key, mods, repeat: false } => if !mods.ctrl && !mods.alt && !mods.shift {
+                    match key {
+                        .F(2) => { let _ = lines.desk.send(.Menus) }
+                        .Char('P') => { let _ = lines.desk.send(.Pause) }
+                        .Char('M') => { let _ = lines.desk.send(.Mute) }
+                        .Char('N') => p.e.next_themes()
+                        _ => {}
+                    }
+                }
+                .FocusGained => p.draws = std.num.max(p.draws, 1)
+                _ => {}
+            }
+        }
+        while p.next is .None && lines.play.try_recv().ok() is .Some(m) { p.take(move m, lines.keeper) }
+        if p.next is .Some(_) && r.reclaim(porter, mut p.e.scene.bank) {
+            let root = std.Option.take(mut p.next) ?? ""
+            p.move_to(root, lines, mut loader, place)
+            r.clear()
+            letters = Letters.new(root, place.size.1, place.plain, letters.clear(mut r))
+        }
+
+        p.arrange(mut w)
+        let change = screen.reconcile(mut w)
+        if change.showed || change.engaged || change.focused { p.draws = 3 }
+        if change.showed || change.hid { beat.tune(screen.refresh_hz()) }
+        headset.update(std.sys.Clock.now())
+        if headset.paces() != paced {
+            paced = headset.paces()
+            screen.pace_externally(paced)
+            beat.tune(screen.refresh_hz())
+            let (x, y) = headset.eye_size()
+            if paced { p.e.scene.bank.resize(std.num.max(x, place.size.0), std.num.max(y, place.size.1)) }
+        }
+        let still = p.still()
+        if p.voice && p.known {
+            p.voice = false
+            if o.mute { voice.set(live.Sound { mute: true, bed_db: p.show.sound.bed_db, bed: p.show.sound.bed.clone() }, still) } else { voice.set(p.show.sound, still) }
+            r.style = render.Style { eye_spacing: EYE_SPACING, ..engine.style(p.show) }
+        }
+
+        // While nothing moves only what is on its way goes on.
+        let ns = if still { beat.rest(); 0 } else { beat.step(began) }
+        if began - last > 0 { p.e.scene.bank.update(began - last) }
+        last = began
+        loader.turn(mut p.e.scene.bank)
+        while p.e.order() is .Some(order) { let _ = lines.keeper.send(.Pattern { book: p.book, order, source: .None }) }
+        let draw = !still || p.draws > 0 || !p.shots.is_empty() || began - drawn > AGAIN_NS
+        let a = std.perf.now_ns()
+        if draw {
+            let _ = p.e.frame(ns)
+            // What the ticks asked for is under way at once.
+            loader.turn(mut p.e.scene.bank)
+        }
+        let b = std.perf.now_ns()
+        if letters.turn(p.e.scene, mut r, lines.jobs, lines.letters) { p.draws = std.num.max(p.draws, 1) }
+        let c = std.perf.now_ns()
+        ids.clear()
+        gone.clear()
+        p.e.held(mut ids)
+        p.e.scene.bank.drops(ids, mut gone)
+        for id in gone { r.drop(id) }
+        if p.next is .None { r.trade(porter, mut p.e.scene.bank) }
+        let d = std.perf.now_ns()
+        if draw || p.look { notice = p.notice() }
+        if !notice.is_empty() && letters.waits(notice) { p.draws = std.num.max(p.draws, 1) }
+        if p.look {
+            p.look = false
+            let _ = lines.desk.send(.Seen(seen_of(p, beat.late, headset.status())))
+        }
+
+        let visible = !w.hidden && !screen.minimised()
+        let waits = true
+        if draw {
+            p.draws = p.draws.saturating_sub(1)
+            drawn = began
+            r.begin_frame(ns.to_f64() / 1.0e9)
+        }
+        if still { if headset.idle(true) { waits = false } } else if headset.paces() {
+            let (x, y) = headset.eye_size()
+            headset.render(false) { eye, framebuffer =>
+                let side: render.Eye = if eye is .Left { .Left } else { .Right }
+                paint(render.Target { framebuffer, width: x, height: y, eye: side, eye_multiplier: xr.eye_spacing_multiplier() }, notice, mut r, mut letters, p.e.scene)
+            }
+            waits = false
+        }
+        let shown = draw && (visible || own is .Some(_)) && headset.desktop_due()
+        if shown {
+            let target = if own is .Some(x) { render.Target { framebuffer: x.framebuffer, width: x.width, height: x.height } } else { render.Target { width: size.0, height: size.1 } }
+            paint(target, notice, mut r, mut letters, p.e.scene)
+        }
+        for (side, path) in move std.mem.take(mut p.shots) { develop_later(side, path, size, own, small, shown, notice, gl, mut r, mut letters, p.e.scene, lines.shots, mut coming) }
+        let e = std.perf.now_ns()
+        if shown {
+            screen.present()
+            waits = false
+        }
+        for x in mut coming { x.left = x.left.saturating_sub(1) }
+        while !coming.is_empty() && coming[0].left == 0 {
+            if (try coming.remove(0)).ok() is .Some(x) {
+                let Coming { back, width, height, path, .. } = move x
+                let _ = lines.shots.send(Shot { pixels: .Back(move back), width, height, path: move path })
+            }
+        }
+        for back in move std.mem.take(mut p.took) { gl.drop_read(move back) }
+
+        if draw && !still {
+            let f = p.figures
+            f.frames += 1
+            if f.picture == 0 && !r.layers.is_empty() { f.picture = e - o.began }
+            let work = e - began
+            if f.keep { f.work.push((work / 1000).to_u32()) }
+            if work > f.worst && f.frames > 120 {
+                f.worst = work
+                f.worst_at = "frame ${f.frames}: before ${(a - began) / 1000}, engine ${(b - a) / 1000}, letters ${(c - b) / 1000}, trade ${(d - c) / 1000}, draw ${(e - d) / 1000}"
+            }
+            p.figures = move f
+        }
+        // Playing on unseen, for instance minimised, is paced by `beat`.
+        if waits && still {
+            if (move lines.play.recv_timeout(STILL_NS)).ok() is .Some(m) { p.take(move m, lines.keeper) }
+        }
+    }
+    for x in move coming {
+        let Coming { back, .. } = move x
+        gl.drop_read(move back)
+    }
+    p.figures.late = beat.late
+    p.figures.missing = r.missing
+    p.figures.text = letters.worst
+    p.figures.graphics = r.texture_bytes()
+    let _ = letters.clear(mut r)
+    if small is .Some(x) { r.drop_canvas(x) }
+    if own is .Some(x) { r.drop_canvas(x) }
+}
+
+/// Draws the frame once more for somebody who asked, and has it sent back while the show goes on.
+priv fn develop_later(
+    side: u32, path: str, size: (u32, u32), own: Option<render.Canvas>, small: Option<render.Canvas>, shown: bool, notice: str
+    gl: stage.Gl, mut r: render.Renderer, mut letters: Letters, scene: engine.Scene<themes.Bank>, shots: std.sync.Channel<Shot>, mut coming: Vec<Coming>
+) needs { stage.Gl11, stage.GlCall } {
+    let whole = if size.0 == 0 || size.1 == 0 { (1280u32, 720u32) } else { size }
+    let (w, h) = if side == 0 { whole } else { fitted(whole.0, whole.1, std.num.min(side, wire.LARGEST_PICTURE)) }
+    let extra: Option<render.Canvas> = .None
+    let framebuffer: u32 = 0
+    if side == 0 && shown {
+        // It has just been drawn.
+        if own is .Some(x) { framebuffer = x.framebuffer }
+        gl.use_framebuffer(framebuffer)
+    } else {
+        let into = small
+        if side == 0 { extra = r.canvas(w, h); into = extra }
+        let .Some(x) = into else {
+            let _ = shots.send(Shot { pixels: .None, width: w, height: h, path: path.clone() })
+            return
+        }
+        framebuffer = x.framebuffer
+        paint(render.Target { framebuffer, width: w, height: h }, notice, mut r, mut letters, scene)
+        gl.use_framebuffer(framebuffer)
+    }
+    match move gl.read_back(w, h) {
+        .Some(back) => coming.push(Coming { back: move back, width: w, height: h, path: path.clone(), left: BACK })
+        .None => {
+            let rgba = Vec.zeroed_u8(w.to_u64() * h.to_u64() * 4)
+            stage.Gl11.read_pixels(0, 0, w.to_i32(), h.to_i32(), stage.RGBA, stage.UNSIGNED_BYTE, mut rgba)
+            turn_over(mut rgba, w.to_u64() * 4)
+            let _ = shots.send(Shot { pixels: .Here(move rgba), width: w, height: h, path: path.clone() })
+        }
+    }
+    stage.Gl11.flush()
+    gl.use_framebuffer(0)
+    if extra is .Some(x) { r.drop_canvas(x) }
+}

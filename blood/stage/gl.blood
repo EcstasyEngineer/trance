@@ -13,6 +13,7 @@ const FRAGMENT_SHADER: u32 = 0x8B30
 const COMPILE_STATUS: u32 = 0x8B81
 const LINK_STATUS: u32 = 0x8B82
 const PIXEL_UNPACK_BUFFER: u32 = 0x88EC
+const PIXEL_PACK_BUFFER: u32 = 0x88EB
 const DYNAMIC_DRAW: u32 = 0x88E8
 const TEXTURE_2D: u32 = 0x0DE1
 const FRAMEBUFFER: u32 = 0x8D40
@@ -30,6 +31,9 @@ pub shareable extern service Gl11 {
     fn blend_func(s: u32, d: u32) = "glBlendFunc"
     fn draw_arrays(mode: u32, first: i32, count: i32) = "glDrawArrays"
     fn read_pixels(x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, @ptr mut out: [u8]) = "glReadPixels"
+    /// Into the bound pack buffer, from `offset` on. Returns before it is done.
+    priv fn read_into(x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, offset: u64) = "glReadPixels"
+    priv fn get_integer(name: u32, @ptr mut out: [i32]) = "glGetIntegerv"
     fn finish() = "glFinish"
     fn flush() = "glFlush"
     fn disable(cap: u32) = "glDisable"
@@ -74,6 +78,7 @@ pub shareable extern service GlCall {
     @indirect fn map_range(fp: u64, target: u32, at: i64, bytes: i64, access: u32) -> u64
     /// `memcpy`.
     @indirect fn copy(fp: u64, to: u64, from: u64, bytes: u64) -> u64
+    @indirect fn copy_out(fp: u64, @ptr mut to: [u8], from: u64, bytes: u64) -> u64
     @indirect fn attrib_pointer(fp: u64, index: u32, size: i32, kind: u32, norm: u8, stride: i32, offset: u64)
 }
 
@@ -459,3 +464,48 @@ pub fn Gl.unstream(g: Gl, buffer: u32, program: u32, name: std.ffi.CStr) needs {
     GlCall.unit_u32(g.disable_attrib, GlCall.location(g.attrib_loc, program, name).to_u32())
     g.drop_buffer(buffer)
 }
+
+/// Memory that the graphics card has of its own, in bytes, or 0 if its driver does not say: only those of NVIDIA and AMD do. It
+/// asks OpenGL and so waits; for the start of a program.
+pub fn video_memory() -> u64 needs { Gl11 } {
+    let kb: [i32; 4] = [0; 4]
+    // GL_GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX, then GL_TEXTURE_FREE_MEMORY_ATI. An unknown name leaves zeroes and an error.
+    for name in [0x9047u32, 0x87FC] {
+        Gl11.get_integer(name, mut kb)
+        let _ = Gl11.get_error()
+        if kb[0] > 0 { return kb[0].to_u64() << 10 }
+    }
+    0
+}
+
+/// A picture on its way back from the graphics card, `bytes` at address `at`, bottom row first. Nothing waits for it: it is there
+/// a few frames after `Gl.read_back`.
+pub struct ReadBack { pub at: u64, pub bytes: u64, priv buffer: u32 }
+
+/// Asks for the pixels of the bound framebuffer as RGBA8. `.None` where OpenGL is older than 4.4.
+pub fn Gl.read_back(g: Gl, w: u32, h: u32) -> Option<ReadBack> needs { Gl11, GlCall } {
+    let k = g.helper
+    for fp in [k.storage, k.map, k.gen, k.bind, k.drop] { if fp == 0 { return .None } }
+    let bytes = w.to_u64() * h.to_u64() * 4
+    let b = ReadBack { at: 0, bytes, buffer: 0 }
+    GlCall.gen(k.gen, 1, mut b.buffer)
+    GlCall.unit_u32x2(k.bind, PIXEL_PACK_BUFFER, b.buffer)
+    // Read by us, mapped for good, seen without a flush, and kept in main memory, where reading is fast.
+    let how: u32 = 0x1 | 0x40 | 0x80
+    GlCall.buffer_storage(k.storage, PIXEL_PACK_BUFFER, bytes.to_i64(), 0, how | 0x200)
+    b.at = GlCall.map_range(k.map, PIXEL_PACK_BUFFER, 0, bytes.to_i64(), how)
+    if b.at != 0 { Gl11.read_into(0, 0, w.to_i32(), h.to_i32(), RGBA, UNSIGNED_BYTE, 0) }
+    GlCall.unit_u32x2(k.bind, PIXEL_PACK_BUFFER, 0)
+    if b.at != 0 { return .Some(b) }
+    g.drop_read(move b)
+    .None
+}
+
+/// Copies all of it, on any thread. The caller answers for its being there still, and for its having arrived.
+pub fn ReadBack.fetch(b: ReadBack, mut out: Vec<u8>) needs { GlCall, Win32 } {
+    if out.len() != b.bytes { out = Vec.zeroed_u8(b.bytes) }
+    let _ = GlCall.copy_out(Win32.proc_address(Win32.module_handle(.Some(c"ntdll.dll")), c"memcpy"), mut out, b.at, b.bytes)
+}
+
+/// Nobody may read from it any more.
+pub fn Gl.drop_read(g: Gl, move b: ReadBack) needs { GlCall } { GlCall.delete(g.helper.drop, 1, mut b.buffer) }

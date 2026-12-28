@@ -1,0 +1,69 @@
+/// `trance.exe [--hidden] [FOLDER]`: plays the show in a folder, or in a settings file such as `night.json` in one. Without a
+/// folder it is the one the program was started in, which for a double-click is the one it lies in.
+namespace trance
+
+/// Starts all threads, and ends when the one that draws does. Gives why it could not play, or nothing.
+fn start(o: Setup, mut figures: Figures) -> (str, sound.Stats) needs {
+    stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, themes.Os, xr.Native, std.Unsafe, sound.Wasapi, wire.Win, menu.Wall, Names
+    show.Disk, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio
+} {
+    let play: std.sync.Channel<ToStage> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move play)
+    let keeper: std.sync.Channel<ToKeeper> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move keeper)
+    let desk: std.sync.Channel<ToDesk> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move desk)
+    let shots: std.sync.Channel<Shot> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move shots)
+    let roots: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move roots)
+    let jobs: std.sync.Channel<glyphs.Job> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move jobs)
+    let letters: std.sync.Channel<glyphs.Job> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move letters)
+    let why = ""
+    let stats = sound.Stats { underruns: 0, rate: 0, error: 0 }
+    let how: view Manner = o.how
+    let path = o.path.clone()
+    sound.play { voice =>
+        scope {
+            let a = fork { keep(path, keeper, play, desk) }
+            let b = fork { attend(how, desk, play, keeper) }
+            let c = fork { develop(shots, play, desk) }
+            let d = fork { draw_letters(roots, jobs, letters) }
+            why = perform(o, Lines { play, keeper, desk, shots, roots, jobs, letters }, voice, mut figures)
+            stats = voice.stats()
+            let _ = desk.send(.Stop)
+            std.tasks.Task.join_ok(move b)
+            std.sync.Channel.close(keeper)
+            std.sync.Channel.close(shots)
+            std.sync.Channel.close(jobs)
+            std.tasks.Task.join_ok(move a)
+            std.tasks.Task.join_ok(move c)
+            std.tasks.Task.join_ok(move d)
+        }
+    }
+    (why, stats)
+}
+
+pub fn main() -> u8 {
+    let began = std.perf.now_ns()
+    provide { std.sys.Host, std.Unsafe } { provide {
+        stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, themes.Os, xr.Native, sound.Wasapi, wire.Win, menu.Wall, Names, show.Native, std.tasks.PoolTasks
+    } {
+        let args = std.os.args()
+        let hidden = !args.is_empty() && args[0] == wire.HIDDEN
+        if hidden { args = args[1..].to_vec() }
+        let why = if args.len() > 1 || (args.len() == 1 && args[0].starts_with("--")) {
+            "trance plays one folder:\n\ntrance.exe [${wire.HIDDEN}] FOLDER"
+        } else {
+            let figures = Figures {}
+            start(Setup { path: whole_path(if args.is_empty() { "" } else { args[0].clone() }), how: Manner { hidden }, began, ram: themes.ram() }, mut figures).0
+        }
+        if why.is_empty() { return 0 }
+        std.sys.Stdio.eprintln(why)
+        // Somebody who starts it hidden does so from afar, and nobody may be there to close a window.
+        if !hidden { complain(why) }
+        1
+    } }
+}

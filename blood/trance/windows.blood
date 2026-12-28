@@ -1,0 +1,29 @@
+/// The few things only Windows can do for this program.
+namespace trance
+
+pub shareable extern service Names {
+    priv fn full_path(@ptr path: [u16], most: u32, @ptr mut full: [u16], name: u64) -> u32 = "GetFullPathNameW"
+    priv fn message(owner: u64, @ptr text: [u16], @ptr title: [u16], kind: u32) -> i32 = "MessageBoxW"
+}
+
+priv fn wide(s: str) -> Vec<u16> {
+    let w = std.utf16.utf8_to_utf16(s)
+    w.push(0)
+    w
+}
+
+/// `path` from the root of its drive.
+fn whole_path(path: str) -> str needs { Names } {
+    let full = Vec.filled<u16>(32768, 0)
+    // PowerShell completes a folder as 'C:\my shows\', and then hands over a quote in place of its last backslash.
+    let path = path.replace("\"", "")
+    let n = Names.full_path(wide(if path.is_empty() { "." } else { path }), 32768, mut full, 0).to_u64()
+    if n == 0 || n >= 32768 { path.clone() } else { std.utf16.utf16_to_utf8_lossy(full[..n]) }
+}
+
+/// Says why the program ends, in a window of its own that stays until it is closed: whoever double-clicked has no other place
+/// to read it.
+fn complain(why: str) needs { Names } {
+    // MB_ICONERROR | MB_SETFOREGROUND.
+    let _ = Names.message(0, wide(why), wide("trance"), 0x1_0010)
+}

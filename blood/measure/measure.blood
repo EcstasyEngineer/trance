@@ -1,0 +1,44 @@
+/// `measure FOLDER WIDTH HEIGHT SECONDS [MB of RAM to pretend] [PORT]` plays a show as `trance.exe` does, but draws it into a
+/// picture of that size, silently and in a window that never shows, and says what it cost. Programs on this computer can steer it
+/// as they would the real one; with a port, remotes on this computer can too, with the code `K7QD-M2XP-9RTW-4HJC`.
+namespace measure
+
+pub extern service Gauge {
+    fn process() -> u64 = "GetCurrentProcess"
+    fn memory(process: u64, @ptr mut out: [u64], bytes: u32) -> i32 = "K32GetProcessMemoryInfo"
+    fn times(process: u64, mut made: u64, mut ended: u64, mut kernel: u64, mut user: u64) -> i32 = "GetProcessTimes"
+}
+
+pub fn main() -> u8 {
+    let began = std.perf.now_ns()
+    provide { std.sys.Host, std.Unsafe } { provide {
+        stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, themes.Os, xr.Native, sound.Wasapi, wire.Win, menu.Wall, trance.Names, show.Native, std.tasks.PoolTasks, Gauge
+    } {
+        let args = std.os.args()
+        if args.len() < 4 { std.sys.Stdio.eprintln("measure FOLDER WIDTH HEIGHT SECONDS [MB] [PORT]"); return 1 }
+        let number: fn(str) -> u64 = { s => std.num.parse_u64(s) ?? 0 }
+        let mb = if args.len() > 4 { number(args[4]) } else { 0 }
+        let figures = trance.Figures { keep: true }
+        let seconds = number(args[3])
+        let (why, sound) = trance.start(trance.Setup {
+            path: args[0].clone(), began, ram: if mb > 0 { mb << 20 } else { themes.ram() }, canvas: .Some((number(args[1]).to_u32(), number(args[2]).to_u32())), mute: true, seconds
+            how: trance.Manner { alone: true, port: if args.len() > 5 { number(args[5]).to_u16() } else { 0 }, code: "K7QD-M2XP-9RTW-4HJC" }
+        }, mut figures)
+        if !why.is_empty() { std.sys.Stdio.eprintln(why); return 1 }
+        // PROCESS_MEMORY_COUNTERS: two 32-bit words and eight of 64. The second word is the most in use, the last the most set aside.
+        let m: [u64; 9] = [0; 9]
+        m[0] = 72
+        let _ = Gauge.memory(Gauge.process(), mut m, 72)
+        let (made, ended, kernel, user) = (0u64, 0u64, 0u64, 0u64)
+        let _ = Gauge.times(Gauge.process(), mut made, mut ended, mut kernel, mut user)
+        let took = (std.perf.now_ns() - began) / 1_000_000
+        std.sys.Stdio.eprintln("window after ${figures.window / 1_000_000} ms, first picture after ${figures.picture / 1_000_000}; ${figures.frames} frames in $took ms, ${figures.late} late, ${figures.missing} drawn without a picture")
+        figures.work.sort()
+        let n = figures.work.len()
+        if n > 0 { std.sys.Stdio.eprintln("work in a frame: ${figures.work[n / 2]} us middle, ${figures.work[n * 99 / 100]} for 99 in 100, ${figures.work[n * 999 / 1000]} for 999 in 1000, ${figures.work[n - 1]} most") }
+        std.sys.Stdio.eprintln("the longest after the first two seconds was ${figures.worst / 1000} us: ${figures.worst_at}; laying out text took ${figures.text / 1000} us at most")
+        std.sys.Stdio.eprintln("memory: ${m[1] >> 20} MB in use at most, ${m[8] >> 20} set aside; pictures on the card ${figures.graphics >> 20} MB at the end; processor ${(kernel + user) / 100 / std.num.max(took, 1)}% of one core")
+        std.sys.Stdio.eprintln("sound: rate ${sound.rate}, ran dry ${sound.underruns} times, error ${sound.error}")
+        0
+    } }
+}
