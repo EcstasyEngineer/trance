@@ -7,8 +7,9 @@ built yet, so "working" means a part that works, not a player that does.
 **Since this was written** (same day): the current C++ is merged in, and [since-october.md](since-october.md) says what Blood
 takes from it. The language question is settled in [v4-review.md](v4-review.md). The default colours are fixed. The settings
 now have the eight drones, theme changes by time, by chance or off, and a request for the next theme; the player that obeys
-them is not built yet. The headset no longer needs a loader DLL. Version 4 patterns cannot play theme sounds either, so that
-gap is in both programs.
+them is not built yet. The headset no longer needs a loader DLL. Playing sound files is **not** missing by mistake, as item 2
+below says: version 4 took it out of patterns on purpose (its reference says so), and a later review listed bringing it back
+as out of scope. The drone is the sound. Only the C++ playlist can still play a file.
 
 ## The biggest one: this is the wrong C++ to compare with
 
