@@ -1,8 +1,8 @@
 # Trance in Blood
 
 Trance rebuilt in [Blood](https://github.com/anomalyco/blood) 0.0.25. It is a refactor, not a port: `docs/blood-design.md`
-says what it should be, and `docs/blood-gates.md` what is still missing. For how the visuals should look and move, the C++ of
-`main` (v4) is the reference, never the old `master`.
+says what it should be, and `docs/blood-gates.md` what is still missing. For how the visuals should look and move, the C++ v4 in
+`src` and on `archive/cpp-v4` is the reference, never the old `master`.
 
 ## Packages
 

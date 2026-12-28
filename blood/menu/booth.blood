@@ -204,7 +204,7 @@ priv fn stay(block: u64, visible: bool) needs { Wall, ui.WindowHost, show.Disk }
             if !p.turn() { tell_player(block, .Closed); break }
             if place || front > 0 {
                 let hwnd = own_window()
-                if place && hwnd != 0 { set_above(hwnd, above); place = false }
+                if place && hwnd != 0 { place = !set_above(hwnd, above) }
                 if front > 0 { front = if come_forward(hwnd, above) { 0 } else { front - 1 } }
             }
         }
@@ -231,7 +231,20 @@ priv fn own_window() -> u64 needs { Wall } {
 }
 
 /// -1 is HWND_TOPMOST and -2 HWND_NOTOPMOST.
-priv fn set_above(hwnd: u64, on: bool) needs { Wall } { let _ = Wall.set_pos(hwnd, if on { -1 } else { -2 }, 0, 0, 0, 0, STAY) }
+///
+/// True once it is so. Now and then Windows reports success and leaves the window where it was. Asking again does nothing then,
+/// but asking for the opposite first does.
+priv fn set_above(hwnd: u64, on: bool) -> bool needs { Wall } {
+    let (want, other) = if on { (-1i64, -2i64) } else { (-2i64, -1i64) }
+    let _ = Wall.set_pos(hwnd, want, 0, 0, 0, 0, STAY)
+    if is_above(hwnd) == on { return true }
+    let _ = Wall.set_pos(hwnd, other, 0, 0, 0, 0, STAY)
+    let _ = Wall.set_pos(hwnd, want, 0, 0, 0, 0, STAY)
+    is_above(hwnd) == on
+}
+
+/// WS_EX_TOPMOST.
+priv fn is_above(hwnd: u64) -> bool needs { Wall } { Wall.get_long(hwnd, -20) & 8 != 0 }
 
 /// Brings the menus in front of a show that fills the screen, with the keyboard. True once they are.
 priv fn come_forward(hwnd: u64, above: bool) -> bool needs { Wall } {
@@ -239,8 +252,8 @@ priv fn come_forward(hwnd: u64, above: bool) -> bool needs { Wall } {
     if Wall.foreground() == hwnd { return true }
     if Wall.is_iconic(hwnd) != 0 { let _ = Wall.show_window(hwnd, 9) }
     // In front to look at, even if Windows keeps the keyboard where it is.
-    set_above(hwnd, true)
-    if !above { set_above(hwnd, false) }
+    let _ = set_above(hwnd, true)
+    if !above { let _ = set_above(hwnd, false) }
     let _ = Wall.set_foreground(hwnd)
     Wall.foreground() == hwnd
 }

@@ -13,7 +13,7 @@ Package {
             "SetProcessDpiAwarenessContext", "GetDpiForWindow", "AdjustWindowRectExForDpi", "GetSystemMetrics",
             "SystemParametersInfoA", "EnumDisplaySettingsW", "MonitorFromWindow", "GetMonitorInfoA",
             "GetWindowLongPtrW", "SetWindowLongPtrW", "SetWindowPos", "GetWindowRect", "SetRect", "CopyRect",
-            "SetLayeredWindowAttributes", "GetLayeredWindowAttributes",
+            "SetLayeredWindowAttributes", "GetLayeredWindowAttributes", "DwmSetWindowAttribute",
             "SetForegroundWindow", "GetForegroundWindow", "SetActiveWindow", "FlashWindow", "IsIconic",
             "IsWindow", "IsWindowVisible", "IsWindowUnicode",
             "ScreenToClient", "GetCursorPos", "LoadCursorA", "LoadIconA", "LoadImageA",
@@ -26,6 +26,6 @@ Package {
             "WaitForSingleObject", "CloseHandle", "GetLastError",
             "QueryPerformanceCounter", "QueryPerformanceFrequency", "CreateWaitableTimerExW", "SetWaitableTimer",
         ]
-        windows: Link { libs: ["user32", "gdi32", "opengl32", "shell32", "kernel32"] }
+        windows: Link { libs: ["user32", "gdi32", "opengl32", "shell32", "kernel32", "dwmapi"] }
     }
 }

@@ -262,7 +262,7 @@ test "a refresh rate of 0 or 1 is unknown" {
 
 test "opacity clamps before it becomes a byte" {
     assert alpha_of(-1.0) == 0 && alpha_of(0.0) == 0
-    assert alpha_of(0.35) == 89 && alpha_of(1.0) == 255 && alpha_of(7.0) == 255
+    assert alpha_of(0.35) == 89 && alpha_of(1.0 / 255.0) == 1 && alpha_of(0.0039) == 1 && alpha_of(1.0) == 255 && alpha_of(7.0) == 255
 }
 
 test "the event word survives any coordinates" (seed: u64, mut t: std.Tape) {

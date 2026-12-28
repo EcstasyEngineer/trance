@@ -1,5 +1,8 @@
 # Working in this repository
 
+**trance is the Blood code in `blood/`. For it, follow [blood/AGENTS.md](blood/AGENTS.md).** The rest of this file is about the
+earlier C++ version, whose source stays in `src` for comparison and lives on in the branch `archive/cpp-v4`.
+
 Trance is a C++17/SFML 3 visual media player with JSON sessions, pattern
 text and JSON, browser and ImGui editors, audio/entrainment, desktop overlays, TCP commands,
 MCP over stdio, and an optional OpenXR output. There is one product executable

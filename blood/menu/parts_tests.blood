@@ -76,8 +76,8 @@ test "colours and numbers" {
 }
 
 test "a slider lands on the value it shows, and never leaves its range" (seed: u64, mut t: std.Tape) {
-    let ranges = [Range { lo: 0.0, hi: 100.0, step: 1.0 }, Range { lo: 20.0, hi: 1000.0, step: 1.0, log: true }, Range { lo: -60.0, hi: -6.0, step: 0.5 }, Range { lo: 0.0, hi: 3600.0, step: 1.0, log: true }]
-    let r = ranges[t.pick(4)]
+    let ranges = [Range { lo: 0.0, hi: 100.0, step: 1.0 }, Range { lo: 20.0, hi: 1000.0, step: 1.0, log: true }, Range { lo: -60.0, hi: -6.0, step: 0.5 }, Range { lo: 0.0, hi: 3600.0, step: 1.0, log: true }, Range { step: 1.0 / 255.0, square: true }]
+    let r = ranges[t.pick(5)]
     let x = range_at(r, t.pick(10001).to_f32() / 10000.0)
     assert x >= r.lo && x <= r.hi
     assert std.f32.abs(range_at(r, range_ratio(r, x)) - x) <= r.step
@@ -192,4 +192,11 @@ test "each part of a line has the colour of what it is" {
         at = to
     }
     assert seen == "wnpwwnpppc"
+}
+
+test "the opacity slider spends its first tenth below one percent, and every step is one Windows can show" {
+    let r = limits().opacity
+    assert range_at(r, 0.0) == 0.0 && range_at(r, 1.0) == 1.0
+    assert range_at(r, 0.1) < 0.0125 && range_at(r, 0.5) < 0.26
+    assert range_snap(r, r.step) == r.step
 }

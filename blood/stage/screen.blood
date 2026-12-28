@@ -61,6 +61,8 @@ pub linear struct Screen {
     /// Where the window was when it last had a frame.
     priv place: Option<Rect>
     priv unmapped: bool
+    /// Kept off the display until the next `reconcile`.
+    priv veiled: bool
 }
 
 /// Opens the window hidden, with its GL context current on this thread. Call `show` once there is a frame.
@@ -78,7 +80,7 @@ pub fn Screen.open(title: std.ffi.CStr, o: Options) -> Screen needs { Win32, Wgl
     let timer = if sharp != 0 { sharp } else { Win32.create_timer(0, 0, 0, 0x1F0003) }
     let s = Screen {
         win, before: .None, swap_interval: if loaded(fp) { fp } else { 0 }, vsync: o.vsync, limit: 0,
-        external: false, timer, frequency, due: 0, applied: Applied { windowed: o.mode is .Windowed { .. } }, place: .None, unmapped: o.unmapped,
+        external: false, timer, frequency, due: 0, applied: Applied { windowed: o.mode is .Windowed { .. } }, place: .None, unmapped: o.unmapped, veiled: false,
     }
     if o.vsync && s.swap_interval == 0 {
         std.sys.Stdio.eprintln("Setting vertical sync not supported")
@@ -101,10 +103,21 @@ pub fn Screen.window(s: Screen) -> Window { s.win }
 
 pub fn Screen.show(s: Screen) needs { Win32 } { if !s.unmapped { let _ = Win32.show_window(s.win.hwnd, 5) } }
 
-/// Takes the overlay off first, so no click-through state survives a hide.
+/// Keeps the window off the display, although it counts as shown, until the next `reconcile` ends. A window that comes back as an
+/// overlay is solid from being shown until it is made translucent, and Windows could draw it in between.
+pub fn Screen.veil(mut s: Screen) needs { Win32 } { s.cloak(true) }
+
+fn Screen.cloak(mut s: Screen, on: bool) needs { Win32 } {
+    s.veiled = on
+    // DWMWA_CLOAK
+    let value: u32 = if on { 1 } else { 0 }
+    let _ = Win32.set_dwm(s.win.hwnd, 13, mut value, 4)
+}
+
+/// No click-through state survives a hide. The window goes first: without the overlay it is solid, and would be seen so.
 pub fn Screen.hide(mut s: Screen) needs { Win32, std.sys.Stdio } {
-    if s.before is .Some(_) { s.overlay_off() }
     let _ = Win32.show_window(s.win.hwnd, 0)
+    if s.before is .Some(_) { s.overlay_off() }
     s.raise()
 }
 
@@ -265,7 +278,7 @@ priv fn next_due(due: i64, now: i64, period: i64) -> i64 {
     if next < now || next > now + period { now } else { next }
 }
 
-priv fn alpha_of(opacity: f32) -> u8 { (std.num.clamp(opacity, 0.0, 1.0) * 255.0).to_u8() }
+priv fn alpha_of(opacity: f32) -> u8 { (std.num.clamp(opacity, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
 
 priv fn warn(what: str, then: str) needs { Win32, std.sys.Stdio } {
     let code = Win32.last_error()

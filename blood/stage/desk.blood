@@ -77,7 +77,7 @@ priv fn plan(mut w: Wanted, mut a: Applied) -> Change {
         a.hidden = w.hidden
         if w.hidden {
             w.overlay = false
-            // `hide` clears the overlay while the window is still up.
+            // `hide` clears the overlay too.
             a.overlay = false
             c.hid = true
         } else {
@@ -123,8 +123,10 @@ pub fn Screen.reconcile(mut s: Screen, mut w: Wanted) -> Change needs { Win32, s
     if c.hid { s.hide() }
     if c.assert_off { s.overlay_off() }
     if c.reframe { s.frame(s.applied.windowed) }
+    if c.showed && c.assert_on { s.veil() }
     if c.showed { s.show() }
     if c.assert_on { s.cover(w.opacity, !c.raised) }
+    if s.veiled { s.cloak(false) }
     if c.focused { s.focus() }
     c
 }

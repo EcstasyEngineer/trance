@@ -1,7 +1,9 @@
-# Can the Blood version become the main branch?
+# What the Blood version still has to show
 
-Each line is a yes or a no, answered by running it. All of them have to be yes. Anything answered no stays no, with a
-reason, until it is tried again. "The C++ version" is `main`, now v4.0, not the older `master`.
+It became the main branch on 28 December 2026, with some of these still open. The C++ version is on `archive/cpp-v4`.
+
+Each line is a yes or a no, answered by running it. Anything answered no stays no, with a
+reason, until it is tried again. "The C++ version" is v4.0, not the older `master`.
 
 | # | Question | Now |
 |---|---|---|
@@ -17,7 +19,7 @@ reason, until it is tried again. "The C++ version" is `main`, now v4.0, not the 
 | 10 | Can someone run a session from another computer with `tist.exe`, and is it off until allowed? | no: on one computer, yes: the owner hid the player, connected with `tist.exe` and brought it back. Over its own network address pairing, settings, inputs and pictures work, quitting and opening folders are refused, and without permission nothing listens. Not yet from a second computer |
 | 11 | Does `trance-render.exe` make an MP4 that looks and sounds like the show? | no: the program works. On made-up shows all eight patterns come out, sound and pictures are equally long, and two runs show the same. Nobody has watched and heard a film beside the player, and no real show was filmed |
 | 12 | Does everything it needs come with it or with Windows? | **yes**: `trance.exe` asks only for what is part of Windows 10 and 11, by its import table. Not tried on a freshly installed Windows |
-| 13 | Does it have what `main` has: its patterns, theme changes by time, by chance or off, and the eight drones? | **yes**, by running it: the eight patterns, the three ways that themes change with "next", and the eight drones by name. The language itself is a new version 4, and old pattern files do not load |
+| 13 | Does it have what the C++ version has: its patterns, theme changes by time, by chance or off, and the eight drones? | **yes**, by running it: the eight patterns, the three ways that themes change with "next", and the eight drones by name. The language itself is a new version 4, and old pattern files do not load |
 | 14 | Has the owner used it for a week and not gone back? | no |
 
 Gates 2, 5, 9 and 14 need a person.

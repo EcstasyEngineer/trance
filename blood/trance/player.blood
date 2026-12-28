@@ -264,6 +264,7 @@ priv fn on_stage(o: Setup, lines: Lines, voice: sound.Sound, mut p: Play, mut lo
         stage.Gl11.clear_color(0.0, 0.0, 0.0, 0.0)
         stage.Gl11.clear(stage.COLOR_BUFFER_BIT)
         screen.present()
+        if w.overlay { screen.veil() }
         screen.show()
         // Windows may ignore what a window asks for before it was ever shown.
         w.reassert = w.overlay

@@ -854,7 +854,7 @@ priv fn screen_page(mut v: ui.View<Act>, m: Model) {
             setting(mut v, k, title, title, about) { mut v => radio(mut v, k, "switch", title, here, .Set { edit: .Screen { to: to.clone() }, done: true }) }
         }
         hairline(mut v, k, 9)
-        dial(mut v, k, "opacity", "How solid the overlay is", "${fixed(s.opacity * 100.0, 0)}%", s.opacity, m.limits.opacity) { x, done => .Set { edit: .Opacity { x }, done } }
+        dial(mut v, k, "opacity", "How solid the overlay is", "${fixed(s.opacity * 100.0, if s.opacity < 0.1 { 1 } else { 0 })}%", s.opacity, m.limits.opacity) { x, done => .Set { edit: .Opacity { x }, done } }
     }
     if !m.now.headset.is_empty() { para(mut v, "headset", m.now.headset, 13.0, k.muted) }
     if !m.remote { para(mut v, "stay", "These menus are a window of their own, so they stay usable whatever is chosen here.", 12.5, k.muted) }

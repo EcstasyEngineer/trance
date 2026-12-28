@@ -82,6 +82,7 @@ pub shareable extern service Win32 {
     priv fn get_long(hwnd: u64, index: i32) -> i64 = "GetWindowLongPtrW"
     priv fn set_long(hwnd: u64, index: i32, value: i64) -> i64 = "SetWindowLongPtrW"
     priv fn set_pos(hwnd: u64, after: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos"
+    priv fn set_dwm(hwnd: u64, what: u32, mut value: u32, bytes: u32) -> i32 = "DwmSetWindowAttribute"
     priv fn set_alpha(hwnd: u64, key: u32, alpha: u8, flags: u32) -> i32 = "SetLayeredWindowAttributes"
     priv fn get_alpha(hwnd: u64, mut key: u32, mut alpha: u8, mut flags: u32) -> i32 = "GetLayeredWindowAttributes"
     priv fn set_foreground(hwnd: u64) -> i32 = "SetForegroundWindow"

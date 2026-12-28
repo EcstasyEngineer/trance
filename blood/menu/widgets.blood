@@ -165,9 +165,10 @@ priv fn setting(mut v: ui.View<Act>, k: Look, key: str, title: str, detail: str,
     }
 }
 
-/// A slider's range. `log` spreads low values out, as pitches and times need.
+/// A slider's range. `log` spreads low values out, as pitches and times need. With `square`
+/// the low end gets more of the way, for what the eye notices most when there is little of it.
 @derive(Copy)
-priv struct Range { lo: f32 = 0.0, hi: f32 = 1.0, step: f32 = 0.01, log: bool = false }
+priv struct Range { lo: f32 = 0.0, hi: f32 = 1.0, step: f32 = 0.01, log: bool = false, square: bool = false }
 
 /// How far each slider goes, asked of the types in `live` once, when the menus start.
 @derive(Copy)
@@ -175,7 +176,7 @@ priv struct Limits { fps: Range, zoom: Range, opacity: Range, seconds: Range, ch
 
 priv fn limits() -> Limits {
     Limits {
-        fps: range_of(["fps"], 1.0), zoom: range_of(["zoom"], 0.01), opacity: range_of(["opacity"], 0.01)
+        fps: range_of(["fps"], 1.0), zoom: range_of(["zoom"], 0.01), opacity: Range { square: true, ..range_of(["opacity"], 1.0 / 255.0) }
         seconds: Range { log: true, ..range_of(["theme_seconds"], 1.0) }, chance: range_of(["theme_chance"], 0.01), loudness: range_of(["sound", "bed_db"], 0.5)
         pitch: Range { log: true, ..range_of(["sound", "bed", "[]", "hz"], 1.0) }, ears: range_of(["sound", "bed", "[]", "binaural"], 0.05)
         pulse: range_of(["sound", "bed", "[]", "pulse"], 0.05), level: range_of(["sound", "bed", "[]", "db"], 0.5)
@@ -206,14 +207,15 @@ priv fn log_span(r: Range) -> f64 { std.f64.ln(((r.hi + lift(r)) / (r.lo + lift(
 priv fn range_ratio(r: Range, x: f32) -> f32 {
     let c = if x < r.lo { r.lo } else if x > r.hi { r.hi } else { x }
     if r.log { return ui.clamp01((std.f64.ln(((c + lift(r)) / (r.lo + lift(r))).to_f64()) / log_span(r)).to_f32()) }
-    ui.clamp01((c - r.lo) / (r.hi - r.lo))
+    let t = ui.clamp01((c - r.lo) / (r.hi - r.lo))
+    if r.square { std.f64.sqrt(t.to_f64()).to_f32() } else { t }
 }
 
 @budget(max_heap_allocs: 0)
 priv fn range_at(r: Range, ratio: f32) -> f32 {
     let t = ui.clamp01(ratio)
     if r.log { return range_snap(r, (r.lo + lift(r)) * std.f64.exp(t.to_f64() * log_span(r)).to_f32() - lift(r)) }
-    range_snap(r, r.lo + (r.hi - r.lo) * t)
+    range_snap(r, r.lo + (r.hi - r.lo) * (if r.square { t * t } else { t }))
 }
 
 priv const THUMB: f32 = 14.0
