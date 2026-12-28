@@ -138,3 +138,19 @@ test "nothing small asks for much" {
     while long.len() < 70_000 { long.push(" word") }
     assert answer(long) == "1:1: a pattern can be at most 64 KB long"
 }
+
+test "every example in the documents is a pattern" {
+    provide { std.sys.Host } {
+        let count: u64 = 0
+        for name in ["blood-pattern-language.md", "blood-pattern-recipes.md"] {
+            let rest = std.sys.Fs.read_text("../docs/$name")?.replace("\r", "")
+            for part in rest.split("```pattern\n").slice(1, rest.split("```pattern\n").len()) {
+                let example = part[..part.find("```")?].clone()
+                let got = answer(example)
+                if got != "accepted" { std.test.fail_msg("$name: $got in\n$example") }
+                count += 1
+            }
+        }
+        assert count == 11
+    }
+}
