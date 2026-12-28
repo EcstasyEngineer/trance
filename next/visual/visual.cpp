@@ -223,7 +223,7 @@ std::vector<core::Dial> Playing::inputs() const {
 }
 
 bool Playing::set(std::string_view name, float value, double seconds) {
-    if (std::isnan(value)) return false;
+    if (value != value) return false;
     for (std::size_t i = 0; i < knobs_.size(); ++i) {
         if (script_->pattern.inputs[i].name != name) continue;
         aim(i, value, seconds);
@@ -236,7 +236,7 @@ void Playing::follow(const core::Named<float>& values, double seconds) {
     for (std::size_t i = 0; i < knobs_.size(); ++i) {
         std::optional<double> to;
         for (const auto& [name, value] : values) {
-            if (name == script_->pattern.inputs[i].name && !std::isnan(value)) to = value;
+            if (name == script_->pattern.inputs[i].name && value == value) to = value;
         }
         aim(i, to, seconds);
     }
