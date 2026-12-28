@@ -30,21 +30,42 @@ wire and the schema an agent reads, so they cannot disagree. Unknown names are r
 Changes made while it runs form a layer over the file: JSON merge patch, where `null` uncovers the file's value again.
 `save` writes the layer into the file; `reset` drops it. Nothing is written unless asked.
 
-## One way to control it
-
-The player listens on a named pipe that only the same Windows user can open. Each line is one JSON `Request`, each reply
-one JSON `Reply`. Three small programs share it:
+## Three programs
 
 | Program | What it is |
 |---|---|
-| `trance` | The player. Window, sound, folder, pipe. No menus, no options beyond the folder. |
-| `trancectl` | The console. `fps 90`, `themes.coast.on false`, `look`, `save`. `trancectl mcp` serves an agent the same thing as three tools: `look`, `change`, `see`. |
-| `trance-menu` | The graphical menus, for those who want them. |
+| `trance.exe` | Plays a show. The menus (F2) are part of it. |
+| `tist.exe` | The remote control: the same menus for someone running the session from another computer, like a DJ. The same program works from a command line (`tist fps 90`, `tist themes.coast.on false`) and serves an agent (`tist mcp`: `look`, `change`, `see`). |
+| `trance-render.exe` | Turns a show into an MP4, with sound. |
+
+The menus are one package behind one small service, `Player`, which takes a `Request` and gives a `Reply`. In
+`trance.exe` that service is a direct call; nothing goes over a network to change a setting on the same machine. In
+`tist.exe` it is a connection.
+
+- **On the same computer** `tist` uses a named pipe that only the same Windows user can open. Always there.
+- **Over a network** it is off until someone ticks "Allow remote control" in the tray menu or the menus. That choice, and
+  the pairing code a remote must give, belong to the computer, not to a show: they are kept beside the player's own
+  settings, and neither a show's file nor a remote can change them. A remote can steer the show and see it. It cannot
+  open other folders, name files to write, or quit the player.
 
 ## Patterns can be steered
 
 A pattern declares named inputs and reads them in expressions. The console, an agent or a script changes an input and the
 running pattern follows, gliding instead of jumping. Editing a pattern file swaps it in without a restart.
+
+## What must not change
+
+- **The patterns look and move as they were designed.** Flashing is part of that. Nothing in the player holds back,
+  repeats or softens a frame. A separate test program can report how a pattern measures against ITU-R BT.1702 and
+  WCAG 2.3.1; it changes nothing.
+- **No lost frames.** Loading, decoding, uploading, menus and remotes never make a frame late while the computer has
+  capacity to spare.
+- **The hierarchy of themes.** A theme can inherit from its parent folder, on up. An inherited pool is drawn by each
+  source's weight, not by how many files it has, so a small folder is not swamped by a large parent.
+- **Little memory.** Two themes ready and a third loading, a bounded set of each held at a time, however large the
+  library. It has to be comfortable on a computer with 2 GB.
+- **The drone.** Each tone is both split between the ears and pulsed, so it works on headphones and on speakers. The
+  default is 312 Hz and 60 Hz, as before.
 
 ## Cut, and why
 
@@ -52,13 +73,13 @@ running pattern follows, gliding instead of jumping. Editing a pattern file swap
 |---|---|
 | Playlists, sub-playlists, variables, conditions | A script or an agent steering the show, which can do all of that and react as well |
 | Several programs in one session | Several shows: a folder can hold `night.json` beside `show.json` |
-| 30 MCP tools, the TCP line protocol, most options | Above |
+| 30 MCP tools, the old line protocol, most options | Above |
 | Export to zip, `.trance` archives | A show is already a folder |
 | Legacy `.session` and `.cfg` import | The C++ version converts them to JSON; `trancectl import` turns that JSON into a show |
-| OpenXR | Not in this version. The code is parked in `blood/xr`, unlinked. It was never tested on a headset. |
+| OpenXR | Not in this version. Our side is written in Blood and parked in `blood/xr`; the headset maker's runtime can only ever be linked. |
 | libvpx | A WebM decoder in Blood, checked frame by frame against libvpx |
 
 ## Size
 
-Target: `trance.exe` at 1.2 MB or less, with no DLLs. The first complete build was 6.4 MB, mostly libvpx, the menus and the
-standard library, with trance's own engine at a few hundred kilobytes.
+No DLLs beyond Windows itself, and as small as is sensible. The first complete build was 6.4 MB. The player without
+menus should land near 1.2 MB; the menus add to that, and are worth it.
