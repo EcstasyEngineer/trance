@@ -892,7 +892,7 @@ priv fn way(mut v: ui.View<Act>, k: Look, i: u64, name: str, what: str) {
 
 priv fn show_page(mut v: ui.View<Act>, m: Model) {
     let k = m.look
-    heading(mut v, k, "Show", "A show is a folder: pictures, clips, words and patterns. Settings go into its settings file, usually show.json, and only when you save.")
+    heading(mut v, k, "Show", "A show is a folder: pictures, clips, words and patterns. Settings go into ${if m.now.file.is_empty() { "show.json" } else { m.now.file }}, and only when you save.")
     refused(mut v, m)
     let notes = m.now.notes
     if !notes.is_empty() {
