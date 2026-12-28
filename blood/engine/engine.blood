@@ -57,7 +57,7 @@ pub struct Engine<B> {
     priv glides: Vec<Glide> = []
 }
 
-pub fn Engine.new<B: Bank>(move bank: B, seed: u64) -> Engine<B> { Engine { scene: Scene.new(move bank, seed), cast: Cast.new() } }
+pub fn Engine.new<B: core.Bank>(move bank: B, seed: u64) -> Engine<B> { Engine { scene: Scene.new(move bank, seed), cast: Cast.new() } }
 
 /// Takes over what differs in `s` and leaves everything else as it is. Inputs take `over` seconds to get where they are sent.
 pub fn Engine.apply<B>(mut e: Engine<B>, s: live.Show, over: live.Seconds = live.GLIDE) {
@@ -99,7 +99,7 @@ pub fn Engine.take<B>(mut e: Engine<B>, move o: Opened) {
 pub fn Engine.next_themes<B>(mut e: Engine<B>) { e.turns.asked = true }
 
 /// Plays what `elapsed_ns` of real time covers and writes the frame into `scene`. Gives the ticks that were played.
-pub fn Engine.frame<B: Bank>(mut e: Engine<B>, elapsed_ns: u64) -> u32 {
+pub fn Engine.frame<B: core.Bank>(mut e: Engine<B>, elapsed_ns: u64) -> u32 {
     let seconds = std.num.min(elapsed_ns.to_f64() / 1.0e9, MOST)
     if e.still || std.mem.replace(mut e.resumed, false) { seconds = 0.0 }
     let ticks = if seconds > 0.0 { e.pace.ticks(seconds, e.fps) } else { 0 }
@@ -108,7 +108,7 @@ pub fn Engine.frame<B: Bank>(mut e: Engine<B>, elapsed_ns: u64) -> u32 {
 }
 
 /// The same for the next picture of a film that shows `pictures` every `seconds`, such as 30 and 1, or 30000 and 1001.
-pub fn Engine.film<B: Bank>(mut e: Engine<B>, pictures: u32, seconds: u32) -> u32 {
+pub fn Engine.film<B: core.Bank>(mut e: Engine<B>, pictures: u32, seconds: u32) -> u32 {
     let ticks: u32 = 0
     if !e.still {
         e.rest += e.fps.to_u64() * seconds.to_u64()
@@ -120,7 +120,7 @@ pub fn Engine.film<B: Bank>(mut e: Engine<B>, pictures: u32, seconds: u32) -> u3
 }
 
 /// `ahead` is the part of a tick that the frame is past the last one.
-priv fn Engine.run<B: Bank>(mut e: Engine<B>, ticks: u32, seconds: f64, ahead: f64) {
+priv fn Engine.run<B: core.Bank>(mut e: Engine<B>, ticks: u32, seconds: f64, ahead: f64) {
     for _ in 0..ticks { e.tick() }
     for g in mut e.glides {
         g.now = if seconds >= g.left { g.goal } else { g.now + (g.goal - g.now) * (seconds / g.left) }
@@ -132,7 +132,7 @@ priv fn Engine.run<B: Bank>(mut e: Engine<B>, ticks: u32, seconds: f64, ahead: f
     for p in mut e.cast.now { p.render(mut e.scene, ahead) }
 }
 
-priv fn Engine.tick<B: Bank>(mut e: Engine<B>) {
+priv fn Engine.tick<B: core.Bank>(mut e: Engine<B>) {
     let over = e.cast.now.len() > 0 && e.cast.now[0].done()
     let new = e.cast.step(mut e.scene.rng, e.fps)
     // Before the round's first tick, so that a change by chance comes with the round.
@@ -150,7 +150,7 @@ priv fn Engine.tick<B: Bank>(mut e: Engine<B>) {
 }
 
 /// Changes themes when it is time and the next are there. What is on screen stays until its own next cut.
-priv fn Engine.turn<B: Bank>(mut e: Engine<B>) {
+priv fn Engine.turn<B: core.Bank>(mut e: Engine<B>) {
     let t = e.turns
     let step = 1.0 / e.fps.to_f64()
     let due = match t.mode {

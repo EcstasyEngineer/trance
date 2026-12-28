@@ -27,8 +27,12 @@ priv struct Jpeg {
     planes: Vec<Plane> = []
     h_most: u64 = 1
     v_most: u64 = 1
+    /// The longest side worth having.
+    side: u32 = MAX_SIDE
     /// Pixels across a decoded block of the finest component: 8, or fewer when shrinking.
     edge: u64 = 8
+    /// For blocks of fewer pixels, by how many; see `jpeg_waves`.
+    waves: Vec<i32> = []
     quants: [[i32; 64]; 4] = [[1; 64]; 4]
     tables: Vec<JpegCode>
     restart: u64 = 0
@@ -48,6 +52,9 @@ priv struct JpegBits { at: u64, held: u64 = 0, count: u32 = 0, pad: u32 = 0 }
 priv struct JpegCode {
     /// `length << 8 | symbol` by the next 10 bits; 0 for longer codes.
     fast: [u16; 1024]
+    /// By the next 10 bits, where they hold a code for coefficients and its number whole: `number << 8 | zeros before it << 4 |
+    /// bits`; else 0.
+    whole: [i16; 1024]
     /// By length: the first code past the last of that length, left-aligned to 16 bits.
     past: [u32; 17]
     /// What to add to a code of that length for its place in `symbols`.
@@ -62,9 +69,9 @@ priv const ZIGZAG: [u8; 80] = [
     63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
 ]
 
-priv fn jpeg_decode(d: [u8], max_side: u32) -> Still fails { Error } {
+priv fn jpeg_decode(d: [u8], loose: bool, side: (u32, u32) -> u32) -> Still fails { Error } {
     let j = Jpeg { tables: Vec.with_capacity(8) }
-    for _ in 0..8 { j.tables.push(JpegCode { fast: [0; 1024], past: [0; 17], offset: [0; 17], symbols: [0; 256] }) }
+    for _ in 0..8 { j.tables.push(JpegCode { fast: [0; 1024], whole: [0; 1024], past: [0; 17], offset: [0; 17], symbols: [0; 256] }) }
     let at: u64 = 2
     while at + 4 <= d.len() {
         // Anything between segments is skipped, as are the fill bytes before a marker.
@@ -78,7 +85,7 @@ priv fn jpeg_decode(d: [u8], max_side: u32) -> Still fails { Error } {
         at += 2 + size
         match kind {
             0xc0 | 0xc1 | 0xc2 => {
-                if j.planes.is_empty() { jpeg_frame(body, mut j, kind == 0xc2, max_side)? }
+                if j.planes.is_empty() { jpeg_frame(body, mut j, kind == 0xc2, loose, side)? }
             }
             0xc3 | 0xc5 | 0xc6 | 0xc7 | 0xc9 | 0xca | 0xcb | 0xcd | 0xce | 0xcf => { fail .Unsupported }
             0xc4 => jpeg_codes(body, mut j)
@@ -92,10 +99,10 @@ priv fn jpeg_decode(d: [u8], max_side: u32) -> Still fails { Error } {
     }
     if j.drawn == 0 { fail .Damaged }
     if j.progressive { jpeg_finish(mut j) }
-    upright(jpeg_paint(j, max_side)?, j.way)
+    upright(jpeg_paint(j)?, j.way)
 }
 
-priv fn jpeg_frame(b: [u8], mut j: Jpeg, progressive: bool, max_side: u32) fails { Error } {
+priv fn jpeg_frame(b: [u8], mut j: Jpeg, progressive: bool, loose: bool, side: (u32, u32) -> u32) fails { Error } {
     if b.len() < 6 { fail .Damaged }
     let n = b[5].to_u64()
     if b[0] != 8 || (n != 1 && n != 3 && n != 4) { fail .Unsupported }
@@ -116,7 +123,10 @@ priv fn jpeg_frame(b: [u8], mut j: Jpeg, progressive: bool, max_side: u32) fails
             j.v_most = std.num.max(j.v_most, v)
         }
     }
-    j.edge = 8 / spare_scale(j.w, j.h, max_side)
+    let (w, h) = (j.w.to_u32(), j.h.to_u32())
+    j.side = if j.way > 4 { side(h, w) } else { side(w, h) }
+    j.edge = jpeg_edge(j.w, j.h, j.side, loose)
+    for n in 0..8u64 { jpeg_waves(n, mut j.waves) }
     let across = jpeg_up(j.w, j.h_most * 8)
     let down = jpeg_up(j.h, j.v_most * 8)
     let work: u64 = 0
@@ -125,7 +135,7 @@ priv fn jpeg_frame(b: [u8], mut j: Jpeg, progressive: bool, max_side: u32) fails
         p.down = down * p.v
         // Shrunk, a coarser component may as well keep detail as have it made up again.
         p.edge = j.edge
-        while p.edge < 8 && p.h * p.edge * 2 <= j.h_most * j.edge && p.v * p.edge * 2 <= j.v_most * j.edge { p.edge *= 2 }
+        while p.edge * 2 <= 8 && p.h * p.edge * 2 <= j.h_most * j.edge && p.v * p.edge * 2 <= j.v_most * j.edge { p.edge *= 2 }
         work += p.across * p.down * (p.edge * p.edge + (if progressive { 128 } else { 0 }))
     }
     if work > MAX_WORK { fail .TooBig { width: j.w.to_u32(), height: j.h.to_u32() } }
@@ -135,6 +145,16 @@ priv fn jpeg_frame(b: [u8], mut j: Jpeg, progressive: bool, max_side: u32) fails
         if progressive { p.coefs = Vec.filled(p.across * p.down * 64, 0) }
     }
     j.planes = move planes
+}
+
+/// Pixels across a decoded block, 1 to 8: the fewest that give the size asked for. If `loose`, the most that give no more than
+/// that, unless it is under three quarters of it.
+priv fn jpeg_edge(w: u64, h: u64, max_side: u32, loose: bool) -> u64 {
+    let (fw, fh) = fitted(w, h, max_side)
+    let n: u64 = 1
+    while n < 8 && (w * n < fw * 8 || h * n < fh * 8) { n += 1 }
+    let (long, want) = (std.num.max(w, h), std.num.max(fw, fh) * 8)
+    if loose && n > 1 && long * n > want && long * (n - 1) * 4 >= want * 3 { n - 1 } else { n }
 }
 
 priv fn jpeg_up(n: u64, by: u64) -> u64 { (n + by - 1) / by }
@@ -183,6 +203,15 @@ priv fn jpeg_codes(b: [u8], mut j: Jpeg) {
             code <<= 1
         }
         at += total
+        for i in 0..1024u32 {
+            let e = j.tables[id].fast[i].to_u32()
+            let (n, zeros, size) = (e >> 8, e >> 4 & 15, e & 15)
+            j.tables[id].whole[i] = 0
+            if size == 0 || n + size > 10 { continue }
+            let v = (i >> (10 - n - size) & (1u32 << size) - 1).to_i32()
+            if v < (1u32 << (size - 1)).to_i32() { v = v - (1u32 << size).to_i32() + 1 }
+            if v >= -128 && v < 128 { j.tables[id].whole[i] = (v * 256 + (zeros << 4 | n + size).to_i32()).to_i16() }
+        }
     }
 }
 
@@ -318,7 +347,7 @@ priv fn jpeg_scan(d: [u8], head: [u8], start: u64, mut j: Jpeg) -> u64 {
                             if jpeg_starved(b) { break }
                             let edge = j.planes[k].edge
                             let stride = j.planes[k].across * edge
-                            jpeg_inverse(mut block, last, j.quants[j.planes[k].quant], edge, mut j.planes[k].pixels, (by * stride + bx) * edge, stride)
+                            jpeg_inverse(mut block, last, j.quants[j.planes[k].quant], j.waves, edge, mut j.planes[k].pixels, (by * stride + bx) * edge, stride)
                         }
                     }
                 }
@@ -353,17 +382,30 @@ priv fn jpeg_block(d: [u8], mut from: JpegBits, mut j: Jpeg, k: u64, mut block: 
     let last: u32 = 0
     let i: u32 = 1
     let table = j.planes[k].ac_table
+    let t: view JpegCode = j.tables[table]
     while i < 64 {
         if b.count < 32 { jpeg_fill(d, mut b) }
-        let s = jpeg_symbol(j.tables[table], mut b)
+        let e = t.whole[b.held >> 54].to_i32()
+        if e != 0 {
+            i += (e >> 4 & 15).to_u32()
+            b.held <<= (e & 15).to_u32()
+            b.count -= (e & 15).to_u32()
+            let z = ZIGZAG[i]
+            last |= z.to_u32()
+            block[z & 63] = (e >> 8).to_i16()
+            i += 1
+            continue
+        }
+        let s = jpeg_symbol(t, mut b)
         if s & 15 == 0 {
             if s != 0xf0 { break }
             i += 16
             continue
         }
         i += s >> 4
-        last = ZIGZAG[i].to_u32() | last
-        block[ZIGZAG[i]] = jpeg_signed(mut b, s & 15).to_i16()
+        let z = ZIGZAG[i]
+        last |= z.to_u32()
+        block[z & 63] = jpeg_signed(mut b, s & 15).to_i16()
         i += 1
     }
     from = b
@@ -461,14 +503,14 @@ priv fn jpeg_finish(mut j: Jpeg) {
                 if block[c] != 0 { last |= c }
             }
             let to = i / j.planes[k].across * stride * edge + i % j.planes[k].across * edge
-            jpeg_inverse(mut block, last, j.quants[j.planes[k].quant], edge, mut j.planes[k].pixels, to, stride)
+            jpeg_inverse(mut block, last, j.quants[j.planes[k].quant], j.waves, edge, mut j.planes[k].pixels, to, stride)
         }
     }
 }
 
 /// Turns a block of coefficients into pixels and clears it for the next.
 @overflow(wrap)
-priv fn jpeg_inverse(mut block: [i16; 64], last: u32, quant: [i32], edge: u64, mut out: [u8], to: u64, stride: u64) {
+priv fn jpeg_inverse(mut block: [i16; 64], last: u32, quant: [i32], waves: [i32], edge: u64, mut out: [u8], to: u64, stride: u64) {
     if last == 0 {
         let v = jpeg_byte((block[0].to_i32() * quant[0] + 4 >> 3) + 128).to_u64() * 0x0101_0101_0101_0101
         block[0] = 0
@@ -476,7 +518,7 @@ priv fn jpeg_inverse(mut block: [i16; 64], last: u32, quant: [i32], edge: u64, m
         return
     }
     if edge < 8 {
-        jpeg_inverse_small(block, quant, edge, mut out, to, stride)
+        if edge == 4 { jpeg_inverse_half(block, quant, mut out, to, stride) } else { jpeg_inverse_small(block, quant, waves[edge * 64..], edge, mut out, to, stride) }
         block = [0; 64]
         return
     }
@@ -567,40 +609,84 @@ priv fn weave_high(x: simd<i32, 8>, y: simd<i32, 8>) -> simd<i32, 8> {
     std.simd.i32x8.from_array([a[4], b[4], a[5], b[5], a[6], b[6], a[7], b[7]])
 }
 
-/// `cos((2x + 1) u pi / 2n)` for blocks of n = 4, 2 and 1 pixels, scaled so that a flat block keeps its level.
-priv const SMALL: [[f32; 4]; 7] = [
-    [1.0, 1.0, 1.0, 1.0], [1.306563, 0.5411961, -0.5411961, -1.306563], [1.0, -1.0, -1.0, 1.0], [0.5411961, -1.306563, 1.306563, -0.5411961],
-    [1.0, 1.0, 0.0, 0.0], [1.0, -1.0, 0.0, 0.0],
-    [1.0, 0.0, 0.0, 0.0],
-]
-
-/// A block at a half, quarter or eighth of its size, from its lowest frequencies.
-@overflow(wrap)
-priv fn jpeg_inverse_small(block: [i16], quant: [i32], n: u64, mut out: [u8], to: u64, stride: u64) {
-    let wave: u64 = if n == 4 { 0 } else if n == 2 { 4 } else { 6 }
-    let half = [0.0f32; 16]
-    for v in 0..n {
-        for x in 0..n {
-            for u in 0..n {
-                half[v * 4 + x] += (block[v * 8 + u].to_i32() * quant[v * 8 + u]).to_f32() * SMALL[wave + u][x]
-            }
-        }
-    }
-    for y in 0..n {
-        for x in 0..n {
-            let sum: f32 = 1028.0
-            for v in 0..n { sum += half[v * 4 + x] * SMALL[wave + v][y] }
-            out[to + y * stride + x] = (sum / 8.0).to_u8()
+/// Adds `cos((2x + 1) u pi / 2n)` for blocks of `n` pixels, eight places for each `u`, in 8192ths, scaled so that a flat block
+/// keeps its level.
+priv fn jpeg_waves(n: u64, mut out: Vec<i32>) {
+    for u in 0..8u64 {
+        for x in 0..8u64 {
+            let w: f32 = if u >= n || x >= n { 0.0 } else if u == 0 { 1.0 } else { 1.4142135 * std.f32.cos(((2 * x + 1) * u).to_f32() * 3.1415927 / (2 * n).to_f32()) }
+            out.push(std.f32.floor(w * 8192.0 + 0.5).to_i32())
         }
     }
 }
 
+/// A block at `n` eighths of its size, from its lowest frequencies.
+@overflow(wrap)
+priv fn jpeg_inverse_small(block: [i16], quant: [i32], wave: [i32], n: u64, mut out: [u8], to: u64, stride: u64) {
+    let zero = eight(0)
+    let v = [zero, zero, zero, zero, zero, zero, zero, zero]
+    for i in 0..n { v[i] = jpeg_row(block, quant, i * 8) }
+    let c = jpeg_pass(jpeg_turn(jpeg_pass(v, wave, n, 11)), wave, n, 18)
+    let left = jpeg_pack(c[0], c[1], c[2], c[3])
+    let right = jpeg_pack(c[4], c[5], c[6], c[7])
+    for y in 0..n {
+        let at = to + y * stride
+        let row = left[y].to_u32().to_u64() | right[y].to_u32().to_u64() << 32
+        if n >= 4 {
+            std.bytes.store_u32_le_slice(mut out, at, row.to_u32())
+            for x in 4..n { out[at + x] = (row >> (x * 8)).to_u8() }
+        } else { for x in 0..n { out[at + x] = (row >> (x * 8)).to_u8() } }
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn jpeg_pass(v: [simd<i32, 8>; 8], wave: [i32], n: u64, shift: i32) -> [simd<i32, 8>; 8] {
+    // What is not pixels comes out as the level that packs to nothing.
+    let none = eight(-128)
+    let out = [none, none, none, none, none, none, none, none]
+    for x in 0..n {
+        let sum = eight(1 << (shift - 1))
+        for u in 0..n { sum = sum + v[u] * eight(wave[u * 8 + x]) }
+        out[x] = sum >> eight(shift)
+    }
+    out
+}
+
+/// The same at half the size, which is the commonest, without looking anything up.
+@overflow(wrap)
+priv fn jpeg_inverse_half(block: [i16], quant: [i32], mut out: [u8], to: u64, stride: u64) {
+    let a = jpeg_four([jpeg_row(block, quant, 0), jpeg_row(block, quant, 8), jpeg_row(block, quant, 16), jpeg_row(block, quant, 24)], 11)
+    let (p, q, r, s) = (std.simd.i32x8.to_array(a[0]), std.simd.i32x8.to_array(a[1]), std.simd.i32x8.to_array(a[2]), std.simd.i32x8.to_array(a[3]))
+    let c = jpeg_four([
+        std.simd.i32x8.from_array([p[0], q[0], r[0], s[0], 0, 0, 0, 0]), std.simd.i32x8.from_array([p[1], q[1], r[1], s[1], 0, 0, 0, 0]),
+        std.simd.i32x8.from_array([p[2], q[2], r[2], s[2], 0, 0, 0, 0]), std.simd.i32x8.from_array([p[3], q[3], r[3], s[3], 0, 0, 0, 0]),
+    ], 18)
+    let rows = jpeg_pack(c[0], c[1], c[2], c[3])
+    std.bytes.store_u32_le_slice(mut out, to, rows[0].to_u32())
+    std.bytes.store_u32_le_slice(mut out, to + stride, rows[1].to_u32())
+    std.bytes.store_u32_le_slice(mut out, to + stride * 2, rows[2].to_u32())
+    std.bytes.store_u32_le_slice(mut out, to + stride * 3, rows[3].to_u32())
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn jpeg_four(v: [simd<i32, 8>; 4], shift: i32) -> [simd<i32, 8>; 4] {
+    let half = eight(1 << (shift - 1))
+    let even = ((v[0] + v[2]) << eight(13)) + half
+    let odd = ((v[0] - v[2]) << eight(13)) + half
+    let a = v[1] * eight(10703) + v[3] * eight(4433)
+    let b = v[1] * eight(4433) - v[3] * eight(10703)
+    let s = eight(shift)
+    [(even + a) >> s, (odd + b) >> s, (odd - b) >> s, (even - a) >> s]
+}
+
 /// Brings every component to full size and the colours to RGB.
 @overflow(wrap)
-priv fn jpeg_paint(j: Jpeg, max_side: u32) -> Still fails { Error } {
+priv fn jpeg_paint(j: Jpeg) -> Still fails { Error } {
     let w = jpeg_up(j.w * j.edge, 8)
     let h = jpeg_up(j.h * j.edge, 8)
-    let c = canvas_new(w, h, max_side)?
+    let c = canvas_new(w, h, j.side)?
     let n = j.planes.len()
     // One row of each component, a sample of margin at either end, room to overrun by a vector.
     let rows: Vec<Vec<i16>> = []

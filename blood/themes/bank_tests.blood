@@ -22,12 +22,12 @@ priv fn sample(mut b: Bank, mut s: Stage, n: u64) -> (u64, u64, u64) {
     let seen: Set<u64> = Set.new()
     for _ in 0..n {
         let p = b.get_image(false)
-        assert p.current && p.picture.id != 0
-        s.check(p.picture)
-        if p.picture.width == 2 { own += 1 }
-        if p.picture.id == last { again += 1 }
-        last = p.picture.id
-        let _ = seen.insert(p.picture.id)
+        assert p.id != 0
+        s.check(p)
+        if p.width == 2 { own += 1 }
+        if p.id == last { again += 1 }
+        last = p.id
+        let _ = seen.insert(p.id)
         s.turn(mut b, 8_000_000)
     }
     (own, again, seen.len())
@@ -64,15 +64,20 @@ test "a changed weight changes the mixture at once" {
     assert own >= 300 && own <= 900
 }
 
+/// A cut on both sides.
+priv fn cut_both(mut b: Bank) { for alternate in [false, true] { b.change_animation(alternate) } }
+
 test "clips stay in their own theme, and a theme without any shows its pictures instead" {
     let b = a_bank(300)
     let s = Stage {}
     b.apply(told([a_theme(1, 1, some_files(1, "2x1-*.png", 1)), a_theme(2, 0, [], some_files(2, "1x1x2-*.gif", 1))]))
     s.settle(mut b)
+    let lines = [Line { alternate: false, moves: true }, Line { alternate: true, moves: true }]
+    for l in mut lines { l.cut(mut b) }
     for _ in 0..200u64 {
         b.advance_frames()
         s.turn(mut b, 8_000_000)
-        for alternate in [false, true] { assert b.get_animation(alternate).width == 2 }
+        for l in lines { assert l.shown(mut b).width == 2 }
     }
 }
 
@@ -81,45 +86,22 @@ test "a theme of clips alone answers for pictures too, and its clip keeps the fi
     let s = Stage {}
     b.apply(told([a_theme(1, 1, [], some_files(1, "1x1x2-*.gif", 1))]))
     s.settle(mut b)
-    assert b.lane_is_animation_only(false)
+    // A line that does not ask for a movie gets one all the same, or it would look frozen.
+    let l = Line { alternate: false, moves: false }
+    l.cut(mut b)
     let changes: u64 = 0
-    let last = b.get_image(false).picture.id
+    let last = l.shown(mut b).id
     assert last != 0
     // Ten frames a second for a second.
     for _ in 0..120u64 {
         b.advance_frames()
+        s.held = [l.picture.id]
         s.turn(mut b, 8_000_000)
-        let now = b.get_animation(false).id
+        let now = l.shown(mut b).id
         if now != last { changes += 1 }
         last = now
     }
     assert changes == 10
-}
-
-test "a change of theme can be told, and a refresh never passes off the old theme's picture" {
-    let b = a_bank(300)
-    let s = Stage {}
-    b.apply(told([a_theme(1, 1, some_files(1, "2x1-*.png", 3)), a_theme(2, 1, [], [], ["ONLY WORDS"])]))
-    s.settle(mut b)
-    let changed: u64 = 0
-    let on_words: u64 = 0
-    for _ in 0..3000u64 {
-        let generation = b.lane_generation(false)
-        let before = b.slots[0]
-        s.turn(mut b, 8_000_000)
-        let _ = b.change_themes()
-        if b.slots[0] != before {
-            changed += 1
-            assert b.lane_generation(false) != generation
-        }
-        let pick = b.get_image(false)
-        assert pick.current == (b.slots[0] == 1)
-        if b.slots[0] == 2 {
-            on_words += 1
-            assert b.get_current_theme_image(false).id == 0
-        }
-    }
-    assert changed > 100 && on_words > 100
 }
 
 test "a theme of which nothing can be shown leaves the rotation, until a file of it changes" {
@@ -130,66 +112,92 @@ test "a theme of which nothing can be shown leaves the rotation, until a file of
     s.settle(mut b)
     for _ in 0..300u64 {
         s.settle(mut b)
-        let _ = b.change_themes()
-        assert b.get_image(false).current && b.get_image(true).current
+        let _ = next(mut b)
+        assert b.get_image(false).id != 0 && b.get_image(true).id != 0
     }
     b.apply(show.Update { themes: [a_theme(2, 9, [show.File { id: 2001, rev: 2, home: 2, path: "2/3x3-whole.png" }])], changed: [2001] })
     s.settle(mut b)
-    let _ = b.change_themes()
+    let _ = next(mut b)
     s.settle(mut b)
-    let _ = b.change_themes()
+    let _ = next(mut b)
     assert b.slots[0] == 2 || b.slots[1] == 2 || b.slots[2] == 2
 }
 
-test "a side's clip follows its theme" {
+test "when themes change, each picture and movie stays until its own next cut" {
     let b = a_bank(300)
     let s = Stage {}
-    b.apply(told([a_theme(1, 1, [], some_files(1, "1x1x2-*.gif", 1)), a_theme(2, 1, [], some_files(2, "2x1x2-*.gif", 1))]))
+    let all: Vec<show.Theme> = []
+    // The width says which theme it is, and the height whether it is a movie.
+    for id in 1..=4u32 { all.push(a_theme(id, 1, some_files(id, "${id}x1-*.png", 6), some_files(id, "${id}x2x3-*.gif", 2, 500))) }
+    b.apply(told(move all))
     s.settle(mut b)
-    let changed: u64 = 0
-    for i in 0..16_000u64 {
-        let before = b.slots[0]
+    let lines = [Line { alternate: false, moves: false }, Line { alternate: true, moves: false }, Line { alternate: false, moves: true }, Line { alternate: true, moves: true }]
+    for l in mut lines { l.cut(mut b) }
+    let rng = std.rand.seeded(5)
+    let changes: u64 = 0
+    for i in 0..6000u64 {
+        let before = [l.shown(mut b) for l in lines]
+        let old = b.slots
+        s.held = [l.picture.id for l in lines]
+        if i % 300 == 299 { let _ = next(mut b) }
         b.advance_frames()
+        if b.slots != old { changes += 1 }
         s.turn(mut b, 8_000_000)
-        if i % 500 == 499 { let _ = b.change_themes() }
-        if b.slots[0] != before { changed += 1 }
-        // At once: the next theme's clip is ready before the theme is.
-        let strict = b.get_current_theme_image(false)
-        assert strict.id != 0 && strict.width == b.slots[0]
-        assert b.get_animation(false).width == b.slots[0]
-        assert b.get_animation(true).width == b.slots[1]
+        for k in 0..4u64 {
+            let now = lines[k].shown(mut b)
+            s.check(now)
+            // Still the same picture, or the same movie.
+            assert now.width == before[k].width && now.height == before[k].height
+            if k < 2 { assert now.id == before[k].id }
+        }
+        // Not often: sometimes themes change twice between two cuts.
+        for k in 0..4u64 {
+            if rng.below(400) != 0 { continue }
+            // A side has one movie, so its cut is for all lines that show it.
+            lines[k].cut(mut b)
+            assert lines[k].shown(mut b).width == b.slots[k % 2]
+            s.check(lines[k].shown(mut b))
+        }
     }
-    assert changed >= 2
+    assert changes == 20
 }
 
-test "a picture standing in for a clip holds until the next change" {
+test "a movie nobody shows any more is given up without a cut" {
     let b = a_bank(300)
     let s = Stage {}
-    b.apply(told([a_theme(1, 1, some_files(1, "2x1-*.png", 3))]))
+    b.apply(told([a_theme(id, 1, [], some_files(id, "${id}x1x2-*.gif", 1)) for id in 1..=3u32]))
     s.settle(mut b)
-    let first = b.get_animation(false).id
-    assert first != 0
-    for _ in 0..128u64 {
-        b.advance_frames()
-        s.turn(mut b, 8_000_000)
-        assert b.get_animation(false).id == first
-    }
-    b.change_animation(false)
-    let second = b.get_animation(false).id
-    // The spacing keeps the first one away.
-    assert second != first
-    assert b.get_animation(false).id == second
+    cut_both(mut b)
+    let _ = next(mut b)
+    b.advance_frames()
+    assert !b.in_slots(b.sides[0].movie)
+    for _ in 0..70u64 { b.advance_frames() }
+    assert b.sides[0].movie == NOWHERE && b.sides[1].movie == NOWHERE
+    s.settle(mut b)
+    // What is left are the clips of the three slots.
+    for r in 0..REELS { assert b.in_slots(r) || b.reels[r].bytes() == 0 }
 }
 
-test "a clip is preferred to the picture that stood in for it" {
+test "a cut to a theme with nothing to show keeps what is there" {
     let b = a_bank(300)
     let s = Stage {}
-    b.apply(told([a_theme(1, 1, some_files(1, "1x1-*.png", 1), some_files(1, "2x1x3-*.gif", 1, 500))]))
+    b.apply(told([a_theme(1, 1, [], some_files(1, "1x1x2-*.gif", 1)), a_theme(2, 1, [], [], ["ONLY WORDS"])]))
     s.settle(mut b)
-    for _ in 0..100u64 {
+    let l = Line { alternate: false, moves: true }
+    while b.slots[0] != 1 {
+        let _ = next(mut b)
         b.advance_frames()
-        s.turn(mut b, 8_000_000)
-        assert b.get_animation(false).width == 2
+        s.settle(mut b)
+    }
+    l.cut(mut b)
+    for _ in 0..4u64 {
+        let _ = next(mut b)
+        b.advance_frames()
+        s.held = [l.picture.id]
+        s.settle(mut b)
+        l.cut(mut b)
+        assert l.shown(mut b).width == 1
+        s.check(l.shown(mut b))
     }
 }
 
@@ -202,7 +210,7 @@ test "files that fail leave no gap, are told of once, and are not tried again" {
     s.settle(mut b)
     for _ in 0..2000u64 {
         s.turn(mut b, 8_000_000)
-        assert b.get_current_theme_image(false).id != 0 && b.get_current_theme_image(true).id != 0
+        assert b.get_image(false).id != 0 && b.get_image(true).id != 0
     }
     assert s.loads == 17
     assert b.notes().len() == 16
@@ -219,7 +227,7 @@ test "a folder of broken files does not starve what the theme inherits" {
     s.settle(mut b)
     for _ in 0..1000u64 {
         s.turn(mut b, 8_000_000)
-        assert b.get_current_theme_image(false).width == 1
+        assert b.get_image(false).width == 1
     }
 }
 
@@ -233,26 +241,80 @@ test "a file that could not be read is tried again later" {
     assert s.loads == 2
 }
 
-test "no change of themes before its time, and then one refusal in four" {
+test "asking for other themes says whether they are ready, still loading, or not there at all" {
     let b = a_bank(300)
     let s = Stage {}
-    b.apply(told([a_theme(1, 1, some_files(1, "2x1-*.png", 3)), a_theme(2, 1, some_files(2, "1x1-*.png", 3))]))
+    assert b.move_on() is .Loading
+    b.apply(show.Update { more: false })
+    assert b.move_on() is .Alone
+    b.apply(told([a_theme(1, 1, some_files(1, "1x1-*.png", 2))]))
     s.settle(mut b)
-    // 2048 ticks at 120 a second were 17.07 seconds.
-    for _ in 0..2030u64 {
-        b.advance_frames()
-        assert !b.ask_for_themes()
+    assert b.move_on() is .Alone && !b.hungry()
+    // Off, so it is none to change to.
+    b.apply(told([a_theme(2, 0, some_files(2, "2x1-*.png", 2))]))
+    s.settle(mut b)
+    assert b.move_on() is .Alone && !b.hungry()
+    s.slow = true
+    b.apply(told([a_theme(3, 1, some_files(3, "3x1-*.png", 2))]))
+    for _ in 0..50u64 {
+        assert b.move_on() is .Loading && b.hungry()
+        s.turn(mut b, 1)
     }
-    for _ in 0..20u64 { b.advance_frames() }
-    let refused: u64 = 0
-    for _ in 0..4000u64 {
+    s.slow = false
+    s.settle(mut b)
+    assert !b.hungry() && b.move_on() is .Changed
+    s.settle(mut b)
+    assert b.get_image(true).width == 3
+}
+
+test "without themes there is no font and no phrase, and then the theme's own font or the system's" {
+    let b = Bank.new(Options { root: "R", width: 100, height: 100, memory: Memory { graphics: 100 * MB, main: 10 * MB }, seed: 1, system_font: "S" })
+    let s = Stage {}
+    let out: str = ""
+    b.font(mut out)
+    b.phrase(false, .Title, mut out)
+    assert out == ""
+    b.apply(told([a_theme(1, 1, some_files(1, "1x1-*.png", 1))]))
+    s.settle(mut b)
+    b.font(mut out)
+    assert out == "S"
+    let own = a_theme(1, 1, some_files(1, "1x1-*.png", 1))
+    own.fonts = [show.File { id: 9, rev: 1, home: 1, path: "a.ttf" }]
+    b.apply(told([move own]))
+    s.settle(mut b)
+    b.font(mut out)
+    assert out == "SR/a.ttf"
+}
+
+test "the next theme is never the one just picked, if there is another" {
+    for count in 2..=4u32 {
+        let b = a_bank(300)
+        let s = Stage {}
+        // One comes up far more often than the others.
+        b.apply(told([a_theme(id, if id == 1 { 50 } else { 1 }, some_files(id, "${id}x1-*.png", 2)) for id in 1..=count]))
         s.settle(mut b)
-        while !b.ask_for_themes() { refused += 1 }
-        assert b.theme_age() == 0.0
-        b.age = 18.0
+        for _ in 0..500u64 {
+            assert b.slots[0] != b.slots[1] && b.slots[1] != b.slots[2]
+            let before = b.slots
+            let _ = next(mut b)
+            b.advance_frames()
+            assert b.slots[0] == before[1] && b.slots[1] == before[2]
+            s.settle(mut b)
+        }
     }
-    // One in four: a third as many refusals as changes.
-    assert refused > 1150 && refused < 1520
+}
+
+test "a theme that comes to a show with one becomes the next at once" {
+    let b = a_bank(300)
+    let s = Stage {}
+    b.apply(told([a_theme(1, 1, some_files(1, "1x1-*.png", 2))]))
+    s.settle(mut b)
+    let _ = next(mut b)
+    b.advance_frames()
+    assert b.slots == [1, 1, 1]
+    b.apply(told([a_theme(2, 1, some_files(2, "2x1-*.png", 2))]))
+    s.settle(mut b)
+    assert b.slots[2] == 2
 }
 
 test "a theme that is switched off is replaced as soon as another is ready, and nothing goes black" {
@@ -266,8 +328,8 @@ test "a theme that is switched off is replaced as soon as another is ready, and 
     for _ in 0..200u64 {
         s.turn(mut b, 8_000_000)
         let p = b.get_image(false)
-        assert p.picture.id != 0 && p.current
-        s.check(p.picture)
+        assert p.id != 0
+        s.check(p)
     }
     assert b.slots[0] != off && b.slots[2] != off
     if kept != off { assert b.slots[1] == kept }
@@ -280,10 +342,10 @@ test "the last theme there is keeps playing when it is switched off" {
     s.settle(mut b)
     b.apply(show.Update { gone: [1] })
     s.settle(mut b)
-    assert b.get_image(false).current
+    assert b.get_image(false).id != 0
     b.apply(told([a_theme(2, 1, some_files(2, "2x1-*.png", 9))]))
     s.settle(mut b)
-    assert b.get_image(false).picture.width == 2 && b.get_image(true).picture.width == 2
+    assert b.get_image(false).width == 2 && b.get_image(true).width == 2
     assert b.themes.len() == 1
 }
 
@@ -321,6 +383,7 @@ test "a changed clip plays as it was until the new one is ready" {
     let s = Stage {}
     b.apply(told([a_theme(1, 1, [], some_files(1, "4x1x5-*.gif", 1))]))
     s.settle(mut b)
+    cut_both(mut b)
     let files = some_files(1, "6x1x5-*.gif", 1)
     files[0].rev = 2
     b.apply(show.Update { themes: [a_theme(1, 1, [], move files)], changed: [1001] })
@@ -328,15 +391,15 @@ test "a changed clip plays as it was until the new one is ready" {
     for _ in 0..20u64 {
         b.advance_frames()
         s.turn(mut b, 8_000_000)
-        assert b.get_animation(false).width == 4
+        assert b.film_frame(0).width == 4
     }
     s.slow = false
     for _ in 0..20u64 {
         b.advance_frames()
         s.turn(mut b, 8_000_000)
-        assert b.get_animation(false).id != 0
+        assert b.film_frame(0).id != 0
     }
-    assert b.get_animation(false).width == 6
+    assert b.film_frame(0).width == 6
 }
 
 test "a large folder is gone through before anything returns" {
@@ -367,8 +430,8 @@ test "nothing returns before sixteen others, or three quarters of them" {
         let pictures: Vec<u64> = []
         let phrases: Vec<str> = []
         for _ in 0..500u64 {
-            let p = b.get_image(false).picture.id
-            let text = b.get_text(false, true)
+            let p = b.get_image(false).id
+            let text = say(mut b, false, .Caption)
             for back in 1..=std.num.min(gap, pictures.len()) { assert pictures[pictures.len() - back] != p }
             for back in 1..=std.num.min(apart(count.to_u64()), phrases.len()) { assert phrases[phrases.len() - back] != text }
             pictures.push(p)
@@ -377,33 +440,71 @@ test "nothing returns before sixteen others, or three quarters of them" {
     }
 }
 
-test "a line in several wordings is one phrase" {
+test "a bar in a line is a bar" {
     let b = a_bank(300)
     let s = Stage {}
-    b.apply(told([a_theme(1, 1, some_files(1, "4x1-*.png", 1), [], ["DRIFT DOWN |\nSINKING | GOING FURTHER UNDER NOW", "PLAIN"])]))
+    b.apply(told([a_theme(1, 1, some_files(1, "4x1-*.png", 1), [], ["DRIFT | SINK"])]))
     s.settle(mut b)
-    let said: Vec<str> = []
-    for _ in 0..8u64 {
-        let text = b.get_text(false, true)
-        if text != "PLAIN" { said.push(move text) }
-    }
-    assert said == ["DRIFT\nDOWN", "SINKING", "GOING FURTHER\nUNDER NOW", "DRIFT\nDOWN"]
+    assert say(mut b, false, .Title) == "DRIFT | SINK"
 }
 
-test "the show's own words come in their order instead of the themes'" {
+test "the show's own words start at the first and come whole and in order, and only a large word moves on" {
     let b = a_bank(300)
     let settings = live.Show {}
-    settings.words.say = ["one", "two | three"]
-    b.apply(show.Update { themes: [a_theme(1, 1, some_files(1, "4x1-*.png", 1), [], ["NO"])], show: .Some(settings) })
-    let said: Vec<str> = [b.get_text(false, true) for _ in 0..4u64]
-    assert said.contains("one") && said.contains("two") && said.contains("three") && !said.contains("NO")
+    settings.words.say = ["one", "two | three", "four"]
+    b.apply(show.Update { themes: [a_theme(1, 1, some_files(1, "4x1-*.png", 1), [], ["NO"])], show: .Some(settings.clone()) })
+    assert say(mut b, false, .Caption) == "one" && say(mut b, true, .Rows) == "one"
+    for want in ["one", "two | three", "four", "one", "two | three"] {
+        assert say(mut b, false, .Title) == want
+        for _ in 0..3u64 { assert say(mut b, true, .Caption) == want && say(mut b, false, .Rows) == want }
+    }
+    // Other settings leave them where they are, and other words start again.
+    settings.zoom = live.Share(0.1)
+    b.apply(show.Update { show: .Some(settings.clone()) })
+    assert say(mut b, false, .Title) == "four"
+    settings.words.say = ["five", "six"]
+    b.apply(show.Update { show: .Some(settings) })
+    assert say(mut b, false, .Title) == "five"
 }
 
-test "wordings survive odd bars" {
-    assert wording("A|B", 0) == "A" && wording("A|B", 1) == "B" && wording("A|B", 2) == "A"
-    assert wording("| A || ", 5) == "A"
-    assert wording("||", 0) == "||"
-    assert wording("NO BARS\nHERE", 3) == "NO BARS\nHERE"
+test "inherited words come by the weight of their folder, and not by how many there are" {
+    let b = a_bank(300)
+    let s = Stage {}
+    let heir = a_theme(1, 1, some_files(1, "4x1-*.png", 1), [], ["OWN $i" for i in 0..10u32])
+    heir.words.push(show.Words { home: 2, lines: ["PARENT $i" for i in 0..500u32] })
+    let settings = live.Show {}
+    settings.themes.insert("theme 1", live.Theme { weight: 3 })
+    b.apply(show.Update { themes: [move heir, a_theme(2, 0, [], [], ["PARENT $i" for i in 0..500u32])], show: .Some(settings) })
+    s.settle(mut b)
+    let own = (0u64, 0u64, 0u64)
+    for _ in 0..4000u64 {
+        if say(mut b, false, .Title).starts_with("OWN") { own.0 += 1 }
+        if say(mut b, true, .Caption).starts_with("OWN") { own.1 += 1 }
+        if say(mut b, false, .Rows).starts_with("OWN") { own.2 += 1 }
+    }
+    // Three in four. By number it would be one in fifty.
+    for n in [own.0, own.1, own.2] { assert n > 2800 && n < 3200 }
+}
+
+test "a clip that just fits is decoded once" {
+    // 1 MB a frame, 100 MB for a side that has no pictures, and half as much again when the next theme needs little.
+    for frames in 100..=160u32 {
+        let b = a_bank(300)
+        let s = Stage { delay: 0.01 }
+        b.apply(told([a_theme(1, 1, [], some_files(1, "512x512x$frames-*.gif", 1))]))
+        s.settle(mut b)
+        let l = Line { alternate: false, moves: true }
+        l.cut(mut b)
+        for _ in 0..1200u64 {
+            b.advance_frames()
+            let _ = l.shown(mut b)
+            s.turn(mut b, 8_000_000)
+        }
+        let r = b.reels[b.reel_of[0]]
+        let n = r.tracks[r.on].shots.len()
+        // All of it, or only what is ahead: never in between, where it would be decoded for ever though it is here.
+        assert r.tracks[r.on].state == .Whole && n == frames.to_u64() || n <= 45
+    }
 }
 
 test "a clip that fits is decoded once, and a long one a few frames ahead" {
@@ -412,9 +513,10 @@ test "a clip that fits is decoded once, and a long one a few frames ahead" {
     let s = Stage { delay: 1.0 / 30.0 }
     b.apply(told([a_theme(1, 1, [], some_files(1, "512x512x40-*.gif", 1))]))
     s.settle(mut b)
+    cut_both(mut b)
     for _ in 0..1000u64 {
         b.advance_frames()
-        let _ = b.get_animation(false)
+        let _ = b.film_frame(0)
         s.turn(mut b, 8_000_000)
     }
     let r = b.reels[b.reel_of[0]]
@@ -425,11 +527,12 @@ test "a clip that fits is decoded once, and a long one a few frames ahead" {
     s = Stage { delay: 1.0 / 30.0 }
     b.apply(told([a_theme(1, 1, [], some_files(1, "512x512x400-*.gif", 1))]))
     s.settle(mut b)
+    cut_both(mut b)
     let last: u64 = 0
     let changes: u64 = 0
     for _ in 0..4000u64 {
         b.advance_frames()
-        let now = b.get_animation(false).id
+        let now = b.film_frame(0).id
         if now != last { changes += 1 }
         last = now
         s.turn(mut b, 8_000_000)
@@ -446,12 +549,13 @@ test "a clip changes only when it is asked to and has been round" {
     let s = Stage {}
     b.apply(told([a_theme(1, 1, [], some_files(1, "4x4x10-*.gif", 4))]))
     s.settle(mut b)
+    cut_both(mut b)
     let r = b.reel_of[0]
     let first = b.reels[r].tracks[b.reels[r].on].file
     for i in 0..110u64 {
         b.change_animation(false)
         b.advance_frames()
-        let _ = b.get_animation(false)
+        let _ = b.film_frame(0)
         s.turn(mut b, 8_000_000)
         assert b.reels[r].tracks[b.reels[r].on].file == first
         let _ = i
@@ -459,7 +563,7 @@ test "a clip changes only when it is asked to and has been round" {
     for _ in 0..30u64 {
         b.change_animation(false)
         b.advance_frames()
-        let _ = b.get_animation(false)
+        let _ = b.film_frame(0)
         s.turn(mut b, 8_000_000)
     }
     assert b.reels[r].tracks[b.reels[r].on].file != first
@@ -470,6 +574,7 @@ test "a clip nobody looks at is not decoded" {
     let s = Stage { delay: 1.0 / 30.0 }
     b.apply(told([a_theme(1, 1, some_files(1, "4x4-*.png", 4), some_files(1, "512x512x900-*.gif", 1, 500))]))
     s.settle(mut b)
+    cut_both(mut b)
     for _ in 0..600u64 {
         b.advance_frames()
         s.turn(mut b, 8_000_000)
@@ -496,11 +601,11 @@ test "memory stays within its bounds with large pictures and films, however smal
         s.settle(mut b)
         for i in 0..4000u64 {
             b.advance_frames()
-            let p = b.get_image(i % 2 == 0).picture
+            let p = b.get_image(i % 2 == 0)
             s.check(p)
             s.held = [p.id]
-            s.check(b.get_animation(i % 3 == 0))
-            if i % 400 == 0 { let _ = b.change_themes() }
+            s.check(b.film_frame(if i % 3 == 0 { 1 } else { 0 }))
+            if i % 400 == 0 { let _ = next(mut b) }
             s.turn(mut b, 8_000_000)
         }
         let f = b.figures()
@@ -519,13 +624,47 @@ test "a renderer with little time gets there too, and never shows half a picture
     let shown: u64 = 0
     for _ in 0..6000u64 {
         b.advance_frames()
-        let p = b.get_image(false).picture
+        let p = b.get_image(false)
         s.check(p)
-        s.check(b.get_animation(true))
+        s.check(b.film_frame(1))
         if p.id != 0 { shown += 1 }
         s.turn(mut b, 1_000_000)
     }
     assert shown > 5000 && b.themes[0].resident.len() == 5
+}
+
+test "films that cannot be sent in time are opened at half the size, and others are not" {
+    // Of 3840x2160 and 30 a second, 8.3 MB have to be sent in each of 120 refreshes.
+    for (budget, size, comes, files) in [(20 * MB, "3840x2160", 3840u32, 3u32), (4 * MB, "3840x2160", 1920, 3), (4 * MB, "3840x2160", 1920, 1), (MB, "1920x1080", 1920, 3)] {
+        let b = Bank.new(Options { root: "", width: 3840, height: 2160, memory: Memory { graphics: 768 * MB, main: 256 * MB }, seed: 3 })
+        let s = Stage { budget, delay: 1.0 / 30.0 }
+        b.apply(told([a_theme(1, 1, [], some_files(1, "${size}x400-*.webm", files, 500))]))
+        let last = core.Picture {}
+        for i in 0..6000u64 {
+            if i % 240 == 0 { b.change_animation(false) }
+            b.advance_frames()
+            last = b.film_frame(0)
+            s.held = [last.id]
+            s.turn(mut b, 8_333_333)
+        }
+        if last.width != comes { std.test.fail_msg("$size at $budget came at ${last.width}") }
+    }
+}
+
+test "the next theme gets ready though films take all that can be sent" {
+    let b = Bank.new(Options { root: "", width: 1920, height: 1080, memory: Memory { graphics: 768 * MB, main: 256 * MB }, seed: 3 })
+    // Of the 2 MB for each film in a refresh there is half.
+    let s = Stage { budget: 2 * MB, delay: 1.0 / 30.0 }
+    b.apply(told([a_theme(id, 1, [], some_files(id, "1920x1080x400-*.webm", 3, 500)) for id in 1..=4u32]))
+    let changes: u64 = 0
+    for i in 0..6000u64 {
+        if i % 240 == 0 { for second in [false, true] { b.change_animation(second) } }
+        if i % 600 == 599 && next(mut b) { changes += 1 }
+        b.advance_frames()
+        s.held = [b.film_frame(0).id, b.film_frame(1).id]
+        s.turn(mut b, 8_333_333)
+    }
+    assert changes >= 9
 }
 
 test "a picture is decoded as large as it is shown and no larger" {
@@ -559,22 +698,22 @@ priv fn mix_up(seed: u64) {
                 if rng.below(3) == 0 { revs[id.to_u64()] += 1 }
                 for f in mut pictures { if f.id % 3 == 0 { f.rev = revs[id.to_u64()] } }
                 for f in mut clips { if f.id % 2 == 0 { f.rev = revs[id.to_u64()] } }
-                b.apply(told([a_theme(id, rng.below(3).to_u32(), move pictures, move clips, ["A | B", "C"])]))
+                b.apply(told([a_theme(id, rng.below(3).to_u32(), move pictures, move clips, ["A", "C"])]))
             }
             2 => b.apply(show.Update { gone: [rng.below(5).to_u32() + 1] })
-            3 => { let _ = b.change_themes() }
+            3 => { let _ = next(mut b) }
             4 => s.slow = !s.slow
             5 => b.change_animation(rng.below(2) == 0)
             7 => s.budget = 1 + rng.below(3_000_000)
             8 => s.porter = !s.porter
-            6 => s.held = [b.get_image(rng.below(2) == 0).picture.id]
+            6 => s.held = [b.get_image(rng.below(2) == 0).id]
             _ => {}
         }
         if rng.below(4) > 0 { b.advance_frames() }
         let side = rng.below(2) == 0
-        s.check(if rng.below(2) == 0 { b.get_animation(side) } else { b.get_image(side).picture })
+        s.check(if rng.below(2) == 0 { b.film_frame(if side { 1 } else { 0 }) } else { b.get_image(side) })
         s.turn(mut b, rng.below(40_000_000))
-        let _ = (b.get_text(side, true), step)
+        let _ = (say(mut b, side, .Title), step)
     }
     // Everything lent is either in use or on its way.
     s.slow = false
@@ -602,9 +741,10 @@ test "a program that waits while the bank is hungry never misses a frame, howeve
             s.slow = (i + waits) % 40 != 0
             s.turn(mut b, 0)
         }
-        assert i == 0 || b.get_image(false).picture.id != 0
+        if i == 0 { b.change_animation(false) }
+        assert b.get_image(false).id != 0
         b.advance_frames()
-        let now = b.get_animation(false).id
+        let now = b.film_frame(0).id
         if now != last { changes += 1 }
         last = now
     }
@@ -612,4 +752,81 @@ test "a program that waits while the bank is hungry never misses a frame, howeve
     assert b.figures().late == 0
     // 3000 ticks at 120 a second of a film with 60.
     assert changes >= 1498 && changes <= 1502
+}
+
+/// A minute of film, by what it shows, each file being of a size of its own. The decoder answers when `pace` says.
+priv fn a_film(seed: u64) -> Vec<(u32, u32)> {
+    let b = Bank.new(Options { root: "", width: 1920, height: 1080, memory: Memory { graphics: 60 * MB, main: 32 * MB }, seed: 7, film: true })
+    let s = Stage { delay: 1.0 / 25.0 }
+    let rng = std.rand.seeded(seed)
+    let all: Vec<show.Theme> = []
+    for id in 1..=4u32 {
+        let pictures: Vec<show.File> = [show.File { id: id * 1000 + i, rev: 1, home: id, path: "$id/${900 + i * 7}x${id * 100}-a.png" } for i in 1..=40u32]
+        let clips: Vec<show.File> = [show.File { id: id * 1000 + 500 + i, rev: 1, home: id, path: "$id/${300 + i}x${id * 100}x${20 + i * 90}-a.webm" } for i in 1..=4u32]
+        all.push(a_theme(id, id, move pictures, move clips, ["LINE $i" for i in 0..30u32]))
+    }
+    b.apply(told(move all))
+    let lines = [Line { alternate: false, moves: false }, Line { alternate: true, moves: true }]
+    let seen: Vec<(u32, u32)> = []
+    for picture in 0..1800u64 {
+        s.slow = rng.below(3) == 0
+        let turns: u64 = 0
+        s.turn(mut b, 33_333_333)
+        while b.hungry() {
+            s.slow = rng.below(4) != 0
+            s.turn(mut b, 0)
+            turns += 1
+            assert turns < 10_000
+        }
+        for tick in 0..4u64 {
+            if (picture * 4 + tick) % 600 == 599 { assert next(mut b) }
+            for k in 0..2u64 { if (picture * 4 + tick) % (50 + k * 30) == 0 { lines[k].cut(mut b) } }
+            b.tick()
+        }
+        s.held = [l.picture.id for l in lines]
+        for l in lines {
+            let p = l.shown(mut b)
+            seen.push((p.width, p.height))
+        }
+        let w = say(mut b, picture % 2 == 0, .Title)
+        seen.push((w.len().to_u32(), if w.is_empty() { 0 } else { w.byte(w.len() - 1).to_u32() }))
+    }
+    assert b.figures().late == 0
+    seen
+}
+
+test "a film comes out the same however slow the decoder is" {
+    let first = a_film(1)
+    for seed in 2..=4u64 { assert a_film(seed) == first }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ask_for_all(mut b: Bank, mut out: str) {
+    for i in 0..400u64 {
+        let second = i % 2 == 0
+        std.text.clear(mut out)
+        b.phrase(second, if i % 3 == 0 { .Title } else if i % 3 == 1 { .Caption } else { .Rows }, mut out)
+        b.font(mut out)
+        let p = b.image(second)
+        if i % 50 == 0 { b.change_film(second) }
+        assert b.frame(p, second, true).id != 0
+        b.tick()
+    }
+}
+
+test "asking for pictures, films, words and fonts allocates nothing" {
+    let b = a_bank(300)
+    let s = Stage {}
+    b.apply(told([a_theme(id, 1, some_files(id, "20x10-*.png", 9), some_files(id, "8x8x30-*.gif", 1, 500), ["A PHRASE TOO LONG TO FIT IN THE STRING ITSELF $i" for i in 0..30u32]) for id in 1..=3u32]))
+    s.settle(mut b)
+    for second in [false, true] { b.change_film(second) }
+    // Round once, so that all of each clip is there.
+    for _ in 0..500u64 {
+        for second in [false, true] { let _ = b.frame(core.Picture {}, second, true) }
+        b.tick()
+        s.turn(mut b, 8_000_000)
+    }
+    let out: str = ""
+    std.text.reserve(mut out, 200)
+    ask_for_all(mut b, mut out)
 }

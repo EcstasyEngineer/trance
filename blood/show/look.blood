@@ -295,7 +295,10 @@ priv fn settle_themes(mut f: Folder) {
 
 priv fn name_of(d: Dir) -> str { if d.name == "" { "/" } else { d.name.clone() } }
 
-priv fn weight_of(on: bool, only: bool, weight: u32, any_only: bool) -> u32 { if on && (only || !any_only) { weight } else { 0 } }
+/// One that alone is to play plays, whatever weight it had among the others.
+priv fn weight_of(on: bool, only: bool, weight: u32, any_only: bool) -> u32 {
+    if !on || any_only && !only { 0 } else if only { std.num.max(weight, 1) } else { weight }
+}
 
 priv fn has_media(d: Dir) -> bool { d.here && d.entries.any({ e => !(e.kind is .Pattern) }) }
 
@@ -328,7 +331,8 @@ priv fn gather(f: Folder, i: u64, skip: Vec<str>, also: Vec<str>, mut t: Theme) 
     for e in d.entries {
         if e.kind is .Pattern || skipped(e.name, skip) || skipped(e.name, also) { continue }
         if e.kind is .Words {
-            t.words.append_cloned(e.lines)
+            if t.words.find_index({ w => w.home == i.to_u32() }).is_none() { t.words.push(Words { home: i.to_u32(), lines: [] }) }
+            t.words[t.words.len() - 1].lines.append_cloned(e.lines)
             continue
         }
         let path = if i == 0 { e.name.clone() } else { "${d.name}/${e.name}" }

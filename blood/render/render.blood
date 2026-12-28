@@ -1,6 +1,6 @@
 /// Draws pictures, text and the spiral, ported from the `render_*` half of `src/trance/director.cpp`.
 ///
-/// Per frame: `apply` the texture traffic, `begin_frame`, then for each eye and the desktop `begin_pass`, draw, and
+/// Per frame: `drop` what is not needed, `trade` pictures, `begin_frame`, then for each eye and the desktop `begin_pass`, draw, and
 /// `end_pass`. Everything here needs the OpenGL context that was current in `Renderer.new`.
 ///
 /// It is fast because a draw is one or two uniforms and four vertices: locations are looked up once, vertices stay
@@ -17,7 +17,7 @@ const FRAMEBUFFER_SRGB: u32 = 0x8DB9
 const SRC_ALPHA: u32 = 0x0302
 const ONE_MINUS_SRC_ALPHA: u32 = 0x0303
 
-/// The session's drawing settings.
+/// The show's drawing settings.
 @derive(Copy, Eq)
 pub struct Style {
     pub draw_depth: f32 = 0.5
@@ -29,20 +29,16 @@ pub struct Style {
     pub shadow_text: core.Colour = core.Colour {}
 }
 
-pub fn Style.of(system: core.System, program: core.Program) -> Style {
-    Style {
-        draw_depth: system.draw_depth, eye_spacing: system.eye_spacing, zoom_intensity: program.zoom_intensity,
-        spiral_a: program.spiral_colour_a, spiral_b: program.spiral_colour_b,
-        main_text: program.main_text_colour, shadow_text: program.shadow_text_colour,
-    }
-}
-
 @derive(Copy, Eq)
 pub enum Eye { Desktop, Left, Right }
 
 /// Where a pass draws. `framebuffer` 0 is the window. `eye_multiplier` is `XrOutput::eye_spacing_multiplier`.
 @derive(Copy, Eq)
 pub struct Target { pub framebuffer: u32 = 0, pub width: u32, pub height: u32, pub eye: Eye = .Desktop, pub eye_multiplier: f32 = 1.0 }
+
+/// Letters that do not match the size given for them.
+@derive(Copy, Eq, Show)
+pub struct BadUpload { pub id: u64 }
 
 /// Letters for atlas `id`, which is `size` texels square: a block `w` by `h` with its corner at `x`, `y`.
 @derive(Copy)
@@ -64,15 +60,20 @@ struct SpiralProgram { id: u32, far: i32, eye: i32, aspect: i32, width: i32, kin
 @derive(Copy)
 struct TextMesh { mesh: stage.Mesh, stamp: Option<u64>, view: View, atlas: u64, width: f32, height: f32, count: u64, rows: Rows }
 
+/// What the overlay lists for one drawn picture.
+@derive(Copy, Eq)
+pub struct Layer { pub alpha: f32, pub slot: core.Slot }
+
 /// An offscreen target to draw into and read back.
 @derive(Copy)
 pub struct Canvas { pub framebuffer: u32, pub texture: u32, pub width: u32, pub height: u32 }
 
-pub struct Renderer {
+/// Linear, as it may hold pieces that somebody has lent.
+pub linear struct Renderer {
     pub style: Style = Style {}
     /// Pictures drawn this frame, for the overlay.
     pub layers: Vec<Layer>
-    /// Draws skipped because their texture or atlas never arrived. Anything but 0 is a bug in the caller.
+    /// Draws skipped because their texture or atlas is not there, or not all of it. Anything but 0 is a bug in the caller.
     pub missing: u64 = 0
     priv gl: stage.Gl
     priv image: ImageProgram
@@ -88,9 +89,6 @@ pub struct Renderer {
     priv overlay: TextMesh
     priv run: Run
     priv corners: Vec<stage.Corner>
-    priv replay: Replay
-    /// The driver has no memory to share, so the frame thread copies.
-    priv dockless: bool = false
     priv target: Target = Target { width: 0, height: 0 }
     priv elapsed: f64 = 0.0
     priv passes: u32 = 0
@@ -110,7 +108,8 @@ fn text_mesh(gl: stage.Gl) -> TextMesh needs { stage.GlCall } {
     TextMesh { mesh: gl.mesh(4), stamp: .None, view: View { width: 0, height: 0 }, atlas: 0, width: 0.0, height: 0.0, count: 0, rows: Rows {} }
 }
 
-pub fn Renderer.new(gl: stage.Gl) -> Renderer needs { stage.Gl11, stage.GlCall } fails { stage.Error } {
+/// One porter serves one renderer.
+pub fn Renderer.new(gl: stage.Gl, porter: Porter) -> Renderer needs { stage.Gl11, stage.GlCall } fails { stage.Error } {
     let i = gl.linked(stage.IMAGE_VERTEX, stage.IMAGE_FRAGMENT, c"corner")?
     let t = gl.linked(stage.TEXT_VERTEX, stage.TEXT_FRAGMENT, c"corner")?
     let s = gl.linked(stage.SPIRAL_VERTEX, stage.SPIRAL_FRAGMENT, c"device_position")?
@@ -131,56 +130,64 @@ pub fn Renderer.new(gl: stage.Gl) -> Renderer needs { stage.Gl11, stage.GlCall }
             a: gl.uniform(s, c"acolour"), b: gl.uniform(s, c"bcolour"),
         }
         shapes
-        pictures: Pictures.new(gl)
+        pictures: Pictures.new(gl, porter)?
         atlases: []
         title: text_mesh(gl), small: text_mesh(gl), desktop_rows: text_mesh(gl), eye_rows: text_mesh(gl), overlay: text_mesh(gl)
         run: Run.new()
         corners: []
-        replay: Replay.new()
     }
     gl.use_mesh(0)
     gl.bind(0)
     r
 }
 
-/// Deletes everything the renderer made in the context.
-pub fn Renderer.close(move r: Renderer) needs { stage.Gl11, stage.GlCall } {
-    let gl = r.gl
-    r.pictures.close(gl)
-    for a in r.atlases { gl.drop_texture(a.name) }
-    for m in [r.shapes, r.title.mesh, r.small.mesh, r.desktop_rows.mesh, r.eye_rows.mesh, r.overlay.mesh] { gl.drop_mesh(m) }
-    for p in [r.image.id, r.text.id, r.spiral.id] { gl.drop_program(p) }
+/// Deletes everything the renderer made in the context, and gives back what it was lent. After `Porter.close`, and once `carry`
+/// has returned. Pictures that were on their way stay incomplete, so close the lender too.
+pub fn Renderer.close<L: core.Lender>(move r: Renderer, move porter: Porter, mut lender: L) needs { stage.Gl11, stage.GlCall } {
+    let Renderer { gl, pictures, atlases, shapes, title, small, desktop_rows, eye_rows, overlay, image, text, spiral, .. } = move r
+    pictures.close(gl, move porter, mut lender)
+    for a in atlases { gl.drop_texture(a.name) }
+    for m in [shapes, title.mesh, small.mesh, desktop_rows.mesh, eye_rows.mesh, overlay.mesh] { gl.drop_mesh(m) }
+    for p in [image.id, text.id, spiral.id] { gl.drop_program(p) }
 }
 
-/// Queues or drops a picture. Pixels go to the GPU over the next frames; choose the picture once `arrived` says it is
-/// there.
-pub fn Renderer.apply(mut r: Renderer, move op: core.TextureOp) needs { stage.Gl11 } fails { BadUpload } {
+/// Frees a picture's texture, sent or not.
+pub fn Renderer.drop(mut r: Renderer, id: u64) needs { stage.Gl11 } {
     r.texture = 0
-    r.pictures.apply(r.gl, move op)?
+    r.pictures.drop(r.gl, id)
 }
 
-/// Whether `id` can be drawn. One drawn sooner is not waited for: see `play`.
-pub fn Renderer.arrived(r: Renderer, id: u64) -> bool { r.pictures.arrived(id) }
-
-/// Pictures still on their way to the GPU.
-pub fn Renderer.uploads_waiting(r: Renderer) -> u64 {
-    let n: u64 = 0
-    for l in r.pictures.live { if !l.texture.complete() { n += 1 } }
-    n
-}
-
-/// Lets the task that runs `carry(porter)` do the copying. Call it every frame, after `apply` and before `begin_frame`.
-pub fn Renderer.trade(mut r: Renderer, porter: Porter) needs { stage.Gl11, stage.GlCall } {
-    if r.pictures.dock.is_none() && r.dockless { return }
-    if r.pictures.dock.is_none() {
-        r.pictures.dock = r.gl.dock(BAYS * BAY_BYTES)
-        r.dockless = r.pictures.dock.is_none()
-        if r.pictures.dock is .Some(dock) { let _ = porter.orders.send(.Enter { calls: r.gl.docks, dock }) }
-    }
-    let .Some(dock) = r.pictures.dock else { return }
-    r.gl.unit0()
+/// Sends pictures on, by the task that runs `carry`. Call it at the start of every frame, to give back
+/// what has been sent, and again before `begin_frame`, to take what has come since: a frame of a movie then gets there a
+/// refresh sooner. A picture can be drawn once its last row has been given back to the lender.
+pub fn Renderer.trade<L: core.Lender>(mut r: Renderer, porter: Porter, mut lender: L) needs { stage.Gl11, stage.GlCall } {
     r.texture = 0
-    r.pictures.trade(r.gl, porter, dock)
+    r.pictures.fetch(r.gl, porter, mut lender)
+    r.pictures.order(porter, mut lender, std.num.max(FRAME_BYTES, lender.waiting() / SPREAD))
+}
+
+/// `trade` without taking anything new, for a lender that is about to be closed while the renderer goes on with another. True
+/// once it has everything back, which takes a frame or two.
+pub fn Renderer.reclaim<L: core.Lender>(mut r: Renderer, porter: Porter, mut lender: L) -> bool needs { stage.Gl11, stage.GlCall } {
+    r.texture = 0
+    r.pictures.fetch(r.gl, porter, mut lender)
+    r.pictures.lent.is_empty_linear()
+}
+
+/// Bytes of all its textures for pictures.
+pub fn Renderer.texture_bytes(r: Renderer) -> u64 {
+    let sum: u64 = 0
+    for t in r.pictures.live { sum += t.bytes() }
+    sum
+}
+
+/// All of picture `id` is there.
+pub fn Renderer.has(r: Renderer, id: u64) -> bool { r.pictures.find(id) is .Some(i) && r.pictures.live[i].rows == r.pictures.live[i].height }
+
+/// For tests: draws picture `id` from another texture, and gives back the one it had.
+fn Renderer.use_other(mut r: Renderer, id: u64, name: u32) -> u32 {
+    let i = r.pictures.find(id) ?? 0
+    std.mem.replace(mut r.pictures.live[i].name, name)
 }
 
 /// Puts a block of letters into an atlas, one byte of alpha each, top row first. An atlas is made when first written to,
@@ -210,6 +217,8 @@ pub fn Renderer.set_atlas(mut r: Renderer, p: Atlas, alpha: [u8]) needs { stage.
     r.gl.write_block(r.pictures.staging, p.x, p.y, p.w, p.h, stage.RED, alpha)
 }
 
+fn shown(p: core.Picture) -> bool { p.width != 0 && p.height != 0 }
+
 fn Renderer.atlas(r: Renderer, id: u64) -> Option<AtlasTexture> {
     for t in r.atlases { if t.id == id { return .Some(t) } }
     .None
@@ -226,18 +235,12 @@ pub fn Renderer.begin_frame(mut r: Renderer, elapsed_seconds: f64) needs { stage
     r.elapsed = elapsed_seconds
     r.passes = 0
     r.layers.clear()
-    if r.pictures.dock.is_none() && !r.pictures.waiting.is_empty() {
-        r.gl.unit0()
-        r.pictures.pump(r.gl)
-    }
-    r.pictures.wanted.clear()
 }
 
 /// Clears `target` and draws there until `end_pass`.
 pub fn Renderer.begin_pass(mut r: Renderer, target: Target) needs { stage.Gl11, stage.GlCall } {
     r.target = target
     r.passes += 1
-    r.replay.begin(r.passes == 1)
     r.program = 0
     r.texture = 0
     r.array = 0
@@ -307,18 +310,7 @@ fn Renderer.use_texture(mut r: Renderer, name: u32) needs { stage.Gl11 } {
     }
 }
 
-/// See `core.Draw`. `animation_only` asks whether a lane's theme has no stills, `pull` takes the lane's live frame;
-/// both get true for the alternate lane.
-pub fn Renderer.draw_animation_or_image(
-    mut r: Renderer, anim: core.Anim, picture: core.Picture, alpha: f32, origin: f32, zoom: f32, slot: core.Slot,
-    animation_only: bool -> bool from { animation_only }, pull: bool -> core.Picture from { pull },
-) needs { stage.Gl11, stage.GlCall } {
-    let (chosen, from) = r.replay.choose(anim, picture, slot, animation_only, pull)
-    if r.mutations_enabled() { r.layers.push(Layer { alpha, slot: from }) }
-    r.draw_picture(chosen, alpha, origin, zoom_intensity(origin, zoom, r.style.zoom_intensity))
-}
-
-/// Draws `picture` as given: no animation stands in for it, and `zoom` is not scaled by the program's intensity.
+/// Draws `picture` as given: `zoom` is not scaled by the style's intensity.
 pub fn Renderer.draw_picture(mut r: Renderer, picture: core.Picture, alpha: f32, origin: f32, zoom: f32) needs { stage.Gl11, stage.GlCall } {
     let v = r.view()
     if !shown(picture) || !(alpha > 0.0) || v.width == 0 || v.height == 0 { return }
@@ -332,11 +324,12 @@ pub fn Renderer.draw_picture(mut r: Renderer, picture: core.Picture, alpha: f32,
         r.missing += 1
         return
     }
-    if !r.pictures.live[at].texture.complete() {
-        if !r.pictures.wanted.contains(picture.id) { r.pictures.wanted.push(picture.id) }
+    let t = r.pictures.live[at]
+    if t.rows < t.height || t.dead {
+        r.missing += 1
         return
     }
-    let name = r.pictures.live[at].texture.name
+    let name = t.name
     let u = r.image
     r.use_program(u.id, r.shapes.array)
     r.use_texture(name)

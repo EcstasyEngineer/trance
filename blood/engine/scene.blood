@@ -1,33 +1,6 @@
 /// What is on screen: the host of a pattern, between it and the bank of pictures and words.
 namespace engine
 
-@derive(Copy, Eq)
-pub enum Use { Title, Caption, Rows }
-
-/// What came of asking for the next themes. `Alone`: there is no other to change to.
-@derive(Copy, Eq)
-pub enum Turned { Changed, Loading, Alone }
-
-/// Where pictures, films, words and fonts come from. `second` is theme 2. No call may wait.
-pub trait Bank {
-    /// The next picture; the empty one if there is nothing yet.
-    fn image(mut b: Self, second: bool) -> core.Picture
-    /// The next film, from the next cut on. Until then the one that is on goes on, even if its theme has gone.
-    fn change_film(mut b: Self, second: bool)
-    /// What to draw now for a `picture` that `image` gave: with `moves`, the frame of that side's film, if there is one. If the
-    /// picture was itself a frame of a film, because its theme has nothing else, the frame that film is at. Or else itself.
-    fn frame(mut b: Self, picture: core.Picture, second: bool, moves: bool) -> core.Picture
-    /// Adds a phrase to `out`, or nothing if there is none. Words that the show pins come whole and in turn: a title takes the
-    /// next, and the others repeat it.
-    fn phrase(mut b: Self, second: bool, use_: Use, mut out: str)
-    /// Adds the path of a font of theme 1, or nothing before there is a theme.
-    fn font(mut b: Self, mut out: str)
-    /// Brings in the next theme, if it is loaded.
-    fn change_themes(mut b: Self) -> Turned
-    /// A tick of content has passed.
-    fn tick(mut b: Self)
-}
-
 /// How many phrases the rows behind the pictures are made of.
 priv const ROWS: u64 = 16
 priv const SHAPES: u64 = 7
@@ -64,7 +37,7 @@ pub struct Scene<B> {
     rng: std.rand.Rng
 }
 
-fn Scene.new<B: Bank>(move bank: B, seed: u64) -> Scene<B> {
+fn Scene.new<B: core.Bank>(move bank: B, seed: u64) -> Scene<B> {
     let s = Scene { bank: move bank, commands: Vec.with_capacity(64), rows: Vec.filled(ROWS, ""), rng: std.rand.seeded(seed) }
     // Longer phrases make more room once.
     for r in mut s.rows { std.text.reserve(mut r, 256) }
@@ -90,13 +63,13 @@ priv fn Scene.change_spiral<B>(mut s: Scene<B>) {
 }
 
 /// Another theme has come in: a new font one time in four for the title, and for the rest, and a new spiral three times in four.
-fn Scene.restyle<B: Bank>(mut s: Scene<B>) {
+fn Scene.restyle<B: core.Bank>(mut s: Scene<B>) {
     s.change_fonts()
     s.change_spiral()
 }
 
 /// One that is missing is always drawn.
-fn Scene.change_fonts<B: Bank>(mut s: Scene<B>) {
+fn Scene.change_fonts<B: core.Bank>(mut s: Scene<B>) {
     if s.font.is_empty() || s.rng.below(4) == 0 {
         std.text.clear(mut s.font)
         s.bank.font(mut s.font)
@@ -134,7 +107,7 @@ priv fn push_flat(mut out: str, text: str) {
     out.push(text[from..text.len()])
 }
 
-impl<B: Bank> core.Control for Scene<B> {
+impl<B: core.Bank> core.Control for Scene<B> {
     fn get_image(mut h: Self, alternate: bool) -> core.Picture { h.bank.image(alternate) }
     fn change_animation(mut h: Self, alternate: bool) { h.bank.change_film(alternate) }
 
@@ -186,7 +159,7 @@ impl<B: Bank> core.Control for Scene<B> {
 }
 
 /// The frame is written down once, and every output draws the same.
-impl<B: Bank> core.Draw for Scene<B> {
+impl<B: core.Bank> core.Draw for Scene<B> {
     fn draw_animation_or_image(mut h: Self, anim: core.Anim, picture: core.Picture, alpha: f32, origin: f32, zoom: f32, slot: core.Slot) {
         let shown = h.bank.frame(picture, slot == .Secondary, anim != .None)
         if shown.id != 0 { h.commands.push(.Picture { picture: shown, alpha, origin, zoom, slot }) }

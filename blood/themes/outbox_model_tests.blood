@@ -1,0 +1,139 @@
+/// The hand-over of pixels, tried in every order.
+///
+/// The real `Outbox` lends rows of two pictures of two rows, and pieces come back in any order, while pictures are let go and
+/// textures dropped at any time. Whatever happens: pixels are given back once, and never while a piece of them is out; only a
+/// whole picture is said to have landed; a texture goes once, and not while it is shown; and once all pieces are back and all
+/// pictures let go, nothing is left. That is what closing in the middle of a copy comes to.
+namespace themes
+
+priv const ROWS: u32 = 2
+priv const ROW: u64 = 4
+
+/// What became of a picture. `out` has a bit for each row that is being copied.
+@derive(Copy, Eq, Hash)
+priv struct Life { sent: bool = false, cut: u8 = 0, placed: u8 = 0, out: u8 = 0, let_go: bool = false, freed: bool = false, landed: bool = false, dropped: bool = false }
+
+@derive(Eq, Hash)
+priv struct Desk { lives: Vec<Life>, wrong: str = "" }
+
+@derive(Copy, Eq, Hash, std.Show)
+priv enum Act { Send { n: u8 }, Cut { n: u8 }, Placed { n: u8, row: u8 }, LetGo { n: u8 }, Drop { shown: u8 } }
+
+priv struct Counter { careless: str = "" }
+
+/// The outbox as those lives left it.
+priv fn outbox_of(s: Desk) -> Outbox {
+    let o = Outbox { last_id: 2 }
+    for n in 0..2u64 {
+        let l = s.lives[n]
+        let p = core.Picture { id: n + 1, width: 1, height: ROWS }
+        if !l.sent { continue }
+        if !l.freed {
+            o.uploads.push(Upload { picture: p, at: 1000 * (n + 1), cut: l.cut.to_u32(), placed: l.placed.to_u32(), thread: 0, dead: l.let_go })
+            o.waiting += weight_of(p)
+        }
+        if l.cut > 0 && !l.dropped { o.on_card += weight_of(p) }
+        if l.let_go && l.cut > 0 && !l.dropped { o.retired.push(Retired { id: p.id, bytes: weight_of(p) }) }
+        for r in 0..2u8 { if l.out & (1 << r) != 0 { o.lent += 1 } }
+    }
+    o
+}
+
+priv fn drop_all_but(mut o: Outbox, kept: u64, mut gone: Vec<u64>) { o.drops(mut gone) { id => kept & id != 0 } }
+
+priv fn Desk.expect(mut d: Desk, holds: bool, rule: str) { if !holds && d.wrong.is_empty() { d.wrong = rule.clone() } }
+
+/// Takes over what the outbox did.
+priv fn Desk.look(mut d: Desk, mut o: Outbox) {
+    for (_, job) in move std.mem.take(mut o.jobs) {
+        let .Free { at } = job else { continue }
+        let n = at / 1000 - 1
+        d.expect(!d.lives[n].freed, "pixels were given back twice")
+        d.expect(d.lives[n].out == 0, "pixels were given back while they were being copied")
+        d.lives[n].freed = true
+    }
+    for id in o.landed {
+        d.expect(d.lives[id - 1].placed.to_u32() == ROWS, "half a picture was said to be there")
+        d.expect(!d.lives[id - 1].let_go, "a picture that was let go was said to be there")
+        d.lives[id - 1].landed = true
+    }
+    let lent: u64 = 0
+    for l in d.lives { for r in 0..2u8 { if l.out & (1 << r) != 0 { lent += 1 } } }
+    d.expect(o.lent == lent, "the count of pieces is wrong")
+}
+
+impl verify.Model<Desk, Act> for Counter {
+    fn init(_m: Self, mut out: Vec<Desk>) { out.push(Desk { lives: [Life {}, Life {}] }) }
+    fn actions(_m: Self, s: Desk, mut out: Vec<Act>) {
+        for n in 0..2u8 {
+            let l = s.lives[n.to_u64()]
+            if !l.sent { out.push(.Send { n }) }
+            if l.sent && !l.let_go { out.push(.LetGo { n }) }
+            if l.sent && !l.freed && !l.let_go && l.cut.to_u32() < ROWS { out.push(.Cut { n }) }
+            for row in 0..2u8 { if l.out & (1 << row) != 0 { out.push(.Placed { n, row }) } }
+        }
+        for shown in 0..4u8 { out.push(.Drop { shown }) }
+    }
+    fn step(m: Self, s: Desk, a: Act) -> Option<Desk> {
+        if !s.wrong.is_empty() { return .None }
+        let d = Desk { lives: s.lives.clone() }
+        let o = outbox_of(s)
+        match a {
+            .Send { n } => d.lives[n.to_u64()].sent = true
+            .Cut { n } => {
+                let id = n.to_u64() + 1
+                let .Some(i) = o.uploads.find_index({ u => u.picture.id == id }) else { return .None }
+                let r = o.cut(i, ROW).end()
+                d.expect(r.rows == 1 && r.at == 1000 * id + r.first_row.to_u64() * ROW, "a piece is not where its rows are")
+                d.lives[n.to_u64()].cut += 1
+                d.lives[n.to_u64()].out = d.lives[n.to_u64()].out | (1 << r.first_row.to_u8())
+            }
+            .Placed { n, row } => {
+                d.lives[n.to_u64()].out = d.lives[n.to_u64()].out & ~(1 << row)
+                d.lives[n.to_u64()].placed += 1
+                o.placed(n.to_u64() + 1, 1)
+            }
+            .LetGo { n } => {
+                let p = core.Picture { id: n.to_u64() + 1, width: 1, height: ROWS }
+                if m.careless == "free at once" { o.tell(0, .Free { at: 1000 * p.id }) } else { o.retire(p) }
+                d.lives[n.to_u64()].let_go = true
+            }
+            .Drop { shown } => {
+                let gone: Vec<u64> = []
+                let kept: u64 = if m.careless == "drop what is shown" { 0 } else { shown.to_u64() }
+                drop_all_but(mut o, kept, mut gone)
+                for id in gone {
+                    d.expect(!d.lives[id - 1].dropped, "a texture was dropped twice")
+                    d.expect(shown.to_u64() & id == 0, "a texture was dropped while it was shown")
+                    d.lives[id - 1].dropped = true
+                }
+            }
+        }
+        d.look(mut o)
+        .Some(move d)
+    }
+    fn check(_m: Self, s: Desk, mut broken: Vec<verify.FailureId>) {
+        let wrong = s.wrong.clone()
+        if wrong.is_empty() && !s.lives.any({ l => l.sent && !l.let_go || l.out != 0 }) {
+            let o = outbox_of(s)
+            let gone: Vec<u64> = []
+            o.drops(mut gone) { _ => false }
+            if !o.uploads.is_empty() || o.waiting != 0 || o.on_card != 0 || !o.retired.is_empty() { wrong = "something is left after closing" }
+        }
+        if !wrong.is_empty() { broken.push(verify.FailureId.invariant(wrong, .Custom("rule"))) }
+    }
+}
+
+test "pixels outlive every copy, in every order of lending, returning, letting go and closing" {
+    let seen = verify.spec<Counter, Desk, Act>(Counter {}).try_explore(.{ name: "outbox" })
+    if seen.verdict is .Violated { detail, witness: .Trace { steps, .. }, .. } { std.test.fail_msg("$detail after $steps") }
+    seen.verdict.assert_proved()
+    if seen.space.states_len() < 200 { std.test.fail_msg("only ${seen.space.states_len()} settings") }
+}
+
+test "pixels freed too soon and textures dropped too soon are noticed" {
+    for (careless, rule) in [("free at once", "being copied"), ("drop what is shown", "while it was shown")] {
+        let seen = verify.spec<Counter, Desk, Act>(Counter { careless: careless.clone() }).try_explore(.{ name: careless.clone() })
+        if seen.verdict is .Violated { detail, .. } { if !detail.contains(rule) { std.test.fail_msg("$careless: $detail") } } else { std.test.fail_msg("$careless was not noticed") }
+    }
+}

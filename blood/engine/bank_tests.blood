@@ -21,7 +21,7 @@ struct Script {
 
 fn at(second: bool) -> u64 { if second { 1 } else { 0 } }
 
-impl Bank for Script {
+impl core.Bank for Script {
     fn image(mut b: Self, second: bool) -> core.Picture {
         b.cuts += 1
         core.Picture { id: b.side[at(second)] * 1000 + b.cuts % 900, width: 4, height: 3 }
@@ -30,7 +30,7 @@ impl Bank for Script {
     fn frame(mut b: Self, picture: core.Picture, second: bool, moves: bool) -> core.Picture {
         if moves && b.films { core.Picture { id: b.film[at(second)] * 1000 + 900 + b.ticks / 4 % 100, width: 4, height: 3 } } else { picture }
     }
-    fn phrase(mut b: Self, second: bool, use_: Use, mut out: str) {
+    fn phrase(mut b: Self, second: bool, use_: core.Use, mut out: str) {
         if !b.say.is_empty() {
             if use_ == .Title { b.said += 1 }
             out.push(b.say[(std.num.max(b.said, 1) - 1) % b.say.len()])
@@ -40,7 +40,7 @@ impl Bank for Script {
         out.push(if b.phrases % 2 == 0 { "sinking\nslowly down" } else { "a long and winding phrase that never quite comes to its end" })
     }
     fn font(mut b: Self, mut out: str) { out.push(if b.side[0] % 2 == 1 { "C:/some/folder/of/fonts/one.ttf" } else { "C:/some/folder/of/fonts/two.ttf" }) }
-    fn change_themes(mut b: Self) -> Turned {
+    fn change_themes(mut b: Self) -> core.Turned {
         if b.themes < 3 { return .Alone }
         if !b.ready { return .Loading }
         b.side = [b.side[1], b.side[1] % b.themes + 1]

@@ -32,7 +32,7 @@ struct Stage {
     loads: u64 = 0
     /// Bytes sent in a frame, and pieces another thread is still copying.
     budget: u64 = 1_000_000_000_000
-    copying: Vec<Piece> = []
+    copying: Vec<core.Rows> = []
     /// Copies take until the next frame.
     porter: bool = false
     delay: f32 = 0.1
@@ -65,11 +65,15 @@ priv fn Stage.obey(mut s: Stage, move job: Job) {
                 }
             }
         }
-        .Open { track, epoch, path, .. } => {
+        .Open { track, epoch, path, fit } => {
             s.clips.retain { c => c.track != track }
             match shape(path) {
                 .None => s.waiting.push(.Broken { track, epoch, why: "is damaged", later: false })
-                .Some((width, height, frames)) => s.clips.push(FakeClip { track, epoch, width, height, frames })
+                .Some((w, h, frames)) => {
+                    // Films are only ever halved.
+                    let small = fit.side(w, h) * 3 <= std.num.max(w, h) * 2
+                    s.clips.push(FakeClip { track, epoch, width: if small { w / 2 } else { w }, height: if small { h / 2 } else { h }, frames })
+                }
             }
         }
         .More { track, epoch, count, .. } => { for c in mut s.clips { if c.track == track && c.epoch == epoch { c.wanted += count } } }
@@ -114,7 +118,8 @@ fn Stage.turn(mut s: Stage, mut b: Bank, ns: u64) {
     }
     for p in move std.mem.take(mut s.copying) { s.finish(mut b, p) }
     let left = s.budget
-    while left > 0 && b.piece(if s.porter { 5000 } else { 1 << 20 }) is .Some(p) {
+    while left > 0 && b.piece(if s.porter { 5000 } else { 1 << 20 }) is .Some(lent) {
+        let p = lent.end()
         left = left.saturating_sub(p.bytes)
         // The memory it points into is still lent.
         assert s.lent.any({ l => p.at >= l.0 && p.at + p.bytes <= l.0 + l.1 })
@@ -129,7 +134,7 @@ fn Stage.turn(mut s: Stage, mut b: Bank, ns: u64) {
     s.most_main = std.num.max(s.most_main, f.main)
 }
 
-priv fn Stage.finish(mut s: Stage, mut b: Bank, p: Piece) {
+priv fn Stage.finish(mut s: Stage, mut b: Bank, p: core.Rows) {
     assert s.lent.any({ l => p.at >= l.0 && p.at + p.bytes <= l.0 + l.1 })
     for t in mut s.textures {
         if t.0.id == p.picture.id {
@@ -137,7 +142,7 @@ priv fn Stage.finish(mut s: Stage, mut b: Bank, p: Piece) {
             t.1 += p.rows
         }
     }
-    b.placed(p)
+    b.placed(core.Piece.lend(p))
 }
 
 /// What is about to be drawn is there, all of it.
@@ -156,7 +161,32 @@ fn some_files(home: u32, name: str, count: u32, from: u32 = 1) -> Vec<show.File>
 }
 
 fn a_theme(id: u32, weight: u32, move pictures: Vec<show.File>, move clips: Vec<show.File> = [], move words: Vec<str> = []) -> show.Theme {
-    show.Theme { id, name: "theme $id", weight, pictures, clips, sounds: [], fonts: [], words }
+    show.Theme { id, name: "theme $id", weight, pictures, clips, fonts: [], words: [show.Words { home: id, lines: words }] }
 }
 
 fn told(move themes: Vec<show.Theme>) -> show.Update { show.Update { themes } }
+
+/// A line of a pattern, with what it chose at its last cut.
+@derive(Copy)
+struct Line { alternate: bool, moves: bool, picture: core.Picture = core.Picture {} }
+
+/// What `visual` does when a block starts.
+fn Line.cut(mut l: Line, mut b: Bank) {
+    let p = b.get_image(l.alternate)
+    if p.id != 0 { l.picture = p }
+    if l.moves { b.change_animation(l.alternate) }
+}
+
+/// What it shows now.
+fn Line.shown(l: Line, mut b: Bank) -> core.Picture {
+    b.frame(l.picture, l.alternate, l.moves)
+}
+
+fn say(mut b: Bank, second: bool, use_: core.Use) -> str {
+    let out: str = ""
+    b.phrase(second, use_, mut out)
+    out
+}
+
+/// Changes themes if they are ready.
+fn next(mut b: Bank) -> bool { b.move_on() is .Changed }

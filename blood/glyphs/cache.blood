@@ -75,12 +75,10 @@ pub fn FontCache.open(root: str, height: u32, limit: u32) -> FontCache {
     }
 }
 
-/// A cache with the session's fonts read, as far as it holds them. Their letters are drawn by `idle`.
-pub fn FontCache.new(root: str, session: core.Session, height: u32, limit: u32) -> FontCache needs { std.sys.Fs } {
+/// A cache with these fonts read, as far as it holds them. Their letters are drawn by `idle`.
+pub fn FontCache.new(root: str, paths: [str], height: u32, limit: u32) -> FontCache needs { std.sys.Fs } {
     let c = FontCache.open(root, height, limit)
-    session.theme_map.for_each { _, theme =>
-        for path in theme.font_path { if c.fonts.len() < c.limit { c.load(path) } }
-    }
+    for path in paths { if c.fonts.len() < c.limit { c.load(path) } }
     c
 }
 

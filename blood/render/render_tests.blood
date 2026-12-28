@@ -4,31 +4,43 @@ namespace render.tests
 const W: u32 = 160
 const H: u32 = 100
 
-struct Stage { window: stage.Window, gl: stage.Gl, r: render.Renderer, canvas: render.Canvas }
+linear struct Stage { window: stage.Window, gl: stage.Gl, r: render.Renderer, porter: render.Porter, canvas: render.Canvas }
 
 fn open() -> Stage needs { stage.Win32, stage.Gl11, stage.GlCall } fails { stage.Error } {
     let window = stage.open_window(c"trance render test", 64, 64)?
     let gl = stage.load_gl()?
-    let r = render.Renderer.new(gl)?
+    let porter = render.Porter.new()
+    let r = render.Renderer.new(gl, porter) catch { e => {
+        porter.drop()
+        fail e
+    } }
     r.style = render.scene.style()
-    let .Some(canvas) = r.canvas(W, H) else { fail .Context }
-    Stage { window, gl, r, canvas }
+    let canvas = r.canvas(W, H) ?? render.Canvas { framebuffer: 0, texture: 0, width: 0, height: 0 }
+    assert canvas.width == W
+    Stage { window, gl, r, porter, canvas }
+}
+
+/// Answers how many pieces came back.
+fn close_with(move s: Stage, mut shelf: render.scene.Shelf) needs { stage.Win32, stage.Gl11, stage.GlCall } {
+    let Stage { window, r, porter, canvas, .. } = move s
+    r.drop_canvas(canvas)
+    porter.close()
+    r.close(move porter, mut shelf)
+    assert stage.Gl11.get_error() == 0
+    stage.close_window(window)
 }
 
 fn close(move s: Stage) needs { stage.Win32, stage.Gl11, stage.GlCall } {
-    let window = s.window
-    s.r.drop_canvas(s.canvas)
-    s.r.close()
-    assert stage.Gl11.get_error() == 0
-    stage.close_window(window)
+    let none = render.scene.Shelf.new()
+    close_with(move s, mut none)
 }
 
 fn target(s: Stage, eye: render.Eye) -> render.Target {
     render.Target { framebuffer: s.canvas.framebuffer, width: W, height: H, eye, eye_multiplier: 3.0 }
 }
 
-fn send(mut s: Stage, picture: core.Picture, seed: u32) needs { stage.Gl11 } fails { render.BadUpload } {
-    s.r.apply(.Upload { picture, rgba: render.scene.pixels(picture.width, picture.height, seed) })?
+fn send(mut s: Stage, picture: core.Picture, seed: u32) needs { stage.Gl11, stage.GlCall, render.scene.Where } {
+    render.scene.put(mut s.r, s.porter, picture, render.scene.pixels(picture.width, picture.height, seed))
 }
 
 /// A finished texture that belongs to the caller, for the reference.
@@ -70,8 +82,8 @@ fn pixel(a: Vec<u8>, x: u64, y: u64) -> (u8, u8, u8) {
 }
 
 /// Draws the same pictures both ways and answers how far apart they are.
-fn against_cpp(mut s: Stage, picture: core.Picture, seed: u32, eye: render.Eye, draws: [(f32, f32, f32)], warp: (f32, f32, f32, f32)) -> (u64, u64) needs { stage.Gl11, stage.GlCall } fails { stage.Error, render.BadUpload } {
-    send(mut s, picture, seed)?
+fn against_cpp(mut s: Stage, picture: core.Picture, seed: u32, eye: render.Eye, draws: [(f32, f32, f32)], warp: (f32, f32, f32, f32)) -> (u64, u64) needs { stage.Gl11, stage.GlCall, render.scene.Where } fails { stage.Error, render.BadUpload } {
+    send(mut s, picture, seed)
     let texture = raw(s, picture, seed)
     s.r.begin_frame(warp.3.to_f64())
     s.r.begin_pass(target(s, eye))
@@ -90,8 +102,9 @@ fn against_cpp(mut s: Stage, picture: core.Picture, seed: u32, eye: render.Eye, 
 const STILL: (f32, f32, f32, f32) = (0.0, 1.0, 0.0, 0.0)
 
 test "pictures match the C++ in every shape, zoom and eye" {
-    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall, render.scene.Where } {
         let s = open()?
+        defer close(move s)
         // Smooth and at least 256 across: the C++ snaps every tile's corners to 1/256 of a pixel, which shows where the
         // colour jumps, and `GL_CLAMP` fades the edges of anything smaller.
         let shapes = [(320u32, 200u32), (256, 256), (1280, 256), (256, 1152)]
@@ -108,36 +121,36 @@ test "pictures match the C++ in every shape, zoom and eye" {
             }
         }
         assert s.r.missing == 0
-        close(move s)
     } }
 }
 
 test "crossfades and the warp match the C++" {
-    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall, render.scene.Where } {
         let s = open()?
+        defer close(move s)
         let picture = core.Picture { id: 1, width: 96, height: 64 }
         let fade = against_cpp(mut s, picture, 3, .Desktop, [(1.0, 0.0, 0.2), (0.5, 0.0, 0.6), (0.25, 0.5, 0.1)], STILL)?
         assert fade.1 == 0
         let wave = against_cpp(mut s, picture, 3, .Desktop, [(1.0, 0.0, 0.2)], (0.03, 0.1, 2.0, 0.7))?
         assert wave.1 == 0
-        close(move s)
     } }
 }
 
 test "zoom beyond either plane is clipped as in the C++" {
-    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall, render.scene.Where } {
         let s = open()?
+        defer close(move s)
         let picture = core.Picture { id: 1, width: 96, height: 64 }
         for zoom in [1.2f32, -0.3] {
             assert against_cpp(mut s, picture, 3, .Desktop, [(1.0, 0.0, zoom)], STILL)? == (0, 0)
         }
-        close(move s)
     } }
 }
 
 test "a picture is upright, and a frame reads back top row first" {
-    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall, render.scene.Where } {
         let s = open()?
+        defer close(move s)
         let picture = core.Picture { id: 1, width: W, height: H }
         let rgba: Vec<u8> = []
         for y in 0..H { for x in 0..W {
@@ -146,20 +159,20 @@ test "a picture is upright, and a frame reads back top row first" {
             rgba.push_byte(0)
             rgba.push_byte(255)
         } }
-        s.r.apply(.Upload { picture, rgba })?
+        render.scene.put(mut s.r, s.porter, picture, rgba)
         s.r.begin_frame(0.0)
         s.r.begin_pass(target(s, .Desktop))
         s.r.draw_picture(picture, 1.0, 0.0, 0.0)
         let got = frame(s)
         assert pixel(got, 20, 20) == (255, 255, 0) && pixel(got, 140, 20) == (255, 0, 0)
         assert pixel(got, 20, 80) == (0, 255, 0) && pixel(got, 140, 80) == (0, 0, 0)
-        close(move s)
     } }
 }
 
 test "every spiral matches the C++ in every eye" {
-    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall, render.scene.Where } {
         let s = open()?
+        defer close(move s)
         for eye in [render.Eye.Desktop, render.Eye.Left, render.Eye.Right] {
             let cpp = render.reference.Cpp.new(s.gl, s.r.style, target(s, eye))?
             for kind in 0..7u32 {
@@ -174,7 +187,6 @@ test "every spiral matches the C++ in every eye" {
                 assert lit(mine) && count == 0
             }
         }
-        close(move s)
     } }
 }
 
@@ -183,8 +195,9 @@ fn atlas(mut s: Stage) needs { stage.Gl11, stage.GlCall } fails { render.BadUplo
 }
 
 test "title, subtext and small text match the C++ in every eye" {
-    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall, render.scene.Where } {
         let s = open()?
+        defer close(move s)
         atlas(mut s)?
         let texture = s.gl.texture(256, 256, false)
         s.gl.write_rows(s.gl.buffer(), 0, 256, 256, stage.RGBA, render.scene.atlas_rgba())
@@ -228,13 +241,13 @@ test "title, subtext and small text match the C++ in every eye" {
             assert lit(one) && differ(one, frame(s)).1 == 0
         }
         assert s.r.missing == 0
-        close(move s)
     } }
 }
 
 test "an atlas can grow under laid-out text, and takes letters one at a time" {
-    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall, render.scene.Where } {
         let s = open()?
+        defer close(move s)
         atlas(mut s)?
         s.r.begin_frame(0.0)
         s.r.begin_pass(target(s, .Desktop))
@@ -261,150 +274,154 @@ test "an atlas can grow under laid-out text, and takes letters one at a time" {
         }
         s.r.draw_title(0.0, 0.0, 0.0, 0.0)
         assert differ(before, frame(s)) == (0, 0) && stage.Gl11.get_error() == 0
-        close(move s)
     } }
 }
 
 fn show(id: u64, wide: u32, high: u32, zoom: f32) -> render.Command { .Picture { picture: core.Picture { id, width: wide, height: high }, alpha: 1.0, origin: 0.0, zoom, slot: .Primary } }
 
-/// One frame of `commands`, with a porter if there is one.
-fn turn(mut s: Stage, porter: Option<view render.Porter>, commands: [render.Command]) -> Vec<u8> needs { stage.Gl11, stage.GlCall, std.sys.Clock } {
-    if porter is .Some(p) {
-        // A frame takes time. Without any, a busy computer may never have run the porter by the last turn.
-        std.sys.Clock.sleep(std.time.Duration { ns: 1000000 })
-        s.r.trade(p)
-    }
-    s.r.begin_frame(0.016)
-    s.r.begin_pass(target(s, .Desktop))
-    s.r.play(commands)
-    let out = frame(s)
-    s.r.end_pass()
-    out
-}
-
-/// The same story with and without a porter: a big picture is asked for the moment it is sent, while another waits.
-fn late(mut s: Stage, porter: Option<view render.Porter>) needs { stage.Gl11, stage.GlCall, std.sys.Clock } fails { render.BadUpload } {
-    let small = core.Picture { id: 1, width: 160, height: 100 }
-    send(mut s, small, 0)?
-    let first = turn(mut s, porter, [])
-    for _ in 0..2000u64 { if !s.r.arrived(1) { first = turn(mut s, porter, []) } }
-    first = turn(mut s, porter, [show(1, 160, 100, 0.0)])
-    assert lit(first)
-    send(mut s, core.Picture { id: 2, width: 4000, height: 3000 }, 1)?
-    send(mut s, core.Picture { id: 3, width: 1600, height: 1000 }, 0)?
-    // Dropped while it is the only thing to show, so it has to stay.
-    s.r.apply(.Drop { id: 1 })?
-    let frames: u64 = 0
-    while !s.r.arrived(3) && frames < 2000 {
-        let zoom = std.f32.min(0.5, frames.to_f32() / 10.0)
-        let seen = turn(mut s, porter, [show(3, 1600, 1000, zoom)])
-        frames += 1
-        assert lit(seen)
-        // The old picture goes on moving: the same content at the zoom asked for now.
-        if frames == 3 && !s.r.arrived(3) { assert differ(first, seen).1 > 0 }
-    }
-    // Asked for, so it overtook the one before it.
-    assert s.r.arrived(3) && s.r.missing == 0
-    let there = turn(mut s, porter, [show(3, 1600, 1000, 0.0)])
-    // The same ramp at ten times the size: all of it, upright, down to the bottom right.
-    for (x, y) in [(80u64, 50u64), (150, 92), (8, 6), (150, 6)] {
-        let a = pixel(first, x, y)
-        let b = pixel(there, x, y)
-        assert std.num.max(a.0, b.0) - std.num.min(a.0, b.0) <= 4 && std.num.max(a.1, b.1) - std.num.min(a.1, b.1) <= 4
-    }
-    assert s.r.pictures.find(1).is_none()
-    for _ in 0..2000u64 { if s.r.uploads_waiting() > 0 { let _ = turn(mut s, porter, [show(3, 1600, 1000, 0.0)]) } }
-    assert s.r.uploads_waiting() == 0
-    let big = turn(mut s, porter, [show(2, 4000, 3000, 0.0)])
-    assert pixel(big, 80, 98).1 > 230 && pixel(big, 80, 2).1 < 20
-}
-
-test "a picture that is late is stood in for by the last one, still moving, and is sent next" {
-    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall, std.tasks.PoolTasks, std.sys.Host } {
-        let s = open()?
-        late(mut s, .None)?
-        assert s.r.pictures.dock.is_none()
-        let porter = render.Porter.new()
-        defer porter.release()
-        let orders = porter.orders()
-        let done = porter.done()
-        scope {
-            let task = fork { render.carry(orders, done) }
-            defer std.tasks.Task.join_ok(move task)
-            defer porter.close()
-            for id in 1..4u64 { s.r.apply(.Drop { id })? }
-            let _ = turn(mut s, .None, [])
-            late(mut s, .Some(porter))?
-            // Dropped halfway, and one sent again under the same name: neither may leave its rows in the other.
-            for i in 0..20u64 {
-                send(mut s, core.Picture { id: 9, width: 1600, height: 1000 }, (i % 2).to_u32())?
-                let _ = turn(mut s, .Some(porter), [])
+/// Pictures come and go at random while others are on their way, many of them dropped halfway, and then the program closes in
+/// the middle of it. Answers how many of those that arrived are not what was sent.
+fn jostle(move s: Stage, seed: u64, careless: bool) -> u64 needs { stage.Win32, stage.Gl11, stage.GlCall, std.sys.Clock, std.tasks.Tasks, render.scene.Where } {
+    let rng = std.rand.seeded(seed)
+    let shelf = render.scene.Shelf.new(careless)
+    let wrong: u64 = 0
+    let here: Vec<(core.Picture, u32)> = []
+    let checked: u64 = 0
+    let orders = s.porter.orders()
+    let answers = s.porter.answers()
+    scope {
+        let task = fork { render.carry(orders, answers) }
+        for i in 0..60u64 {
+            if rng.below(3) == 0 {
+                let sizes: [(u32, u32); 4] = [(700, 500), (320, 200), (1800, 1100), (160, 100)]
+                let (width, height) = sizes[rng.below(4)]
+                let picture = core.Picture { id: i + 1, width, height }
+                shelf.add(picture, render.scene.pixels(width, height, i.to_u32() + 1))
+                here.push((picture, i.to_u32() + 1))
             }
-            for _ in 0..2000u64 { if s.r.uploads_waiting() > 0 { let _ = turn(mut s, .Some(porter), []) } }
-            assert s.r.arrived(9)
-            let last = turn(mut s, .Some(porter), [show(9, 1600, 1000, 0.0)])
-            send(mut s, core.Picture { id: 10, width: 1600, height: 1000 }, 1)?
-            for _ in 0..2000u64 { if s.r.uploads_waiting() > 0 { let _ = turn(mut s, .Some(porter), []) } }
-            assert differ(last, turn(mut s, .Some(porter), [show(10, 1600, 1000, 0.0)])) == (0, 0)
+            if rng.below(6) == 0 && !here.is_empty() {
+                let k = rng.below(here.len())
+                s.r.drop(here[k].0.id)
+                shelf.stop(here[k].0.id)
+                let _ = here.try_remove(k)
+            }
+            s.r.trade(s.porter, mut shelf)
+            s.r.begin_frame(0.016)
+            // A frame takes time. Without any, a busy computer may never run the porter.
+            std.sys.Clock.sleep(std.time.Duration { ns: 500_000 })
+            if rng.below(4) != 0 { continue }
+            for (picture, number) in here {
+                if !s.r.has(picture.id) { continue }
+                checked += 1
+                let texture = raw(s, picture, number)
+                s.r.begin_pass(target(s, .Desktop))
+                s.r.draw_picture(picture, 1.0, 0.0, 0.0)
+                let got = frame(s)
+                let name = s.r.use_other(picture.id, texture)
+                s.r.begin_pass(target(s, .Desktop))
+                s.r.draw_picture(picture, 1.0, 0.0, 0.0)
+                if differ(got, frame(s)) != (0, 0) { wrong += 1 }
+                s.r.end_pass()
+                let _ = s.r.use_other(picture.id, name)
+                s.gl.drop_texture(texture)
+            }
         }
-        assert s.r.pictures.dock.is_some()
-        close(move s)
+        // Closed with copies on their way.
+        shelf.add(core.Picture { id: 99, width: 2000, height: 1500 }, render.scene.pixels(2000, 1500, 1))
+        s.r.trade(s.porter, mut shelf)
+        assert shelf.out > 0
+        std.sync.Channel.close(orders)
+        std.tasks.Task.join_ok(move task)
+    }
+    assert s.r.missing == 0 && checked > 0
+    close_with(move s, mut shelf)
+    assert shelf.out == 0
+    wrong
+}
+
+test "whatever is dropped or closed meanwhile, what arrives is what was sent" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall, render.scene.Where, std.tasks.PoolTasks, std.sys.Host } {
+        for seed in 1..=6u64 { assert jostle(open()?, seed, false) == 0 }
     } }
 }
 
-test "a new picture reuses a dropped texture of its size without keeping its pixels" {
-    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+test "pixels freed too soon are noticed" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall, render.scene.Where, std.tasks.PoolTasks, std.sys.Host } {
+        assert jostle(open()?, 1, true) > 0
+    } }
+}
+
+test "a lender can be closed while the renderer goes on with another" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall, render.scene.Where, std.tasks.PoolTasks, std.sys.Host } {
         let s = open()?
-        let shown: Vec<Vec<u8>> = []
-        for id in 1..5u64 {
-            let p = core.Picture { id, width: W, height: H }
-            let rgba: Vec<u8> = Vec.filled(W.to_u64() * H.to_u64() * 4, (id * 50).to_u8())
-            for i in 0..W.to_u64() * H.to_u64() { rgba[i * 4 + 3] = 255 }
-            s.r.apply(.Upload { picture: p, rgba })?
-            s.r.begin_frame(0.0)
-            s.r.begin_pass(target(s, .Desktop))
-            s.r.draw_picture(p, 1.0, 0.0, 0.0)
-            shown.push(frame(s))
-            s.r.apply(.Drop { id })?
+        defer close(move s)
+        let orders = s.porter.orders()
+        let answers = s.porter.answers()
+        scope {
+            let task = fork { render.carry(orders, answers) }
+            let old = render.scene.Shelf.new()
+            old.add(core.Picture { id: 1, width: 2000, height: 1500 }, render.scene.pixels(2000, 1500, 1))
+            s.r.trade(s.porter, mut old)
+            assert old.out > 0
+            while !s.r.reclaim(s.porter, mut old) { std.sys.Clock.sleep(std.time.Duration { ns: 500_000 }) }
+            assert old.out == 0
+            s.r.drop(1)
+            let new = render.scene.Shelf.new()
+            new.add(core.Picture { id: 2, width: 160, height: 100 }, render.scene.pixels(160, 100, 1))
+            while !new.is_empty() {
+                s.r.trade(s.porter, mut new)
+                std.sys.Clock.sleep(std.time.Duration { ns: 500_000 })
+            }
+            assert s.r.has(2)
+            std.sync.Channel.close(orders)
+            std.tasks.Task.join_ok(move task)
         }
-        for i in 0..4u64 { assert pixel(shown[i], 50, 50).0.to_u64() == (i + 1) * 50 }
-        assert s.r.pictures.spare.len() == 1
+    } }
+}
+
+test "a dropped picture is not drawn, and is counted as missing" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall, render.scene.Where } {
+        let s = open()?
+        defer close(move s)
+        let p = core.Picture { id: 1, width: W, height: H }
+        send(mut s, p, 0)
+        s.r.begin_frame(0.0)
         s.r.begin_pass(target(s, .Desktop))
-        s.r.draw_picture(core.Picture { id: 4, width: W, height: H }, 1.0, 0.0, 0.0)
-        assert s.r.missing == 1
-        close(move s)
+        s.r.draw_picture(p, 1.0, 0.0, 0.0)
+        assert lit(frame(s)) && s.r.missing == 0 && s.r.texture_bytes() == W.to_u64() * H.to_u64() * 4
+        s.r.drop(1)
+        s.r.begin_pass(target(s, .Desktop))
+        s.r.draw_picture(p, 1.0, 0.0, 0.0)
+        assert !lit(frame(s)) && s.r.missing == 1 && s.r.texture_bytes() == 0
     } }
 }
 
-test "pixels that do not match their size are refused" {
-    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+test "letters that do not match their size are refused" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall, render.scene.Where } {
         let s = open()?
-        let p = core.Picture { id: 7, width: 10, height: 10 }
-        let r = try { s.r.apply(.Upload { picture: p, rgba: [1, 2, 3] })? }
-        assert r is .Err(e) && e.id == 7
+        defer close(move s)
         let a = try { s.r.set_atlas(render.Atlas { id: 3, size: 4, y: 3, w: 4, h: 2 }, Vec.zeroed_u8(8))? }
         assert a is .Err(e) && e.id == 3
-        close(move s)
     } }
 }
 
 test "only the first pass of a frame advances the wave and counts layers" {
-    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall, render.scene.Where } {
         let s = open()?
+        defer close(move s)
         let p = core.Picture { id: 1, width: 8, height: 8 }
-        send(mut s, p, 0)?
+        send(mut s, p, 0)
         s.r.begin_frame(0.5)
         for eye in [render.Eye.Left, render.Eye.Right, render.Eye.Desktop] {
             s.r.begin_pass(target(s, eye))
             assert s.r.mutations_enabled() == (eye == .Left)
             assert s.r.mutation_frames() == (if eye == .Left { 30.0 } else { 0.0 })
             s.r.set_warp(0.1, 1.0, 1.0)
-            s.r.draw_animation_or_image(.None, p, 0.5, 0.0, 0.0, .Primary, { _ => false }, { _ => core.Picture {} })
+            s.r.play([.Picture { picture: p, alpha: 0.5, origin: 0.0, zoom: 0.0, slot: .Primary }])
             s.r.end_pass()
         }
         assert s.r.warp_time == 0.5
         assert s.r.layers.len() == 1 && s.r.layers[0] == render.Layer { alpha: 0.5, slot: .Primary }
-        close(move s)
     } }
 }
 
@@ -414,7 +431,7 @@ fn whole_frame(mut r: render.Renderer, p: core.Picture, canvas: render.Canvas, l
     for eye in [render.Eye.Left, render.Eye.Right, render.Eye.Desktop] {
         r.begin_pass(render.Target { framebuffer: canvas.framebuffer, width: canvas.width, height: canvas.height, eye })
         r.set_warp(0.01, 1.0, 1.0)
-        r.draw_animation_or_image(.Primary, p, 1.0, 0.0, 0.3, .Primary, { _ => false }, { _ => p })
+        r.play([.Picture { picture: p, alpha: 1.0, origin: 0.0, zoom: 0.3, slot: .Primary }])
         r.draw_spiral(0.1, 60, 3)
         r.layout_subtext(4, lines, render.scene.shape)
         r.draw_subtext(0.5, 0.2)
@@ -436,25 +453,26 @@ fn warm(mut r: render.Renderer, p: core.Picture, canvas: render.Canvas, lines: [
 }
 
 test "a settled frame allocates nothing" {
-    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall, render.scene.Where } {
         let s = open()?
+        defer close(move s)
         atlas(mut s)?
         let p = core.Picture { id: 1, width: 64, height: 64 }
-        send(mut s, p, 0)?
+        send(mut s, p, 0)
         let lines = render.scene.lines()
         warm(mut s.r, p, s.canvas, lines)
         whole_frame(mut s.r, p, s.canvas, lines)
         assert s.r.missing == 0 && stage.Gl11.get_error() == 0
-        close(move s)
     } }
 }
 
 test "recorded commands draw what direct calls do" {
-    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall, render.scene.Where } {
         let s = open()?
+        defer close(move s)
         atlas(mut s)?
         let p = core.Picture { id: 1, width: 64, height: 48 }
-        send(mut s, p, 1)?
+        send(mut s, p, 1)
         let commands: Vec<render.Command> = [
             .Warp { amp: 0.02, wavelength: 0.5, speed: 1.0 }
             .Picture { picture: p, alpha: 0.8, origin: 0.0, zoom: 0.4, slot: .Primary }
@@ -482,20 +500,19 @@ test "recorded commands draw what direct calls do" {
             assert s.r.layers.len() == (if recorded { 1 } else { 0 })
         }
         assert lit(shown[0]) && differ(shown[0], shown[1]) == (0, 0) && s.r.missing == 0
-        close(move s)
     } }
 }
 
 test "a screenshot is opaque" {
-    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall } {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall, render.scene.Where } {
         let s = open()?
+        defer close(move s)
         let p = core.Picture { id: 1, width: 64, height: 64 }
-        send(mut s, p, 0)?
+        send(mut s, p, 0)
         s.r.begin_frame(0.0)
         s.r.begin_pass(target(s, .Desktop))
         s.r.draw_picture(p, 0.5, 0.0, 0.0)
         let got = frame(s)
         for i in 0..got.len() / 4 { assert got[i * 4 + 3] == 255 }
-        close(move s)
     } }
 }

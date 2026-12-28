@@ -1,40 +1,47 @@
 /// The theme bank: what is on screen, what comes next, and getting it off the disk in time.
 ///
-/// `Bank` decides and never waits: every call is bookkeeping in memory. `Loader` reads and decodes on threads of its own. A
-/// player holds one of each and gives them a turn in every frame:
+/// `Bank` decides and never waits: every call is bookkeeping in memory. `Loader` reads and decodes on threads of its own.
+/// `render.carry` sends pictures to the graphics card on another. A player gives each its turn in every frame:
 ///
-///     let bank = themes.Bank.new(themes.Options { root, width, height, memory: themes.Memory.of(themes.ram()), seed })
 ///     let loader = themes.Loader.start()?
-///     loop {
-///         bank.apply(update)                     // whenever show.Folder.poll gave one
-///         bank.update(elapsed_ns)                // real time since the last frame, paused or not
-///         loader.turn(mut bank)
-///         bank.advance_frames()                  // before or after each content tick; not while paused
-///         // the pattern's tick and render: get_image, get_animation, get_text and so on
-///         bank.drops(held, mut ids)              // textures to delete; see below
-///         while spare_time && bank.piece(most) is .Some(p) { .. ; bank.placed(p) }
-///         // draw
+///     let bank = themes.Bank.new(themes.Options { root, width, height, memory: themes.Memory.of(themes.ram()), seed })
+///     let porter = render.Porter.new()
+///     let r = render.Renderer.new(gl, porter)?
+///     themes.hurry()                             // the frame loop goes before the threads that decode
+///     scope {
+///         let carrier = fork { render.carry(orders, answers) }    // `porter.orders()` and `porter.answers()`
+///         loop {
+///             bank.apply(update)                 // whenever show.Folder.poll gave one
+///             r.trade(porter, mut bank)          // what has arrived, and what is to go next
+///             bank.update(elapsed_ns)            // real time since the last frame, paused or not
+///             // every tick of the pattern, which asks the bank by `core.Bank`, and then `bank.tick()`
+///             loader.turn(mut bank)
+///             // the pattern draws; `held` are the pictures it still shows
+///             bank.drops(held, mut gone)
+///             for id in gone { r.drop(id) }
+///             r.trade(porter, mut bank)
+///             // draw and present
+///         }
+///         porter.close()
+///         std.tasks.Task.join_ok(move carrier)
 ///     }
-///     loader.close()
+///     r.close(move porter, mut bank)             // gives back every piece it was lent
+///     loader.close(move bank)
 ///
-/// The threads that decode films run at normal priority and the one for pictures below it, so give the frame loop's thread a
-/// higher one: a small computer may have fewer cores than there are threads.
+/// Another folder in the same window: `r.reclaim(porter, mut bank)` in each frame until it is true, then
+/// `loader.close(move bank, 0)`, and a new loader and bank with `Options.after` at the old one's `last_id`. `package joined` is
+/// a whole program of this kind.
 ///
-/// A program that makes a film instead of playing one waits while `bank.hungry()`: `loader.wait(ms)`, then the same turn again
-/// with no time passed.
+/// A program that makes a film instead of playing one sets `Options.film` and waits while `bank.hungry()`: `loader.wait(ms)`,
+/// then the same turn again with no time passed.
 ///
 /// # Handing pictures to the graphics card
 ///
-/// `piece(most)` lends the next rows to send, at most `most` bytes and at least one row. `first_row` 0 is a new picture, whose
-/// texture is made then, RGBA8 and `picture.width` by `picture.height`. The rows are `bytes` bytes at address `at`, tightly
-/// packed, top row first. Another thread may read them. `placed(piece)` says that they have been copied out and that the
-/// graphics card has been told to put them in the texture; every piece must come to that, even if its texture has been
-/// dropped meanwhile, for the memory stays with the renderer until then. Pieces of different pictures may alternate.
-///
-/// Ask for pieces in the time a frame has left, and stop when it is up. A picture is offered to the pattern only from the
-/// `update` after its last piece was placed, so nothing drawn is ever still on its way, and a frame with no time to spare
-/// costs nothing but a later picture. Send at least one piece in every frame, or a computer that is always busy would never
-/// get to a new picture at all.
+/// The bank is a `core.Lender`. `piece` lends the address of the next rows to send and `placed` takes them back, so pixels are
+/// copied once, by whoever sends them. The memory stays as it is until every piece of it is back, whatever has become of the
+/// picture; a `core.Piece` is linear and cannot be lost, and `Loader.close` cannot be called, and nothing freed, while one is
+/// out. A picture is offered to the pattern only from the `update` after its last piece came back, so nothing drawn is ever
+/// still on its way, and a frame with no time to spare costs nothing but a later picture.
 ///
 /// `drops(held, mut out)` adds the ids of textures nobody can ask for any more, a few in each call. `held` are the pictures the
 /// pattern's registers still show; those stay until they are let go.
@@ -42,24 +49,25 @@
 /// # What is loaded
 ///
 /// Two themes are on screen, the primary and the alternate, and a third is made ready. Each holds a bounded number of pictures,
-/// at most `MOST_PICTURES`, one of which is replaced every 1.3 seconds once it has been seen, in an order that goes through the whole folder before
-/// any returns. Each also has a clip, and another ready to follow it. What a theme inherits is drawn, and loaded, by the weight
-/// of the folder it comes from and not by how many files that has.
+/// at most `MOST_PICTURES`, one of which is replaced every 1.3 seconds once it has been seen, in an order that goes through the
+/// whole folder before any returns. Each also has a clip, and another ready to follow it. What a theme inherits is drawn, and
+/// loaded, by the weight of the folder it comes from and not by how many files that has; its phrases likewise.
 ///
 /// `Options.memory` bounds the pixels on the graphics card and, apart from it, those in main memory. A picture is decoded no
-/// larger than the screen can show at this zoom, and smaller only if too few would fit. A clip that fits in its share is
-/// decoded once and loops from the graphics card; a longer one is decoded as it plays, a few frames ahead.
+/// larger than the screen can show at this zoom, and smaller only if too few would fit. A clip is decoded no larger than the
+/// screen; one that fits in its share is decoded once and loops from the graphics card, and a longer one is decoded as it
+/// plays, a few frames ahead. Where frames cannot be sent in time, later clips are halved, but not below 1920x1080.
 ///
 /// # Spacing
 ///
 /// A picture, a clip or a phrase waits until 16 others from its theme have been shown, or three quarters of them if there are
-/// fewer: of the pictures, those in memory. A line `drift down | sinking | going under` is one phrase in three wordings.
+/// fewer: of the pictures, those in memory. Words that the show pins come whole and in order, from the first.
 ///
 /// # Changing themes
 ///
-/// `ask_for_themes` is what a pattern's `themes` step does today: nothing before the pair has been on for `theme_seconds`, and
-/// then a refusal one time in four. For a pattern that is to decide by itself: `theme_age`, `can_change_themes` and
-/// `change_themes`, which goes whenever the next theme is ready.
+/// When is for the caller to say; `engine` does. `change_themes` brings the next pair in at once if it is ready, and says so if
+/// it is still loading or there is no other. The theme after that is never the one just picked, if there is another. What is on
+/// screen stays until its own next cut: a clip until `change_film`, and a picture as long as it is held.
 ///
 /// # Changes while it plays
 ///
@@ -80,6 +88,9 @@ pub struct Options {
     pub seed: u64
     /// Picture ids start after this. A bank that takes another's place in the same renderer passes the old one's `last_id`.
     pub after: u64 = 0
+    /// For a program that makes a film. The bank then takes one step only when the one before is done, so that the same show and
+    /// seed give the same film however fast the computer is; see `hungry`. A player would lose time by it.
+    pub film: bool = false
 }
 
 /// Most bytes of pixels to hold: on the graphics card, and in main memory on their way there. A decoder's own workings come
@@ -94,15 +105,11 @@ priv const MB: u64 = 1_048_576
 pub fn Memory.of(ram: u64, video: u64 = 0) -> Memory {
     let graphics = std.num.clamp(ram / 12, 96 * MB, 768 * MB)
     if video > 0 { graphics = std.num.max(std.num.min(graphics, video / 2), 96 * MB) }
-    Memory { graphics, main: std.num.clamp(ram / 48, 32 * MB, 128 * MB) }
+    Memory { graphics, main: std.num.clamp(ram / 32, 48 * MB, 256 * MB) }
 }
 
 /// Pictures a theme holds at once, if there is room.
 pub const MOST_PICTURES: u64 = 24
-
-/// Rows to send to the graphics card. See the top of the package.
-@derive(Copy)
-pub struct Piece { pub picture: core.Picture, pub first_row: u32, pub rows: u32, pub at: u64, pub bytes: u64 }
 
 /// A decoded picture, lent by the thread that decoded it: RGBA8, top row first, `width * height * 4` bytes at address `at`.
 @derive(Copy, bind.Pack)

@@ -255,24 +255,11 @@ test "charstrings run hints, subroutines, curves and flex" {
     assert flex.len() == 3 && flex[2] is .Cubic(_, _, p) && p.x == 60.0 && p.y == 0.0
 }
 
-priv fn session_with(fonts: Vec<str>) -> core.Session {
-    let s = core.Session {
-        playlist: std.OrderedMap.new(),
-        program_map: std.OrderedMap.new(),
-        theme_map: std.OrderedMap.new(),
-        variable_map: std.OrderedMap.new(),
-    }
-    s.theme_map.insert("t", core.Theme {
-        image_path: [], animation_path: [], font_path: fonts.clone(), text_line: [], audio_path: [],
-    })
-    s
-}
-
 test "the cache reuses and drops the least recently used font" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/root")?
         for name in ["a.ttf", "b.ttf", "c.ttf"] { std.sys.Fs.write("/root/$name", toy_font())? }
-        let c = FontCache.new("/root", session_with(["a.ttf", "b.ttf", "a.ttf", "c.ttf"]), 600, 2)
+        let c = FontCache.new("/root", ["a.ttf", "b.ttf", "a.ttf", "c.ttf"], 600, 2)
         assert c.large == 200 && c.small == 50
         assert c.fonts.len() == 2 && c.fonts[0].path == "b.ttf" && c.evicted.is_empty() && c.jobs.is_empty()
         while !c.idle() { work(mut c) }

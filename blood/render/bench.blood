@@ -1,4 +1,5 @@
-/// CPU time to draw a frame the C++'s way and this package's way, and what a large new picture costs. Hidden window.
+/// CPU time to draw a frame the C++'s way and this package's way. Hidden window. What arriving pictures cost is measured
+/// together with the theme bank, in `joined`.
 ///
 ///     blood build render.bench.main -o render-bench.exe
 namespace render.bench
@@ -55,12 +56,24 @@ fn theirs(c: render.reference.Cpp, t: render.Target, texture: u32, atlas: u32, p
     }
 }
 
-fn run() needs { stage.Win32, stage.Gl11, stage.GlCall, std.sys.Stdio } fails { stage.Error, render.BadUpload } {
+fn finish(move r: render.Renderer, move porter: render.Porter) needs { stage.Gl11, stage.GlCall } {
+    let none = render.scene.Shelf.new()
+    porter.close()
+    r.close(move porter, mut none)
+}
+
+fn run() needs { stage.Win32, stage.Gl11, stage.GlCall, std.sys.Stdio, render.scene.Where } fails { stage.Error, render.BadUpload } {
     let window = stage.open_window(c"trance render bench", 64, 64)?
+    defer stage.close_window(window)
     let gl = stage.load_gl()?
-    let r = render.Renderer.new(gl)?
+    let porter = render.Porter.new()
+    let r = render.Renderer.new(gl, porter) catch { e => {
+        porter.drop()
+        fail e
+    } }
+    defer finish(move r, move porter)
     r.style = render.scene.style()
-    let .Some(canvas) = r.canvas(WIDE, HIGH) else { fail .Context }
+    let canvas = r.canvas(WIDE, HIGH) ?? render.Canvas { framebuffer: 0, texture: 0, width: WIDE, height: HIGH }
     let t = render.Target { framebuffer: canvas.framebuffer, width: WIDE, height: HIGH }
     let p = core.Picture { id: 1, width: 1024, height: 1024 }
     let staging = gl.buffer()
@@ -68,7 +81,7 @@ fn run() needs { stage.Win32, stage.Gl11, stage.GlCall, std.sys.Stdio } fails { 
     gl.write_rows(staging, 0, p.width, p.height, stage.RGBA, render.scene.pixels(p.width, p.height, 1))
     let atlas = gl.texture(256, 256, false)
     gl.write_rows(staging, 0, 256, 256, stage.RGBA, render.scene.atlas_rgba())
-    r.apply(.Upload { picture: p, rgba: render.scene.pixels(p.width, p.height, 1) })?
+    render.scene.put(mut r, porter, p, render.scene.pixels(p.width, p.height, 1))
     r.set_atlas(render.Atlas { id: 1, size: 256, w: 256, h: 256 }, render.scene.atlas())?
     let c = render.reference.Cpp.new(gl, r.style, t)?
     let lines = render.scene.lines()
@@ -106,49 +119,11 @@ fn run() needs { stage.Win32, stage.Gl11, stage.GlCall, std.sys.Stdio } fails { 
         say("${scene.0}, ours   ", mut after, mut after_all)
     }
 
-    // A 4K picture arrives while the same scene plays.
-    let big = core.Picture { id: 2, width: 3840, height: 2160 }
-    let pixels = render.scene.pixels(big.width, big.height, 1)
-    let before: Vec<u64> = []
-    let after: Vec<u64> = []
-    let arrive: Vec<u64> = []
-    for i in 0..12u64 {
-        stage.Gl11.finish()
-        let a = std.perf.now_ns()
-        let whole = gl.texture(1, 1, false)
-        stage.Gl11.tex_image(0x0DE1, 0, stage.RGBA.to_i32(), 3840, 2160, 0, stage.RGBA, stage.UNSIGNED_BYTE, .Some(pixels))
-        theirs(c, t, texture, atlas, p, scenes[3].1, lines)
-        before.push(std.perf.now_ns() - a)
-        gl.drop_texture(whole)
-        let copy = pixels.clone()
-        stage.Gl11.finish()
-        let start = std.perf.now_ns()
-        r.apply(.Upload { picture: big, rgba: copy })?
-        ours(mut r, t, p, scenes[3].1, lines)
-        arrive.push(std.perf.now_ns() - start)
-        while r.uploads_waiting() > 0 {
-            stage.Gl11.finish()
-            let b = std.perf.now_ns()
-            ours(mut r, t, p, scenes[3].1, lines)
-            after.push(std.perf.now_ns() - b)
-        }
-        r.apply(.Drop { id: 2 })?
-    }
-    for (name, v) in [("4K picture arriving, C++ way", before), ("4K picture arriving, ours, first frame", arrive), ("4K picture arriving, ours, later frames", after)] {
-        let worst: u64 = 0
-        for x in v { worst = std.num.max(worst, x) }
-        let sorted = v.clone()
-        std.sys.Stdio.eprintln("$name: ${middle(mut sorted).to_f64() / 1000.0} us median, ${worst.to_f64() / 1000.0} us worst of ${v.len()}")
-    }
     r.drop_canvas(canvas)
-    r.close()
-    stage.close_window(window)
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
-    let args = std.os.args()
-    provide { std.Unsafe } { provide { stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, render.steady.Timer, std.tasks.PoolTasks } {
-        if args.len() > 0 && args[0] == "steady" { return render.steady.run(if args.len() > 1 { std.num.parse_u64(args[1]) ?? 180 } else { 180 }) }
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { std.Unsafe } { provide { stage.Win32, stage.WglCall, stage.Gl11, stage.GlCall, render.scene.Where } {
         try {
             run()?
             0

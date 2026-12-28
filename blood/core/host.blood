@@ -7,12 +7,34 @@ namespace core
 @derive(Copy, Eq)
 pub struct Picture { pub id: u64 = 0, pub width: u32 = 0, pub height: u32 = 0 }
 
-/// A pick, and whether it came from the lane's current theme rather than its last-good fallback.
-@derive(Copy, Eq)
-pub struct Pick { pub picture: Picture, pub current: bool }
+/// Rows of a picture on their way to the graphics card: `bytes` bytes at address `at`, RGBA8, tightly packed, top row first.
+@derive(Copy)
+pub struct Rows { pub picture: Picture, pub first_row: u32, pub rows: u32, pub at: u64, pub bytes: u64 }
 
-/// Texture traffic from `themes` to `render`, drained in order once per frame. RGBA8, top row first.
-pub enum TextureOp { Upload { picture: Picture, rgba: Vec<u8> }, Drop { id: u64 } }
+/// Rows that are lent. Linear: whoever has it must give it back to the lender, so a program that closes the lender while
+/// somebody may still be copying from it does not compile.
+pub linear struct Piece { priv lent: Rows }
+
+pub fn Piece.lend(lent: Rows) -> Piece { Piece { lent } }
+
+pub fn Piece.rows(p: Piece) -> Rows { p.lent }
+
+/// For the lender alone, when it has the piece back.
+pub fn Piece.end(move p: Piece) -> Rows {
+    let Piece { lent } = move p
+    lent
+}
+
+/// Where a renderer gets its pictures: the theme bank, or a test.
+pub trait Lender {
+    /// The next rows to send, at most `most` bytes but at least a row. Those of one picture come in order, from `first_row` 0,
+    /// for which the texture is made; pieces of different pictures may alternate. Another thread may read them.
+    fn piece(mut l: Self, most: u64) -> Option<Piece>
+    /// The rows have been copied, and the graphics card has been told to put them in the texture if there still is one.
+    fn placed(mut l: Self, move p: Piece)
+    /// Bytes of pictures that are not on the graphics card yet.
+    fn waiting(l: Self) -> u64
+}
 
 /// Where the next picture, movie or word comes from. `alternate` is theme 2.
 ///
@@ -49,4 +71,34 @@ pub trait Draw {
     fn mutations_enabled(h: Self) -> bool
     /// Playback time this frame covers, in 60 Hz reference frames. 0 when paused and on later passes.
     fn mutation_frames(h: Self) -> f64
+}
+
+/// What a phrase is for: the large words, a small one anywhere, or the rows behind the pictures.
+@derive(Copy, Eq)
+pub enum Use { Title, Caption, Rows }
+
+/// What came of asking for the next themes. `Loading`: they are not ready yet. `Alone`: there is no other to change to.
+@derive(Copy, Eq)
+pub enum Turned { Changed, Loading, Alone }
+
+/// Where pictures, films, words and fonts come from: the theme bank, or a test. `second` is theme 2. No call may wait, and none
+/// allocates once things have settled.
+pub trait Bank {
+    /// The next picture; the empty one if there is nothing yet, and then what is on screen should stay.
+    fn image(mut b: Self, second: bool) -> Picture
+    /// The next film, from the next cut on. Until then the one that is on goes on, even if its theme has gone.
+    fn change_film(mut b: Self, second: bool)
+    /// What to draw now for a `picture` that `image` gave: with `moves`, the frame of that side's film, if there is one. If the
+    /// picture was itself a frame of a film, because its theme has nothing else, the frame that film is at. Or else itself.
+    fn frame(mut b: Self, picture: Picture, second: bool, moves: bool) -> Picture
+    /// Adds a phrase to `out`, or nothing if there is none. Words that the show pins come whole and in turn: a title takes the
+    /// next, and the others repeat it. A line break is where a long phrase is broken on screen.
+    fn phrase(mut b: Self, second: bool, use_: Use, mut out: str)
+    /// Adds the path of a font of theme 1, or nothing before there is a theme.
+    fn font(mut b: Self, mut out: str)
+    /// Brings in the next themes, if they are loaded. What is on screen stays: a picture as long as it is reported as held, and
+    /// a film until `change_film`.
+    fn change_themes(mut b: Self) -> Turned
+    /// A tick of content has passed.
+    fn tick(mut b: Self)
 }

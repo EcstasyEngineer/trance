@@ -2,7 +2,7 @@
 /// `std.sys.Fs`; everything else is pure.
 Package {
     name: "glyphs"
-    deps: [Dep { name: "core" }]
+    deps: []
     caps: []
     test_caps: [.Fs]
 }

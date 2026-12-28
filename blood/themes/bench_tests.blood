@@ -28,21 +28,21 @@ pub fn bench_idle_frame(mut b: std.perf.Bencher) -> u64 {
 pub fn bench_pick_picture(mut b: std.perf.Bencher) -> u64 {
     let (k, _) = loaded(false)
     let sum: u64 = 0
-    while b.step() { sum += k.get_image(false).picture.id }
+    while b.step() { sum += k.get_image(false).id }
     sum
 }
 
 pub fn bench_pick_phrase(mut b: std.perf.Bencher) -> u64 {
     let (k, _) = loaded(false)
     let sum: u64 = 0
-    while b.step() { sum += k.get_text(false, true).len() }
+    while b.step() { sum += say(mut k, false, .Title).len() }
     sum
 }
 
 pub fn bench_clip_frame(mut b: std.perf.Bencher) -> u64 {
     let (k, _) = loaded(true)
     let sum: u64 = 0
-    while b.step() { sum += k.get_animation(false).id }
+    while b.step() { sum += k.film_frame(0).id }
     sum
 }
 
