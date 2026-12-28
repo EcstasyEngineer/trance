@@ -1,0 +1,136 @@
+/// Reads a film through Windows' decoders, to check what was written.
+namespace mp4
+
+pub shareable extern service Back {
+    priv fn reader(@ptr path: [u16], attributes: u64, mut out: u64) -> i32 = "MFCreateSourceReaderFromURL"
+    priv fn take_bytes(@ptr mut to: [u8], from: u64, bytes: u64) = "RtlMoveMemory"
+    priv fn take_floats(@ptr mut to: [f32], from: u64, bytes: u64) = "RtlMoveMemory"
+
+    @indirect priv fn get_u32(fp: u64, this: u64, key: Guid, mut out: u32) -> i32
+    @indirect priv fn get_u64(fp: u64, this: u64, key: Guid, mut out: u64) -> i32
+    @indirect priv fn get_type(fp: u64, this: u64, stream: u32, mut out: u64) -> i32
+    @indirect priv fn set_type(fp: u64, this: u64, stream: u32, reserved: u64, kind: u64) -> i32
+    @indirect priv fn next(fp: u64, this: u64, stream: u32, control: u32, actual: u64, mut flags: u32, mut time: u64, mut sample: u64) -> i32
+    @indirect priv fn contiguous(fp: u64, this: u64, mut out: u64) -> i32
+    @indirect priv fn lock(fp: u64, this: u64, mut data: u64, capacity: u64, mut used: u32) -> i32
+}
+
+/// The averages over the middle of a picture, and when it is due.
+@derive(Copy)
+priv struct Picture { time: u64, width: u64, height: u64, y: f64, u: f64, v: f64 }
+
+priv const FIRST_VIDEO: u32 = 0xFFFF_FFFC
+priv const FIRST_AUDIO: u32 = 0xFFFF_FFFD
+priv const FLOAT: u32 = 3
+/// An error or the end.
+priv const STOP: u32 = 3
+priv const TYPE_CHANGED: u32 = 0x20
+priv const READER_GET_TYPE: u64 = 6
+priv const READER_SET_TYPE: u64 = 7
+priv const READER_NEXT: u64 = 9
+priv const GET_U32: u64 = 7
+priv const GET_U64: u64 = 8
+priv const SAMPLE_CONTIGUOUS: u64 = 41
+
+/// Shows each picture in turn, then answers with all the sound, both ears together, and its rate, if it should have any.
+priv fn read(path: str, with_sound: bool, show: Picture -> ()) -> (Vec<f32>, u64) needs { Win, Back } fails { Error } {
+    let cookie = start_media()?
+    defer stop_media(cookie)
+    let reader: u64 = 0
+    check(Back.reader(std.sys.to_win32_wide_path(path), 0, mut reader))?
+    defer release(reader)
+    let video = decode_as(reader, FIRST_VIDEO, VIDEO, NV12)?
+    defer release(video)
+    let size = frame_size(video)?
+    let laid = size
+    let bytes: Vec<u8> = []
+    loop {
+        let (flags, time, buffer) = next(reader, FIRST_VIDEO)?
+        if flags & TYPE_CHANGED != 0 {
+            let now: u64 = 0
+            check(Back.get_type(method(reader, READER_GET_TYPE), reader, FIRST_VIDEO, mut now))?
+            defer release(now)
+            laid = frame_size(now)?
+        }
+        if buffer != 0 {
+            let data: u64 = 0
+            let used: u32 = 0
+            check(Back.lock(method(buffer, 3), buffer, mut data, 0, mut used))?
+            if bytes.len() != used { bytes = Vec.filled(used.to_u64(), 0) }
+            Back.take_bytes(mut bytes, data, used.to_u64())
+            release(buffer)
+            show(middle(bytes, time, size, laid))
+        }
+        if flags & STOP != 0 { break }
+    }
+    let sound: Vec<f32> = []
+    if !with_sound { return (sound, 0) }
+    let audio = decode_as(reader, FIRST_AUDIO, AUDIO, FLOAT)?
+    defer release(audio)
+    let rate: u32 = 0
+    check(Back.get_u32(method(audio, GET_U32), audio, SAMPLE_RATE, mut rate))?
+    let some: Vec<f32> = []
+    loop {
+        let (flags, _, buffer) = next(reader, FIRST_AUDIO)?
+        if buffer != 0 {
+            let data: u64 = 0
+            let used: u32 = 0
+            check(Back.lock(method(buffer, 3), buffer, mut data, 0, mut used))?
+            if some.len() * 4 != used { some = Vec.filled(used.to_u64() / 4, 0.0) }
+            Back.take_floats(mut some, data, used.to_u64())
+            release(buffer)
+            for x in some { sound.push(x) }
+        }
+        if flags & STOP != 0 { break }
+    }
+    (sound, rate.to_u64())
+}
+
+/// Puts a decoder behind `stream` and answers what it gives.
+priv fn decode_as(reader: u64, stream: u32, major: u32, sub: u32) -> u64 needs { Win, Back } fails { Error } {
+    let want = media_type(major, sub)?
+    defer release(want)
+    check(Back.set_type(method(reader, READER_SET_TYPE), reader, stream, 0, want))?
+    let got: u64 = 0
+    check(Back.get_type(method(reader, READER_GET_TYPE), reader, stream, mut got))?
+    got
+}
+
+priv fn frame_size(kind: u64) -> (u64, u64) needs { Win, Back } fails { Error } {
+    let size: u64 = 0
+    check(Back.get_u64(method(kind, GET_U64), kind, FRAME_SIZE, mut size))?
+    (size >> 32, size & 0xFFFF_FFFF)
+}
+
+/// What the reader has to say, and the next sample's time and memory, if it has any.
+priv fn next(reader: u64, stream: u32) -> (u32, u64, u64) needs { Win, Back } fails { Error } {
+    let flags: u32 = 0
+    let time: u64 = 0
+    let sample: u64 = 0
+    check(Back.next(method(reader, READER_NEXT), reader, stream, 0, 0, mut flags, mut time, mut sample))?
+    if sample == 0 { return (flags, 0, 0) }
+    defer release(sample)
+    let buffer: u64 = 0
+    check(Back.contiguous(method(sample, SAMPLE_CONTIGUOUS), sample, mut buffer))?
+    (flags, time, buffer)
+}
+
+/// `size` is the picture's and `laid` that of the memory it came in, which decoders round up. The stripes lie further down.
+priv fn middle(nv12: [u8], time: u64, size: (u64, u64), laid: (u64, u64)) -> Picture {
+    let (width, height) = size
+    let y: u64 = 0
+    let u: u64 = 0
+    let v: u64 = 0
+    for row in height / 4..height / 2 {
+        for x in width / 4..width * 3 / 4 { y += nv12[row * laid.0 + x].to_u64() }
+    }
+    for row in height / 8..height / 4 {
+        for x in width / 8..width * 3 / 8 {
+            u += nv12[(laid.1 + row) * laid.0 + x * 2].to_u64()
+            v += nv12[(laid.1 + row) * laid.0 + x * 2 + 1].to_u64()
+        }
+    }
+    let n = ((height / 2 - height / 4) * (width * 3 / 4 - width / 4)).to_f64()
+    let c = ((height / 4 - height / 8) * (width * 3 / 8 - width / 8)).to_f64()
+    Picture { time, width, height, y: y.to_f64() / n, u: u.to_f64() / c, v: v.to_f64() / c }
+}

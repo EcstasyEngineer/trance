@@ -1,0 +1,58 @@
+namespace mp4.convert
+
+priv fn noise(n: u64, seed: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let s = seed * 2 + 1
+    for _ in 0..n {
+        s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        // Mostly extremes, where rounding and overflow would show.
+        let b = (s >> 56).to_u8()
+        out.push(if b < 80 { 0 } else if b > 175 { 255 } else { b })
+    }
+    out
+}
+
+priv fn y_of(p: [u8]) -> f64 { (0.2126 * p[0].to_f64() + 0.7152 * p[1].to_f64() + 0.0722 * p[2].to_f64()) / 255.0 }
+
+test "luma is the BT.709 formula, rounded" (seed: u64) {
+    let w = 1 + seed * 37
+    let px = noise(w * 4, seed)
+    let out: Vec<u8> = Vec.filled(w, 0)
+    luma(px, mut out)
+    for i in 0..w { assert (16.0 + 219.0 * y_of(px[i * 4..]) - out[i].to_f64()).abs() < 0.51 }
+}
+
+test "chroma is the BT.709 formula at the left pixel of each pair" (seed: u64) {
+    let w = 1 + seed * 37
+    let top = noise(w * 4, seed)
+    let low = noise(w * 4, seed + 100)
+    let out: Vec<u8> = Vec.filled(w + 1, 0)
+    chroma(top, low, mut out)
+    for k in 0..(w + 1) / 2 {
+        let u = 0.0
+        let v = 0.0
+        for row in 0..2u64 {
+            let px = if row == 0 { top.view_of() } else { low.view_of() }
+            for d in 0..3u64 {
+                let at = std.num.min(std.num.max(k * 2 + d, 1) - 1, w - 1) * 4
+                let weight = if d == 1 { 0.25 } else { 0.125 }
+                let y = y_of(px[at..])
+                u += weight * (px[at + 2].to_f64() / 255.0 - y) / 1.8556
+                v += weight * (px[at].to_f64() / 255.0 - y) / 1.5748
+            }
+        }
+        assert (128.0 + 224.0 * u - out[k * 2].to_f64()).abs() < 0.52
+        assert (128.0 + 224.0 * v - out[k * 2 + 1].to_f64()).abs() < 0.52
+    }
+}
+
+test "greys carry no colour, and black and white meet the limits" {
+    let px: Vec<u8> = []
+    for i in 0..256u64 { for _ in 0..4u64 { px.push(i.to_u8()) } }
+    let y: Vec<u8> = Vec.filled(256, 0)
+    let uv: Vec<u8> = Vec.filled(256, 0)
+    luma(px, mut y)
+    chroma(px, px, mut uv)
+    assert y[0] == 16 && y[255] == 235
+    for b in uv { assert b == 128 }
+}

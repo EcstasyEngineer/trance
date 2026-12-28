@@ -1,0 +1,375 @@
+/// Writes an MP4 film: H.264 or HEVC pictures and AAC sound, through the encoders Windows and the graphics driver bring.
+///
+/// ```
+/// let m = mp4.open("show.mp4", mp4.Options { width: 1920, height: 1080, fps: 60 })?
+/// m.picture(rgba)?       // each in turn
+/// m.sound(samples)?      // interleaved stereo, about as far along as the pictures
+/// mp4.finish(move m)?    // or mp4.cancel(move m)
+/// ```
+///
+/// Until `finish` the film is `show.mp4.part`; a film already at `show.mp4` stays until the new one is whole.
+namespace mp4
+
+@derive(Copy, Eq, Show)
+pub enum Codec {
+    /// Plays everywhere.
+    H264
+    /// A little smaller, and fewer players take it. Not every computer can write it.
+    Hevc
+}
+
+@derive(Copy)
+pub struct Options {
+    /// An odd size is made even by repeating the last column or row, because neither codec can store it.
+    pub width: u32
+    pub height: u32
+    /// Pictures a second are `fps / per`: 60000 and 1001 for 59.94.
+    pub fps: u32
+    pub per: u32 = 1
+    /// How true every picture stays, 1 to 100, however fast they change; the file takes what space that needs.
+    pub quality: u32 = 80
+    /// Bits a second for the pictures on average, instead of `quality`. 0 is off.
+    pub bitrate: u32 = 0
+    /// 44100 or 48000. 0 is a film without sound.
+    pub sample_rate: u32 = 48000
+    pub codec: Codec = .H264
+    /// Use the graphics chip's encoder where there is one.
+    pub hardware: bool = true
+}
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// A size, rate or amount of data that makes no sense.
+    BadInput
+    /// The sound is over a second behind the pictures, and both have to go into the file side by side.
+    SoundBehind
+    /// The file cannot be made or replaced. `code` is Windows' error number.
+    CannotWrite { code: u32 }
+    DiskFull
+    /// No encoder here takes this codec at this size and rate.
+    NoEncoder { code: u32 }
+    /// Windows or the graphics driver gave up along the way.
+    Failed { code: u32 }
+}
+
+pub fn Error.text(e: Error) -> str {
+    match e {
+        .BadInput => "the film's size, rate or data makes no sense"
+        .SoundBehind => "the film's sound is over a second behind its pictures"
+        .CannotWrite { code } => "the film cannot be written there (Windows error $code)"
+        .DiskFull => "the disk is full"
+        .NoEncoder { code } => "this computer has no encoder for such a film (Windows error $code)"
+        .Failed { code } => "encoding failed (Windows error $code)"
+    }
+}
+
+/// A film being written. Linear, so that a program cannot forget to finish or cancel it. After an error, cancel it.
+pub linear struct Movie {
+    priv o: Options
+    /// The size as stored: even.
+    priv width: u64
+    priv height: u64
+    priv writer: u64
+    priv video: u32
+    priv audio: u32
+    priv cookie: u64
+    priv timer: u64
+    /// Memory for pictures on their way through the encoder, used in turn.
+    priv pool: Vec<Buffer> = []
+    priv next: u64 = 0
+    priv pictures: u64 = 0
+    /// Samples for each ear already handed over.
+    priv heard: u64 = 0
+    /// One row of each, converted here before it goes to the encoder's memory.
+    priv luma: Vec<u8>
+    priv chroma: Vec<u8>
+    /// Sound waiting to fill a block, and how much of it there is.
+    priv block: Vec<i16>
+    priv held: u64 = 0
+    priv part: Vec<u16>
+    priv path: Vec<u16>
+}
+
+/// Windows counts time in units of 100 ns.
+priv const SECOND: u64 = 10_000_000
+/// Samples handed over at a time, both ears together.
+priv const BLOCK: u64 = 8192
+/// Pictures under way at once. Fewer leave the encoder idle, more only take memory.
+priv const POOL: u64 = 4
+/// An encoder that keeps more than that to itself gets another after every two seconds of waiting, up to `MOST`. One that
+/// has not moved for `STUCK` has failed without saying so.
+priv const PATIENCE: u64 = 2_000_000_000
+priv const MOST: u64 = 12
+priv const STUCK: u64 = 20_000_000_000
+priv const TIMEOUT: u32 = 1460
+priv const LARGEST: u32 = 16384
+
+pub fn open(path: str, o: Options) -> Movie needs { Win } fails { Error } {
+    if o.width == 0 || o.height == 0 || o.width > LARGEST || o.height > LARGEST { fail .BadInput }
+    if o.fps == 0 || o.per == 0 || o.quality == 0 || o.quality > 100 { fail .BadInput }
+    if o.sample_rate != 0 && o.sample_rate != 44100 && o.sample_rate != 48000 { fail .BadInput }
+    let width = o.width + o.width % 2
+    let height = o.height + o.height % 2
+    let whole = std.sys.to_win32_wide_path(path)
+    let part = std.sys.to_win32_wide_path("$path.part")
+    may_replace(whole)?
+    may_write(part)?
+    let cookie = start_media()?
+    errdefer stop_media(cookie)
+    let (writer, video, audio) = begin(part, o, width, height)?
+    let timer = Win.timer(0, 0, PRECISE_TIMER, TIMER_ALL)
+    if timer == 0 { timer = Win.timer(0, 0, 0, TIMER_ALL) }
+    Movie {
+        o, width: width.to_u64(), height: height.to_u64(), writer, video, audio, cookie, timer
+        luma: Vec.filled(width.to_u64(), 0), chroma: Vec.filled(width.to_u64(), 0), block: Vec.filled(BLOCK, 0)
+        part, path: whole
+    }
+}
+
+/// The next picture: `width * height * 4` bytes, top row first. Alpha is ignored.
+pub fn Movie.picture(mut m: Movie, rgba: [u8]) needs { Win } fails { Error } {
+    let across = m.o.width.to_u64()
+    let down = m.o.height.to_u64()
+    let row = across * 4
+    if rgba.len() != row * down { fail .BadInput }
+    let b = m.room()?
+    let y: u64 = 0
+    while y < down {
+        let top = rgba[y * row..(y + 1) * row]
+        let low = if y + 1 < down { rgba[(y + 1) * row..(y + 2) * row] } else { top }
+        m.put_luma(b, y, top)
+        m.put_luma(b, y + 1, low)
+        mp4.convert.chroma(top, low, mut m.chroma)
+        Win.put_bytes(b.data + (m.height + y / 2) * m.width, m.chroma, m.width)
+        y += 2
+    }
+    m.show(b)?
+}
+
+/// The next picture as NV12, BT.709 in limited range: a byte of luma for every pixel, then a pair of chroma for every four.
+/// Rows follow each other without gaps, and an odd size is rounded up to even.
+pub fn Movie.picture_nv12(mut m: Movie, nv12: [u8]) needs { Win } fails { Error } {
+    if nv12.len() != m.width * m.height * 3 / 2 { fail .BadInput }
+    let b = m.room()?
+    Win.put_bytes(b.data, nv12, nv12.len())
+    m.show(b)?
+}
+
+/// The next stretch of sound, of any length: left and right in turn, -1 to 1. It may run ahead of the pictures, but not
+/// fall more than a second behind; give silence where there is none.
+pub fn Movie.sound(mut m: Movie, samples: [f32]) needs { Win } fails { Error } {
+    if m.o.sample_rate == 0 { fail .BadInput }
+    for x in samples {
+        let v = std.num.clamp(x, -1.0, 1.0) * 32767.0
+        m.block[m.held] = (if v < 0.0 { v - 0.5 } else { v + 0.5 }).to_i16()
+        m.held += 1
+        if m.held == BLOCK { m.send_sound()? }
+    }
+}
+
+/// Completes the file and gives it its name. If that name has become taken meanwhile, the whole film stays as `.part`.
+pub fn finish(move m: Movie) needs { Win } fails { Error } {
+    let end = try {
+        m.send_sound()?
+        check(Win.call(method(m.writer, WRITER_FINALIZE), m.writer))?
+    }
+    if end is .Err(e) {
+        cancel(move m)
+        fail e
+    }
+    let (part, path) = close(move m)
+    if Win.file_move(part, path, REPLACE) == 0 { fail .CannotWrite { code: Win.last_error() } }
+}
+
+/// Stops and removes what was written.
+pub fn cancel(move m: Movie) needs { Win } {
+    let (part, _) = close(move m)
+    let _ = Win.file_delete(part)
+}
+
+priv fn close(move m: Movie) -> (Vec<u16>, Vec<u16>) needs { Win } {
+    let Movie { writer, cookie, timer, pool, part, path, .. } = move m
+    release(writer)
+    for b in pool { release(b.this) }
+    if timer != 0 { let _ = Win.close_handle(timer) }
+    stop_media(cookie)
+    (part, path)
+}
+
+/// Refuses before any work is done what could not be put in place at the end: a folder, a file that is read-only, or one
+/// that is open elsewhere.
+priv fn may_replace(path: [u16]) needs { Win } fails { Error } {
+    let file = Win.file_open(path, FILE_WRITE | FILE_DELETE, 0, 0, OPEN_EXISTING, 0, 0)
+    if file != NO_FILE { let _ = Win.close_handle(file); return }
+    let code = Win.last_error()
+    if code != FILE_NOT_FOUND { fail .CannotWrite { code } }
+}
+
+/// Writes a little to see whether the disk takes it. Media Foundation would wait for ever on a disk that is already full.
+priv fn may_write(part: [u16]) needs { Win } fails { Error } {
+    let file = Win.file_open(part, FILE_WRITE, 0, 0, CREATE_ALWAYS, 0, 0)
+    if file == NO_FILE { fail .CannotWrite { code: Win.last_error() } }
+    let some: Vec<u8> = Vec.filled(65536, 0)
+    let done: u32 = 0
+    let good = Win.file_write(file, some, 65536, mut done, 0) != 0
+    let code = Win.last_error()
+    let _ = Win.close_handle(file)
+    if good { return }
+    let _ = Win.file_delete(part)
+    if code == DISK_FULL { fail .DiskFull }
+    fail .CannotWrite { code }
+}
+
+priv fn begin(part: [u16], o: Options, width: u32, height: u32) -> (u64, u32, u32) needs { Win } fails { Error } {
+    let first = try { start(part, o, width, height, o.hardware)? }
+    if first is .Ok(w) { return w }
+    // A driver may offer an encoder and then refuse the size or rate.
+    let again = try { start(part, o, width, height, false)? }
+    if again is .Ok(w) { return w }
+    let _ = Win.file_delete(part)
+    again?
+}
+
+priv fn start(part: [u16], o: Options, width: u32, height: u32, hardware: bool) -> (u64, u32, u32) needs { Win } fails { Error } {
+    let file: u64 = 0
+    let hr = Win.mf_file(READ_WRITE, REPLACE_FILE, 0, part, mut file)
+    if hr < 0 { fail .CannotWrite { code: plain(hr.to_u32()) } }
+    defer release(file)
+    let a = attributes()?
+    defer release(a)
+    if hardware { set(a, USE_HARDWARE, 1)? }
+    // `room` does the holding back: unlike the writer's own, it notices when nothing moves any more.
+    set(a, NO_HOLDING_BACK, 1)?
+    set_guid(a, CONTAINER, MPEG4)?
+    let writer: u64 = 0
+    check(Win.mf_writer(0, file, a, mut writer))?
+    errdefer release(writer)
+    let r = try {
+        let video = add_video(writer, o, width, height)?
+        let audio: u32 = 0
+        if o.sample_rate != 0 { audio = add_audio(writer, o.sample_rate)? }
+        check(Win.call(method(writer, WRITER_BEGIN), writer))?
+        (writer, video, audio)
+    }
+    if r is .Err(.Failed { code }) { fail .NoEncoder { code } }
+    r?
+}
+
+priv fn add_video(writer: u64, o: Options, width: u32, height: u32) -> u32 needs { Win } fails { Error } {
+    let out = video_type(if o.codec is .H264 { H264 } else { HEVC }, o, width, height)?
+    defer release(out)
+    // The encoders insist on a bitrate, and ignore it when asked for quality.
+    set(out, BITRATE, if o.bitrate != 0 { o.bitrate } else { 20_000_000 })?
+    set(out, PROFILE, if o.codec is .H264 { HIGH } else { MAIN })?
+    let input = video_type(NV12, o, width, height)?
+    defer release(input)
+    let how = attributes()?
+    defer release(how)
+    if o.bitrate != 0 {
+        set(how, RATE_CONTROL, BY_BITRATE)?
+    } else {
+        set(how, RATE_CONTROL, BY_QUALITY)?
+        set(how, QUALITY, o.quality)?
+    }
+    // Pictures stored out of order would start the film late: the file says nothing that lets a player make up for it.
+    set(how, B_PICTURES, 0)?
+    add(writer, out, input, how)?
+}
+
+/// Adds a stream stored as `out` and fed with `input`.
+priv fn add(writer: u64, out: u64, input: u64, how: u64) -> u32 needs { Win } fails { Error } {
+    let index: u32 = 0
+    check(Win.add_stream(method(writer, WRITER_ADD_STREAM), writer, out, mut index))?
+    check(Win.set_input(method(writer, WRITER_SET_INPUT), writer, index, input, how))?
+    index
+}
+
+priv fn video_type(sub: u32, o: Options, width: u32, height: u32) -> u64 needs { Win } fails { Error } {
+    let t = media_type(VIDEO, sub)?
+    errdefer release(t)
+    set_pair(t, FRAME_SIZE, width, height)?
+    set_pair(t, FRAME_RATE, o.fps, o.per)?
+    set_pair(t, PIXEL_SHAPE, 1, 1)?
+    // Whole pictures, not fields; BT.709 throughout; 16 to 235; chroma level with the left pixel.
+    for (key, value) in [(INTERLACE, 2u32), (PRIMARIES, 2), (TRANSFER, 5), (MATRIX, 1), (RANGE, 2), (SITING, 5)] {
+        set(t, key, value)?
+    }
+    t
+}
+
+priv fn add_audio(writer: u64, rate: u32) -> u32 needs { Win } fails { Error } {
+    let out = audio_type(AAC, rate, AAC_BYTES)?
+    defer release(out)
+    let input = audio_type(PCM, rate, rate * 4)?
+    defer release(input)
+    set(input, BLOCK_BYTES, 4)?
+    add(writer, out, input, 0)?
+}
+
+priv fn audio_type(sub: u32, rate: u32, bytes_a_second: u32) -> u64 needs { Win } fails { Error } {
+    let t = media_type(AUDIO, sub)?
+    errdefer release(t)
+    for (key, value) in [(SAMPLE_RATE, rate), (CHANNELS, 2), (SAMPLE_BITS, 16), (BYTES_A_SECOND, bytes_a_second)] {
+        set(t, key, value)?
+    }
+    t
+}
+
+/// When picture `n` begins: always worked out from the start, so nothing adds up.
+priv fn picture_time(o: Options, n: u64) -> u64 {
+    let scaled = n * o.per.to_u64()
+    let fps = o.fps.to_u64()
+    scaled / fps * SECOND + (scaled % fps * SECOND + fps / 2) / fps
+}
+
+/// Locked memory for the next picture, waiting for the encoder while it still has them all.
+priv fn Movie.room(mut m: Movie) -> Buffer needs { Win } fails { Error } {
+    let since: u64 = 0
+    while m.pool.len() == 0 || !idle(m.pool[m.next]) {
+        let now = std.perf.now_ns()
+        if since == 0 { since = now }
+        let more = now - since > PATIENCE && m.pool.len() < MOST
+        if m.pool.len() < POOL || more {
+            m.pool.push(buffer((m.width * m.height * 3 / 2).to_u32())?)
+            m.next = m.pool.len() - 1
+            break
+        }
+        if now - since > STUCK { fail .Failed { code: TIMEOUT } }
+        let due: i64 = -5000
+        let _ = Win.timer_set(m.timer, mut due, 0, 0, 0, 0)
+        let _ = Win.wait(m.timer, 20)
+    }
+    let b = m.pool[m.next]
+    m.next = (m.next + 1) % m.pool.len()
+    lock(mut b)?
+    b
+}
+
+priv fn Movie.put_luma(mut m: Movie, b: Buffer, y: u64, row: [u8]) needs { Win } {
+    let across = row.len() / 4
+    mp4.convert.luma(row, mut m.luma[..across])
+    if across < m.width { m.luma[across] = m.luma[across - 1] }
+    Win.put_bytes(b.data + y * m.width, m.luma, m.width)
+}
+
+priv fn Movie.show(mut m: Movie, b: Buffer) needs { Win } fails { Error } {
+    let from = picture_time(m.o, m.pictures)
+    let rate = m.o.sample_rate.to_u64()
+    // Further behind, Media Foundation stops taking pictures and waits for sound that would never come.
+    if rate != 0 && (m.heard + m.held / 2) * SECOND / rate + SECOND < from { fail .SoundBehind }
+    send(m.writer, m.video, b, from, picture_time(m.o, m.pictures + 1))?
+    m.pictures += 1
+}
+
+priv fn Movie.send_sound(mut m: Movie) needs { Win } fails { Error } {
+    let n = m.held / 2
+    m.held = 0
+    if n == 0 { return }
+    let b = buffer((n * 4).to_u32())?
+    defer release(b.this)
+    lock(mut b)?
+    Win.put_shorts(b.data, m.block, n * 4)
+    let rate = m.o.sample_rate.to_u64()
+    send(m.writer, m.audio, b, m.heard * SECOND / rate, (m.heard + n) * SECOND / rate)?
+    m.heard += n
+}

@@ -1,0 +1,161 @@
+/// RGBA to NV12: BT.709, limited range, chroma sited on the left as players expect.
+namespace mp4.convert
+
+// Weights of red, green and blue times 32768. Each row of chroma weights sums to nothing, so greys stay grey.
+priv const Y_R: i32 = 5983
+priv const Y_G: i32 = 20127
+priv const Y_B: i32 = 2032
+priv const U_R: i32 = -3298
+priv const U_G: i32 = -11094
+priv const U_B: i32 = 14392
+priv const V_R: i32 = 14392
+priv const V_G: i32 = -13072
+priv const V_B: i32 = -1320
+/// The offset of 16 and one half, for rounding.
+priv const Y_BASE: i32 = 540672
+/// The offset of 128 and one half. Chroma adds up eight weights, so it is shifted three further.
+priv const UV_BASE: i32 = 33685504
+
+/// Two 16-bit weights as one lane, for `madd`.
+priv fn pair(low: i32, high: i32) -> simd<i16, 16> {
+    let l = low.to_i16()
+    let h = high.to_i16()
+    std.simd.i16x16.from_array([l, h, l, h, l, h, l, h, l, h, l, h, l, h, l, h])
+}
+
+// The next three take a closure because Blood splices such a function into its caller even with `--opt z`, which ignores
+// `@inline(always)`. That makes the whole conversion four times as fast there.
+
+/// Weighs eight pixels of 16-bit red and blue, and green, into 32-bit lanes.
+@inline @overflow(wrap)
+priv fn weigh(
+    rb: simd<i16, 16>, g: simd<i16, 16>, for_rb: simd<i16, 16>, for_g: simd<i16, 16>, base: i32, shift: i32,
+    then: simd<i32, 8> -> (),
+) {
+    let sum = std.simd.i16x16.madd(rb, for_rb) + std.simd.i16x16.madd(g, for_g) + std.simd.i32x8.splat(base)
+    then(sum >> std.simd.i32x8.splat(shift))
+}
+
+/// Red and blue of the eight pixels at `at`, and green, whose odd lanes hold alpha.
+@inline @overflow(wrap)
+priv fn split(px: [u8], at: u64, then: (simd<i16, 16>, simd<i16, 16>) -> ()) {
+    let all = std.simd.i16x16.load(px, at)
+    let byte = std.simd.i16x16.splat(255)
+    then(all & byte, all >> std.simd.i16x16.splat(8) & byte)
+}
+
+/// The same from two rows, each pixel the sum of eight weights: twice itself and once each neighbour.
+@inline @overflow(wrap)
+priv fn blur(top: [u8], low: [u8], at: u64, then: (simd<i16, 16>, simd<i16, 16>) -> ()) {
+    let rb = std.simd.i16x16.splat(0)
+    let g = std.simd.i16x16.splat(0)
+    split(top, at) { a, b => rb = a; g = b }
+    split(low, at) { a, b => rb = rb + a; g = g + b }
+    rb = rb + rb
+    g = g + g
+    split(top, at - 4) { a, b => rb = rb + a; g = g + b }
+    split(low, at - 4) { a, b => rb = rb + a; g = g + b }
+    split(top, at + 4) { a, b => rb = rb + a; g = g + b }
+    split(low, at + 4) { a, b => rb = rb + a; g = g + b }
+    then(rb, g)
+}
+
+/// Rearranges the bytes of `out[x..x + 32]`: `order` within each half, then the two halves' runs of four side by side.
+@inline
+priv fn arrange(mut out: [u8], x: u64, order: simd<u8, 32>, then: simd<i32, 8> -> ()) {
+    std.simd.u8x32.store(std.simd.u8x32.swizzle(std.simd.u8x32.load(out, x), order), mut out, x)
+    let a = std.simd.i32x8.to_array(std.simd.i32x8.load(out, x))
+    then(std.simd.i32x8.from_array([a[0], a[4], a[1], a[5], a[2], a[6], a[3], a[7]]))
+}
+
+/// Bytes 0 4 8 12, then 2 6 10 14, 1 5 9 13 and 3 7 11 15.
+priv const GATHER: [u8; 32] = [
+    0, 4, 8, 12, 2, 6, 10, 14, 1, 5, 9, 13, 3, 7, 11, 15, 0, 4, 8, 12, 2, 6, 10, 14, 1, 5, 9, 13, 3, 7, 11, 15,
+]
+
+/// The luma of one row.
+@inline(never) @overflow(wrap)
+pub fn luma(px: [u8], mut out: [u8]) {
+    let w = out.len()
+    let gather = std.simd.u8x32.from_array(GATHER)
+    let for_rb = pair(Y_R, Y_B)
+    let for_g = pair(Y_G, 0)
+    let x: u64 = 0
+    while x + 32 <= w {
+        // Pixels 0 to 7 in the lowest bytes of the lanes, then 16 to 23, 8 to 15 and 24 to 31.
+        let all = std.simd.i32x8.splat(0)
+        let at = x * 4
+        split(px, at) { rb, g => weigh(rb, g, for_rb, for_g, Y_BASE, 15) { v => all = v } }
+        split(px, at + 64) { rb, g => weigh(rb, g, for_rb, for_g, Y_BASE, 15) { v => all = all | v << std.simd.i32x8.splat(8) } }
+        split(px, at + 32) { rb, g => weigh(rb, g, for_rb, for_g, Y_BASE, 15) { v => all = all | v << std.simd.i32x8.splat(16) } }
+        split(px, at + 96) { rb, g => weigh(rb, g, for_rb, for_g, Y_BASE, 15) { v => all = all | v << std.simd.i32x8.splat(24) } }
+        std.simd.i32x8.store(all, mut out, x)
+        let done = all
+        arrange(mut out, x, gather) { v => done = v }
+        std.simd.i32x8.store(done, mut out, x)
+        x += 32
+    }
+    while x < w {
+        let p = px[x * 4..x * 4 + 4]
+        out[x] = (Y_R * p[0].to_i32() + Y_G * p[1].to_i32() + Y_B * p[2].to_i32() + Y_BASE >> 15).to_u8()
+        x += 1
+    }
+}
+
+/// 16-bit words 0 4 2 6 1 5 3 7.
+priv const WEAVE: [u8; 32] = [
+    0, 1, 8, 9, 4, 5, 12, 13, 2, 3, 10, 11, 6, 7, 14, 15, 0, 1, 8, 9, 4, 5, 12, 13, 2, 3, 10, 11, 6, 7, 14, 15,
+]
+
+/// One pair, for the pixel at `x` and its neighbours, or itself where there is none.
+@overflow(wrap)
+priv fn chroma1(top: [u8], low: [u8], mut out: [u8], x: u64) {
+    let left = (if x == 0 { 0 } else { x - 1 }) * 4
+    let right = std.num.min(x * 4 + 4, top.len() - 4)
+    let sum: [i32; 3] = [0; 3]
+    for c in 0..3u64 {
+        let side = top[left + c].to_i32() + low[left + c].to_i32() + top[right + c].to_i32() + low[right + c].to_i32()
+        sum[c] = side + 2 * (top[x * 4 + c].to_i32() + low[x * 4 + c].to_i32())
+    }
+    out[x] = (U_R * sum[0] + U_G * sum[1] + U_B * sum[2] + UV_BASE >> 18).to_u8()
+    out[x + 1] = (V_R * sum[0] + V_G * sum[1] + V_B * sum[2] + UV_BASE >> 18).to_u8()
+}
+
+/// The chroma of two rows. `out` holds a pair for every two pixels, the last of which may lack its second.
+@inline(never) @overflow(wrap)
+pub fn chroma(top: [u8], low: [u8], mut out: [u8]) {
+    let w = top.len() / 4
+    let weave = std.simd.u8x32.from_array(WEAVE)
+    let u_rb = pair(U_R, U_B)
+    let u_g = pair(U_G, 0)
+    let v_rb = pair(V_R, V_B)
+    let v_g = pair(V_G, 0)
+    let even = std.simd.i16x16.from_array([-1, -1, 0, 0, -1, -1, 0, 0, -1, -1, 0, 0, -1, -1, 0, 0])
+    chroma1(top, low, mut out, 0)
+    let x: u64 = 2
+    while x + 32 <= w {
+        let all = std.simd.i32x8.splat(0)
+        for half in 0..2u64 {
+            let at = x * 4 + half * 64
+            let rb = std.simd.i16x16.splat(0)
+            let g = rb
+            // Only every second pixel is wanted. Starting the later eight one early puts theirs in the lanes the first
+            // eight leave free: 0 8 2 10 4 12 6 14.
+            blur(top, low, at) { a, b => rb = a & even; g = b & even }
+            blur(top, low, at + 28) { a, b => rb = rb | a & ~even; g = g | b & ~even }
+            let both = std.simd.i32x8.splat(0)
+            weigh(rb, g, u_rb, u_g, UV_BASE, 18) { u => both = u }
+            weigh(rb, g, v_rb, v_g, UV_BASE, 18) { v => both = both | v << std.simd.i32x8.splat(8) }
+            all = if half == 0 { both } else { all | both << std.simd.i32x8.splat(16) }
+        }
+        std.simd.i32x8.store(all, mut out, x)
+        let done = all
+        arrange(mut out, x, weave) { v => done = v }
+        std.simd.i32x8.store(done, mut out, x)
+        x += 32
+    }
+    while x < w {
+        chroma1(top, low, mut out, x)
+        x += 2
+    }
+}

@@ -1,0 +1,107 @@
+/// These need Windows' own encoders and decoders, which every edition but N has. The files go to a temporary folder.
+namespace mp4
+
+priv const SMALL: Options = Options { width: 320, height: 180, fps: 60 }
+
+/// Writes `n` pictures with sound, and answers what is wrong with them.
+priv fn round_trip(o: Options, n: u64) -> Vec<str> needs { Win, Back, std.sys.Env, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let dir = std.r#test.TempDir.with_prefix("mp4")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let path = dir.join("film.mp4")?
+    let _ = write(path, o, n)?
+    assert std.sys.Fs.list(dir.path())?.len() == 1
+    faults(path, o, n)?
+}
+
+/// Why `open` refuses, if it does.
+priv fn refusal(path: str, o: Options) -> Option<Error> needs { Win } {
+    match try { open(path, o)? } {
+        .Ok(m) => { cancel(move m); .None }
+        .Err(e) => .Some(e)
+    }
+}
+
+test "every picture and click comes back in its place and colour" {
+    provide { std.Unsafe, std.sys.Host } { provide { Win, Back } {
+        assert round_trip(SMALL, 150)? == []
+        assert round_trip(Options { fps: 30000, per: 1001, sample_rate: 44100, ..SMALL }, 90)? == []
+        assert round_trip(Options { hardware: false, ..SMALL }, 150)? == []
+        assert round_trip(Options { bitrate: 4_000_000, ..SMALL }, 90)? == []
+    } }
+}
+
+test "odd sizes are rounded up" {
+    provide { std.Unsafe, std.sys.Host } { provide { Win, Back } {
+        for (width, height) in [(321u32, 181u32), (640, 359), (177, 144)] {
+            assert round_trip(Options { width, height, ..SMALL }, 30)? == []
+        }
+    } }
+}
+
+test "a film without sound" {
+    provide { std.Unsafe, std.sys.Host } { provide { Win, Back } {
+        assert round_trip(Options { sample_rate: 0, ..SMALL }, 30)? == []
+    } }
+}
+
+test "nothing is lost or left behind when a film cannot be written" {
+    provide { std.Unsafe, std.sys.Host } { provide { Win } {
+        let dir = std.r#test.TempDir.with_prefix("mp4")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("film.mp4")?
+        std.sys.write_text(path, "an older film")?
+        let m = open(path, SMALL)?
+        // The same film twice at once.
+        assert refusal(path, SMALL) is .Some(.CannotWrite { .. })
+        let fed = try { for i in 0..20u64 { m.picture(draw(SMALL, i))? } }
+        cancel(move m)
+        assert fed is .Ok(_) && std.sys.Fs.read_text(path)? == "an older film"
+        assert refusal(dir.join("no/such/folder.mp4")?, SMALL) is .Some(.CannotWrite { .. })
+        assert refusal(dir.path(), SMALL) is .Some(.CannotWrite { .. })
+        assert refusal(dir.join("a?b.mp4")?, SMALL) is .Some(.CannotWrite { .. })
+        // Too large for any encoder.
+        assert refusal(path, Options { width: 16000, height: 16000, ..SMALL }) is .Some(.NoEncoder { .. })
+        let all = std.sys.Fs.list(dir.path())?
+        assert all.len() == 1 && all[0].name == "film.mp4"
+    } }
+}
+
+test "what makes no sense is refused" {
+    provide { std.Unsafe } { provide { Win } {
+        assert refusal("x.mp4", Options { width: 0, ..SMALL }) == .Some(.BadInput)
+        assert refusal("x.mp4", Options { fps: 0, ..SMALL }) == .Some(.BadInput)
+        assert refusal("x.mp4", Options { quality: 101, ..SMALL }) == .Some(.BadInput)
+        assert refusal("x.mp4", Options { sample_rate: 96000, ..SMALL }) == .Some(.BadInput)
+    } }
+}
+
+test "pictures far ahead of the sound are refused rather than waiting for ever" {
+    provide { std.Unsafe, std.sys.Host } { provide { Win } {
+        let dir = std.r#test.TempDir.with_prefix("mp4")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let m = open(dir.join("film.mp4")?, SMALL)?
+        let px = draw(SMALL, 0)
+        let taken: u64 = 0
+        let end = try { while taken < 200 { m.picture(px)?; taken += 1 } }
+        cancel(move m)
+        assert end == .Err(.SoundBehind) && taken == 61
+    } }
+}
+
+test "a full disk is told apart from other failures" {
+    assert (try { check((0x8007_0070u32).to_i32())? }) == .Err(.DiskFull)
+    assert (try { check((0x8007_0005u32).to_i32())? }) == .Err(.Failed { code: 5 })
+}
+
+test "pictures stay in time for ten hours" {
+    for (fps, per) in [(60u32, 1u32), (24000, 1001), (30000, 1001), (60000, 1001), (120, 1), (144, 1), (240, 1)] {
+        let o = Options { fps, per, ..SMALL }
+        let last = 36000 * fps.to_u64() / per.to_u64()
+        for n in [0u64, 1, 2, 3, last / 7, last / 2, last - 1, last] {
+            // Twice the difference from the exact time, times fps, is at most fps: half a unit of 100 ns.
+            let got = picture_time(o, n) * fps.to_u64() * 2
+            let want = n * per.to_u64() * SECOND * 2
+            assert got <= want + fps.to_u64() && want <= got + fps.to_u64()
+        }
+    }
+}

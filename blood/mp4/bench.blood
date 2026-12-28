@@ -1,0 +1,21 @@
+/// `blood bench -k bench_convert`: one operation is a 3840x2160 picture.
+namespace mp4
+
+pub fn bench_convert_4k(mut b: std.perf.Bencher) -> u64 {
+    let px: Vec<u8> = []
+    for i in 0..3840 * 2160 * 4u64 { px.push((i * 7 % 251).to_u8()) }
+    let y: Vec<u8> = Vec.filled(7680, 0)
+    let uv: Vec<u8> = Vec.filled(3840, 0)
+    let sum: u64 = 0
+    while b.step() {
+        for row in 0..1080u64 {
+            let top = px[row * 30720..row * 30720 + 15360]
+            let low = px[row * 30720 + 15360..row * 30720 + 30720]
+            mp4.convert.luma(top, mut y[..3840])
+            mp4.convert.luma(low, mut y[3840..])
+            mp4.convert.chroma(top, low, mut uv)
+            sum += uv[0].to_u64()
+        }
+    }
+    sum
+}
