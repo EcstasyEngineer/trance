@@ -395,3 +395,10 @@ priv fn own_folder() -> str needs { Win } {
     let n = Win.environment(wide("TEMP"), mut path, 400).to_u64()
     "${std.utf16.utf16_to_utf8_lossy(path[..n])}\\"
 }
+
+test "this computer knows its own name without the network having been started" {
+    provide { Win } {
+        let all = own_places()
+        assert !all.is_empty() && !all.any({ p => p.is_empty() })
+    }
+}

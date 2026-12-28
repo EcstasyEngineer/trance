@@ -93,9 +93,13 @@ test "a command line reaches another computer too, and knows what it cannot do t
 test "computers known, found and moved are one list" {
     let known: Vec<Computer> = [Computer { name: "living-room", place: "192.168.1.20", code: "A" }, Computer { name: "attic", place: "attic", code: "B" }]
     let near: Vec<wire.Nearby> = [wire.Nearby { name: "LIVING-ROOM", address: "192.168.1.77" }, wire.Nearby { name: "", address: "192.168.1.5" }]
-    let seats = all_seats([], known, near)
+    let seats = all_seats([], known, near, ["192.168.1.5"])
     assert [s.place.clone() for s in seats] == ["192.168.1.77", "attic", "192.168.1.5"]
     assert seats[0].code == "A" && seats[2].code.is_empty() && seats[2].name == "192.168.1.5"
+    // With a player here, this computer's own answers over the network are not listed again.
+    let mine = menu.Seat { name: "On this computer", place: "#12" }
+    let once = all_seats([mine.clone()], known, near, ["192.168.1.5", "ATTIC"])
+    assert [s.place.clone() for s in once] == ["#12", "192.168.1.77"]
     assert with_one(known, Computer { name: "Attic", place: "10.0.0.2", code: "C" }).len() == 2
     assert number_in("#12") == .Some(12) && number_in("12") is .None && number_in("#x") is .None
     assert sentence("it broke") == "It broke." && sentence("") == ""

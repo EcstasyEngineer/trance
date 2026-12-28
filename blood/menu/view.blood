@@ -202,7 +202,7 @@ priv fn now_page(mut v: ui.View<Act>, m: Model) {
     let alone = onlys(s, .Pattern)
     v.row("top", ui.Box { gap: 20.0, align: .Center }) { mut v =>
         v.col("playing", ui.Box { gap: 4.0 }) { mut v =>
-            eyebrow(mut v, k, "eyebrow", if s.paused { "Paused" } else if m.now.held { "Playing what was asked for" } else { "Now playing" })
+            eyebrow(mut v, k, "eyebrow", if s.screen is .Hidden { "Hidden: nothing is seen or heard" } else if s.paused { "Paused" } else if m.now.held { "Playing what was asked for" } else { "Now playing" })
             let big = ink(mut v, 34.0, ui.FACE_SEMIBOLD, k.text)
             v.text_box("pattern", if m.now.pattern.is_empty() { "Nothing yet" } else { tail(m.now.pattern, if m.remote { 20 } else { 32 }) }, .Fill, .Hug, big)
             v.describe_heading()

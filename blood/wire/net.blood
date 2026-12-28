@@ -169,6 +169,16 @@ fn own_addresses() -> Vec<str> needs { Win } {
     all
 }
 
+/// Everything this computer goes by on the network: its addresses and its name. Needs no `net_up` before it.
+pub fn own_places() -> Vec<str> needs { Win } {
+    if (try net_up()) is .Err(_) { return [] }
+    defer net_down()
+    let all = own_addresses()
+    let name = this_computer()
+    if !name.is_empty() { all.push(name) }
+    all
+}
+
 /// Hears questions from remotes that look for players. Nothing is ever sent unasked.
 fn listen_for_finders(address: u32, port: u16) -> u64 needs { Win } fails { Error } {
     let s = quiet(Win.socket(2, 2, 17))?

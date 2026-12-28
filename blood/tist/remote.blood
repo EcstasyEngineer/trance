@@ -46,17 +46,22 @@ priv fn number_in(place: str) -> Option<u32> {
 priv fn look_around(book: str) -> Vec<menu.Seat> needs { wire.Win } {
     let seats: Vec<menu.Seat> = []
     for id in wire.players() { if folder_of(id) is .Some(folder) { seats.push(menu.Seat { name: "On this computer", place: "#$id", about: folder }) } }
-    all_seats(move seats, computers_in(book), wire.find_players(FIND_MS))
+    all_seats(move seats, computers_in(book), wire.find_players(FIND_MS), wire.own_places())
 }
 
-priv fn all_seats(move seats: Vec<menu.Seat>, known: Vec<Computer>, near: Vec<wire.Nearby>) -> Vec<menu.Seat> {
+/// `seats` are the players on this computer. With remote control on, one of them also answers over the network, by one of the
+/// names and addresses in `own`. It is not listed again there, where it would ask for a code that nobody here needs.
+priv fn all_seats(move seats: Vec<menu.Seat>, known: Vec<Computer>, near: Vec<wire.Nearby>, own: Vec<str>) -> Vec<menu.Seat> {
+    let here = !seats.is_empty()
     for k in known {
         let place = k.place.clone()
         // Home networks hand out new addresses, so the one it answers from now is better than the one we kept.
         for n in near { if same(n.name, k.name) { place = n.address.clone() } }
+        if here && own.any({ o => same(o, place) }) { continue }
         seats.push(menu.Seat { name: k.name.clone(), place, code: k.code.clone(), far: true })
     }
     for n in near {
+        if here && own.contains(n.address) { continue }
         let old = for k in known { if same(k.name, n.name) || k.place == n.address { break true } } else { false }
         if !old { seats.push(menu.Seat { name: if n.name.is_empty() { n.address.clone() } else { n.name.clone() }, place: n.address.clone(), far: true }) }
     }
