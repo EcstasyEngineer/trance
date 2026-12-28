@@ -267,10 +267,10 @@ test "the cache reuses and drops the least recently used font" {
         std.sys.Fs.make_dir_all("/root")?
         for name in ["a.ttf", "b.ttf", "c.ttf"] { std.sys.Fs.write("/root/$name", toy_font())? }
         let c = FontCache.new("/root", session_with(["a.ttf", "b.ttf", "a.ttf", "c.ttf"]), 600, 2)
-        assert c.large == 100 && c.small == 50
+        assert c.large == 200 && c.small == 50
         assert c.fonts.len() == 2 && c.fonts[0].path == "b.ttf" && c.evicted.is_empty() && c.wanted.is_empty()
         while !c.idle() {}
-        assert c.fonts[0].error.is_none() && c.fonts[1].atlas(100).is_some() && c.fonts[1].atlas(50).is_some()
+        assert c.fonts[0].error.is_none() && c.fonts[1].atlas(200).is_some() && c.fonts[1].atlas(50).is_some()
 
         c.load("a.ttf")
         assert c.fonts[0].path == "a.ttf" && c.fonts.len() == 2

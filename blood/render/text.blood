@@ -2,9 +2,8 @@
 namespace render
 
 /// Laid-out text, whatever drew its glyphs: four corners per glyph, in order round the quad. `width` and `height`
-/// bound the ink, in pixels, and the corners are centred on it. `base` is how far below that centre the letters stand;
-/// left at 0, the lines of a wrapped phrase are spaced by their ink instead.
-pub struct Run { pub atlas: u64 = 0, pub width: f32 = 0.0, pub height: f32 = 0.0, pub base: f32 = 0.0, pub corners: Vec<stage.Corner> }
+/// bound the ink, in pixels, and the corners are centred on it.
+pub struct Run { pub atlas: u64 = 0, pub width: f32 = 0.0, pub height: f32 = 0.0, pub corners: Vec<stage.Corner> }
 
 pub fn Run.new() -> Run { Run { corners: [] } }
 
@@ -12,7 +11,6 @@ pub fn Run.new() -> Run { Run { corners: [] } }
 pub fn Run.reset(mut r: Run) {
     r.width = 0.0
     r.height = 0.0
-    r.base = 0.0
     r.corners.clear()
 }
 
@@ -20,178 +18,17 @@ pub fn Run.reset(mut r: Run) {
 @derive(Copy, Eq)
 pub struct View { pub width: u32, pub height: u32, pub eye: bool = false }
 
-/// The room for a piece of text, as shares of the view: one line's height, the whole block's height, and its width.
-@derive(Copy, Eq)
-pub struct Room { pub line: f32, pub block: f32, pub width: f32, pub lines: u64 }
-
-pub fn title_room(eye: bool) -> Room {
-    if eye { Room { line: 1.0 / 3.0, block: 0.45, width: 0.375, lines: 8 } } else { Room { line: 1.0 / 3.0, block: 0.6, width: 0.7, lines: 8 } }
-}
-
-pub fn small_room(eye: bool) -> Room {
-    if eye { Room { line: 1.0 / 24.0, block: 0.1, width: 0.3, lines: 3 } } else { Room { line: 0.07, block: 0.2, width: 0.8, lines: 3 } }
-}
-
-/// The largest scale at which `width` by `height` pixels of text, in lines `line` high, fits its room.
-pub fn Room.scale(m: Room, width: f32, height: f32, line: f32, v: View) -> f32 {
-    let high = v.height.to_f32()
-    std.f32.min(m.width * v.width.to_f32() / width, std.f32.min(m.line * high / line, m.block * high / height))
-}
-
-/// Line pitch, in heights of the tallest line.
-const PITCH: f32 = 1.2
-
-/// A word, or one character of a script that is written without spaces.
-@derive(Copy)
-struct Word { from: u64, to: u64, spaced: bool, width: f32 = 0.0 }
-
-fn unspaced(c: u32) -> bool { (c >= 0x2E80 && c < 0xAC00) || (c >= 0xF900 && c < 0xFB00) || (c >= 0xFF00 && c < 0xFFE0) || (c >= 0x20000 && c < 0x40000) }
-
-/// Punctuation that must not start a line.
-fn clings(c: u32) -> bool { c == 0x3001 || c == 0x3002 || c == 0xFF0C || c == 0xFF01 || c == 0xFF1F || c == 0xFF0E || c == 0x300D || c == 0xFF09 || c == 0x30FC }
-
-fn words(text: str, mut out: Vec<Word>) {
-    out.clear()
-    let spaced = false
-    let open = false
-    let at: u64 = 0
-    while at < text.len() {
-        let d = std.text.decode_char(text, at)
-        let c: u32 = d.c
-        let next = at + d.len
-        if c <= ' ' || c == 0x3000 {
-            spaced = true
-            open = false
-        } else if (open && !unspaced(c)) || (clings(c) && !spaced && out.len() > 0) {
-            out[out.len() - 1].to = next
-        } else {
-            out.push(Word { from: at, to: next, spaced: spaced && out.len() > 0 })
-            spaced = false
-            open = !unspaced(c)
-        }
-        at = next
-    }
-}
-
-/// Breaks `words` into lines no wider than `limit` and answers how many there are and the widest.
-fn count_lines(words: [Word], gap: f32, limit: f32) -> (u64, f32) {
-    let lines: u64 = 1
-    let wide: f32 = 0.0
-    let x: f32 = 0.0
-    for i in 0..words.len() {
-        let w = words[i]
-        let step = w.width + if w.spaced { gap } else { 0.0 }
-        if x > 0.0 && x + step > limit {
-            lines += 1
-            x = w.width
-        } else { x += if x > 0.0 { step } else { w.width } }
-        wide = std.f32.max(wide, x)
-    }
-    (lines, wide)
-}
-
-/// How a phrase was laid out: the height of its tallest line, and the share of its box that is ink.
-@derive(Copy)
-struct Flow { line: f32 = 0.0, ink: f32 = 0.0 }
-
-/// The widest line that makes `parts` largest in `room`, given the height of the tallest.
-fn best_limit(parts: [Word], gap: f32, tall: f32, room: Room, v: View) -> f32 {
-    let longest: f32 = 0.0
-    let sum: f32 = 0.0
-    for w in parts {
-        longest = std.f32.max(longest, w.width)
-        sum += w.width + gap
-    }
-    let best: f32 = 0.0
-    let limit = std.f32.INFINITY
-    for n in 1..std.num.min(parts.len(), room.lines) + 1 {
-        // The narrowest limit that needs no more than `n` lines.
-        let low = longest
-        let high = sum
-        for _ in 0..14u64 {
-            let middle = (low + high) / 2.0
-            if count_lines(parts, gap, middle).0 <= n { high = middle } else { low = middle }
-        }
-        let (lines, wide) = count_lines(parts, gap, high)
-        let scale = room.scale(wide, tall * (1.0 + (lines - 1).to_f32() * PITCH), tall, v)
-        // A line more has to be worth it.
-        if scale > best * 1.05 {
-            best = scale
-            limit = high
-        }
-    }
-    limit
-}
-
-/// Adds a line's corners to `run`, its baseline at `y`.
-fn add_line(mut run: Run, line: Run, y: f32) {
-    run.atlas = line.atlas
-    for c in line.corners { run.corners.push(stage.Corner { y: c.y + y - line.base, ..c }) }
-}
-
-/// Centres `run` on its ink and measures it.
-fn finish(mut run: Run, tall: f32) -> Flow {
-    if run.corners.len() == 0 { return Flow {} }
-    let low = run.corners[0]
-    let high = low
-    let ink: f32 = 0.0
-    for i in 0..run.corners.len() {
-        let c = run.corners[i]
-        low = stage.Corner { x: std.f32.min(low.x, c.x), y: std.f32.min(low.y, c.y), ..low }
-        high = stage.Corner { x: std.f32.max(high.x, c.x), y: std.f32.max(high.y, c.y), ..high }
-        if i % 4 == 0 { ink += (run.corners[i + 2].x - c.x) * (run.corners[i + 2].y - c.y) }
-    }
-    run.width = high.x - low.x
-    run.height = high.y - low.y
-    for c in mut run.corners { c = stage.Corner { x: c.x - (low.x + high.x) / 2.0, y: c.y - (low.y + high.y) / 2.0, ..c } }
-    // About half of a letter's box is letter.
-    Flow { line: tall, ink: std.f32.min(1.0, ink / (run.width * run.height) / 2.0) }
-}
-
-/// Lays `text` out in as many lines as make it largest in its room, centred, and leaves it all in `run`. `shape` lays
-/// out one line, and is given an already reset `Run`. Callers' closures make copies of this, so it only drives.
-fn flow(text: str, room: Room, v: View, mut run: Run, mut line: Run, mut parts: Vec<Word>, shape: (str, mut Run) -> () from { shape }) -> Flow {
-    run.reset()
-    words(text, mut parts)
-    let row = ""
-    let tall: f32 = 0.0
-    for i in 0..parts.len() {
-        row = ""
-        row.push(text[parts[i].from..parts[i].to])
-        line.reset()
-        shape(row, mut line)
-        parts[i].width = line.width
-        tall = std.f32.max(tall, line.height)
-    }
-    if tall == 0.0 { return Flow {} }
-    // About a word space, and the side bearings that ink widths leave out.
-    let gap = tall * 0.45
-    let limit = best_limit(parts, gap, tall, room, v)
-    let x: f32 = 0.0
-    let y: f32 = 0.0
-    row = ""
-    for i in 0..parts.len() + 1 {
-        let last = i == parts.len()
-        let step: f32 = if last { 0.0 } else { parts[i].width + if parts[i].spaced && x > 0.0 { gap } else { 0.0 } }
-        if last || (x > 0.0 && x + step > limit) {
-            line.reset()
-            shape(row, mut line)
-            add_line(mut run, line, y)
-            if last { break }
-            y += tall * PITCH
-            row = ""
-            x = 0.0
-            step = parts[i].width
-        }
-        if x > 0.0 && parts[i].spaced { row.push(" ") }
-        row.push(text[parts[i].from..parts[i].to])
-        x += step
-    }
-    finish(mut run, tall)
+/// The largest scale at which the title fits its share of the view.
+pub fn title_scale(width: f32, height: f32, v: View) -> f32 {
+    let x: f32 = if v.eye { 0.375 } else { 0.625 }
+    let y: f32 = 1.0 / 3.0
+    std.f32.min(x / (width / v.width.to_f32()), y / (height / v.height.to_f32()))
 }
 
 /// The share of the view's height one row of subtext takes.
 pub fn row_height(v: View) -> f32 { if v.eye { 0.03125 } else { 0.0625 } }
+
+pub fn small_height(v: View) -> f32 { if v.eye { 1.0 / 24.0 } else { 0.125 } }
 
 /// Rows of subtext in one vertex buffer. The first `centre` corners sit on the far plane and never zoom.
 @derive(Copy, Eq)

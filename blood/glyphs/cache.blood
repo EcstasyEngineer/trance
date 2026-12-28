@@ -19,8 +19,7 @@ pub struct FontCache {
     pub evicted: Vec<u64>
     /// Font files to read and hand to `deliver`, as `choose` and `ready` were given them. The caller empties it.
     pub wanted: Vec<str>
-    /// Main text size, a sixth of the output height up to 240. Short words are shown larger, and the renderer keeps
-    /// them sharp.
+    /// Main text size, a third of the output height.
     pub large: u32
     /// Subtitle size, a twelfth of the output height.
     pub small: u32
@@ -42,7 +41,7 @@ pub fn FontCache.open(root: str, height: u32, limit: u32) -> FontCache {
         fonts: [],
         evicted: [],
         wanted: [],
-        large: std.num.clamp(height / 6, 1, 240),
+        large: std.num.max(height / 3, 1),
         small: std.num.max(height / 12, 1),
         root: root.clone(),
         limit: std.num.max(limit, 1).to_u64(),

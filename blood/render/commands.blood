@@ -14,23 +14,9 @@ pub enum Command {
     Warp { amp: f32, wavelength: f32, speed: f32 }
 }
 
-/// Seconds the screen waits for a picture that was sent too late, before the rest of it is sent in one go.
-const PATIENCE: f64 = 0.1
-/// The most turns a second the spiral makes. At any place each is one flash.
-const MOST_TURNS: f64 = 2.2
-
-/// Draws `commands` in order into the current pass. Lay the text out first. The first call of a frame decides what the
-/// frame shows, and every pass gets the same: `commands`, or the last frame's again. See `held`.
+/// Draws `commands` in order into the current pass. Lay the text out first.
 pub fn Renderer.play(mut r: Renderer, commands: [Command]) needs { stage.Gl11, stage.GlCall } {
-    if !r.chosen {
-        r.chosen = true
-        r.choose(commands)
-    }
-    let style = r.style
-    if r.held { r.style = r.shown_style }
-    let shown = std.mem.take(mut r.shown)
-    r.reach = r.title_reach(shown, r.label(r.title))
-    for c in shown {
+    for c in commands {
         match c {
             .Picture { picture, alpha, origin, zoom, slot } => {
                 r.draw_animation_or_image(.None, picture, alpha, origin, zoom, slot, { _ => false }, { _ => picture })
@@ -42,105 +28,4 @@ pub fn Renderer.play(mut r: Renderer, commands: [Command]) needs { stage.Gl11, s
             .Warp { amp, wavelength, speed } => r.set_warp(amp, wavelength, speed)
         }
     }
-    r.shown = move shown
-    r.reach = 0.0
-    r.style = style
-}
-
-fn Renderer.choose(mut r: Renderer, commands: [Command]) needs { stage.Gl11, stage.GlCall } {
-    let complete = true
-    let budget = WANTED_BYTES
-    if r.pictures.waiting.len() > 0 {
-        r.texture = 0
-        for c in commands {
-            if c is .Picture { picture, alpha, .. } && alpha > 0.0 && !r.pictures.hurry(r.gl, picture.id, mut budget) { complete = false }
-        }
-    }
-    r.starved = if complete { 0.0 } else { r.starved + r.real }
-    r.held = !complete && r.starved < PATIENCE
-    if !r.held && r.guarded {
-        r.predict(commands)
-        r.held = !r.guard.admit()
-    }
-    let turn = r.turn(commands)
-    if !r.held {
-        r.shown.clear()
-        r.pictures.shown.clear()
-        for c in commands {
-            r.shown.push(c)
-            if c is .Picture { picture, .. } { r.pictures.shown.push(picture.id) }
-        }
-        r.pictures.release(r.gl)
-        r.shown_style = r.style
-        r.title.shown = r.title.newest
-        r.small.shown = r.small.newest
-        if !r.retired.is_empty() { for id in move std.mem.take(mut r.retired) { r.drop_atlas(id) } }
-    }
-    for i in 0..r.shown.len() {
-        if r.shown[i] is .Spiral { phase, width, kind } { r.shown[i] = .Spiral { phase: turn ?? phase, width, kind } }
-    }
-}
-
-/// The phase to show for the spiral in `commands`: what it asks for, no faster than `MOST_TURNS`.
-fn Renderer.turn(mut r: Renderer, commands: [Command]) -> Option<f32> {
-    for c in commands {
-        let .Spiral { phase, .. } = c else { continue }
-        if !r.guarded { return .Some(phase) }
-        let shown = phase
-        if r.spin is .Some((asked, at)) {
-            let by = phase - asked
-            by -= std.f32.floor(by + 0.5)
-            let most = (MOST_TURNS * r.real).to_f32()
-            shown = if by.abs() <= most && at == asked { phase } else { at + std.f32.max(-most, std.f32.min(by, most)) }
-            shown -= std.f32.floor(shown)
-        }
-        r.spin = .Some((phase, shown))
-        return .Some(shown)
-    }
-    .None
-}
-
-/// Works out what `commands` would look like, coarsely, for the guard.
-fn Renderer.predict(mut r: Renderer, commands: [Command]) {
-    r.guard.clear()
-    let v = r.view()
-    if v.width == 0 || v.height == 0 { return }
-    let lens = r.lens()
-    let strength = r.style.zoom_intensity
-    let title = r.title_reach(commands, r.title.meshes[r.title.newest])
-    for c in commands {
-        match c {
-            .Picture { picture, alpha, origin, zoom, .. } => {
-                if !shown(picture) || !(alpha > 0.0) { continue }
-                let near = zoom_intensity(origin, zoom, strength)
-                let .Some((p, across, down)) = r.layout_picture(picture, origin, near) else { continue }
-                if r.pictures.find(picture.id) is .Some(i) { r.guard.picture(r.pictures.live[i].summary, p, across, down, std.f32.min(alpha, 1.0)) }
-            }
-            .Spiral { .. } => r.guard.arms(r.style.spiral_a, r.style.spiral_b)
-            .Title { origin, zoom, .. } => {
-                let m = r.title.meshes[r.title.newest]
-                let scale = title_room(v.eye).scale(m.width, m.height, m.flow.line, v)
-                r.words(m, r.style.main_text, 1.0, scale, lens.place(origin, zoom_intensity(origin, zoom, strength), 1.0, 1.0, 0.0, 0.0))
-            }
-            .SmallSubtext { alpha, origin, x, y } => {
-                let m = r.small.meshes[r.small.newest]
-                let (scale, x, y) = caption(m, v, x, y, title)
-                r.words(m, r.style.main_text, caption_alpha(alpha), scale, lens.place(origin, origin, 1.0, 1.0, x, y))
-            }
-            // About a sixth of the wall is ink.
-            .Subtext { alpha, .. } => r.guard.wash(quantise(r.style.shadow_text, alpha), 0.17, 0.0, 0.0, 2.0, 2.0)
-            .Warp { .. } => {}
-        }
-    }
-}
-
-/// A block of words and the dark edge round them, as the guard sees them.
-fn Renderer.words(mut r: Renderer, m: TextMesh, colour: core.Colour, alpha: f32, scale: f32, at: Option<Place>) {
-    let .Some(p) = at else { return }
-    if m.count == 0 { return }
-    let v = r.view()
-    let x = p.sx * m.width * scale / v.width.to_f32()
-    let y = p.sy * m.height * scale / v.height.to_f32()
-    r.guard.wash(quantise(edge_of(colour, r.style.shadow_text), alpha), std.f32.min(1.0, m.flow.ink * 1.4), p.x, p.y, x, y)
-    r.guard.wash(quantise(colour, alpha), m.flow.ink, p.x, p.y, x, y)
 }
