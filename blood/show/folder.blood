@@ -92,6 +92,8 @@ pub linear struct Folder {
     priv news: bool = false
     priv restyled: bool = false
     priv reset_show: bool = true
+    /// The last update said that there is more to come.
+    priv told_more: bool = false
     priv update: Update = Update {}
 }
 
@@ -192,6 +194,7 @@ pub fn Folder.poll(mut f: Folder) -> Option<Update> needs { std.sys.Fs, std.sys.
             f.opening = false
             f.news = true
         }
+        if f.told_more { f.news = true }
     }
     if !f.news { return .None }
     f.news = false

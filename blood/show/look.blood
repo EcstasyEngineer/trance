@@ -273,7 +273,10 @@ priv fn settle(mut f: Folder) -> Option<Update> {
     u.more = f.next < f.queue.len()
     let nothing = u.themes.is_empty() && u.gone.is_empty() && u.patterns.is_empty() && u.gone_patterns.is_empty()
         && u.show is .None && u.notes is .None && u.changed.is_empty() && u.added.is_empty() && u.removed.is_empty()
-    if nothing { .None } else { .Some(move u) }
+    // Whoever was told that there is more waits to hear that this was all.
+    if nothing && (u.more || !f.told_more) { return .None }
+    f.told_more = u.more
+    .Some(move u)
 }
 
 priv fn settle_themes(mut f: Folder) {
