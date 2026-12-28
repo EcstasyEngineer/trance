@@ -81,11 +81,7 @@ priv fn time_words(seconds: f32) -> str {
 }
 
 /// What the drone is called, or that it is one of the owner's making.
-priv fn drone_name(bed: Vec<live.Tone>) -> str {
-    if bed.is_empty() { return "none" }
-    for name in live.DRONES { if (live.drone(name) ?? []) == bed { return name.clone() } }
-    "your own"
-}
+priv fn drone_name(bed: Vec<live.Tone>) -> str { if bed.is_empty() { "none" } else { live.drone_name(bed) ?? "your own" } }
 
 /// Case only folds for ASCII, which is enough to find a folder by name.
 @budget(max_heap_allocs: 0)

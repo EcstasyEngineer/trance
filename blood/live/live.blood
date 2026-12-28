@@ -67,6 +67,12 @@ pub fn drone(name: str) -> Option<Vec<Tone>> {
     }
 }
 
+/// The name of the drone with just these tones, if it has one.
+pub fn drone_name(bed: Vec<Tone>) -> Option<str> {
+    for name in DRONES { if (drone(name) ?? []) == bed { return .Some(name.clone()) } }
+    .None
+}
+
 priv fn usual() -> Vec<Tone> { drone(DRONES[0]) ?? [] }
 
 priv const PITCH: Pitch = Pitch(200.0)

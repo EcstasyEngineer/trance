@@ -10,16 +10,16 @@ priv const REVISIONS: [str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "202
 priv const LONGEST_MESSAGE: u64 = 4194304
 /// More pixels cost an agent more and show it nothing. `SEE` says this number too.
 priv const LONGEST_SIDE: u64 = 1200
-/// Hosts give up on a tool after a minute or so.
-priv const LONGEST_TOOL_GLIDE: f64 = 45.0
+/// Hosts give up on a tool after a minute or so. The inputs of a pattern can take longer, because the player moves those.
+priv const LONGEST_TOOL_GLIDE: f32 = 45.0
 
-priv const INSTRUCTIONS: str = "trance is a player that shows patterned images, words, spirals and sound from a folder, to hold attention and absorption without the content wearing out. Call look first. If nothing is running, change with open starts it on a folder; ask the person which. Steer the playing pattern through its inputs, a little at a time and with over, and use see to check the result. Before writing a pattern, call look with guide. Changes show at once and are not written to disk unless you pass save."
+priv const INSTRUCTIONS: str = "trance shows patterned pictures, words and a spiral from a folder, over a drone, to hold attention and deepen absorption. Call look first. If nothing runs, change with open starts it on a folder; ask the person which. A player started that way is hidden and silent: once the person is ready, change with show {\"screen\":null} shows it. Steer the playing pattern through its inputs, with over to take time, and use see to check. Before writing a pattern, call look with guide. Changes show at once and are not written to disk unless you pass save."
 
-priv const LOOK: str = "Everything about the running show, as JSON. `show` holds every setting as it is now, in the shape `change` takes. `now` holds the folder, the pattern and themes on screen, every theme (`found_themes`) and pattern (`found_patterns`) there is, `inputs` with what the playing pattern lets you steer (its range `low` to `high`, `now`, the `goal` it is on its way to and the `start` it has when left alone), whether `play` holds a pattern (`held`), whether there are unsaved changes (`changed`), and `notes` with problems to fix. Look before changing anything that has a name. With `pattern` it answers the text of that pattern instead, and with `guide` how to write one."
+priv const LOOK: str = "Everything about the running show, as JSON. `show` holds every setting as it is now, in the shape `change` takes. `now` holds the folder, the pattern and themes on screen, every theme (`found_themes`) and pattern (`found_patterns`) there is, `inputs` with what the playing pattern lets you steer (its range `low` to `high`, `now`, the `goal` it is on its way to, the `start` it has when left alone, and `time` if it is in seconds), whether `play` holds a pattern (`held`), whether the next theme is still `loading`, a line about the `headset` if there is one, whether there are unsaved changes (`changed`), and `notes` with problems to fix. Look before changing anything that has a name. With `pattern` it answers the text of that pattern instead, and with `guide` how to write one."
 
-priv const CHANGE: str = "Change the running show. Put the settings to change in `show` and leave out the rest; everything else stays as it is. The change shows at once and lasts until the player quits, unless you also pass `save`. Examples: {\"show\":{\"fps\":90}}; {\"show\":{\"themes\":{\"coast/night\":{\"on\":false}}}}; {\"show\":{\"inputs\":{\"depth\":0.8}},\"over\":20}; {\"show\":{\"fps\":null}} to go back to what the file says. With several arguments the order is open, reset, play, show, save, quit."
+priv const CHANGE: str = "Change the running show. Put the settings to change in `show` and leave out the rest; everything else stays as it is. The change shows at once and lasts until the player quits, unless you also pass `save`. Examples: {\"show\":{\"fps\":90}}; {\"show\":{\"themes\":{\"coast/night\":{\"on\":false}}}}; {\"show\":{\"inputs\":{\"depth\":0.8}},\"over\":300}; {\"show\":{\"theme_change\":\"chance\"}}; {\"next\":true} for the next theme; {\"show\":{\"fps\":null}} to go back to what the file says. With several arguments the order is open, reset, play, drone, show, next, save, quit."
 
-priv const PLAY: str = "Either the name of a pattern from `found_patterns`, or the text of one, for example:\npattern drift for 512f {\n  input depth 0..0.9 = 0.5 glide 4s\n  every 64f { image primary zoom (curve 0 -> depth) }\n  every 128f { word secondary }\n  spiral speed 3\n}\nTimes are in ticks (`f`); `fps` ticks pass each second. `primary` and `secondary` are the two themes on screen. The whole language is in look with guide. A mistake is answered with its line and what was playing goes on. Nothing is written to disk: to keep a pattern, save it as NAME.pattern in the show's folder."
+priv const PLAY: str = "Either the name of a pattern from `found_patterns`, or the text of one, for example:\npattern drift for 20s {\n  input depth 0..0.9 = 0.5\n  every 1s {\n    image zoom 0 -> depth\n    word every 2nd show 0..0.5\n  }\n  spiral speed 1 -> 4\n}\nThe whole language is in look with guide. A mistake is answered with its line, and what was playing goes on. Nothing is written to disk: to keep a pattern, save it as NAME.pattern in the show's folder."
 
 priv const WHICH: str = "Only when several players run: which one, by its number or part of its folder."
 
@@ -159,16 +159,20 @@ priv fn only(args: std.json.Value, known: Vec<str>) fails { Trouble } { for key 
 /// `show` is the schema of `live.Show`. Every other request the player takes is an argument too.
 priv fn change_arguments() -> std.json.Value {
     let all: Vec<(str, std.json.Value)> = [
-        ("show", or_null(std.JsonSchema.json_schema<live.Show>())),
+        ("show", or_null(live.schema())),
         ("over", object([
-            ("type", text("number")), ("minimum", std.json.Value.from_u64(0)), ("maximum", std.json.Value.from_f64(LONGEST_TOOL_GLIDE)),
-            ("description", text("Seconds to take. Numbers in `show` move there gradually; everything else changes at the start.")),
+            ("type", text("number")), ("minimum", std.json.Value.from_u64(0)), ("maximum", std.json.Value.from_u64(3600)),
+            ("description", text("Seconds to take. The inputs of a pattern take that long on their own, up to an hour, and the answer comes at once; without it they take one second. Other numbers in `show` can take up to 45, and the answer comes when they are there. Everything else changes at the start.")),
         ])),
         ("play", taking("string", "${about_request("play")} $PLAY")),
-        ("open", taking("string", "${about_request("open")} Starts the player if it is not running. A whole path.")),
+        ("drone", object([
+            ("type", text("string")), ("enum", list([text(d) for d in live.DRONES])),
+            ("description", text("One of the drones, the only sound there is: it fills in `show.sound.bed`, which also takes tones of your own.")),
+        ])),
+        ("open", taking("string", "${about_request("open")} Starts the player, hidden and silent, if it is not running. A whole path.")),
         ("player", taking("string", WHICH)),
     ]
-    for word in ["reset", "save", "quit"] {
+    for word in ["reset", "next", "save", "quit"] {
         all.push((word.clone(), taking("boolean", about_request(word))))
     }
     object(all)
@@ -230,11 +234,12 @@ priv fn look_tool(args: std.json.Value) -> std.json.Value needs { Player } fails
 
 priv fn change_tool(args: std.json.Value) -> std.json.Value needs { Player, Os, wire.Win, std.sys.Fs, std.sys.Clock } fails { Trouble } {
     only(args, keys_of(change_arguments()))?
-    let ms: u64 = 0
+    let over: Option<live.Seconds> = .None
     if part(args, "over") is .Some(v) {
         let .Some(s) = v.as_f64() else { fail trouble("over is a number of seconds") }
-        if !(s >= 0.0 && s <= LONGEST_TOOL_GLIDE) { fail trouble("over is at most $LONGEST_TOOL_GLIDE seconds") }
-        ms = (s * 1000.0).to_u64()
+        over = live.Seconds.check(s.to_f32())
+        if over is .None { fail trouble("over is from 0 to 3600 seconds") }
+        if s > LONGEST_TOOL_GLIDE.to_f64() && keys_of(part(args, "show") ?? .Null).any({ k => k != "inputs" }) { fail trouble("only inputs can take longer than ${short(LONGEST_TOOL_GLIDE)} seconds; send the other settings by themselves") }
     }
     let did: Vec<str> = []
     let notes: Vec<str> = []
@@ -254,12 +259,21 @@ priv fn change_tool(args: std.json.Value) -> std.json.Value needs { Player, Os, 
         hold(if value.is_empty() || value.contains("{") { value.clone() } else { source_of(sight()?, value)? }, "")?
         did.push(if value.is_empty() { "back to the show's own patterns" } else { "holding the pattern" })
     }
+    if part(args, "drone") is .Some(v) {
+        let .Str { value } = v else { fail trouble("drone is a name, as text") }
+        change(sight()?, drone_patch(value)?, .None)?
+        did.push("the drone is $value")
+    }
     if part(args, "show") is .Some(v) {
         let .Object { .. } = v else { fail trouble("show is an object with the settings to change") }
         let s = sight()?
         notes = s.check(v)?
-        change(s, v, ms)?
+        change(s, v, over)?
         did.push("changed")
+    }
+    if wants(args, "next")? {
+        tell(.Next)?
+        did.push("the next theme comes as soon as it is loaded")
     }
     if wants(args, "save")? {
         tell(.Save)?
@@ -269,11 +283,12 @@ priv fn change_tool(args: std.json.Value) -> std.json.Value needs { Player, Os, 
         tell(.Quit)?
         return said("the player quit")
     }
-    if did.is_empty() { fail trouble("nothing to change: pass show, play, open, reset, save or quit") }
+    if did.is_empty() { fail trouble("nothing to change: pass show, play, drone, next, open, reset, save or quit") }
     let out = std.text.join(did, ", ")
     for note in notes { out.push("\nnote: $note") }
     // A change can be taken and still not do what was meant, and what can be steered next depends on it.
     let s = sight()?
+    if s.hidden() { out.push("\nnote: the player is hidden and silent; show {\"screen\":null} shows it") }
     for i in 0..std.num.min(s.now.notes.len(), MANY) { out.push("\nproblem: ${note_text(s.now.notes[i])}") }
     if s.now.notes.len() > MANY { out.push("\nand ${s.now.notes.len() - MANY} more problems") }
     for row in input_rows(s) { out.push("\n${row.0} ${row.1}") }
