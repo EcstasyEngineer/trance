@@ -30,7 +30,7 @@ Tree::Tree(std::span<const core::Block> blocks, std::span<const u32> cuts) : cut
 }
 
 void Tree::reset() {
-    rewind(0);
+    seek(0, 0);
     light(0, true);
 }
 
@@ -42,7 +42,7 @@ void Tree::step(u32 at, std::vector<u32>& entered, Answers& answers) {
         if (c.pos == c.length) {
             c.pos = 0;
             if (c.end > at + 1) {
-                rewind_inside(at);
+                seek_inside(at, 0);
                 light(at, true);
             }
         }
@@ -76,7 +76,7 @@ void Tree::step(u32 at, std::vector<u32>& entered, Answers& answers) {
         const bool comes = !c.held && c.wait == 0 && c.pos % c.every == 0 && answers.happens(at);
         if (leaves || comes) {
             c.held = comes;
-            rewind(comes ? some : usual);
+            seek(comes ? some : usual, 0);
             light(at, true);
         }
         c.wait = leaves ? std::max(c.after, 1u) - 1 : c.wait > 0 ? c.wait - 1 : 0;
@@ -87,37 +87,31 @@ void Tree::step(u32 at, std::vector<u32>& entered, Answers& answers) {
     }
 }
 
-// Puts a block where its owner's start finds it.
-void Tree::rewind(u32 at) {
-    Cell& c = cells_[at];
-    c.pos = 0;
-    c.turn = c.kind == BlockKind::Steps ? at + 1 : 0;
-    c.held = false;
-    c.wait = 0;
-    rewind_inside(at);
-    // One that starts later is at the end of a turn that nobody saw begin.
-    if (c.kind == BlockKind::Block && c.after > 0) place(at, c.length - c.after, c.length);
-}
-
-void Tree::rewind_inside(u32 at) {
-    for (u32 kid = at + 1; kid < cells_[at].end; kid = cells_[kid].end) rewind(kid);
+void Tree::seek_inside(u32 at, u32 n) {
+    for (u32 kid = at + 1; kid < cells_[at].end; kid = cells_[kid].end) seek(kid, n);
 }
 
 // Sets a block's own clock, and what is inside as far along.
 void Tree::place(u32 at, u32 pos, u32 length) {
     cells_[at].pos = pos;
     cells_[at].length = length;
-    rewind_inside(at);
-    for (u32 kid = at + 1; kid < cells_[at].end; kid = cells_[kid].end) seek(kid, pos);
+    seek_inside(at, pos);
 }
 
-// Puts a rewound block where `n` ticks of its owner leave it, if chance does nothing and a paced one keeps its length.
+// Puts a block, wherever it is, where `n` ticks of its owner leave it, if chance does nothing and a paced one keeps its length; with 0
+// it is where its owner's start finds it. It comes to each block inside once: to start them all first and then move them on would take
+// twice as long for every level.
 void Tree::seek(u32 at, u32 n) {
-    if (n == 0) return;
     Cell& c = cells_[at];
+    c.held = false;
+    c.wait = 0;
+    c.turn = 0;
     switch (c.kind) {
     case BlockKind::Block:
-        if (c.cuts.len > 0) {
+        if (n == 0) {
+            // One that starts later is at the end of a turn that nobody saw begin.
+            place(at, c.after > 0 ? c.length - c.after : 0, c.length);
+        } else if (c.cuts.len > 0) {
             u32 left = n;
             u32 i = 0;
             // They fill the owner once, but a `sometimes` that was shortened while it held still has its old length.
@@ -133,22 +127,60 @@ void Tree::seek(u32 at, u32 n) {
         }
         break;
     case BlockKind::Steps: {
-        u32 round = 0;
-        for (u32 kid = at + 1; kid < c.end; kid = cells_[kid].end) round += cells_[kid].length;
-        u32 left = (n - 1) % round + 1;
-        u32 kid = at + 1;
-        while (left > cells_[kid].length) {
-            left -= cells_[kid].length;
-            kid = cells_[kid].end;
+        c.pos = 0;
+        u32 on = at + 1;
+        u32 left = 0;
+        if (n > 0) {
+            u32 round = 0;
+            for (u32 kid = at + 1; kid < c.end; kid = cells_[kid].end) round += cells_[kid].length;
+            left = (n - 1) % round + 1;
+            while (left > cells_[on].length) {
+                left -= cells_[on].length;
+                on = cells_[on].end;
+            }
         }
-        c.turn = kid;
-        seek(kid, left);
+        c.turn = on;
+        for (u32 kid = at + 1; kid < c.end; kid = cells_[kid].end) seek(kid, kid == on ? left : 0);
         break;
     }
     case BlockKind::Chance:
         c.pos = n;
         seek(at + 1, n);
+        seek(cells_[at + 1].end, 0);
         break;
+    }
+}
+
+void Tree::resume(const Tree& old, std::span<const u32> twins) {
+    const u32 tick = std::min(old.cells_[0].pos, cells_[0].length);
+    if (tick == 0) return;
+    seek(0, tick);
+    carry(old, twins, 0);
+    light(0, true);
+}
+
+// Copies from `at`'s twin what `seek` could not know. The clocks around both agree.
+void Tree::carry(const Tree& old, std::span<const u32> twins, u32 at) {
+    const u32 was = twins[at];
+    Cell& c = cells_[at];
+    if (was == core::NONE || c.kind != old.cells_[was].kind) return;
+    const Cell& o = old.cells_[was];
+    if (c.paced && o.paced) {
+        place(at, o.pos, o.length);
+    } else if (c.pos != o.pos) {
+        return;
+    }
+    if (o.kind == BlockKind::Chance) {
+        c.held = o.held;
+        c.wait = std::min(o.wait, c.after);
+        // It lasts as long as it was given.
+        const u32 branch = o.held ? cells_[at + 1].end : at + 1;
+        const Cell& from = old.cells_[o.held ? old.cells_[was + 1].end : was + 1];
+        place(branch, from.pos, from.length);
+    }
+    for (u32 kid = at + 1; kid < c.end; kid = cells_[kid].end) {
+        // The other steps have not begun, whatever their twins did.
+        if (o.kind != BlockKind::Steps || kid == c.turn) carry(old, twins, kid);
     }
 }
 
