@@ -1,0 +1,318 @@
+/// Every order in which ticks, pauses, edits, plays, themes and settings can come, not a few examples.
+///
+/// A small show has finitely many states, so all of them can be visited: two patterns of two or three ticks, which can be
+/// edited and switched off, others that are played over them, and three themes. The engine is the real one. What it is asked
+/// to open lies with a helper that may take as long as it likes and hand things back in any order, with the text as it was
+/// when the order went out. After each step the engine is held against a list of what must be so, kept apart from it.
+namespace engine
+
+/// Something at the helper. `name` is that of the pattern in the text it was given.
+priv struct Sent { order: Order, name: str, play: Option<u32> }
+
+@derive(Copy, Eq, Show, Hash)
+priv enum Event {
+    /// A frame of `ticks`. `roll` picks what chance does in it.
+    Frame { ticks: u32, roll: u64 }
+    /// The helper is done with the `n`th thing it has.
+    Hand(u32)
+    Edit { roll: u64 }
+    /// Pattern 0 or 1 goes off, or on again.
+    Switch { which: u32, roll: u64 }
+    Play
+    Release { roll: u64 }
+    Pause
+    Hide
+    /// The next theme is loaded, or no longer is.
+    Load
+    Next
+    /// Themes by time, by chance, off.
+    Mode
+}
+
+priv struct Moment {
+    e: Engine<Script>
+    sent: Vec<Sent>
+    // What the outside knows.
+    rev: u32 = 0
+    on: [bool; 2] = [true, true]
+    paused: bool = false
+    hidden: bool = false
+    mode: live.Turn = .Time
+    /// Which play was asked for last and not let go, and which has been handed over.
+    wanted: Option<u32> = .None
+    held: Option<u32> = .None
+    /// Ticks since themes changed, up to 3, and whether somebody asked for the next.
+    age: u32 = 0
+    asked: bool = false
+    /// The time before the next frame was paused.
+    fresh: bool = true
+    wrong: str = ""
+    key: str = ""
+}
+
+impl std.Eq for Moment { fn eq(a: Self, b: Self) -> bool { a.key == b.key } }
+impl std.Hash for Moment { fn hash(m: Self) -> u64 { m.key.hash() } }
+
+/// `mistake` is one that is made on purpose; 0 is none.
+priv struct Watch { edits: bool = false, switches: bool = false, plays: bool = false, pauses: bool = false, themes: bool = false, mistake: u32 = 0, most: u64 = 1 }
+
+/// Seeds with which the first two draws come out in each of the four ways.
+priv const ROLLS: u64 = 4
+
+priv fn seed_of(roll: u64) -> u64 {
+    for s in 0..1000u64 {
+        let r = std.rand.seeded(s)
+        let first = r.below(2)
+        if first + (if r.unit_f32() < 0.5 { 2 } else { 0 }) == roll { return s }
+    }
+    0
+}
+
+/// The text of own pattern `which` at `rev`. Its name says both, so that what is on screen can be told from outside. An edit
+/// changes the length of the first, and adds a line or takes it away.
+priv fn name_of(which: u32, rev: u32) -> str { if which == 0 { "one_${rev % 4}" } else { "two" } }
+
+priv fn source_of(name: str) -> str {
+    let ticks: u64 = if name.starts_with("one") { 2 + (name.byte(4) - '0').to_u64() % 2 } else if name == "two" { 3 } else { 2 }
+    let second = if ticks == 3 { "" } else { "every 0.0084s { image from theme 2 opacity 0.5 }" }
+    "pattern $name for ${ticks.to_f64() / 120.0}s { image from theme 1 $second }"
+}
+
+priv fn Moment.show(m: Moment) -> live.Show {
+    live.Show {
+        paused: m.paused, screen: if m.hidden { .Hidden } else { .Full }, theme_change: m.mode
+        theme_seconds: live.Seconds(0.025), theme_chance: live.Share(0.5)
+    }
+}
+
+priv fn Moment.list(m: Moment) -> Vec<Entry> {
+    [Entry { id: 0, rev: m.rev, weight: if m.on[0] { 1 } else { 0 }, name: "one" }, Entry { id: 1, rev: 0, weight: if m.on[1] { 1 } else { 0 }, name: "two" }]
+}
+
+/// What is on screen.
+priv fn Moment.name(m: Moment) -> str { if m.e.cast.now.is_empty() { "" } else { m.e.cast.now[0].name().to_owned() } }
+priv fn Moment.pos(m: Moment) -> u32 { if m.e.cast.now.is_empty() { 0 } else { m.e.cast.now[0].position() } }
+priv fn Moment.length(m: Moment) -> u32 { if m.e.cast.now.is_empty() { 0 } else { m.e.cast.now[0].length() } }
+
+priv fn Moment.at(m: Moment, ticket: u64) -> u64 { m.sent.find_index({ s => s.order.ticket == ticket }) ?? 99 }
+priv fn Moment.own(m: Moment, id: u32, rev: u32) -> str { "$id.${id == 0 && rev == m.rev}" }
+
+/// All that has a say in what happens next. Tickets and revs count for ever, so only what they are equal to is written down.
+priv fn Moment.sign(mut m: Moment) {
+    let c = m.e.cast
+    let out = "${m.name()} ${m.pos()} ${m.rev % 4} ${m.on[0]}${m.on[1]} ${m.paused}${m.hidden}${m.fresh} ${m.mode == .Time}${m.mode == .Off} ${m.wanted} ${m.held} ${m.age}${m.asked}"
+    out.push(match c.who { .Nobody => " -", .Own { id, rev } => " ${m.own(id, rev)}", .Played => " p" })
+    out.push(match c.next { .Same => " -", .Ordered { id, rev, ticket: t } => " o${m.own(id, rev)}@${m.at(t)}", .Ready { who, playing } => " r${playing.name()}${who is .Played}${if who is .Own { id, rev } { m.own(id, rev) } else { "" }}" })
+    out.push(" ${c.holding} ${if c.asked is .Some(t) { m.at(t) } else { 98 }} ${if c.edit is .Some(x) { m.at(x.ticket) } else { 98 }}")
+    for s in m.sent { out.push(" ${s.name}") }
+    let t = m.e.turns
+    out.push(" ${(t.age * 120.0).round().to_u64()}${t.hit}${t.asked} ${m.e.resumed}${m.e.still} ${m.e.scene.bank.side[0]}${m.e.scene.bank.ready}")
+    for p in m.e.scene.commands { if p is .Picture { picture, .. } { out.push(" ${picture.id / 1000}") } }
+    m.key = move out
+}
+
+priv fn Moment.keeps(m: Moment, mistake: u32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if mistake == 5 { for p in m.e.cast.now { p.held(mut out) } } else { m.e.held(mut out) }
+    out
+}
+
+/// The rules for a frame. `was` is the moment before it.
+priv fn judge(m: Moment, was: Moment, ticks: u32) -> str {
+    let still = m.paused || m.hidden
+    let ran = m.e.scene.bank.ticks - was.e.scene.bank.ticks
+    if ran != (if still || was.fresh { 0 } else { ticks.to_u64() }) { return "ticks lost, added or run in a pause" }
+    let (name, old) = (m.name(), was.name())
+    let changes = m.e.scene.bank.changes - was.e.scene.bank.changes
+    if ran == 0 { return if name != old || m.pos() != was.pos() || changes != 0 { "something moved in a pause" } else { "" } }
+    if name == old && old != "" {
+        if m.pos() != (was.pos() - 1 + ticks) % m.length() + 1 { return "a pattern skipped or repeated a tick" }
+    } else if name != "" {
+        if m.pos() > ticks { return "a pattern did not start at its beginning" }
+        let ended = was.pos() + ticks > was.length()
+        if old != "" && !ended && m.held.is_none() && !old.starts_with("mine") { return "a pattern was cut short" }
+        if name.starts_with("mine") && m.held.is_none() { return "a pattern came back after it was let go" }
+        if name.starts_with("one") && !m.on[0] || name == "two" && !m.on[1] { return "a pattern came on that is off" }
+    }
+    if m.held is .Some(k) && name != "mine_$k" { return "what is played is not on screen" }
+    if m.sent.is_empty() && m.held.is_none() && was.sent.is_empty() && old != "" && was.pos() == was.length() {
+        if (old.starts_with("one") && !m.on[0] && m.on[1] || old == "two" && !m.on[1] && m.on[0] || old.starts_with("mine") && (m.on[0] || m.on[1])) && name == old { return "a pattern that is off goes on" }
+    }
+    if ticks == 1 && m.e.scene.bank.ready {
+        let due = was.asked || m.mode == .Time && was.age >= 3
+        if due && changes != 1 { return "themes did not change when it was time" }
+        if !due && m.mode != .Chance && changes != 0 { return "themes changed too soon" }
+        if m.mode == .Chance && !was.asked && changes != 0 && was.mode != .Chance { return "themes changed too soon" }
+    }
+    if !m.e.scene.bank.ready && changes != 0 { return "themes changed before they were loaded" }
+    ""
+}
+
+impl verify.Model<Moment, Event> for Watch {
+    fn init(w: Self, mut out: Vec<Moment>) {
+        let m = Moment { e: Engine.new(Script {}, 1), sent: [] }
+        m.e.apply(m.show())
+        m.e.patterns(m.list())
+        send(mut m)
+        m.sign()
+        out.push(move m)
+    }
+
+    fn actions(w: Self, m: Moment, mut out: Vec<Event>) {
+        for roll in 0..if w.themes { ROLLS } else { 2 } {
+            for ticks in 1u32..=2 { out.push(.Frame { ticks, roll }) }
+            // Chance has one draw in these.
+            if roll >= 2 { continue }
+            if w.edits { out.push(.Edit { roll }) }
+            if w.switches { for which in 0u32..2 { out.push(.Switch { which, roll }) } }
+            if w.plays { out.push(.Release { roll }) }
+        }
+        for i in 0..m.sent.len() { out.push(.Hand(i.to_u32())) }
+        if w.pauses { out.push(.Pause) }
+        if w.plays { out.push(.Play) }
+        if w.themes {
+            out.push(.Hide)
+            out.push(.Load)
+            out.push(.Next)
+            out.push(.Mode)
+        }
+    }
+
+    fn step(w: Self, was: Moment, a: Event) -> Option<Moment> {
+        if was.wrong != "" { return .None }
+        let m = was.clone()
+        let drawn: u64 = m.e.scene.bank.cuts
+        if a is .Frame { roll, .. } | .Edit { roll } | .Switch { roll, .. } | .Release { roll } { m.e.scene.rng = std.rand.seeded(seed_of(roll)) }
+        match a {
+            .Frame { ticks, .. } => {
+                if w.mistake == 1 { m.e.still = false }
+                m.e.pace = Pace {}
+                let _ = m.e.frame(ticks.to_u64() * 8_333_334)
+                if w.mistake == 2 && m.pos() == m.length() { let _ = m.e.film(120, 1) }
+                if w.mistake == 4 { m.e.turns.asked = false }
+                m.wrong = judge(m, was, ticks)
+                let ran = m.e.scene.bank.ticks != was.e.scene.bank.ticks
+                if m.e.scene.bank.changes != was.e.scene.bank.changes {
+                    m.asked = false
+                    m.age = 0
+                    // The tick it changed in counts; with two there may be one more, which `judge` does not ask about.
+                    m.age = (m.e.turns.age * 120.0).round().to_u32()
+                } else if ran { m.age = std.num.min(m.age + ticks, 3) }
+                m.fresh = m.paused || m.hidden
+            }
+            .Hand(i) => {
+                let s = m.sent.try_remove(i.to_u64()) ?? return .None
+                if w.mistake == 3 && s.play.is_some() { m.e.cast.asked = .Some(s.order.ticket) }
+                if w.mistake == 6 && m.e.cast.edit is .Some(x) && x.ticket == s.order.ticket { m.e.cast.edit = .None }
+                let o = open(s.order, source_of(s.name))
+                if o.pattern is .Err(e) { m.wrong = "the test has a bad pattern: ${e.text()}" }
+                m.e.take(move o)
+                if s.play is .Some(k) && m.wanted == .Some(k) {
+                    m.held = .Some(k)
+                    m.wanted = .None
+                }
+            }
+            .Edit { .. } => {
+                m.rev += 1
+                m.e.patterns(m.list())
+            }
+            .Switch { which, .. } => {
+                m.on[which.to_u64()] = !m.on[which.to_u64()]
+                m.e.patterns(m.list())
+            }
+            .Play => {
+                // A number that is not in use.
+                let k: u32 = 0
+                while m.held == .Some(k) || m.name() == "mine_$k" || m.sent.any({ s => s.play == .Some(k) }) { k += 1 }
+                m.wanted = .Some(k)
+                m.sent.push(Sent { order: m.e.play(), name: "mine_$k", play: .Some(k) })
+            }
+            .Release { .. } => {
+                m.wanted = .None
+                m.held = .None
+                m.e.release()
+            }
+            .Pause => m.paused = !m.paused
+            .Hide => m.hidden = !m.hidden
+            .Load => m.e.scene.bank.ready = !m.e.scene.bank.ready
+            .Next => {
+                m.asked = true
+                m.e.next_themes()
+            }
+            .Mode => {
+                m.mode = match m.mode { .Time => .Chance, .Chance => .Off, .Off => .Time }
+                m.age = 0
+            }
+        }
+        if a is .Pause | .Hide | .Mode {
+            m.fresh = m.fresh || m.paused || m.hidden
+            m.e.apply(m.show())
+        }
+        if a is .Edit { .. } | .Switch { .. } | .Hand(_) | .Release { .. } | .Play | .Load | .Next | .Pause | .Hide | .Mode {
+            if m.name() != was.name() && !(a is .Hand(_) && m.name().starts_with("one") && was.name().starts_with("one")) { m.wrong = "something else than a frame changed the pattern" }
+            if m.e.scene.bank.ticks != was.e.scene.bank.ticks { m.wrong = "a tick ran outside a frame" }
+        }
+        send(mut m)
+        if m.sent.len() > w.most { return .None }
+        // Whatever is in the frame was kept by the bank, which after each step drops all it need not keep, or is new.
+        let kept = was.keeps(w.mistake)
+        for c in m.e.scene.commands {
+            if c is .Picture { picture, .. } && !kept.contains(picture.id) && picture.id % 1000 <= drawn { m.wrong = "a picture on screen was dropped" }
+        }
+        if m.sent.is_empty() && m.name().starts_with("one") && m.name() != name_of(0, m.rev) { m.wrong = "an old version of a pattern stays" }
+        if m.held is .Some(_) != m.e.holding() { m.wrong = "it is not known whether a pattern is held" }
+        m.sign()
+        .Some(move m)
+    }
+
+    fn check(_w: Self, m: Moment, mut broken: Vec<verify.FailureId>) {
+        if m.wrong != "" { broken.push(verify.FailureId.invariant(m.wrong, .Custom("rule"))) }
+    }
+}
+
+/// The program sends what is wanted to the helper after every step, with the text as it is then.
+priv fn send(mut m: Moment) {
+    while m.e.order() is .Some(o) {
+        let .Pattern(id) = o.what else { continue }
+        m.sent.push(Sent { order: o, name: name_of(id, m.rev), play: .None })
+    }
+}
+
+impl verify.Named<Event> for Watch {
+    fn action_name(_w: Self, a: Event) -> str { "$a" }
+}
+
+/// Goes through everything and gives the number of states.
+priv fn go_through(move w: Watch) -> u64 needs { std.test.Asserts } {
+    let seen = verify.spec<Watch, Moment, Event>(move w).try_explore(.{ name: "show", max_states: .Some(400_000) })
+    if seen.verdict is .Violated { detail, witness: .Trace { steps, .. }, .. } { std.test.fail_msg("$detail after $steps") }
+    seen.verdict.assert_proved()
+    seen.space.states_len()
+}
+
+// Some forty seconds together. Two larger searches were run once, with the same answer: themes with plays, and themes with
+// edits; 320,000 states.
+
+test "in every order of ticks, pauses, edits, plays and patterns switched on and off, a show keeps its rules" {
+    assert go_through(Watch { edits: true, switches: true, plays: true, pauses: true }) > 100_000
+}
+
+test "the same with two edits, or two plays, on their way at once and coming back in any order" {
+    assert go_through(Watch { edits: true, most: 2 }) > 10_000
+    assert go_through(Watch { plays: true, most: 2 }) > 10_000
+}
+
+test "in every order of ticks, pauses, late themes, requests for the next and settings, a show keeps its rules" {
+    assert go_through(Watch { themes: true, pauses: true }) > 10_000
+}
+
+test "the search finds mistakes" {
+    // Runs in a pause; runs a tick twice; takes a play that was let go; forgets a request for the next theme; lets go of a
+    // picture still in the frame; loses an edit.
+    let rules = ["run in a pause", "ticks lost, added", "whether a pattern is held", "when it was time", "was dropped", "an old version"]
+    for mistake in 1u32..=6 {
+        let w = Watch { edits: mistake != 4, plays: mistake != 4, pauses: true, themes: mistake == 4, mistake }
+        let found = verify.spec<Watch, Moment, Event>(move w).try_explore(.{ name: "mistake $mistake" })
+        assert found.verdict is .Violated { detail, .. } && detail.contains(rules[(mistake - 1).to_u64()])
+    }
+}
