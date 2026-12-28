@@ -63,11 +63,15 @@ priv fn shoot_all() -> bool needs { ui.WindowHost, show.Disk, std.sys.Fs } {
         perform(mut b, .Go { to: s })
         match s {
             .Look => perform(mut b, .ShowColour { of: .SpiralA })
-            .Sound => perform(mut b, .ShowTone { index: 0 })
             _ => {}
         }
         ok = save(mut b.m, page_key(s)) && ok
     }
+    let own = bench(false, 0)
+    perform(mut own, .Go { to: .Sound })
+    perform(mut own, .ShowTone { index: 0 })
+    perform(mut own, .Set { edit: .Bed { tones: [live.Tone { hz: live.Pitch(136.0), pulse: live.Beat(4.5) }, new_tone()] }, done: true })
+    ok = save(mut own.m, "sound-own") && ok
     let off = bench(false, 0)
     off.f.sharing = wire.Sharing { rules: wire.Rules {}, remotes: 0, addresses: [], trouble: "" }
     perform(mut off, .Go { to: .Remote })
@@ -86,9 +90,9 @@ priv fn shoot_all() -> bool needs { ui.WindowHost, show.Disk, std.sys.Fs } {
     perform(mut e, .Open { kind: .Pattern, name: "drift" })
     perform(mut e, .Try { on: true })
     perform(mut e, .Sheet { touch: .Focus { on: true }, grid: Grid {} })
-    perform(mut e, .Sheet { touch: .Press { line: 5, cell: 200, clicks: 1, extend: false }, grid: Grid {} })
+    perform(mut e, .Sheet { touch: .Press { line: 9, cell: 200, clicks: 1, extend: false }, grid: Grid {} })
     perform(mut e, .Sheet { touch: .Key { key: .Enter, mods: ui.Mods {} }, grid: Grid {} })
-    perform(mut e, .Sheet { touch: .Text { text: "every 64f { word secondary }" }, grid: Grid {} })
+    perform(mut e, .Sheet { touch: .Text { text: "every 4s { caption from theme 2 }   # small and faint" }, grid: Grid {} })
     perform(mut e, .Sheet { touch: .Press { line: 3, cell: 2, clicks: 1, extend: false }, grid: Grid {} })
     perform(mut e, .Sheet { touch: .Drag { line: 4, cell: 14 }, grid: Grid {} })
     perform(mut e, .Back)

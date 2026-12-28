@@ -71,6 +71,7 @@ priv fn read_pattern(mut m: Model, mut d: Draft) needs { show.Disk } {
             d.sheet = sheet_of(text)
             d.sheet.focused = focused
             d.saved = d.sheet.text.clone()
+            d.fault = fault_in(d.saved)
             // Read again after a change from outside: stay near where the user was.
             if caret.at <= d.saved.len() && d.saved.is_char_boundary(caret.at) { place(mut d.sheet, caret.at, false); d.sheet.top = top }
         }

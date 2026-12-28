@@ -15,15 +15,19 @@ priv enum Switch { On { on: bool }, Only { on: bool }, Weight { weight: u32 } }
 @derive(Eq, bind.Pack)
 priv enum Edit {
     Screen { to: live.Screen }
+    /// Whatever the file says. For a player that began hidden, where nobody here knows what it was meant to be.
+    ScreenAsSaved
     Paused { on: bool }
     Opacity { x: f32 }
     Fps { n: u32 }
     Zoom { x: f32 }
+    ThemeChange { to: live.Turn }
+    ThemeSeconds { x: f32 }
+    ThemeChance { x: f32 }
     Colour { of: Paint, hex: str }
     Reverse { on: bool }
     Say { lines: Vec<str> }
     Mute { on: bool }
-    Volume { x: f32 }
     BedDb { x: f32 }
     Bed { tones: Vec<live.Tone> }
     Input { name: str, x: f32 }
@@ -39,16 +43,18 @@ priv enum Edit {
 /// Whether both set the same thing, so that only the later one matters.
 priv fn same_place(a: Edit, b: Edit) -> bool {
     match a {
-        .Screen { .. } => b is .Screen { .. }
+        .Screen { .. } | .ScreenAsSaved => b is .Screen { .. } | .ScreenAsSaved
         .Paused { .. } => b is .Paused { .. }
         .Opacity { .. } => b is .Opacity { .. }
         .Fps { .. } => b is .Fps { .. }
         .Zoom { .. } => b is .Zoom { .. }
+        .ThemeChange { .. } => b is .ThemeChange { .. }
+        .ThemeSeconds { .. } => b is .ThemeSeconds { .. }
+        .ThemeChance { .. } => b is .ThemeChance { .. }
         .Colour { of: x, .. } => if b is .Colour { of: y, .. } { x == y } else { false }
         .Reverse { .. } => b is .Reverse { .. }
         .Say { .. } => b is .Say { .. }
         .Mute { .. } => b is .Mute { .. }
-        .Volume { .. } => b is .Volume { .. }
         .BedDb { .. } => b is .BedDb { .. }
         .Bed { .. } => b is .Bed { .. }
         .Input { name: x, .. } => if b is .Input { name: y, .. } { x == y } else { false }
@@ -83,10 +89,14 @@ priv fn group(kind: Kind) -> str { match kind { .Theme => "themes", .Pattern => 
 priv fn patch(e: Edit) -> std.json.Value {
     match e {
         .Screen { to } => object("screen", .Str(match to { .Full => "full", .Window => "window", .Overlay => "overlay", .Hidden => "hidden" }))
+        .ScreenAsSaved => object("screen", .Null)
         .Paused { on } => object("paused", .Bool(on))
         .Opacity { x } => object("opacity", number(x))
         .Fps { n } => object("fps", std.json.Value.from_u64(n.to_u64()))
         .Zoom { x } => object("zoom", number(x))
+        .ThemeChange { to } => object("theme_change", .Str(match to { .Time => "time", .Chance => "chance", .Off => "off" }))
+        .ThemeSeconds { x } => object("theme_seconds", number(x))
+        .ThemeChance { x } => object("theme_chance", number(x))
         .Colour { of, hex } => match of {
             .Words => object("words", object("colour", .Str(hex.clone())))
             .Shadow => object("words", object("shadow", .Str(hex.clone())))
@@ -96,7 +106,6 @@ priv fn patch(e: Edit) -> std.json.Value {
         .Reverse { on } => object("spiral", object("reverse", .Bool(on)))
         .Say { lines } => object("words", object("say", texts(lines)))
         .Mute { on } => object("sound", object("mute", .Bool(on)))
-        .Volume { x } => object("sound", object("volume", number(x)))
         .BedDb { x } => object("sound", object("bed_db", number(x)))
         .Bed { tones } => {
             let items = std.buf.new<std.json.Value>()
@@ -170,10 +179,15 @@ priv fn turn(mut s: live.Show, kind: Kind, name: str, to: Switch) {
 priv fn apply(mut s: live.Show, e: Edit) {
     match e {
         .Screen { to } => s.screen = to.clone()
+        // The next look says what that is.
+        .ScreenAsSaved => {}
         .Paused { on } => s.paused = on
         .Opacity { x } => s.opacity = live.Share.check(x) ?? s.opacity
         .Fps { n } => s.fps = live.Fps.check(n) ?? s.fps
         .Zoom { x } => s.zoom = live.Share.check(x) ?? s.zoom
+        .ThemeChange { to } => s.theme_change = to
+        .ThemeSeconds { x } => s.theme_seconds = live.Seconds.check(x) ?? s.theme_seconds
+        .ThemeChance { x } => s.theme_chance = live.Share.check(x) ?? s.theme_chance
         .Colour { of, hex } => match of {
             .Words => s.words.colour = hex.clone()
             .Shadow => s.words.shadow = hex.clone()
@@ -183,7 +197,6 @@ priv fn apply(mut s: live.Show, e: Edit) {
         .Reverse { on } => s.spiral.reverse = on
         .Say { lines } => s.words.say = lines.clone()
         .Mute { on } => s.sound.mute = on
-        .Volume { x } => s.sound.volume = live.Share.check(x) ?? s.sound.volume
         .BedDb { x } => s.sound.bed_db = live.BedLevel.check(x) ?? s.sound.bed_db
         .Bed { tones } => s.sound.bed = tones.clone()
         .Input { name, x } => { s.inputs.insert(name.clone(), x) }

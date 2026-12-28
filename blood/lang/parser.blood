@@ -227,7 +227,8 @@ priv fn among(w: str, words: [str]) -> bool {
     false
 }
 
-priv fn reserved(w: str) -> bool {
+/// Whether `w` is a word of the language, and so no name.
+pub fn reserved(w: str) -> bool {
     among(w, THINGS) || among(w, BLOCKS) || among(w, OF_IMAGE) || among(w, OF_WORD) || among(w, OF_SPIRAL) || among(w, OTHERS)
 }
 

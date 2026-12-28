@@ -43,7 +43,7 @@ test "the desktop loop types into the editor, resizes the page, and rests withou
         let letters: [i32; 3] = [' ', 'h', 'i']
         for c in letters { poke(mut p, ui.engine.EV_TEXT, 0, c, c) }
         turns(mut p, mut f, 3)
-        if p.m.draft is .Some(d) { assert d.sheet.focused && d.sheet.text.starts_with("pattern drift for 2048f { hi\n") } else { assert false }
+        if p.m.draft is .Some(d) { assert d.sheet.focused && d.sheet.text.starts_with("# Pictures drift closer, with a word on every second one. hi\n") } else { assert false }
         // The page follows the size of the window. The event is what a dragged edge sends; a resize asked for by the
         // program itself sends none.
         poke(mut p, ui.engine.EV_RESIZE, 0, 1200 * 16, 820 * 16)

@@ -12,7 +12,7 @@ test "what is sent and what is shown at once are the same change" {
     let edits: Vec<Edit> = [
         .Screen { to: .Overlay }, .Paused { on: true }, .Opacity { x: 0.35 }, .Fps { n: 90 }, .Zoom { x: 0.125 },
         .Colour { of: .Words, hex: "#112233" }, .Colour { of: .Shadow, hex: "#11223344" }, .Colour { of: .SpiralA, hex: "#000000" }, .Colour { of: .SpiralB, hex: "#FFFFFF" },
-        .Reverse { on: true }, .Say { lines: ["a \"b\"", "c\n"] }, .Say { lines: [] }, .Mute { on: true }, .Volume { x: 0.5 }, .BedDb { x: -31.5 },
+        .Reverse { on: true }, .Say { lines: ["a \"b\"", "c\n"] }, .Say { lines: [] }, .Mute { on: true }, .ThemeChange { to: .Chance }, .ThemeChange { to: .Off }, .ThemeSeconds { x: 45.0 }, .ThemeChance { x: 0.5 }, .BedDb { x: -31.5 },
         .Bed { tones: [live.Tone { hz: live.Pitch(99.5), binaural: live.Beat(1.25), pulse: live.Beat(0.0), db: live.Balance(-3.0) }] }, .Bed { tones: [] },
         .Input { name: "drift speed", x: -4.5 }, .Input { name: "new one", x: 1000000.0 },
         .Row { kind: .Theme, name: "coast", to: .On { on: false } }, .Row { kind: .Theme, name: "brand new", to: .Only { on: true } },
@@ -76,8 +76,8 @@ test "colours and numbers" {
 }
 
 test "a slider lands on the value it shows, and never leaves its range" (seed: u64, mut t: std.Tape) {
-    let ranges = [Range { lo: 0.0, hi: 100.0, step: 1.0 }, Range { lo: 20.0, hi: 1000.0, step: 1.0, log: true }, Range { lo: -60.0, hi: -6.0, step: 0.5 }]
-    let r = ranges[t.pick(3)]
+    let ranges = [Range { lo: 0.0, hi: 100.0, step: 1.0 }, Range { lo: 20.0, hi: 1000.0, step: 1.0, log: true }, Range { lo: -60.0, hi: -6.0, step: 0.5 }, Range { lo: 0.0, hi: 3600.0, step: 1.0, log: true }]
+    let r = ranges[t.pick(4)]
     let x = range_at(r, t.pick(10001).to_f32() / 10000.0)
     assert x >= r.lo && x <= r.hi
     assert std.f32.abs(range_at(r, range_ratio(r, x)) - x) <= r.step
@@ -146,9 +146,9 @@ test "pictures that cannot be read say so, and text in any encoding is shown" {
 test "every question and answer comes through the bytes between two threads as it was" {
     let f = sample(3)
     let asks: Vec<Ask> = [
-        .Look, .Save, .Reset, .Quit, .Picture, .Sharing, .Find, .Leave, .Play { source: "é\n" }, .Read { pattern: "drift" }, .Folder { path: "D:\\x" }
+        .Look, .Save, .Reset, .Next, .Quit, .Picture, .Sharing, .Find, .Leave, .Play { source: "é\n" }, .Read { pattern: "drift" }, .Folder { path: "D:\\x" }
         .Share { rules: wire.Rules { allow: true, code: "K7QD-M2XP-9RTW-4HJC" } }, .Call { place: "a", code: "b" }
-        .Change { edit: .Bed { tones: [live.Tone { hz: 99.5, binaural: 1.25 }] } }, .Change { edit: .Alone { kind: .Theme, name: .Some("x/y"), was: ["a"] } }
+        .Change { edit: .Bed { tones: [live.Tone { hz: live.Pitch(99.5), binaural: live.Beat(1.25) }] } }, .Change { edit: .Alone { kind: .Theme, name: .Some("x/y"), was: ["a"] } }
         .Change { edit: .Row { kind: .Pattern, name: "drift", to: .Weight { weight: 7 } } }
     ]
     for ask in asks {
@@ -167,4 +167,29 @@ test "every question and answer comes through the bytes between two threads as i
         let r = bind.reader(out)?
         assert Answer.unpack(out, mut r)? == answer
     }
+}
+
+test "sliders go as far as the types do" {
+    let l = limits()
+    assert l.fps.lo == 1.0 && l.fps.hi == 240.0 && l.seconds.hi == 3600.0 && l.loudness.lo == -60.0 && l.loudness.hi == -6.0
+    assert l.pitch.lo == 20.0 && l.pitch.hi == 1000.0 && l.ears.hi == 40.0 && l.pulse.hi == 40.0 && l.level.lo == -24.0 && l.chance.hi == 1.0
+}
+
+test "a drone is known by its tones, and any other set is your own" {
+    for name in live.DRONES { assert drone_name(live.drone(name) ?? []) == name }
+    assert drone_name([]) == "none" && drone_name([new_tone()]) == "your own"
+    assert time_words(20.0) == "20 s" && time_words(0.5) == "0.5 s" && time_words(125.0) == "2 min 5 s" && time_words(3600.0) == "60 min"
+}
+
+test "each part of a line has the colour of what it is" {
+    let line = "every 0.5s { image zoom 0..depth } # so"
+    let seen = ""
+    let at: u64 = 0
+    while at < line.len() {
+        let (to, ink) = piece(line, at, line.len())
+        assert to > at
+        seen.push(match ink { .Plain => "p", .Word => "w", .Number => "n", .Comment => "c" })
+        at = to
+    }
+    assert seen == "wnpwwnpppc"
 }
