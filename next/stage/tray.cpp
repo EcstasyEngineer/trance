@@ -73,7 +73,7 @@ HMENU tray_menu(unsigned status) {
     return menu;
 }
 
-Tray::Tray(bool icon, bool key) : wants_icon_(icon), wants_key_(key) {
+Tray::Tray(bool icon, bool key, std::function<void(Request&)> first) : first_(std::move(first)), wants_icon_(icon), wants_key_(key) {
     const HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     thread_ = std::thread([=, this] { run(icon, key, ready); });
     WaitForSingleObject(ready, INFINITE);
@@ -100,11 +100,12 @@ std::optional<std::string> Tray::trouble() {
     if (!hwnd_) return "There is no icon in the tray and no Shift+F11: Windows gave no window for them.";
     std::string words;
     if (wants_icon_ && !(s & 2)) words = "Windows did not take the icon for the tray.";
-    if (wants_key_ && !(s & 4)) words += (words.empty() ? "" : " ") + std::string("Shift+F11 is taken by another program, most likely another trance. The icon in the tray can hide everything too.");
+    if (wants_key_ && !(s & 4)) words += (words.empty() ? "" : " ") + std::string("Shift+F11 belongs to another program, perhaps another trance. The tray icon hides this one.");
     return words;
 }
 
 void Tray::push(Request r) {
+    if (first_) first_(r);
     {
         const std::lock_guard hold(lock_);
         // Nobody listens any more.
@@ -114,7 +115,18 @@ void Tray::push(Request r) {
 }
 
 void Tray::pick(UINT id) {
-    if (const auto r = request_of(id)) push(*r);
+    const auto r = request_of(id);
+    if (r && (r->kind != Request::Quit || !(status_ & 16) || sure())) push(*r);
+}
+
+// Asks whoever chose Quit, in a box of Windows' own. It holds up only this thread. False too while it is open already.
+bool Tray::sure() {
+    if (asking_) return false;
+    asking_ = true;
+    // On top, as the show may lie over everything.
+    const bool yes = MessageBoxW(hwnd_, L"The changes to this show are not saved. Quit anyway?", L"trance", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST) == IDYES;
+    asking_ = false;
+    return yes;
 }
 
 bool Tray::icon(DWORD what) {

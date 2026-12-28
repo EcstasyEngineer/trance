@@ -6,7 +6,7 @@
 
 #include "core/clock.h"
 #include "film/film.h"
-#include "film/standin.h"
+#include "film/studio.h"
 #include "film/wide.h"
 
 namespace {
@@ -90,13 +90,11 @@ int wmain(int count, wchar_t** args) {
     Line line(p->pictures(), p->fps);
     const std::uint64_t start = core::now_ns();
     std::vector<std::string> notes;
-    // The place to join the real folder, bank and renderer: a `film::Open` that gives a `film::Studio` of them.
-    const film::Open open = film::stand_in();
     const auto stop = [&](std::uint64_t done) {
         line.tell(done);
         return WaitForSingleObject(asked, 0) == WAIT_OBJECT_0;
     };
-    const bool made = film::make(*p, open, stop, notes, why);
+    const bool made = film::make(*p, film::studio, stop, notes, why);
     line.clear();
     if (!made) {
         complain(why.empty() ? "Stopped. Nothing is left of the film." : why);

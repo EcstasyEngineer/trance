@@ -218,6 +218,11 @@ void Renderer::settle(const core::Frame& f) {
     for (turn(f); !settled_; turn(f)) fonts_.wait();
 }
 
+bool Renderer::lacks(std::string_view path) {
+    const glyphs::Font* const font = path.empty() ? nullptr : fonts_.choose(path);
+    return font && font->failed();
+}
+
 // The rows, if they are new or this output has another size than they were set for.
 void Renderer::set_rows(const core::Frame& f) {
     Words& w = rows_[view_.eye];

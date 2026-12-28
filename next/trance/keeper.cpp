@@ -2,27 +2,13 @@
 // holds up nobody else.
 #include <algorithm>
 
-#include "lang/lang.h"
-#include "show/folder.h"
+#include "trance/open_show.h"
 #include "trance/talk.h"
 #include "trance/windows.h"
 
 namespace trance {
 
 namespace {
-
-// What keeps a pattern from playing.
-std::optional<show::Fault> fault_in(std::string_view source) {
-    lang::Error e;
-    if (lang::read(source, e)) return {};
-    return show::Fault{e.line, e.col, std::move(e.message)};
-}
-
-std::unique_ptr<show::Folder> open_folder(std::string_view path, std::string& why) {
-    show::Options o{.check = fault_in, .builtin = {}};
-    for (const lang::Builtin& b : lang::BUILTINS) o.builtin.push_back({b.name, b.source});
-    return show::Folder::open(path, std::move(o), why);
-}
 
 class Keeper {
 public:
@@ -72,7 +58,7 @@ private:
     }
     void hear(keeper::Open& o) {
         std::string why;
-        auto next = open_folder(whole_path(o.folder), why);
+        auto next = open_show(whole_path(o.folder), why);
         if (!next) {
             lines_.desk.post(desk::Said{refusal(std::move(why))});
             return;
@@ -120,7 +106,7 @@ private:
 
 void keep(const std::string& path, Lines& lines) {
     std::string why;
-    auto f = open_folder(path, why);
+    auto f = open_show(path, why);
     if (!f) {
         lines.stage.post(stage::Refused{std::move(why)});
         return;

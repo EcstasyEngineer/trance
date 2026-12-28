@@ -66,8 +66,8 @@ bool Desk::turn() {
     // Whoever sits here comes first, however much others ask for.
     if (tray_) {
         while (const auto ask = tray_->next()) hear(*ask);
-        if (tray_->key_refused()) {
-            troubles_.push_back("Shift+F11 belongs to another program, perhaps another trance. The tray icon hides this one.");
+        if (auto why = tray_->trouble(); why && !why->empty()) {
+            troubles_.push_back(std::move(*why));
             news_ = true;
         }
     }

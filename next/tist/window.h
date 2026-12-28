@@ -1,4 +1,4 @@
-// The menus when nothing is asked of tist. PUT TOGETHER HERE: `menu` shows them, and `Link` (tist/link.h) is what they talk to.
+// The menus when nothing is asked of tist: `menu` shows them, and `Link` is what they talk to.
 #pragma once
 
 namespace tist {

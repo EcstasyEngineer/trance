@@ -1,4 +1,4 @@
-// A studio of nothing but this package, until the real folder, bank and renderer are joined: the show's folder is not looked at, the eight
+// A studio of nothing but this package, for tests: the show's folder is not looked at, the eight
 // built-in patterns play, a picture is one colour, words are bars, and a spiral is a stripe down the left side.
 #pragma once
 

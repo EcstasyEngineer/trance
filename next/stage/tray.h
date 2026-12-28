@@ -7,6 +7,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -29,6 +30,8 @@ struct Request {
 // What is ticked.
 struct Status {
     bool hidden = false, paused = false, overlay = false, remote = false;
+    // Quitting would lose changes of the settings, so choosing it asks first.
+    bool unsaved = false;
     bool operator==(const Status&) const = default;
 };
 
@@ -38,8 +41,9 @@ bool ask(Wanted& w, const Request& r);
 // A thread of its own, since an open menu holds up whoever opened it. Icon and key go when this does. Any thread may call it.
 class Tray {
 public:
-    // The tests leave out the icon and the key.
-    explicit Tray(bool icon = true, bool key = true);
+    // `first` is called on the tray's own thread for each request before anybody else gets it, and may put another in its place. The tests
+    // leave out the icon and the key.
+    explicit Tray(bool icon = true, bool key = true, std::function<void(Request&)> first = {});
     ~Tray();
     Tray(const Tray&) = delete;
     Tray& operator=(const Tray&) = delete;
@@ -48,7 +52,7 @@ public:
     std::optional<Request> next();
     // `event` is set whenever something is asked, for a thread that waits. It must outlive the tray.
     void notify(HANDLE event) { event_ = event; }
-    void show(const Status& s) { status_ = s.hidden * 1u + s.paused * 2u + s.overlay * 4u + s.remote * 8u; }
+    void show(const Status& s) { status_ = s.hidden * 1u + s.paused * 2u + s.overlay * 4u + s.remote * 8u + s.unsaved * 16u; }
     // What went wrong with the icon and the key, in words, once that is known; empty if nothing did.
     std::optional<std::string> trouble();
     HWND window() const { return hwnd_; }
@@ -60,14 +64,16 @@ private:
     void push(Request r);
     void pick(UINT id);
     void open_menu();
+    bool sure();
     bool icon(DWORD what);
 
+    const std::function<void(Request&)> first_;
     std::atomic<HWND> hwnd_ = nullptr;
     std::atomic<HANDLE> event_ = nullptr;
     std::atomic<unsigned> status_ = 0;
     // 1 once it is known, 2 with the icon, 4 with the key.
     std::atomic<unsigned> started_ = 0;
-    bool wants_icon_, wants_key_, told_ = false;
+    bool wants_icon_, wants_key_, told_ = false, asking_ = false;
     UINT taskbar_ = 0;
     std::mutex lock_;
     std::vector<Request> asked_;

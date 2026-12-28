@@ -64,6 +64,10 @@ public:
     // The words of the frame and the notice are all as `turn` was asked for. A film waits until they are: `settle`.
     bool settled() const { return settled_; }
     void settle(const core::Frame& frame);
+    // The font at `path` has been read, and is none.
+    bool lacks(std::string_view path);
+    // The notice on screen.
+    const std::string& noticed() const { return noticed_; }
 
     void draw(const core::Frame& frame, const Target& target);
     // Draws the frame once more, as large as that, and gives a PNG of it to `got` on another thread, some refreshes later. False while the one

@@ -1,5 +1,5 @@
 // What the threads say to each other. One draws and never waits; one keeps the folder; one, the desk, answers the tray, the menus and
-// programs from outside; and one makes the pictures that somebody asked for.
+// programs from outside.
 #pragma once
 
 #include <memory>
@@ -57,15 +57,10 @@ struct Picture {
 struct Hertz {
     std::uint32_t hz = 0;
 };
-// It has been copied.
-struct Took {
-    std::unique_ptr<Snap> snap;
-    bool small = false;
-};
 struct Quit {};
 }  // namespace stage
 using ToStage = std::variant<stage::Folder, stage::Found, stage::Refused, stage::Opened, stage::Play, stage::Release, stage::Next, stage::Look, stage::Picture,
-                             stage::Hertz, stage::Took, stage::Quit>;
+                             stage::Hertz, stage::Quit>;
 
 // To the one that keeps the folder. The first five are answered, in turn, by `desk::Said`.
 namespace keeper {
@@ -133,19 +128,10 @@ struct Stop {};
 }  // namespace desk
 using ToDesk = std::variant<desk::Hertz, desk::Menus, desk::Hide, desk::Raised, desk::Pause, desk::Mute, desk::Said, Facts, desk::Seen, desk::Drawn, desk::Stop>;
 
-// To the one for pictures. Without `snap` there is none.
-struct Shot {
-    std::uint64_t no = 0;
-    std::unique_ptr<Snap> snap;
-    std::string path;
-    bool small = false;
-};
-
 struct Lines {
     Mailbox<ToStage> stage;
     Mailbox<ToKeeper> keeper;
     Mailbox<ToDesk> desk;
-    Mailbox<Shot> shots;
     Curtain curtain{stage.event()};
 };
 
@@ -154,6 +140,8 @@ inline core::Reply refusal(std::string why) { return core::reply::Error{{.text =
 // The threads but for the one that draws. Each ends when its box is closed, and the desk when it is told to.
 void keep(const std::string& path, Lines& lines);
 void attend(bool alone, Lines& lines, Parts& parts);
-void develop(Lines& lines, Parts& parts);
+
+// Hands the PNG over to whoever asked for it, or writes it to `path`. An empty one is no picture. On the renderer's thread for them.
+void deliver(Lines& lines, std::uint64_t no, const std::string& path, std::string png);
 
 }  // namespace trance

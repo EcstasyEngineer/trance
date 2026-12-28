@@ -128,17 +128,6 @@ public:
     virtual void see(Seen& into) const = 0;
 };
 
-// The picture on its way back from the graphics card. Made and destroyed on the thread that draws.
-class Snap {
-public:
-    virtual ~Snap() = default;
-    enum class State : std::uint8_t { Waiting, Ready, Failed };
-    // Whether the graphics card is done with it. Asks and never waits.
-    virtual State state() = 0;
-    // The size, and the pixels as RGBA from the top row on, all solid. From another thread, once it is ready.
-    virtual Size fetch(std::vector<std::uint8_t>& rgba) = 0;
-};
-
 struct Target {
     // Of the window, or of a headset's eye: 0 for the left, 1 for the right, and none for the window.
     std::uint32_t framebuffer = 0;
@@ -155,19 +144,17 @@ public:
     virtual bool reclaim(Content& c) = 0;
     // Forgets all pictures and letters: the show at `root` is next.
     virtual void follow(const std::string& root) = 0;
-    // Once a frame, outside of a pass: takes in pictures and letters, lets go of what is not needed. True when a text has changed.
-    virtual bool turn(Content& c) = 0;
-    // `ns` of the show have gone by since the last frame.
-    virtual void begin_frame(std::uint64_t ns) = 0;
-    // `notice` is said instead of pictures, or empty.
-    virtual void paint(const Target& target, Content& c, std::string_view notice) = 0;
-    // Its letters are not there yet.
-    virtual bool waits(std::string_view notice) = 0;
+    // Once a frame, before it is painted: takes in pictures and letters, lets go of what is not needed. `notice` is said over everything, or
+    // empty. True when a text has changed.
+    virtual bool turn(Content& c, std::string_view notice) = 0;
+    // The letters of what the last `turn` was asked for are not there yet, so another is wanted soon.
+    virtual bool waits() const = 0;
+    virtual void paint(const Target& target, Content& c) = 0;
     // Something has been drawn that is not black.
     virtual bool shown() const = 0;
-    // Begins to fetch the picture, at most `side` pixels wide and high, or as large as it is with 0. `just_painted`: the window has it
-    // already. Nothing if there cannot be one.
-    virtual std::unique_ptr<Snap> snap(std::uint32_t side, Size whole, bool just_painted, Content& c, std::string_view notice) = 0;
+    // Draws once more, at most `side` pixels wide and high, or as large as `whole` with 0, and gives a PNG to `got` on another thread; an
+    // empty one if it could not be. False while the one before is on its way. What nobody has got when this goes away is dropped.
+    virtual bool photograph(std::uint32_t side, Size whole, Content& c, std::function<void(std::string)> got) = 0;
 };
 
 // xr. Without one everything here does nothing.
@@ -270,8 +257,8 @@ public:
     virtual ~Tray() = default;
     virtual void* ready() const = 0;
     virtual std::optional<TrayAsk> next() = 0;
-    // Once: another program has Shift+F11.
-    virtual bool key_refused() = 0;
+    // Once: what is wrong with the icon or the key, or nothing.
+    virtual std::optional<std::string> trouble() = 0;
     virtual void set_status(const TrayStatus& s) = 0;
     // Onto the clipboard, which another program may hold.
     virtual bool put_text(std::string_view text) = 0;
@@ -291,9 +278,8 @@ public:
     virtual std::unique_ptr<Door> door(std::string& why) = 0;
     virtual std::unique_ptr<Booth> booth() = 0;
     virtual std::unique_ptr<Tray> tray(Curtain& curtain) = 0;
-    // From any. The refresh rate of the display with that window, or of the first, which can take a while; and a picture as a PNG.
+    // From any. The refresh rate of the display with that window, or of the first, which can take a while.
     virtual std::uint32_t refresh_hz(void* window) = 0;
-    virtual std::vector<std::uint8_t> png(Size size, std::span<const std::uint8_t> rgba) = 0;
 };
 
 }  // namespace trance

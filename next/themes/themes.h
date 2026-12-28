@@ -116,11 +116,18 @@ public:
     // Adds the ids of textures nobody can ask for any more, a few in each call. `held` are the pictures that the pattern's registers still
     // show; those stay until they are let go.
     void drops(std::span<const uint64_t> held, std::vector<uint64_t>& out) { if (!out_.retired.empty()) out_.drops(held, out); }
+    // Appends the pictures that are only kept because somebody still holds them, while there is no room for another on the graphics card. A
+    // line of a pattern that is not on screen should let go of these, before `drops`.
+    void excess(std::vector<uint64_t>& out) const;
     uint64_t last_id() const { return out_.last_id; }
 
     // Whether playing on now would show something late: a clip without its next frame, a side with nothing where there is something to come,
     // or themes that could not be changed yet. A program that makes a film waits while this is true; a player does not.
     bool hungry() const;
+    // Something is being read, decoded, sent or deleted, so another `update` is wanted soon.
+    bool is_busy() const;
+    // There is nothing to show: no themes, or none of which anything could be loaded.
+    bool blank() const;
     // Files that cannot be shown, and why; and a count that goes up when that would say something else.
     std::vector<core::Note> notes() const;
     uint64_t note_count() const { return note_count_; }
@@ -221,7 +228,6 @@ private:
     void queue_clip(Theme& t, Reel& r);
     std::pair<uint32_t, std::string> clip(uint32_t theme, uint32_t file) const;
     uint64_t coming() const;
-    bool is_busy() const;
     void feed();
     Picture still(bool second);
     void mark_shown(uint32_t file);

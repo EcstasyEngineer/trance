@@ -19,7 +19,7 @@
 namespace film {
 
 // What a film needs from the parts of the other packages: the show's folder as it was when the film was begun, the bank with its threads,
-// and the renderer in an OpenGL context that is current on the thread that calls. To join them, write one of these and give it to `make`:
+// and the renderer in an OpenGL context that is current on the thread that calls. `studio` has the real ones:
 //
 // - `open`: the folder is read to its end once, the catalog given to the bank, a context made on a window that is never shown, and a
 //   canvas of the film's size.

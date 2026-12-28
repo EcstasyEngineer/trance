@@ -859,7 +859,18 @@ std::vector<std::string> Bank::names() const {
     return all;
 }
 
+bool Bank::blank() const {
+    for (size_t s = 0; s < 3; ++s) if (const Theme* t = in_slot(s); t && !t->resident.empty()) return false;
+    for (const Reel& r : reels_) if (!r.playing().shots.empty()) return false;
+    return slots_[0] == NONE || usable() == 0;
+}
+
 // The graphics card
+
+void Bank::excess(std::vector<uint64_t>& out) const {
+    if (out_.retired.empty() || out_.on_card + typical_ <= limit()) return;
+    for (const auto& r : out_.retired) out.push_back(r.id);
+}
 
 std::optional<core::Piece> Bank::piece(size_t most) {
     const Upload* best = nullptr;

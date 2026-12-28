@@ -189,11 +189,9 @@ struct World {
     std::atomic<std::uint64_t> hidden_at = 0, silent_at = 0;
     std::atomic<bool> hidden = true, silent = true;
     std::atomic<int> shows = 0, frames = 0, loops = 0, folders = 0, plays = 0, takes = 0;
-    std::atomic<int> snaps = 0, dead_snaps = 0, fetched_dead = 0;
-    std::atomic<int> snap_delay = 2;
-    std::atomic<bool> fail_snaps = false, painter_there = false;
+    std::atomic<bool> fail_shots = false;
     std::atomic<std::uint32_t> screen_width = 1920;
-    // How long each frame and each fetching of a picture takes.
+    // How long each frame and each making of a PNG takes.
     std::atomic<int> present_ms = 4, fetch_ms = 0;
     string notice, clipboard;
     TrayStatus status;
@@ -305,7 +303,7 @@ struct FakeTray final : Tray {
         w.tray.erase(w.tray.begin());
         return a;
     }
-    bool key_refused() override { return false; }
+    std::optional<string> trouble() override { return {}; }
     void set_status(const TrayStatus& s) override {
         const std::lock_guard lock(w.mutex);
         w.status = s;
@@ -378,42 +376,36 @@ struct FakeContent final : Content {
     }
 };
 
-struct FakeSnap final : Snap {
-    World& w;
-    Size size;
-    int left;
-    std::thread::id home = std::this_thread::get_id();
-    FakeSnap(World& world, Size s) : w(world), size(s), left(world.snap_delay) { ++w.snaps; }
-    ~FakeSnap() override {
-        CHECK(home == std::this_thread::get_id() && w.painter_there);
-        ++w.dead_snaps;
-    }
-    State state() override { return left-- > 0 ? State::Waiting : w.fail_snaps ? State::Failed : State::Ready; }
-    Size fetch(std::vector<std::uint8_t>& rgba) override {
-        Sleep(static_cast<DWORD>(w.fetch_ms));
-        w.fetched_dead += !w.painter_there;
-        rgba.assign(16, 9);
-        return size;
-    }
-};
-
 struct FakePainter final : Painter {
     World& w;
-    explicit FakePainter(World& world) : w(world) { w.painter_there = true; }
-    ~FakePainter() override { w.painter_there = false; }
+    explicit FakePainter(World& world) : w(world) { }
+    ~FakePainter() override {
+        if (developer.joinable()) developer.join();
+    }
+    std::thread developer;
+    std::atomic<bool> busy = false;
     void style(const core::Show&) override {}
     bool reclaim(Content&) override { return true; }
     void follow(const string&) override {}
-    bool turn(Content&) override { return false; }
-    void begin_frame(std::uint64_t) override {}
-    void paint(const Target&, Content&, string_view notice) override {
+    bool turn(Content&, string_view notice) override {
         const std::lock_guard lock(w.mutex);
         w.notice = notice;
+        return false;
     }
-    bool waits(string_view) override { return false; }
+    bool waits() const override { return false; }
+    void paint(const Target&, Content&) override {}
     bool shown() const override { return true; }
-    std::unique_ptr<Snap> snap(std::uint32_t side, Size whole, bool, Content&, string_view) override {
-        return std::make_unique<FakeSnap>(w, side ? Size{std::min(side, whole.width), 1} : whole);
+    bool photograph(std::uint32_t side, Size whole, Content&, std::function<void(string)> got) override {
+        if (busy) return false;
+        if (developer.joinable()) developer.join();
+        busy = true;
+        const std::uint32_t wide = side ? std::min(side, whole.width) : whole.width;
+        developer = std::thread([this, wide, got = std::move(got)] {
+            Sleep(static_cast<DWORD>(w.fetch_ms));
+            got(w.fail_shots ? string() : string{static_cast<char>(wide >> 8), static_cast<char>(wide), 9});
+            busy = false;
+        });
+        return true;
     }
 };
 
@@ -493,9 +485,6 @@ struct FakeParts final : Parts {
         return std::make_unique<FakeTray>(w);
     }
     std::uint32_t refresh_hz(void*) override { return 240; }
-    std::vector<std::uint8_t> png(Size size, std::span<const std::uint8_t> rgba) override {
-        return {static_cast<std::uint8_t>(size.width >> 8), static_cast<std::uint8_t>(size.width), rgba[0]};
-    }
 };
 
 // The whole player on a real folder, on a thread of its own.
@@ -769,11 +758,11 @@ TEST("pictures reach files and callers, a wrong path and a card that fails are s
     CHECK(std::holds_alternative<core::reply::Picture>(r) && std::get<core::reply::Picture>(r).png == std::vector<std::uint8_t>{1, 44, 9});
     const auto bad = p.w.say(core::ask::See{p.folder.root + "/no/such.png"});
     CHECK(error(bad) && error(bad)->find("could not be written") != string::npos);
-    p.w.fail_snaps = true;
+    p.w.fail_shots = true;
     CHECK(error(p.w.say(core::ask::Picture{300})));
 }
 
-TEST("pictures that are still being made outlive the window, and whoever waits is told of the end") {
+TEST("whoever still waits for a picture is told of the end") {
     for (int pause = 0; pause < 60; pause += 10) {
         Playing p;
         p.w.fetch_ms = 30;
@@ -782,7 +771,6 @@ TEST("pictures that are still being made outlive the window, and whoever waits i
         for (int i = 0; i < 3; ++i) all.push_back(p.w.ask(core::ask::Picture{384}));
         Sleep(static_cast<DWORD>(pause));
         CHECK(p.end().empty());
-        CHECK(p.w.snaps == p.w.dead_snaps && p.w.fetched_dead == 0);
         for (const auto id : all) CHECK(p.w.answer(id, 50));
     }
 }

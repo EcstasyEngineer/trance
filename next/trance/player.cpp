@@ -29,8 +29,6 @@ constexpr std::uint64_t AGAIN = 1000 * MS;
 constexpr std::uint32_t SOON_MS = 4, LATER_MS = 250;
 // The most time that a frame gives to news from the other threads. The rest waits for the next.
 constexpr std::uint64_t NEWS = 2 * MS;
-// Pictures for files that are on their way at once. Each is as large as the screen.
-constexpr std::size_t FILES = 2;
 
 class Player {
 public:
@@ -53,12 +51,6 @@ private:
         std::uint64_t no;
         std::uint32_t side;
         std::string path;
-    };
-    struct Coming {
-        std::uint64_t no;
-        std::uint32_t side;
-        std::string path;
-        std::unique_ptr<Snap> snap;
     };
 
     bool unseen() const { return away_ || show_.screen == core::Screen::Hidden; }
@@ -138,11 +130,6 @@ private:
     void take(stage::Look& m) { look_ = m.no; }
     void take(stage::Picture& m) { wishes_.push_back({m.no, m.side, std::move(m.path)}); }
     void take(stage::Hertz& m) { hz_ = m.hz; }
-    void take(stage::Took& m) {
-        m.snap.reset();
-        --lent_;
-        small_lent_ -= m.small;
-    }
     void take(stage::Quit&) { quit_ = true; }
 
     // The engine holds still while everything is hidden as well.
@@ -211,16 +198,8 @@ private:
     }
 
     void put_away() {
-        // The memory for pictures goes with the window. First whoever writes to it or reads from it has to be done.
+        // The bank's memory goes with it. First whoever reads that has to be done.
         while (!painter_->reclaim(*content_)) Sleep(1);
-        while (lent_) {
-            if (auto m = lines_.stage.take()) {
-                if (auto* t = std::get_if<stage::Took>(&*m)) take(*t);
-            } else {
-                wait({lines_.stage.event()}, 100);
-            }
-        }
-        coming_.clear();
         headset_.reset();
         painter_.reset();
         screen_.reset();
@@ -281,37 +260,13 @@ private:
 
     // ---- Pictures for others ----
 
-    // Begins as many as may be on their way at once: one small one, and a few for files.
-    void photograph(bool shown, std::string_view said) {
+    // One after the other, small ones for remotes and the menus first.
+    void photograph() {
         if (wishes_.empty()) return;
-        const auto busy = [&](bool small) { return static_cast<std::size_t>(std::count_if(coming_.begin(), coming_.end(), [&](const Coming& c) { return (c.side > 0) == small; })); };
+        const auto at = std::min_element(wishes_.begin(), wishes_.end(), [](const Wish& a, const Wish& b) { return (a.side == 0) < (b.side == 0); });
         const Size whole = size_.width && size_.height ? size_ : Size{1280, 720};
-        std::erase_if(wishes_, [&](Wish& w) {
-            if (w.side ? busy(true) + small_lent_ > 0 : busy(false) >= FILES) return false;
-            auto snap = painter_->snap(w.side, whole, shown, *content_, said);
-            if (snap) {
-                coming_.push_back({w.no, w.side, std::move(w.path), std::move(snap)});
-            } else {
-                lines_.shots.post(Shot{w.no, nullptr, std::move(w.path)});
-            }
-            return true;
-        });
-    }
-
-    // Hands on those that the graphics card is done with.
-    void deliver() {
-        std::erase_if(coming_, [&](Coming& c) {
-            const Snap::State s = c.snap->state();
-            if (s == Snap::State::Waiting) return false;
-            if (s == Snap::State::Failed) {
-                c.snap.reset();
-            } else {
-                ++lent_;
-                small_lent_ += c.side > 0;
-            }
-            lines_.shots.post(Shot{c.no, std::move(c.snap), std::move(c.path), c.side > 0});
-            return true;
-        });
+        const bool begun = painter_->photograph(at->side, whole, *content_, [this, no = at->no, path = at->path](std::string png) { deliver(lines_, no, path, std::move(png)); });
+        if (begun) wishes_.erase(at);
     }
 
     // ---- The loop ----
@@ -323,7 +278,6 @@ private:
         size_ = screen_->size();
         bool paced = false;
         std::uint64_t last = now_ns(), drawn = last;
-        std::string said;
         ask_rate();
         while (!quit_) {
             // A headset waits by itself.
@@ -386,9 +340,7 @@ private:
                 // What the ticks asked for is under way at once.
                 content_->turn(0);
             }
-            if (painter_->turn(*content_)) draw_soon(1);
-            if (draw || look_) said = notice();
-            if (!said.empty() && painter_->waits(said)) draw_soon(1);
+            if (painter_->turn(*content_, notice())) draw_soon(1);
             if (look_) {
                 Seen seen;
                 content_->see(seen);
@@ -402,18 +354,16 @@ private:
             if (draw) {
                 if (draws_) --draws_;
                 drawn = began;
-                painter_->begin_frame(ns);
             }
             if (still) {
                 waits = !headset.idle();
             } else if (headset.paces()) {
-                headset.render([&](const Target& eye) { painter_->paint(eye, *content_, said); });
+                headset.render([&](const Target& eye) { painter_->paint(eye, *content_); });
                 waits = false;
             }
             const bool shown = draw && visible && size_.width && headset.desktop_due();
-            if (shown) painter_->paint({.size = size_}, *content_, said);
-            photograph(shown, said);
-            deliver();
+            if (shown) painter_->paint({.size = size_}, *content_);
+            photograph();
             const std::uint64_t worked = now_ns();
             if (shown) {
                 screen_->present();
@@ -439,7 +389,7 @@ private:
             return;
         }
         std::uint32_t ms = LATER_MS;
-        if (content_->busy() || !coming_.empty() || !wishes_.empty()) ms = SOON_MS;
+        if (content_->busy() || painter_->waits() || !wishes_.empty()) ms = SOON_MS;
         if (draws_) ms = 0;
         if (!unseen()) ms = std::min(ms, static_cast<std::uint32_t>((drawn + AGAIN - std::min(began, drawn + AGAIN)) / MS + 1));
         if (ms) wait({lines_.stage.event()}, ms, true);
@@ -483,9 +433,6 @@ private:
     Wanted wanted_window_;
     Size size_;
     std::vector<Wish> wishes_;
-    std::vector<Coming> coming_;
-    // Pictures that are with the one who copies them.
-    std::size_t lent_ = 0, small_lent_ = 0;
 };
 
 }  // namespace
@@ -498,7 +445,6 @@ std::string play(const Setup& setup, Parts& parts, Figures& figures) {
     // First of all: listing the folder takes the time in which the window is made.
     std::thread keeper([&] { keep(setup.path, lines); });
     std::thread desk([&] { attend(setup.alone, lines, parts); });
-    std::thread developer([&] { develop(lines, parts); });
     std::string why;
     {
         Player player(setup, parts, lines, *voice, figures);
@@ -507,8 +453,6 @@ std::string play(const Setup& setup, Parts& parts, Figures& figures) {
         desk.join();
         lines.keeper.close();
         keeper.join();
-        lines.shots.close();
-        developer.join();
     }
     return why;
 }
