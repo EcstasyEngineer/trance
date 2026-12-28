@@ -141,7 +141,7 @@ pub fn Loader.turn(mut l: Loader, mut bank: Bank) needs { Os } {
 pub fn Loader.wait(l: Loader, ms: u32) needs { Os } { let _ = Os.wait(l.news, ms) }
 
 /// Stops the threads, and frees all pixels. The bank goes with them, so no piece of it can come back afterwards: a renderer has to
-/// give up those it has first, by `Porter.release` or `Renderer.reclaim`.
+/// give up those it has first, by `Renderer.reclaim` or `Renderer.close`.
 ///
 /// A thread in the middle of a large picture is not waited for longer than `grace_ms`; it finishes and leaves by itself, or ends
 /// with the program. With 0 this takes no time, for a show that is changed for another while a pattern plays.

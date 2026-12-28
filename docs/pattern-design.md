@@ -160,10 +160,9 @@ In order. Each is the smallest rule that covers built-in and custom patterns ali
 4. **Holdback by theme.** A phrase does not return until 16 others from its theme have been shown, or
    three-quarters of them if there are fewer. Titles and captions share the count; subtext stays out of it,
    or one refill would empty it. Pictures use the same rule over those in memory.
-5. **Wordings.** In a text file, `drift down | sinking | going under` is one phrase with three wordings. Each
-   showing uses the next one, and the holdback counts them as one. With five phrases of three wordings,
-   each exact wording appears a third as often (arithmetic, not simulated). A line that already contains
-   `|` would change meaning.
+5. **Wordings, tried and not kept.** For a while `drift down | sinking | going under` in a text file was one
+   phrase with three wordings. A line that already contains `|` changed its meaning, so a line is one phrase
+   again, and wordings are written as lines of their own.
 
 | Simulated on today's eight patterns | Before | After |
 |---|---|---|
@@ -175,8 +174,8 @@ In order. Each is the smallest rule that covers built-in and custom patterns ali
 | Holdback: time until a picture returns, median (`simple`) | 19 s | 40 s |
 
 Six cuts in a second is three flashes: exactly at the limit, not under it. In the small library holdback
-helps less, because there are only five phrases (65 showings a minute become 48). More lines, or more
-wordings, are the cure there.
+helps less, because there are only five phrases (65 showings a minute become 48). More lines are the cure
+there.
 
 ## Recommended set
 
