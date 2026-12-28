@@ -205,14 +205,17 @@ pub fn refresh_hz() -> u32 needs { Win32 } {
 }
 
 /// The same for the display the window is on.
-pub fn Screen.refresh_hz(s: Screen) -> u32 needs { Win32 } {
+pub fn Screen.refresh_hz(s: Screen) -> u32 needs { Win32 } { s.win.refresh_hz() }
+
+/// Windows can take its time over this, so while it matters it is better asked on another thread.
+pub fn Window.refresh_hz(w: Window) -> u32 needs { Win32 } {
     // MONITORINFOEXA: its size, then from byte 40 a name such as `\\.\DISPLAY1`.
     let info: [u8; 72] = [0; 72]
     info[0] = 72
     let mode: [u8; 220] = [0; 220]
     mode[68] = 220
     let name: [u16; 33] = [0; 33]
-    if Win32.monitor_name(Win32.monitor_of(s.win.hwnd, 2), mut info) == 0 { return refresh_hz() }
+    if Win32.monitor_name(Win32.monitor_of(w.hwnd, 2), mut info) == 0 { return refresh_hz() }
     for i in 0..32u64 { name[i] = info[40 + i].to_u16() }
     if Win32.display_settings_of(name, 0xFFFF_FFFF, mut mode) == 0 { return refresh_hz() }
     named_hz(mode[184].to_u32() | (mode[185].to_u32() << 8) | (mode[186].to_u32() << 16))

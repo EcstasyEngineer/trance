@@ -35,6 +35,8 @@ pub enum Order {
     Enter(stage.Gl, stage.Helper)
     /// These rows. A picture's first ones have its texture made.
     Send(core.Rows)
+    /// What was drawn into this texture, back into main memory. Answered with a picture 0.
+    Back { texture: u32, to: stage.ReadBack }
 }
 
 /// What the frame thread and the task that runs `carry` share. Linear, so the task cannot be left without an end.
@@ -83,6 +85,11 @@ fn Carrier.obey(mut c: Carrier, order: Order, answers: std.sync.Channel<(u64, u3
             c.afloat.push(Afloat { id: p.id, name, mark })
             if r.first_row + r.rows == p.height { c.open.retain { o => o.0 != p.id } }
         }
+        .Back { texture, to } => {
+            let .Some((_, helper)) = c.at else { return }
+            if c.afloat.len() == AFLOAT { c.land(answers) }
+            c.afloat.push(Afloat { id: 0, name: 0, mark: helper.read_back(texture, to) })
+        }
     }
 }
 
@@ -116,6 +123,8 @@ linear struct Pictures {
     /// Lent, and being sent, in the order of the answers to come.
     lent: Vec<core.Piece>
     out: u64 = 0
+    /// Pictures that have come back.
+    back: u64 = 0
     helper: stage.Helper
     staging: u32
 }
@@ -146,6 +155,7 @@ fn Pictures.drop(mut p: Pictures, gl: stage.Gl, id: u64) needs { stage.Gl11 } {
 fn Pictures.fetch<L: core.Lender>(mut p: Pictures, gl: stage.Gl, porter: Porter, mut lender: L) needs { stage.Gl11 } {
     let count: u64 = 0
     while porter.answers.try_recv().ok() is .Some((id, name)) {
+        if id == 0 { p.back += 1; continue }
         count += 1
         if p.find(id) is .Some(i) { p.live[i].name = name }
     }

@@ -209,8 +209,9 @@ priv fn Desk.carry_out(mut d: Desk, move who: Who, request: live.Request, play: 
 }
 
 /// Something from the other threads.
-priv fn Desk.hear(mut d: Desk, move m: ToDesk, play: std.sync.Channel<ToStage>, keeper: std.sync.Channel<ToKeeper>) needs { wire.Win, menu.Wall, std.sys.Clock } {
+priv fn Desk.hear(mut d: Desk, move m: ToDesk, play: std.sync.Channel<ToStage>, keeper: std.sync.Channel<ToKeeper>) needs { wire.Win, menu.Wall, stage.Win32, std.sys.Clock } {
     match move m {
+        .Hertz { window } => { let _ = play.send(.Hertz { hz: window.refresh_hz() }) }
         .Menus => { let _ = d.booth.show(!d.booth.is_up()) }
         .Pause => d.change(.Nobody, setting("paused", .Bool(!d.facts.show.paused)), live.GLIDE, play, keeper)
         .Mute => d.change(.Nobody, setting("sound", setting("mute", .Bool(!d.facts.show.sound.mute))), live.GLIDE, play, keeper)
@@ -340,13 +341,14 @@ fn attend(how: Manner, inbox: std.sync.Channel<ToDesk>, play: std.sync.Channel<T
 /// Makes the pictures that somebody asked for, until `inbox` is closed.
 fn develop(inbox: std.sync.Channel<Shot>, play: std.sync.Channel<ToStage>, desk: std.sync.Channel<ToDesk>) needs { stage.GlCall, stage.Win32, show.Disk } {
     while (try inbox.recv()).ok() is .Some(shot) {
-        let Shot { pixels, width, height, path } = move shot
+        let Shot { pixels, width, height, row, path } = move shot
         let rgba: Vec<u8> = []
         match move pixels {
             .Here(all) => rgba = move all
             .Back(back) => {
-                back.fetch(mut rgba)
+                back.fetch(row.to_u64() * height.to_u64() * 4, mut rgba)
                 let _ = play.send(.Took { back: move back })
+                narrow(mut rgba, row.to_u64() * 4, width.to_u64() * 4)
                 turn_over(mut rgba, width.to_u64() * 4)
             }
             .None => {}
@@ -360,6 +362,14 @@ fn develop(inbox: std.sync.Channel<Shot>, play: std.sync.Channel<ToStage>, desk:
         }
         let _ = desk.send(move answer)
     }
+}
+
+/// Keeps the first `to` bytes of every `from`.
+fn narrow(mut rgba: Vec<u8>, from: u64, to: u64) {
+    if from == to { return }
+    let high = rgba.len() / from
+    for y in 1..high { rgba.copy_within(y * to, y * from, to) }
+    rgba.truncate(high * to)
 }
 
 /// OpenGL gives the bottom row first, and leaves in alpha what blending made of it.

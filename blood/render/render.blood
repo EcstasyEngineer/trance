@@ -509,6 +509,17 @@ pub fn Renderer.canvas(mut r: Renderer, width: u32, height: u32) -> Option<Canva
     .None
 }
 
+/// Has all of a canvas brought back to `to`, by the task that runs `carry`, bottom row first. What was drawn there has to be a frame
+/// or two old, for the two contexts do not wait for each other.
+pub fn Renderer.bring_back(r: Renderer, porter: Porter, c: Canvas, to: stage.ReadBack) { let _ = porter.orders.send(.Back { texture: c.texture, to }) }
+
+/// True once for each that has come back, as seen by `trade`.
+pub fn Renderer.came_back(mut r: Renderer) -> bool {
+    if r.pictures.back == 0 { return false }
+    r.pictures.back -= 1
+    true
+}
+
 pub fn Renderer.drop_canvas(r: Renderer, c: Canvas) needs { stage.Gl11, stage.GlCall } {
     r.gl.drop_framebuffer(c.framebuffer)
     r.gl.drop_texture(c.texture)

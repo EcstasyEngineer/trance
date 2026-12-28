@@ -28,6 +28,12 @@ test "a picture from the graphics card is turned over and made solid" {
     assert p == [3, 3, 3, 255, 2, 2, 2, 255, 1, 1, 1, 255]
 }
 
+test "rows are cut to the width of the picture" {
+    let p: Vec<u8> = [1, 1, 9, 2, 2, 9, 3, 3, 9]
+    narrow(mut p, 3, 2)
+    assert p == [1, 1, 2, 2, 3, 3]
+}
+
 test "what is wrong with a file is said with its place" {
     assert note_of("a/b.pattern:3:14: no such word") == live.Note { file: "a/b.pattern", line: 3, col: 14, text: "no such word" }
     assert note_of("c:/x is odd: 3") == live.Note { text: "c:/x is odd: 3" }
