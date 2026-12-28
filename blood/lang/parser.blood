@@ -47,6 +47,8 @@ priv struct Seen {
     draws: bool = false
     /// The picture that always covers the whole screen.
     solid: Option<u64> = .None
+    /// The most lines that can be on screen at once.
+    lines: u32 = 0
 }
 
 priv const ORDINALS: [str; 4] = ["st", "nd", "rd", "th"]
@@ -55,6 +57,8 @@ priv const MAX_SOURCE: u64 = 65_536
 priv const MAX_DEPTH: u64 = 32
 /// Of all the speed-ups in a pattern together.
 priv const MAX_CUTS: u64 = 65_536
+/// Lines on screen at once. Each can cover the whole screen, so without a limit a page of text could hold up the drawing.
+priv const MAX_LINES: u32 = 64
 /// A day.
 priv const MAX_SECONDS: f64 = 86_400.0
 
@@ -609,6 +613,7 @@ priv fn Parser.body(mut p: Parser) -> Seen fails { Fault } {
     let more: Vec<str> = []
     while !p.is("}") {
         let w = p.word().to_owned()
+        let at = p.at
         let one: Seen = if among(w, THINGS) {
             p.line(w)?
         } else {
@@ -627,7 +632,8 @@ priv fn Parser.body(mut p: Parser) -> Seen fails { Fault } {
             fail fault("this picture hides the $last above it, because later lines are drawn on top: move it up, or give it `opacity` or `fade`", over)
         }
         if one.draws { last = "`$w`" }
-        seen = Seen { draws: seen.draws || one.draws, solid: if one.solid is .Some(_) { one.solid } else { seen.solid } }
+        seen = Seen { draws: seen.draws || one.draws, solid: if one.solid is .Some(_) { one.solid } else { seen.solid }, lines: seen.lines + one.lines }
+        if seen.lines > MAX_LINES { fail fault("this is more than can be on screen at once: the most is $MAX_LINES of `image`, `word`, `caption`, `subtext` and `spiral` together", at) }
         more = if w == "image" { OF_IMAGE.to_vec() } else if w == "spiral" { OF_SPIRAL.to_vec() } else if among(w, THINGS) { OF_WORD.to_vec() } else { [] }
     }
     p.next()
@@ -864,7 +870,7 @@ priv fn Parser.steps(mut p: Parser) -> Seen fails { Fault } {
         let name = p.name("pattern")?
         let (seconds, n) = p.length()?
         let one = p.pattern(name, seconds, if i < lengths.len() { lengths[i] } else { n })?
-        seen = Seen { draws: seen.draws || one.draws, solid: if i == 0 || seen.solid is .Some(_) { one.solid } else { .None } }
+        seen = Seen { draws: seen.draws || one.draws, solid: if i == 0 || seen.solid is .Some(_) { one.solid } else { .None }, lines: std.num.max(seen.lines, one.lines) }
         i += 1
         if !p.take("then") { break }
     }
@@ -962,7 +968,7 @@ priv fn Parser.sometimes(mut p: Parser) -> Seen fails { Fault } {
     let second = p.body()?
     p.out.blocks[node].end = p.out.blocks.len().to_u32()
     if !first.draws && !second.draws { fail fault("this `sometimes` is empty, so it does nothing", start) }
-    Seen { draws: true, solid: if first.solid is .Some(_) { second.solid } else { .None } }
+    Seen { draws: true, solid: if first.solid is .Some(_) { second.solid } else { .None }, lines: std.num.max(first.lines, second.lines) }
 }
 
 /// `chance 0.25`, `chance words` or `chance 1/rarity`.
@@ -1061,7 +1067,7 @@ priv fn Parser.line(mut p: Parser, what: str) -> Seen fails { Fault } {
     }
     let solid = l.kind == .Image && l.opacity == .Still(.Number(1.0)) && l.fade is .None && l.show is .None
     p.out.lines.push(move l)
-    Seen { draws: true, solid: if solid { .Some(start) } else { .None } }
+    Seen { draws: true, solid: if solid { .Some(start) } else { .None }, lines: 1 }
 }
 
 priv fn Parser.side(mut p: Parser) -> core.Side fails { Fault } {

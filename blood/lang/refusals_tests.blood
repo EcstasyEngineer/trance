@@ -202,3 +202,12 @@ const WHOLE: [(str, str); 20] = [
 test "mistakes in a body are refused with their place, what was found and what to type instead" { check_answers(IN_A_BODY, true) }
 
 test "mistakes around the body are too" { check_answers(WHOLE, false) }
+
+test "at most 64 lines are on screen at once, however they are put, and any number one after another" {
+    assert lang.read("pattern a for 1s { ${"word ".repeat(64)}}")?.lines.len() == 64
+    for text in ["${"word ".repeat(65)}", "${"word ".repeat(40)} every 0.5s { ${"word ".repeat(25)}}", "${"every 0.5s { word } ".repeat(65)}"] {
+        assert (try lang.read("pattern a for 1s { $text}")) is .Err(e) && e.message.contains("the most is 64")
+    }
+    let parts = "pattern b for 1s { ${"word ".repeat(60)}} then pattern c for 1s { ${"word ".repeat(60)}}"
+    assert lang.read("pattern a for 2s { $parts }")?.lines.len() == 120
+}
