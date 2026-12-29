@@ -48,6 +48,8 @@ test "a folder becomes themes by name, and only its own changes are reported" {
         file("/s/coast/words.txt", "let go\ncafé")?
         file("/s/deep/er/x.webm", "1")?
         file("/s/coast/film.mp4", "1")?
+        // `media` has no decoder for these.
+        for name in ["a.tga", "a.qoi", "a.psd", "a.hdr", "a.ppm", "a.pgm", "a.pnm"] { assert kind_of(name) is .Unreadable }
         file("/s/coast/.hidden/x.png", "1")?
         file("/s/coast/slow.pattern", "good")?
         let f = open("/s", plain())?
@@ -203,6 +205,70 @@ test "changing, saving and resetting" {
     }
 }
 
+test "a save that would replace what somebody else has written since asks once" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Disk.Plain } {
+        let path = "/s/show.json"
+        file("/s/a.png", "1")?
+        file(path, "{ \"fps\": 90, \"zoom\": 0.5, \"themes\": { \"a\": { \"weight\": 2 } } }")?
+        let f = open("/s", plain())?
+        defer f.close()
+        let c = Catalog {}
+        let _ = all_news(mut f, mut c)
+        f.change(std.json.decode<std.json.Value>("{\"fps\":30,\"themes\":{\"a\":{\"weight\":4}}}")?)?
+        // Another setting of theirs is taken in, and there is nothing to ask.
+        file(path, "{ \"fps\": 90, \"zoom\": 0.25, \"themes\": { \"a\": { \"weight\": 2, \"on\": false } } }")?
+        let _ = all_news(mut f, mut c)
+        assert !f.notes().any({ n => n.contains("replaces") })
+        f.save()?
+        assert f.show().fps == 30 && f.show().zoom == 0.25 && f.show().themes.get("a")? == live.Theme { on: false, weight: 4 }
+        let _ = all_news(mut f, mut c)
+
+        f.change(std.json.decode<std.json.Value>("{\"fps\":40}")?)?
+        let theirs = "{ \"fps\": 80, \"zoom\": 0.25 }"
+        file(path, theirs)?
+        let _ = all_news(mut f, mut c)
+        assert f.show().fps == 40 && f.notes().any({ n => n.contains("replaces") && n.ends_with("fps") })
+        // One more edit of theirs, elsewhere in the file, does not make them forget the first.
+        theirs = "{ \"fps\": 80, \"zoom\": 0.75 }"
+        file(path, theirs)?
+        let _ = all_news(mut f, mut c)
+        let first = try f.save()
+        assert first is .Err(e) && e.why.contains("fps") && !e.why.contains("zoom")
+        assert std.sys.Fs.read_text(path)? == theirs && f.changed()
+        f.save()?
+        assert std.sys.Fs.read_text(path)? == "{ \"fps\": 40, \"zoom\": 0.75 }"
+        let _ = all_news(mut f, mut c)
+        assert f.notes().is_empty()
+
+        // Undoing ours, or both wanting the same, leaves nothing to ask.
+        f.change(std.json.decode<std.json.Value>("{\"fps\":50}")?)?
+        file(path, "{ \"fps\": 60 }")?
+        let _ = all_news(mut f, mut c)
+        f.reset()
+        let _ = all_news(mut f, mut c)
+        assert f.show().fps == 60 && f.notes().is_empty()
+        f.change(std.json.decode<std.json.Value>("{\"zoom\":0.7}")?)?
+        file(path, "{ \"zoom\": 0.70 }")?
+        let _ = all_news(mut f, mut c)
+        assert f.notes().is_empty()
+    }
+}
+
+test "settings too long to be read again are not written" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Disk.Plain } {
+        file("/s/a.png", "1")?
+        file("/s/show.json", "{ \"fps\": 90 }")?
+        let f = open("/s", plain())?
+        defer f.close()
+        let c = Catalog {}
+        let _ = all_news(mut f, mut c)
+        let long = std.json.decode<std.json.Value>("{\"words\":{\"say\":[\"${"x".repeat(LONGEST_TEXT)}\"]}}")?
+        f.change(long)?
+        assert (try f.save()) is .Err(e) && e.why.contains("over 1 MB")
+        assert std.sys.Fs.read_text("/s/show.json")? == "{ \"fps\": 90 }" && f.changed()
+    }
+}
+
 test "the folder itself goes and comes back" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Disk.Plain } {
         match try open("/nowhere", plain()) {
@@ -228,5 +294,48 @@ test "the folder itself goes and comes back" {
         std.sys.Fs.remove("/s/a/y.png")?
         let _ = all_news(mut f, mut c)
         assert f.notes().is_empty() && named(c, "a").pictures.len() == 1 && named(c, "a").pictures[0] == was[0].pictures[0]
+    }
+}
+
+test "a clash with somebody else's settings is still asked about after the file was broken for a while" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Disk.Plain } {
+        file("/s/a/x.png", "1")?
+        file("/s/show.json", "{\"fps\": 60}")?
+        let f = open("/s", plain())?
+        defer f.close()
+        let c = Catalog {}
+        let _ = all_news(mut f, mut c)
+        f.change(std.json.decode<std.json.Value>("{\"fps\": 90}")?)?
+        file("/s/show.json", "{\"fps\": 100}")?
+        let _ = all_news(mut f, mut c)
+        assert f.notes()[0].contains("outside trance")
+        file("/s/show.json", "{\"fps\": 100")?
+        let _ = all_news(mut f, mut c)
+        // Both are worth knowing.
+        assert f.notes().any({ n => n.starts_with("show.json:1:") }) && f.notes().any({ n => n.contains("outside trance") })
+        file("/s/show.json", "{\"fps\": 100}")?
+        let _ = all_news(mut f, mut c)
+        assert f.notes()[0].contains("outside trance") && f.notes()[0].contains("fps")
+        assert (try f.save()) is .Err(e) && e.why.contains("Save again")
+        assert (try f.save()) is .Ok(_) && std.sys.Fs.read_text("/s/show.json")?.contains("90")
+    }
+}
+
+test "whoever was told that there is more is told when there is not, even if the last folders are empty" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Disk.Plain } {
+        file("/s/a/x.png", "1")?
+        std.sys.Fs.make_dir_all("/s/b")?
+        std.sys.Fs.make_dir_all("/s/c")?
+        let f = open("/s", plain())?
+        defer f.close()
+        let copy = Catalog {}
+        let first = all_news(mut f, mut copy)
+        assert first[0].more && !first[first.len() - 1].more
+        assert all_news(mut f, mut copy).is_empty()
+        // The same once it is open.
+        std.sys.Fs.make_dir_all("/s/d")?
+        file("/s/b/y.png", "1")?
+        let next = all_news(mut f, mut copy)
+        assert !next.is_empty() && !next[next.len() - 1].more
     }
 }

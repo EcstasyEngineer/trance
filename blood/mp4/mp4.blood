@@ -7,7 +7,8 @@
 /// mp4.finish(move m)?    // or mp4.cancel(move m)
 /// ```
 ///
-/// Until `finish` the film is `show.mp4.part`; a film already at `show.mp4` stays until the new one is whole.
+/// Until `finish` the film is `show.mp4.part`; a film already at `show.mp4` stays until the new one is whole. A whole film
+/// that could not get its name, and so is still `show.mp4.part`, becomes `show.mp4.1.part` when the next one begins.
 namespace mp4
 
 @derive(Copy, Eq, Show)
@@ -115,6 +116,7 @@ pub fn open(path: str, o: Options) -> Movie needs { Win } fails { Error } {
     let whole = std.sys.to_win32_wide_path(path)
     let part = std.sys.to_win32_wide_path("$path.part")
     may_replace(whole, o.replace)?
+    set_aside(path, part)?
     may_write(part)?
     let cookie = start_media()?
     errdefer stop_media(cookie)
@@ -210,6 +212,51 @@ priv fn may_replace(path: [u16], wanted: bool) needs { Win } fails { Error } {
         fail .CannotWrite { code: FILE_EXISTS }
     }
     if code != FILE_NOT_FOUND { fail .CannotWrite { code } }
+}
+
+/// Gives a whole film that is still called `.part` another name, so that the next one does not take its place.
+priv fn set_aside(path: str, part: [u16]) needs { Win } fails { Error } {
+    if !is_whole(part) { return }
+    for n in 1..1000u64 {
+        if Win.file_move(part, std.sys.to_win32_wide_path("$path.$n.part"), 0) != 0 { return }
+        let code = Win.last_error()
+        if code != FILE_EXISTS && code != ALREADY_EXISTS { fail .CannotWrite { code } }
+    }
+    fail .CannotWrite { code: FILE_EXISTS }
+}
+
+/// Whether the file has its table of contents, the `moov` part, which is written last. Without one no player can show it.
+priv fn is_whole(file: [u16]) -> bool needs { Win } {
+    let f = Win.file_open(file, FILE_READ, SHARE_ALL, 0, OPEN_EXISTING, 0, 0)
+    if f == NO_FILE { return false }
+    let at: u64 = 0
+    let found = false
+    // Each part begins with its length and its name. A film has only a few.
+    for _ in 0..64 {
+        let head = piece(f, at, 16)
+        if head.len() < 8 { break }
+        let size = number(head[..4])
+        if size == 1 && head.len() == 16 { size = number(head[8..]) }
+        if size < 8 || size > 1 << 60 { break }
+        at += size
+        if head[4..8].eq(b"moov") { found = piece(f, at - 1, 1).len() == 1; break }
+    }
+    let _ = Win.close_handle(f)
+    found
+}
+
+priv fn piece(file: u64, at: u64, most: u32) -> Vec<u8> needs { Win } {
+    let bytes: Vec<u8> = Vec.filled(most.to_u64(), 0)
+    let done: u32 = 0
+    if Win.file_seek(file, at.to_i64(), 0, 0) == 0 || Win.file_read(file, mut bytes, most, mut done, 0) == 0 { return [] }
+    bytes.truncate(done.to_u64())
+    bytes
+}
+
+priv fn number(bytes: [u8]) -> u64 {
+    let n: u64 = 0
+    for b in bytes { n = n << 8 | b.to_u64() }
+    n
 }
 
 /// Writes a little to see whether the disk takes it. Media Foundation would wait for ever on a disk that is already full.

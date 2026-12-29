@@ -120,6 +120,8 @@ priv fn Camera.wait(mut c: Camera, porter: render.Porter, mut r: render.Renderer
         c.loader.turn(mut c.e.scene.bank)
         c.held.clear()
         c.gone.clear()
+        c.e.scene.bank.excess(mut c.held)
+        if !c.held.is_empty() { c.e.forget(c.held); c.held.clear() }
         c.e.held(mut c.held)
         c.e.scene.bank.drops(c.held, mut c.gone)
         for id in c.gone { r.drop(id) }

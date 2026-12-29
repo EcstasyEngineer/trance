@@ -51,7 +51,7 @@ priv fn do_chores(mut m: Model) -> bool needs { show.Disk } {
             .Files => read_files(mut m)
             .Peek { file } => { m.preview = .Some(preview_of(folder_of(m.now.folder, m.theme), file)); m.image_name = "" }
             .ReadPattern => with_draft(mut m) { mut m, mut d => read_pattern(mut m, mut d) }
-            .WritePattern => if !m.far { with_draft(mut m) { mut m, mut d => write_pattern(m.now, mut d) }; m.fresh = true }
+            .WritePattern => if !m.far { with_draft(mut m) { mut m, mut d => write_pattern(m, mut d) }; m.fresh = true }
         }
     }
     true
@@ -70,14 +70,14 @@ priv fn read_pattern(mut m: Model, mut d: Draft) needs { show.Disk } {
     d.readable = false
     d.builtin = false
     d.trouble = ""
-    let path = pattern_path(m.now.folder, d.name)
+    let (path, stamp) = on_disk(pattern_path(d.home, d.name))
     if m.far { m.asks.push(.Read { pattern: d.name.clone() }); return }
     match try show.Disk.read(path, MAX_PATTERN) {
         .Ok(bytes) => {
             let text = show.text_of(bytes)
             d.readable = true
             d.crlf = text.contains("\r\n")
-            d.stamp = stamp_of(path)
+            d.stamp = stamp
             let caret = d.sheet.caret
             let (top, focused) = (d.sheet.top, d.sheet.focused)
             d.sheet = sheet_of(text)
@@ -91,24 +91,25 @@ priv fn read_pattern(mut m: Model, mut d: Draft) needs { show.Disk } {
     }
 }
 
-priv fn write_pattern(now: live.Now, mut d: Draft) needs { show.Disk } {
+priv fn write_pattern(m: Model, mut d: Draft) needs { show.Disk } {
     if !d.readable { return }
     if d.fresh {
-        let why = name_problem(d.name.trim(), now.found_patterns)
+        let why = name_problem(d.name.trim(), if d.home == m.now.folder { patterns_of(m) } else { [] })
         if !why.is_empty() { d.trouble = move why; return }
         d.name = d.name.trim()
     }
-    let path = pattern_path(now.folder, d.name)
-    // A file that appeared, or changed behind our back, is replaced only on a second press.
-    if show.Disk.there(path) && (d.fresh || d.builtin || stamp_of(path) != d.stamp) && !d.moved { d.moved = true; return }
+    let (path, _) = on_disk(pattern_path(d.home, d.name))
     let text = if d.crlf { d.sheet.text.replace("\n", "\r\n") } else { d.sheet.text.clone() }
+    if text.len() > MAX_PATTERN { d.trouble = "Not saved: it is over 1 MB, which is more than trance reads."; return }
+    // A file that appeared, or changed behind our back, is replaced only on a second press.
+    if show.Disk.there(path) && !d.moved && (d.fresh || d.builtin || !still_holds(path, d.saved)) { d.moved = true; return }
     if (try show.Disk.replace(path, std.bytes.of_str(text))) is .Err(e) { d.trouble = "Not saved: ${io_words(e)}."; return }
     d.saved = d.sheet.text.clone()
-    d.stamp = stamp_of(path)
+    d.stamp = on_disk(path).1
     d.fresh = false
     d.builtin = false
     d.moved = false
-    d.leaving = false
+    d.leaving = .None
     d.trouble = ""
 }
 
@@ -122,7 +123,7 @@ priv fn follow_disk(mut m: Model) -> bool needs { show.Disk } {
     }
     with_draft(mut m) { mut m, mut d =>
         if d.fresh || d.builtin || !d.readable || d.moved || dirty(d) { return }
-        let stamp = stamp_of(pattern_path(m.now.folder, d.name))
+        let (_, stamp) = on_disk(pattern_path(d.home, d.name))
         if stamp != 0 && stamp != d.stamp { read_pattern(mut m, mut d); changed = true }
     }
     changed

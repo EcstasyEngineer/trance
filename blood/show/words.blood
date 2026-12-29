@@ -34,16 +34,44 @@ priv fn from_western(bytes: [u8]) -> str {
 /// The phrases of a `.txt` file: one a line, in capitals, a longer one broken in two at the space nearest its middle.
 /// As in the C++, with four of its habits dropped: it capitalised only A to Z (`CAFé`), showed a byte order mark as
 /// part of the first phrase, showed lines of nothing but spaces, and found the middle in bytes rather than letters.
-priv fn phrases(text: str) -> Vec<str> {
+///
+/// `cut` counts those that were longer than `LONGEST` and end there, at a space if there is one.
+priv fn phrases(text: str, mut cut: u64) -> Vec<str> {
     let all: Vec<str> = []
     let from: u64 = 0
     for i in 0..=text.len() {
         if i < text.len() && text.byte(i) != '\n' { continue }
         let phrase = text[from..i].trim()
-        if !phrase.is_empty() { all.push(in_two(phrase)) }
+        if !phrase.is_empty() {
+            let end = fitting(phrase)
+            if end < phrase.len() { cut += 1 }
+            all.push(in_two(phrase[..end].trim()))
+        }
         from = i + 1
     }
     all
+}
+
+/// Letters of a phrase. The one that draws lays each out within a frame: 300 take a fifth of a millisecond, and a file of a megabyte
+/// without a line break took 390.
+priv const LONGEST: u64 = 300
+
+/// Bytes of `phrase` that are shown.
+priv fn fitting(phrase: str) -> u64 {
+    if phrase.len() <= LONGEST { return phrase.len() }
+    let letters: u64 = 0
+    let space: u64 = 0
+    let i: u64 = 0
+    while i < phrase.len() {
+        // The bytes after the first of a letter begin with 10.
+        if phrase.byte(i) & 0xC0 != 0x80 {
+            if phrase.byte(i) == ' ' { space = i }
+            if letters == LONGEST { return if space > 0 { space } else { i } }
+            letters += 1
+        }
+        i += 1
+    }
+    i
 }
 
 /// The capital of a Latin, Greek or Cyrillic letter, and anything else as it is. std knows every script, and its table

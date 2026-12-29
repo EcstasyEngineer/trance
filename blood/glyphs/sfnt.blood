@@ -10,6 +10,7 @@ priv const MAX_COMPONENTS: u32 = 256
 priv const MAX_POINTS: u64 = 65_536
 /// More kerning pairs than any font has, so that tables laid over each other cannot fill the memory.
 priv const MAX_PAIRS: u64 = 131_072
+priv const MAX_KERN: i32 = 1_000_000
 priv const TAG_CMAP: u32 = 0x636d6170
 priv const TAG_HEAD: u32 = 0x68656164
 priv const TAG_HHEA: u32 = 0x68686561
@@ -227,7 +228,8 @@ priv fn read_kern(d: [u8], t: Table) -> Vec<KernPair> fails { BadFont } {
     let last: u64 = 0
     for i in 1..out.len() {
         if out[i].key == out[last].key {
-            out[last].value += out[i].value
+            // Far more than any real pair, and never too much to add to.
+            out[last].value = std.num.clamp(out[last].value + out[i].value, -MAX_KERN, MAX_KERN)
         } else {
             last += 1
             out[last] = out[i]

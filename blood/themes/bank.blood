@@ -659,11 +659,17 @@ priv fn Bank.land(mut b: Bank, id: u64) {
     b.typical = weight_of(picture)
     let used = false
     let changed = false
+    // Edited again while this was on its way: what is there stays stale, and the latest is loaded next.
+    let outdated = false
+    for s in 0..3u64 {
+        let .Some(i) = b.in_slot(s) else { continue }
+        if b.themes[i].pictures.any({ x => x.home == home && x.entries.any({ e => e.id == file && e.rev > rev }) }) { outdated = true }
+    }
     // A new version takes the place of the old one wherever that is.
     for i in 0..b.themes.len() {
         for k in 0..b.themes[i].resident.len() {
             let old = b.themes[i].resident[k]
-            if old.file != file { continue }
+            if old.file != file || outdated { continue }
             b.themes[i].resident[k].picture = picture
             b.themes[i].resident[k].rev = rev
             b.themes[i].resident[k].stale = false
@@ -672,7 +678,7 @@ priv fn Bank.land(mut b: Bank, id: u64) {
             changed = true
         }
     }
-    if !used && b.is_on(theme) && b.at(theme) is .Some(i) {
+    if !used && !outdated && b.is_on(theme) && b.at(theme) is .Some(i) {
         // The file may have been taken out of the folder on the way.
         let listed = b.themes[i].pictures.any({ s => s.home == home && s.entries.any({ e => e.id == file }) })
         if listed {
@@ -681,6 +687,8 @@ priv fn Bank.land(mut b: Bank, id: u64) {
         }
     }
     if !used { b.out.retire(picture) }
+    // While it was on its way it was passed over, and its folder may seem to have nothing more.
+    if outdated { for t in mut b.themes { for s in mut t.pictures { if s.home == home { s.misses = 0 } } } }
 }
 
 priv fn Bank.unfit(mut b: Bank, file: u32, rev: u32, move path: str, move why: str, later: bool) {
@@ -892,13 +900,9 @@ priv fn Bank.still(mut b: Bank, alternate: bool) -> core.Picture {
     let .Some(i) = b.in_slot(side(alternate)) else { return core.Picture {} }
     if b.themes[i].resident.is_empty() { return core.Picture {} }
     // The folder first, by weight, then a picture of it.
-    let weights: [u64; 16] = [0; 16]
-    let kinds = std.num.min(b.themes[i].pictures.len(), 16)
-    for s in 0..kinds {
-        let home = b.themes[i].pictures[s].home
-        if b.themes[i].resident.any({ r => r.home == home }) { weights[s] = b.mix_of(home) }
-    }
-    let .Some(s) = by_lot(kinds, mut b.rng, { k => weights[k] }) else { return core.Picture {} }
+    let total = b.pictures_before(i, std.u64.MAX).0
+    if total == 0 { return core.Picture {} }
+    let s = b.pictures_before(i, b.rng.below(total)).1
     let home = b.themes[i].pictures[s].home
     let recent = b.themes[i].pictures[s].recent
     let count: u64 = 0
@@ -917,6 +921,28 @@ priv fn Bank.still(mut b: Bank, alternate: bool) -> core.Picture {
         return r.picture
     }
     core.Picture {}
+}
+
+/// The folders of theme `i` with pictures here, by weight: the sum of the weights, or the folder in which `lot` falls. Here and in
+/// `phrases_before` the weights are not listed anywhere, because this is asked in the middle of a frame.
+priv fn Bank.pictures_before(b: Bank, i: u64, lot: u64) -> (u64, u64) {
+    let sum: u64 = 0
+    for s in 0..b.themes[i].pictures.len() {
+        let home = b.themes[i].pictures[s].home
+        if b.themes[i].resident.any({ r => r.home == home }) { sum += b.mix_of(home) }
+        if lot < sum { return (sum, s) }
+    }
+    (sum, 0)
+}
+
+/// The same for folders with phrases.
+priv fn Bank.phrases_before(b: Bank, i: u64, lot: u64) -> (u64, u64) {
+    let sum: u64 = 0
+    for k in 0..b.themes[i].words.len() {
+        if !b.themes[i].words[k].lines.is_empty() { sum += b.mix_of(b.themes[i].words[k].home) }
+        if lot < sum { return (sum, k) }
+    }
+    (sum, 0)
 }
 
 /// Remembers it in every theme that has the picture, so that the sides do not repeat each other.
@@ -984,10 +1010,9 @@ priv fn Bank.pinned(mut b: Bank, use_: core.Use, mut out: str) {
 /// one screen of them would use up every phrase; the others keep their distance from one another.
 priv fn Bank.phrase_of(mut b: Bank, s: u64, spaced: bool, mut out: str) {
     let .Some(i) = b.in_slot(s) else { return }
-    let weights: [u64; 16] = [0; 16]
-    let kinds = std.num.min(b.themes[i].words.len(), 16)
-    for k in 0..kinds { if !b.themes[i].words[k].lines.is_empty() { weights[k] = b.mix_of(b.themes[i].words[k].home) } }
-    let .Some(k) = by_lot(kinds, mut b.lots, { k => weights[k] }) else { return }
+    let total = b.phrases_before(i, std.u64.MAX).0
+    if total == 0 { return }
+    let k = b.phrases_before(i, b.lots.below(total)).1
     let at: u64 = 0
     if spaced {
         let home = b.themes[i].words[k].home
@@ -1029,7 +1054,21 @@ pub fn Bank.names(b: Bank) -> Vec<str> {
     all
 }
 
+/// There is nothing to show: no themes, or none of which anything could be loaded.
+pub fn Bank.is_blank(b: Bank) -> bool {
+    for s in 0..3u64 { if b.in_slot(s) is .Some(i) && !b.themes[i].resident.is_empty() { return false } }
+    for r in b.reels { if !r.tracks[r.on].shots.is_empty() { return false } }
+    b.slots[0] == NONE || b.usable() == 0
+}
+
 // The graphics card
+
+/// Appends the pictures that are only kept because somebody still holds them, while there is no room for another on the graphics
+/// card. A line that is not on screen should let go of these.
+pub fn Bank.excess(b: Bank, mut out: Vec<u64>) {
+    if b.out.retired.is_empty() || b.out.on_card + b.typical <= b.limit() { return }
+    for r in b.out.retired { out.push(r.id) }
+}
 
 impl core.Lender for Bank {
     fn piece(mut l: Self, most: u64) -> Option<core.Piece> { l.cut(most) }

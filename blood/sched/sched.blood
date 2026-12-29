@@ -118,21 +118,14 @@ priv fn step(mut t: Tree, at: u32, mut entered: Vec<u32>, length: u32 -> u32, ha
 }
 
 /// Puts a block where its owner's start finds it.
-priv fn rewind(mut t: Tree, at: u32) {
-    let c = t.cells[at]
-    t.cells[at].pos = 0
-    t.cells[at].turn = if c.kind == .Steps { at + 1 } else { 0 }
-    t.cells[at].held = false
-    t.cells[at].wait = 0
-    rewind_inside(mut t, at)
-    // One that starts later is at the end of a turn that nobody saw begin.
-    if c.kind == .Block && c.after > 0 { place(mut t, at, c.length - c.after, c.length) }
-}
+priv fn rewind(mut t: Tree, at: u32) { seek(mut t, at, 0) }
 
-priv fn rewind_inside(mut t: Tree, at: u32) {
+priv fn rewind_inside(mut t: Tree, at: u32) { seek_inside(mut t, at, 0) }
+
+priv fn seek_inside(mut t: Tree, at: u32, n: u32) {
     let kid = at + 1
     while kid < t.cells[at].end {
-        rewind(mut t, kid)
+        seek(mut t, kid, n)
         kid = t.cells[kid].end
     }
 }
@@ -141,19 +134,19 @@ priv fn rewind_inside(mut t: Tree, at: u32) {
 priv fn place(mut t: Tree, at: u32, pos: u32, length: u32) {
     t.cells[at].pos = pos
     t.cells[at].length = length
-    rewind_inside(mut t, at)
-    let kid = at + 1
-    while kid < t.cells[at].end {
-        seek(mut t, kid, pos)
-        kid = t.cells[kid].end
-    }
+    seek_inside(mut t, at, pos)
 }
 
-/// Puts a rewound block where `n` frames of its owner leave it, if chance does nothing and a paced one keeps its length.
+/// Puts a block, wherever it is, where `n` frames of its owner leave it, if chance does nothing and a paced one keeps its length. It
+/// comes to each block inside once: to start them all first and then move them on would take twice as long for every level.
 priv fn seek(mut t: Tree, at: u32, n: u32) {
     let c = t.cells[at]
-    if n == 0 { return }
+    t.cells[at].held = false
+    t.cells[at].wait = 0
+    t.cells[at].turn = 0
     match c.kind {
+        // One that starts later is at the end of a turn that nobody saw begin.
+        .Block if n == 0 => place(mut t, at, if c.after > 0 { c.length - c.after } else { 0 }, c.length)
         .Block if c.cuts.len > 0 => {
             let left = n
             let i: u32 = 0
@@ -170,24 +163,33 @@ priv fn seek(mut t: Tree, at: u32, n: u32) {
             place(mut t, at, (n - 1 + from) % c.length + 1, c.length)
         }
         .Steps => {
-            let round: u32 = 0
+            t.cells[at].pos = 0
+            let on = at + 1
+            let left: u32 = 0
+            if n > 0 {
+                let round: u32 = 0
+                let kid = at + 1
+                while kid < c.end {
+                    round += t.cells[kid].length
+                    kid = t.cells[kid].end
+                }
+                left = (n - 1) % round + 1
+                while left > t.cells[on].length {
+                    left -= t.cells[on].length
+                    on = t.cells[on].end
+                }
+            }
+            t.cells[at].turn = on
             let kid = at + 1
             while kid < c.end {
-                round += t.cells[kid].length
+                seek(mut t, kid, if kid == on { left } else { 0 })
                 kid = t.cells[kid].end
             }
-            let left = (n - 1) % round + 1
-            kid = at + 1
-            while left > t.cells[kid].length {
-                left -= t.cells[kid].length
-                kid = t.cells[kid].end
-            }
-            t.cells[at].turn = kid
-            seek(mut t, kid, left)
         }
         .Chance => {
             t.cells[at].pos = n
             seek(mut t, at + 1, n)
+            seek(mut t, t.cells[at + 1].end, 0)
         }
     }
 }

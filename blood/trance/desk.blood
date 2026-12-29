@@ -24,17 +24,32 @@ struct Manner {
     pipe: u32 = 0
 }
 
-/// A question that the keeper has, or the one for pictures.
+/// A question that the keeper has.
 priv linear struct Sent { who: Who, reveals: bool = false }
+
+/// A question to the one that draws, by its number.
+priv linear struct Numbered { no: u64, who: Who }
+
+/// Takes one with a number of `least..=most` out of `all`.
+priv fn pick(mut all: Vec<Numbered>, least: u64, most: u64) -> Option<Who> {
+    for i in 0..all.len_linear() {
+        if all[i].no < least || all[i].no > most { continue }
+        let Numbered { who, .. } = move (try all.swap_remove(i)).ok()?
+        return .Some(move who)
+    }
+    .None
+}
 
 linear struct Desk {
     /// One, or none if Windows would not give us a door.
     priv door: Vec<wire.Server>
     priv booth: menu.Booth
-    /// Who waits, in the order of the answers to come: from the keeper, from the one that draws, and from the one for pictures.
+    /// Who waits: for the keeper, in the order of the answers to come, for the one that draws, and for the one for pictures.
     priv told: Queue<Sent>
-    priv looks: Queue<Who>
-    priv shots: Queue<Who>
+    priv looks: Vec<Numbered>
+    priv shots: Vec<Numbered>
+    /// The number of the last of those two.
+    priv no: u64 = 0
     priv facts: Facts = Facts {}
     priv seen: Seen = Seen {}
     /// Nothing is to be seen or heard, whatever the settings say. Not one of them, so that it is never saved.
@@ -99,7 +114,7 @@ fn split_screen(patch: std.json.Value, now: live.Screen) -> (std.json.Value, See
 fn Desk.open(how: Manner) -> Desk needs { wire.Win } {
     let d = Desk {
         door: Vec.new_linear(), booth: if how.alone { menu.Booth.unseen() } else { menu.Booth.new() }
-        told: Queue.new(), looks: Queue.new(), shots: Queue.new(), hidden: how.hidden
+        told: Queue.new(), looks: Vec.new_linear<Numbered>(), shots: Vec.new_linear<Numbered>(), hidden: how.hidden
     }
     match move try { if how.pipe == 0 { wire.open()? } else { wire.open_as(how.pipe)? } } {
         .Ok(s) => {
@@ -118,8 +133,8 @@ fn Desk.close(move d: Desk) needs { wire.Win, menu.Wall } {
     let s = move door
     // Whoever still waits is told that it is over.
     told.drain { move t => { let Sent { who, .. } = move t; bid_farewell(mut s, move who) } }
-    looks.drain { move who => bid_farewell(mut s, move who) }
-    shots.drain { move who => bid_farewell(mut s, move who) }
+    looks.drain_with { move x => { let Numbered { who, .. } = move x; bid_farewell(mut s, move who) } }
+    shots.drain_with { move x => { let Numbered { who, .. } = move x; bid_farewell(mut s, move who) } }
     s.drain_with { move x => x.close() }
 }
 
@@ -177,10 +192,17 @@ priv fn Desk.forward(mut d: Desk, move who: Who, move wanted: ToKeeper, keeper: 
     let _ = keeper.send(move wanted)
 }
 
-priv fn Desk.look(mut d: Desk, move who: Who, play: std.sync.Channel<ToStage>) needs { std.sys.Clock } {
+fn Desk.look(mut d: Desk, move who: Who, play: std.sync.Channel<ToStage>) needs { std.sys.Clock } {
     if d.waiting == 0 { d.waiting = std.sys.Clock.now() }
-    d.looks.put(move who)
-    let _ = play.send(.Look)
+    d.no += 1
+    d.looks.push_linear(Numbered { no: d.no, who: move who })
+    let _ = play.send(.Look { no: d.no })
+}
+
+fn Desk.photograph(mut d: Desk, move who: Who, side: u32, path: str, play: std.sync.Channel<ToStage>) {
+    d.no += 1
+    d.shots.push_linear(Numbered { no: d.no, who: move who })
+    let _ = play.send(.Picture { no: d.no, side, path: path.clone() })
 }
 
 priv fn Desk.carry_out(mut d: Desk, move who: Who, request: live.Request, play: std.sync.Channel<ToStage>, keeper: std.sync.Channel<ToKeeper>) needs { wire.Win, menu.Wall, std.sys.Clock } {
@@ -192,10 +214,7 @@ priv fn Desk.carry_out(mut d: Desk, move who: Who, request: live.Request, play: 
         .Read { pattern } => d.forward(move who, .Read { pattern: pattern.clone() }, keeper)
         .Open { folder } => d.forward(move who, .Open { folder: folder.clone() }, keeper)
         .Next => { let _ = play.send(.Next); d.reply(move who, .Ok) }
-        .See { path } => {
-            d.shots.put(move who)
-            let _ = play.send(.Picture { side: 0, path: path.clone() })
-        }
+        .See { path } => d.photograph(move who, 0, path, play)
         .Play { source } => {
             if source.trim().is_empty() {
                 let _ = play.send(.Release)
@@ -234,21 +253,22 @@ fn Desk.hear(mut d: Desk, move m: ToDesk, play: std.sync.Channel<ToStage>, keepe
             if d.facts.show.screen is .Full | .Window { d.solid = d.facts.show.screen.clone() }
             d.news = true
         }
-        .Seen(seen) => {
+        .Seen { no, seen } => {
             let was = std.mem.replace(mut d.seen, move seen)
             let moving = std.mem.take(mut was.inputs)
             if (Seen { inputs: move moving, ..was }) != d.seen { d.news = true }
-            if d.looks.next() is .Some(who) { d.reply(move who, answer(d.facts, d.seen, d.hidden, d.troubles)) }
-            d.waiting = if d.looks.is_empty() { 0 } else { std.sys.Clock.now() }
+            // Several looks before one frame have one answer.
+            while move pick(mut d.looks, 0, no) is .Some(who) { d.reply(move who, answer(d.facts, d.seen, d.hidden, d.troubles)) }
+            d.waiting = if d.looks.is_empty_linear() { 0 } else { std.sys.Clock.now() }
         }
-        .Drawn(png) => if d.shots.next() is .Some(who) {
+        .Drawn { no, png } => if move pick(mut d.shots, no, no) is .Some(who) {
             match move who {
                 .Door(asked) => if png.is_empty() { d.door[0].answer(move asked, refusal("There is no picture now.")) } else { d.door[0].picture(move asked, png) }
                 .Menus => d.booth.answer(.Picture(move png))
                 .Nobody => {}
             }
         }
-        .Written(reply) => if d.shots.next() is .Some(who) { d.reply(move who, move reply) }
+        .Written { no, reply } => if move pick(mut d.shots, no, no) is .Some(who) { d.reply(move who, move reply) }
         .Stop => {}
     }
 }
@@ -307,10 +327,7 @@ fn attend(how: Manner, inbox: std.sync.Channel<ToDesk>, play: std.sync.Channel<T
                 let ask = asked.ask.clone()
                 match move ask {
                     .Do(request) => d.carry_out(.Door(move asked), request, play, keeper)
-                    .Picture { side } => {
-                        d.shots.put(.Door(move asked))
-                        let _ = play.send(.Picture { side, path: "" })
-                    }
+                    .Picture { side } => d.photograph(.Door(move asked), side, "", play)
                 }
             }
         }
@@ -319,10 +336,7 @@ fn attend(how: Manner, inbox: std.sync.Channel<ToDesk>, play: std.sync.Channel<T
                 .Closed => {}
                 .Asked(q) => match move q {
                     .Do(request) => d.carry_out(.Menus, request, play, keeper)
-                    .Picture { side } => {
-                        d.shots.put(.Menus)
-                        let _ = play.send(.Picture { side, path: "" })
-                    }
+                    .Picture { side } => d.photograph(.Menus, side, "", play)
                     .Sharing => d.booth.answer(.Sharing(d.sharing()))
                     .Share(rules) => {
                         if d.door.len_linear() > 0 { d.door[0].set_rules(rules) }
@@ -337,12 +351,13 @@ fn attend(how: Manner, inbox: std.sync.Channel<ToDesk>, play: std.sync.Channel<T
         let now = std.sys.Clock.now()
         // The one that draws answers in its next frame, unless somebody drags the window by its frame. Then the last is good enough.
         if d.waiting != 0 && now - d.waiting > PATIENCE_NS {
-            while d.looks.next() is .Some(who) { d.reply(move who, answer(d.facts, d.seen, d.hidden, d.troubles)) }
+            while move pick(mut d.looks, 0, d.no) is .Some(who) { d.reply(move who, answer(d.facts, d.seen, d.hidden, d.troubles)) }
             d.waiting = 0
         }
         if (callers || d.booth.is_up()) && now - d.asked > WATCH_NS {
             d.asked = now
-            let _ = play.send(.Look)
+            d.no += 1
+            let _ = play.send(.Look { no: d.no })
         }
         if d.news {
             d.news = false
@@ -350,7 +365,7 @@ fn attend(how: Manner, inbox: std.sync.Channel<ToDesk>, play: std.sync.Channel<T
             d.booth.changed()
             let remote = d.door.len_linear() > 0 && d.door[0].rules().allow
             for i in 0..tray.len_linear() {
-                tray[i].set_status(stage.Status { hidden: d.unseen(), paused: d.facts.show.paused, overlay: d.facts.show.screen == .Overlay, remote })
+                tray[i].set_status(stage.Status { hidden: d.unseen(), paused: d.facts.show.paused, overlay: d.facts.show.screen == .Overlay, remote, unsaved: d.facts.changed })
             }
         }
     }
@@ -361,7 +376,7 @@ fn attend(how: Manner, inbox: std.sync.Channel<ToDesk>, play: std.sync.Channel<T
 /// Makes the pictures that somebody asked for, until `inbox` is closed.
 fn develop(inbox: std.sync.Channel<Shot>, play: std.sync.Channel<ToStage>, desk: std.sync.Channel<ToDesk>) needs { stage.GlCall, stage.Win32, show.Disk } {
     while (try inbox.recv()).ok() is .Some(shot) {
-        let Shot { pixels, width, height, row, path } = move shot
+        let Shot { no, pixels, width, height, row, path } = move shot
         let rgba: Vec<u8> = []
         match move pixels {
             .Here(all) => rgba = move all
@@ -374,10 +389,10 @@ fn develop(inbox: std.sync.Channel<Shot>, play: std.sync.Channel<ToStage>, desk:
             .None => {}
         }
         let png = if rgba.is_empty() { [] } else { media.png_encode(width, height, rgba) }
-        let answer: ToDesk = if path.is_empty() { .Drawn(move png) } else if png.is_empty() { .Written(refusal("There is no picture now.")) } else {
+        let answer: ToDesk = if path.is_empty() { .Drawn { no, png: move png } } else if png.is_empty() { .Written { no, reply: refusal("There is no picture now.") } } else {
             match try show.Disk.replace(path, png) {
-                .Ok(_) => .Written(.Ok)
-                .Err(e) => .Written(refusal("The picture could not be written to $path: ${e.kind.message()}."))
+                .Ok(_) => .Written { no, reply: .Ok }
+                .Err(e) => .Written { no, reply: refusal("The picture could not be written to $path: ${e.kind.message()}.") }
             }
         }
         let _ = desk.send(move answer)

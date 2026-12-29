@@ -509,16 +509,25 @@ pub fn Renderer.canvas(mut r: Renderer, width: u32, height: u32) -> Option<Canva
     .None
 }
 
-/// Has all of a canvas brought back to `to`, by the task that runs `carry`, bottom row first. What was drawn there has to be a frame
-/// or two old, for the two contexts do not wait for each other.
-pub fn Renderer.bring_back(r: Renderer, porter: Porter, c: Canvas, to: stage.ReadBack) { let _ = porter.orders.send(.Back { texture: c.texture, to }) }
-
-/// True once for each that has come back, as seen by `trade`.
-pub fn Renderer.came_back(mut r: Renderer) -> bool {
-    if r.pictures.back == 0 { return false }
-    r.pictures.back -= 1
-    true
+/// Has all of a canvas brought back to `to`, by the task that runs `carry`, bottom row first. `after` is a mark made once it was drawn: the
+/// two contexts do not wait for each other. That task waits for it, so it is best given a frame or two later.
+pub fn Renderer.bring_back(mut r: Renderer, porter: Porter, c: Canvas, to: stage.ReadBack, after: u64) {
+    r.pictures.asked += 1
+    let _ = porter.orders.send(.Back { texture: c.texture, to, after })
 }
+
+/// Has that task say when the GPU has passed `mark`, for something that the frame thread has had read back itself.
+pub fn Renderer.ask(mut r: Renderer, porter: Porter, mark: u64) {
+    r.pictures.asked += 1
+    let _ = porter.orders.send(.Past { mark })
+}
+
+/// One answer for each `bring_back` and `ask`, in their order, as `trade` or `reclaim` have seen them. False: it never came, and nobody
+/// may read it.
+pub fn Renderer.came_back(mut r: Renderer) -> Option<bool> { if r.pictures.back.is_empty() { .None } else { (try r.pictures.back.remove(0)).ok() } }
+
+/// Some of those answers are still to come. Until then `carry` may still be writing.
+pub fn Renderer.awaits(r: Renderer) -> bool { r.pictures.asked > 0 }
 
 pub fn Renderer.drop_canvas(r: Renderer, c: Canvas) needs { stage.Gl11, stage.GlCall } {
     r.gl.drop_framebuffer(c.framebuffer)

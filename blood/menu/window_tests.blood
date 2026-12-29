@@ -34,7 +34,7 @@ test "the desktop loop types into the editor, resizes the page, and rests withou
         turns(mut p, mut f, 3)
         idle(mut p)
         p.m.section = .Patterns
-        p.m.draft = .Some(Draft { name: "drift", fresh: false })
+        p.m.draft = .Some(Draft { home: "D:/shows/evening", name: "drift", fresh: false })
         p.m.chores.push(.ReadPattern)
         p.runner.invalidate_all()
         turns(mut p, mut f, 3)

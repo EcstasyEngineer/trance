@@ -208,7 +208,9 @@ priv fn keep_text(mut x: Entry, move read: Result<str, str>, bad: Option<Fault>)
         .Ok(text) => {
             x.fault = ""
             if x.kind is .Words {
-                x.lines = phrases(text)
+                let cut: u64 = 0
+                x.lines = phrases(text, mut cut)
+                if cut > 0 { x.fault = "has ${if cut == 1 { "a line" } else { "$cut lines" }} of more than $LONGEST letters, which ${if cut == 1 { "ends" } else { "end" }} there. Every line is a phrase of its own." }
             } else if bad is .Some(b) {
                 x.fault = ":${b.line}:${b.col}: ${b.why}"
             } else {
@@ -273,7 +275,10 @@ priv fn settle(mut f: Folder) -> Option<Update> {
     u.more = f.next < f.queue.len()
     let nothing = u.themes.is_empty() && u.gone.is_empty() && u.patterns.is_empty() && u.gone_patterns.is_empty()
         && u.show is .None && u.notes is .None && u.changed.is_empty() && u.added.is_empty() && u.removed.is_empty()
-    if nothing { .None } else { .Some(move u) }
+    // Whoever was told that there is more waits to hear that this was all.
+    if nothing && (u.more || !f.told_more) { return .None }
+    f.told_more = u.more
+    .Some(move u)
 }
 
 priv fn settle_themes(mut f: Folder) {
@@ -378,6 +383,7 @@ priv fn notes_of(f: Folder) -> Vec<str> {
     let notes: Vec<str> = []
     if f.missing { notes.push("${f.root} is not there now. What was loaded keeps playing until it is back.") }
     if f.fault != "" { notes.push("${f.file}${f.fault}") }
+    if clashing(f) { notes.push("${f.file} was also changed outside trance. Saving replaces what was written there for ${std.text.join(f.clash, ", ")}") }
     let endings: Vec<str> = []
     let counts: Vec<u64> = []
     let sounds: u64 = 0

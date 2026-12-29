@@ -43,7 +43,14 @@ priv struct Jpeg {
     empty: u32 = 0
     /// Rows of the full picture that something was decoded for.
     drawn: u64 = 0
+    /// Blocks gone over by all progressive scans so far.
+    walked: u64 = 0
 }
+
+/// A progressive scan can go over a large picture in a few hundred bytes, so a small file could keep a decoder busy for hours.
+/// Encoders go over each block about ten times. Scans past this many times, or this many blocks if that is more, are left out.
+priv const MOST_PASSES: u64 = 20
+priv const MOST_WALKED: u64 = 67_108_864
 
 /// Where a scan's bits are: `held` has `count` of them from the top down.
 @derive(Copy)
@@ -326,6 +333,12 @@ priv fn jpeg_scan(d: [u8], head: [u8], start: u64, mut j: Jpeg) -> u64 {
     let across = if lone { jpeg_up(j.w * j.planes[p].h, j.h_most * 8) } else { j.planes[p].across / j.planes[p].h }
     let down = if lone { jpeg_up(j.h * j.planes[p].v, j.v_most * 8) } else { j.planes[p].down / j.planes[p].v }
     let total = across * down
+    if j.progressive {
+        let whole: u64 = 0
+        for q in j.planes { whole += q.across * q.down }
+        for k in which { j.walked += if lone { total } else { total * j.planes[k].h * j.planes[k].v } }
+        if j.walked > std.num.max(whole * MOST_PASSES, MOST_WALKED) { return start }
+    }
     let b = JpegBits { at: start }
     let every = if j.restart == 0 { total } else { j.restart }
     let at: u64 = 0

@@ -45,9 +45,47 @@ priv fn take_text(mut f: Folder, text: str) {
     }
     blame(mut f, "")
     if text == f.text { return }
+    weigh(mut f, text)
     let show = live.resolve(text, f.layer) ?? move file
     f.text = text.clone()
     adopt(mut f, move show)
+}
+
+priv fn clashing(f: Folder) -> bool { !f.clash.is_empty() }
+
+priv fn contest(mut f: Folder, move names: Vec<str>) {
+    if f.clash == names { return }
+    f.clash = move names
+    f.news = true
+}
+
+/// Notes where `text`, about to take the place of the last good one, has something new under one of the changes.
+priv fn weigh(mut f: Folder, text: str) {
+    let names: Vec<str> = []
+    clashes(value_of(f.text), value_of(text), f.layer, f.clash, "", mut names)
+    contest(mut f, move names)
+}
+
+priv fn value_of(text: str) -> std.json.Value { std.json.decode<std.json.Value>(text) ?? nothing() }
+
+/// The settings in `layer` whose value in the file went from `was` to `is`, and is not what the layer wants anyway. One in
+/// `known` went there earlier.
+priv fn clashes(was: std.json.Value, is: std.json.Value, layer: std.json.Value, known: Vec<str>, path: str, mut names: Vec<str>) {
+    if layer is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let name = if path.is_empty() { keys[i].clone() } else { "$path.${keys[i]}" }
+            clashes(was.get(keys[i]) ?? .Null, is.get(keys[i]) ?? .Null, values[i], known, name, mut names)
+        }
+        return
+    }
+    if layer is .Null || alike(is, layer) || (alike(was, is) && !known.contains(path)) { return }
+    names.push(path.clone())
+}
+
+/// Whether both say the same. `70` and `70.0` do.
+priv fn alike(a: std.json.Value, b: std.json.Value) -> bool {
+    if a is .Number { .. } && b is .Number { .. } && (try std.num.parse_f64(a.encode())) is .Ok(x) && (try std.num.parse_f64(b.encode())) is .Ok(y) { return x == y }
+    a == b
 }
 
 priv fn adopt(mut f: Folder, move show: live.Show) {
@@ -131,17 +169,19 @@ pub fn Folder.change(mut f: Folder, patch: std.json.Value) fails { Refused } {
     let show = live.resolve(f.text, layer) catch { e => fail Refused { why: plainly(e) } }
     if wrong_with(show) is .Some(w) { fail Refused { why: w.why } }
     f.layer = move layer
+    if clashing(f) { weigh(mut f, f.text.clone()) }
     adopt(mut f, move show)
 }
 
 /// Drops every change since the file.
 pub fn Folder.reset(mut f: Folder) {
     f.layer = nothing()
+    contest(mut f, [])
     if (try live.resolve(f.text, f.layer)) is .Ok(show) { adopt(mut f, move show) }
 }
 
 /// Writes the changes into the settings file, leaving the rest of it as it was. It is replaced in one step, so a crash
-/// leaves the old file or the new one. Refuses when the file is not what the changes were made to.
+/// leaves the old file or the new one. Refuses once when the file is not what the changes were made to.
 pub fn Folder.save(mut f: Folder) needs { Disk } fails { Refused } {
     if !f.changed() { return }
     let path = under(f.root, f.file)
@@ -153,8 +193,16 @@ pub fn Folder.save(mut f: Folder) needs { Disk } fails { Refused } {
         }
     }
     let same = text_of(on_disk) == f.text
+    // Here before the watch was: take it in, so that this is asked once and not twice.
+    if !same { take_text(mut f, text_of(on_disk)) }
+    if clashing(f) {
+        let names = std.text.join(f.clash, ", ")
+        contest(mut f, [])
+        fail Refused { why: "${f.file} was also changed outside trance. Save again to replace what was written there for $names." }
+    }
     if !same { fail Refused { why: "${f.file} has just changed on disk. Look at the result, then save again." } }
     let text = merged(f.text, f.layer)
+    if text.len() > LONGEST_TEXT { fail Refused { why: "With these changes ${f.file} $TOO_LONG, which is more than trance reads. It was left alone." } }
     // Never write a file that would not read back as exactly what is playing.
     if !((try read_show(text)) is .Ok(back) && back == f.show) {
         fail Refused { why: "${f.file} could not be put together correctly, so it was left alone." }

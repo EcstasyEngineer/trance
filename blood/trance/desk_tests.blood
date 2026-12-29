@@ -89,7 +89,7 @@ priv fn with_desk(number: u32, hidden: bool, file: str, requests: Vec<live.Reque
 priv fn stand_in(play: std.sync.Channel<ToStage>, desk: std.sync.Channel<ToDesk>, hides: std.sync.Channel<bool>) {
     while (try play.recv()).ok() is .Some(m) {
         match m {
-            .Look => { let _ = desk.send(.Seen(Seen { pattern: "drift" })) }
+            .Look { no } => { let _ = desk.send(.Seen { no, seen: Seen { pattern: "drift" } }) }
             .Hide { on } => { let _ = hides.send(on) }
             _ => {}
         }
@@ -142,7 +142,7 @@ test "patterns are read, refused with their place, and other folders opened" {
         assert o.replies[1] is .Error { .. }
         assert o.replies[2] is .Error { why } && why.line == 2
         assert o.replies[3] == .Ok && o.replies[4] is .Error { .. } && o.replies[5] == .Ok
-        assert o.replies[6] is .Look { now, .. } && now.folder == "C:/Windows/Fonts" && now.pattern == "drift"
+        assert o.replies[6] is .Look { now, .. } && now.folder == "C:/Windows/Fonts" && now.file == "show.json" && now.pattern == "drift"
     }
 }
 
@@ -164,6 +164,36 @@ test "Escape and the tray hide everything, which is no change of the settings, a
         assert d.code() is .None
         d.door[0].share_at(wire.Rules { allow: true, code: "K7QD-M2XP-9RTW-4HJC" }, 0x0100_007F, 0)
         assert d.code() == Option.Some("K7QD-M2XP-9RTW-4HJC")
+        d.close()
+    }
+}
+
+test "each answer goes to who asked for it, whichever comes first, and one look answers all before it" {
+    let play: std.sync.Channel<ToStage> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move play)
+    let keeper: std.sync.Channel<ToKeeper> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move keeper)
+    provide { wire.Win, menu.Wall, stage.Win32, std.sys.Host } {
+        let d = Desk.open(Manner { alone: true, pipe: wire.test_number() ^ 0x2000_0000 })
+        // A preview that has to wait behind another, and a file.
+        d.photograph(.Nobody, 384, "", play)
+        d.photograph(.Nobody, 384, "", play)
+        d.photograph(.Nobody, 0, "x.png", play)
+        let asked: Vec<(u64, u32)> = []
+        while play.try_recv().ok() is .Some(.Picture { no, side, .. }) { asked.push((no, side)) }
+        assert asked.len() == 3 && asked[2].1 == 0
+        // The file is there before the second preview.
+        d.hear(.Drawn { no: asked[0].0, png: [] }, play, keeper)
+        d.hear(.Written { no: asked[2].0, reply: .Ok }, play, keeper)
+        assert d.shots.len_linear() == 1 && d.shots[0].no == asked[1].0
+        for _ in 0..3 { d.look(.Nobody, play) }
+        let last: u64 = 0
+        while play.try_recv().ok() is .Some(.Look { no }) { last = no }
+        // The last was asked after the frame.
+        d.hear(.Seen { no: last - 1, seen: Seen {} }, play, keeper)
+        assert d.looks.len_linear() == 1 && d.waiting != 0
+        d.hear(.Seen { no: last, seen: Seen {} }, play, keeper)
+        assert d.looks.is_empty_linear() && d.waiting == 0
         d.close()
     }
 }

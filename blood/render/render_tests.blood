@@ -517,3 +517,62 @@ test "a screenshot is opaque" {
         for i in 0..got.len() / 4 { assert got[i * 4 + 3] == 255 }
     } }
 }
+
+test "what is brought back is there when it is said to be, and never said to be there when nobody knows" {
+    provide { std.Unsafe } { provide { stage.Win32, stage.Gl11, stage.GlCall, render.scene.Where, std.tasks.PoolTasks, std.sys.Host } {
+        let s = open()?
+        defer close(move s)
+        let none = render.scene.Shelf.new()
+        let bytes = W.to_u64() * H.to_u64() * 4
+        let .Some(small) = s.gl.room_for(bytes) else { return }
+        let .Some(large) = s.gl.room_for(bytes) else { return }
+        for i in 0..4u32 { send(mut s, core.Picture { id: i.to_u64() + 1, width: W, height: H }, i + 1) }
+        let orders = s.porter.orders()
+        let answers = s.porter.answers()
+        scope {
+            // `put` has taken the first one.
+            let _ = orders.send(.Enter(s.gl, s.r.pictures.helper))
+            let task = fork { render.carry(orders, answers) }
+            for i in 0..40u64 {
+                // Another picture each time, so that the last one's would be noticed.
+                let p = core.Picture { id: i % 4 + 1, width: W, height: H }
+                s.r.begin_frame(0.016)
+                s.r.begin_pass(target(s, .Desktop))
+                s.r.draw_picture(p, 1.0, 0.0, 0.0)
+                s.r.end_pass()
+                // No frame in between.
+                let drawn = s.gl.mark()
+                s.r.bring_back(s.porter, s.canvas, small, drawn)
+                s.gl.use_framebuffer(s.canvas.framebuffer)
+                s.gl.read_back(large, W, H)
+                let read = s.gl.mark()
+                s.r.ask(s.porter, read)
+                let good: Vec<bool> = []
+                while s.r.awaits() {
+                    std.sys.Clock.sleep(std.time.Duration { ns: 100_000 })
+                    let _ = s.r.reclaim(s.porter, mut none)
+                    while s.r.came_back() is .Some(x) { good.push(x) }
+                }
+                assert good == [true, true]
+                let (a, b): (Vec<u8>, Vec<u8>) = ([], [])
+                small.fetch(bytes, mut a)
+                large.fetch(bytes, mut b)
+                s.r.begin_pass(target(s, .Desktop))
+                s.r.draw_picture(p, 1.0, 0.0, 0.0)
+                let truth: Vec<u8> = Vec.zeroed_u8(bytes)
+                stage.Gl11.read_pixels(0, 0, W.to_i32(), H.to_i32(), stage.RGBA, stage.UNSIGNED_BYTE, mut truth)
+                s.r.end_pass()
+                assert lit(truth) && a == truth && b == truth
+            }
+            // Without a mark nobody knows.
+            s.r.bring_back(s.porter, s.canvas, small, 0)
+            s.r.ask(s.porter, 0)
+            while s.r.awaits() { let _ = s.r.reclaim(s.porter, mut none) }
+            assert s.r.came_back() == .Some(false) && s.r.came_back() == .Some(false) && s.r.came_back() is .None
+            std.sync.Channel.close(orders)
+            std.tasks.Task.join_ok(move task)
+        }
+        s.gl.drop_read(small)
+        s.gl.drop_read(large)
+    } }
+}

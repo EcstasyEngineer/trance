@@ -168,6 +168,16 @@ pub fn Visual.render<H: core.Control + core.Draw>(mut v: Visual, clocks: sched.T
     }
 }
 
+/// Lets go of those of `pictures` that lines have which are not on screen now. Such a line chooses anew when its block starts; one that
+/// comes back in the middle of a turn asks for another picture.
+pub fn Visual.forget(mut v: Visual, clocks: sched.Tree, pictures: [u64]) {
+    for i in 0..v.picks.len() {
+        if v.picks[i].picture.id == 0 || clocks.active(v.lines[i].block) { continue }
+        let id = v.picks[i].picture.id
+        if pictures.any({ p => p == id }) { v.picks[i].picture = core.Picture {} }
+    }
+}
+
 /// Appends the pictures it still shows, for the theme bank to keep. Never the empty picture; may repeat one.
 pub fn Visual.held(v: Visual, mut out: Vec<u64>) {
     for p in v.picks { if p.picture.id != 0 { out.push(p.picture.id) } }

@@ -18,11 +18,11 @@ enum ToStage {
     Play { source: str }
     Release
     Next
-    /// Asks for a `Seen`.
-    Look
+    /// Asks for a `Seen`, the `no`th time.
+    Look { no: u64 }
     /// The picture on screen, at most `side` pixels wide and high, for whoever asked, or into the file at `path` and as large as
-    /// it is.
-    Picture { side: u32, path: str }
+    /// it is. The answer has the same `no`: one can overtake another.
+    Picture { no: u64, side: u32, path: str }
     /// The display with the window refreshes so many times a second.
     Hertz { hz: u32 }
     /// It has been copied.
@@ -54,17 +54,18 @@ enum ToDesk {
     Mute
     Said(live.Reply)
     Folder(Facts)
-    Seen(Seen)
+    /// For every `Look` up to the `no`th.
+    Seen { no: u64, seen: Seen }
     /// A picture as a PNG, or nothing if there is none.
-    Drawn(Vec<u8>)
+    Drawn { no: u64, png: Vec<u8> }
     /// What came of writing one to a file.
-    Written(live.Reply)
+    Written { no: u64, reply: live.Reply }
     Stop
 }
 
 /// To the one for pictures.
 /// `row` pixels are between the start of one row and that of the next.
-struct Shot { pixels: Pixels, width: u32, height: u32, row: u32, path: str }
+struct Shot { no: u64, pixels: Pixels, width: u32, height: u32, row: u32, path: str }
 
 /// Bottom row first where they come straight from the graphics card.
 enum Pixels { Back(stage.ReadBack), Here(Vec<u8>), None }
@@ -72,6 +73,8 @@ enum Pixels { Back(stage.ReadBack), Here(Vec<u8>), None }
 /// What the folder and the settings are, for `live.Reply.Look`.
 struct Facts {
     folder: str = ""
+    /// The name of the settings file.
+    file: str = ""
     show: live.Show = live.Show {}
     themes: Vec<str> = []
     patterns: Vec<str> = []
@@ -103,7 +106,7 @@ fn answer(f: Facts, s: Seen, hidden: bool, troubles: Vec<str>) -> live.Reply {
     notes.append_cloned(s.notes)
     for t in troubles { notes.push(live.Note { text: t.clone() }) }
     .Look { show: move settings, now: live.Now {
-        folder: f.folder.clone(), pattern: s.pattern.clone(), held: s.held, themes: s.themes.clone(), loading: s.loading, headset: s.headset.clone(), late: s.late
+        folder: f.folder.clone(), file: f.file.clone(), pattern: s.pattern.clone(), held: s.held, themes: s.themes.clone(), loading: s.loading, headset: s.headset.clone(), late: s.late
         found_themes: f.themes.clone(), found_patterns: f.patterns.clone(), inputs: s.inputs.clone(), changed: f.changed, notes: move notes
     } }
 }

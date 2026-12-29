@@ -14,8 +14,8 @@ patterns with spirals, over a drone that works on headphones and on speakers. It
 | `tist.exe` | Steers a running trance, from the same computer or another one. With words after it, it is a command line for people, scripts and agents |
 | `trance-render.exe` | Turns a show into an MP4 |
 
-This version is new. What has been checked, and what has not, is in [the list of gates](docs/blood-gates.md). There is no
-release of it yet, so it has to be [built](#build). The releases on GitHub are the earlier C++ version.
+This version is new. What has been checked, and what has not, is in [the list of gates](docs/blood-gates.md). Download
+it from the [releases](https://github.com/EcstasyEngineer/trance/releases), or [build](#build) it.
 
 ## Start playing
 
@@ -93,7 +93,7 @@ How the code is laid out is in [blood/AGENTS.md](blood/AGENTS.md), and why in [t
 
 Up to v4.0 trance was written in C++. That version is kept on the branch
 [`archive/cpp-v4`](https://github.com/EcstasyEngineer/trance/tree/archive/cpp-v4), with its own README, and its
-[releases](https://github.com/EcstasyEngineer/trance/releases) stay. Its source is also still here, in `src`, for comparing the
+release, [v0.4.0](https://github.com/EcstasyEngineer/trance/releases/tag/v0.4.0), stays. Its source is also still here, in `src`, for comparing the
 two. `tist import OLD.json` turns one of its sessions into a show; its pattern files have to be rewritten. The
 [web composer](https://ecstasyengineer.github.io/trance/) writes patterns for the C++ version only.
 

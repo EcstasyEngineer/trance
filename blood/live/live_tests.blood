@@ -91,3 +91,13 @@ test "ranges are asked of the types, and are in the schema" {
     assert text.contains("\"minimum\":1,\"maximum\":240") || text.contains("\"minimum\":1.0,\"maximum\":240.0")
     assert text.contains("\"maxItems\":16") && text.contains("\"minimum\":0,\"maximum\":4294967295")
 }
+
+test "a status is understood by a program that knows less of it, or more" {
+    let now = live.Now { folder: "f", file: "night.json", pattern: "p", held: false, themes: [], found_themes: [], found_patterns: [], inputs: [], changed: false, notes: [] }
+    let text = std.json.encode(now)
+    assert text.contains("\"file\":\"night.json\"") && std.json.decode<live.Now>(text)? == now
+    // From a player of before.
+    assert std.json.decode<live.Now>(text.replace("\"file\":\"night.json\",", ""))? == live.Now { file: "", ..now }
+    // To a remote of before, for which one of the names is as new as this one.
+    assert std.json.decode<live.Now>(text.replace("\"file\":", "\"filed\":"))?.folder == "f"
+}

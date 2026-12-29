@@ -97,6 +97,22 @@ priv fn shoot_all() -> bool needs { ui.WindowHost, show.Disk, std.sys.Fs } {
     perform(mut e, .Sheet { touch: .Drag { line: 4, cell: 14 }, grid: Grid {} })
     perform(mut e, .Back)
     ok = save(mut e.m, "pattern-edit") && ok
+    // The questions before something is lost, and an Only that leaves nothing to play.
+    let q = bench(false, 0)
+    perform(mut q, .Go { to: .Patterns })
+    perform(mut q, .Set { edit: .Row { kind: .Pattern, name: "custom_1", to: .Only { on: true } }, done: true })
+    perform(mut q, .Set { edit: .Row { kind: .Pattern, name: "custom_1", to: .On { on: false } }, done: true })
+    ok = save(mut q.m, "patterns-only") && ok
+    perform(mut q, .Open { kind: .Pattern, name: "drift" })
+    perform(mut q, .Sheet { touch: .Text { text: "# Mine\n" }, grid: Grid {} })
+    perform(mut q, .Go { to: .Show })
+    perform(mut q, .Type { slot: .Folder, text: "D:/shows/morning" })
+    perform(mut q, .Enter { slot: .Folder })
+    ok = save(mut q.m, "show-losing") && ok
+    q.f.now.folder = "D:/shows/morning"
+    q.m.fresh = true
+    perform(mut q, .Go { to: .Patterns })
+    ok = save(mut q.m, "pattern-elsewhere") && ok
     let far = bench(true, 300)
     ok = save(mut far.m, "tist-seats") && ok
     perform(mut far, .Call { place: "living-room", code: "K7QD-M2XP-9RTW-4HJC" })

@@ -84,6 +84,8 @@ pub linear struct Folder {
     priv stamp: Stamp = Stamp {}
     priv text: str = ""
     priv fault: str = ""
+    /// Settings for which the file got new values under changes that have others. `save` asks once, and then replaces them.
+    priv clash: Vec<str> = []
     priv layer: std.json.Value
     priv show: live.Show
     priv catalog: Catalog = Catalog {}
@@ -92,6 +94,8 @@ pub linear struct Folder {
     priv news: bool = false
     priv restyled: bool = false
     priv reset_show: bool = true
+    /// The last update said that there is more to come.
+    priv told_more: bool = false
     priv update: Update = Update {}
 }
 
@@ -163,6 +167,8 @@ pub fn Folder.catalog(f: Folder) -> view Catalog { f.catalog }
 pub fn Folder.show(f: Folder) -> view live.Show { f.show }
 pub fn Folder.notes(f: Folder) -> view Vec<str> { f.notes }
 pub fn Folder.root(f: Folder) -> view str { f.root }
+/// The name of the settings file in it.
+pub fn Folder.file(f: Folder) -> view str { f.file }
 /// Whether there is anything for `save` to write or `reset` to drop.
 pub fn Folder.changed(f: Folder) -> bool { says_something(f.layer) }
 
@@ -192,6 +198,7 @@ pub fn Folder.poll(mut f: Folder) -> Option<Update> needs { std.sys.Fs, std.sys.
             f.opening = false
             f.news = true
         }
+        if f.told_more { f.news = true }
     }
     if !f.news { return .None }
     f.news = false

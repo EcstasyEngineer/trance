@@ -12,11 +12,11 @@ test "text in any encoding a Windows editor writes" {
 }
 
 test "phrases are capitals, accents included, broken near the middle" {
-    assert phrases("sink deeper\r\n\r\n   \r\nlet go\n") == ["SINK\nDEEPER", "LET\nGO"]
-    assert phrases("café élan") == ["CAFÉ\nÉLAN"]
-    assert phrases("tiefer größe ñandú") == ["TIEFER GRÖßE\nÑANDÚ"]
-    assert phrases("a very long and winding phrase") == ["A VERY LONG AND\nWINDING PHRASE"]
-    assert phrases("one") == ["ONE"] && phrases("").is_empty()
+    assert uncut("sink deeper\r\n\r\n   \r\nlet go\n") == ["SINK\nDEEPER", "LET\nGO"]
+    assert uncut("café élan") == ["CAFÉ\nÉLAN"]
+    assert uncut("tiefer größe ñandú") == ["TIEFER GRÖßE\nÑANDÚ"]
+    assert uncut("a very long and winding phrase") == ["A VERY LONG AND\nWINDING PHRASE"]
+    assert uncut("one") == ["ONE"] && uncut("").is_empty()
 }
 
 test "capitals agree with Unicode in the scripts people write" {
@@ -43,4 +43,30 @@ test "skip rules" {
     let name: str = ""
     for _i in 0..2000 { name.push("a") }
     assert !fits(name, "*a*a*a*a*a*a*a*a*a*b")
+}
+
+/// Phrases of which none is too long.
+priv fn uncut(text: str) -> Vec<str> needs { std.test.Asserts } {
+    let cut: u64 = 0
+    let all = phrases(text, mut cut)
+    assert cut == 0
+    all
+}
+
+test "a line without an end is cut where the drawing can keep up, between words and never inside a letter" {
+    let cut: u64 = 0
+    let long = Vec.filled<u8>(1_000_000, 'a')
+    let one = phrases(std.text.from_utf8_slice(long) ?? "", mut cut)
+    assert cut == 1 && one.len() == 1 && one[0].len() == 300
+    let words: str = ""
+    for _ in 0..100 { words.push("größe ") }
+    let all = phrases("$words\nshort one", mut cut)
+    assert cut == 2 && all.len() == 2 && all[1] == "SHORT\nONE"
+    // Fifty whole words of five letters, and the spaces between them.
+    let letters: u64 = 0
+    for _c in all[0].chars() { letters += 1 }
+    assert letters == 299 && all[0].starts_with("GRÖßE") && all[0].ends_with("GRÖßE")
+    // As long as may be.
+    let edge = std.text.from_utf8_slice(Vec.filled<u8>(300, 'a')) ?? ""
+    assert uncut(edge)[0].len() == 300
 }

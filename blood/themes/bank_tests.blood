@@ -840,3 +840,139 @@ test "asking for pictures, films, words and fonts allocates nothing" {
     std.text.reserve(mut out, 200)
     ask_for_all(mut b, mut out)
 }
+
+test "a picture edited twice while it is loaded ends as the last edit has it" {
+    // Edited again while the first edit is decoded; or a new file edited before it was ever there.
+    for new in [false, true] {
+        let b = a_bank(300)
+        let s = Stage {}
+        b.apply(told([a_theme(1, 1, some_files(1, "4x1-*.png", if new { 2 } else { 3 }))]))
+        s.settle(mut b)
+        let edit: fn(u32, str) -> show.Update = { rev, path =>
+            let files = some_files(1, "4x1-*.png", 3)
+            files[2].rev = rev
+            files[2].path = path.clone()
+            show.Update { themes: [a_theme(1, 1, move files)], changed: [1003] }
+        }
+        b.apply(edit(2, "1/7x1-2.png"))
+        s.slow = true
+        for _ in 0..3u64 { s.turn(mut b, 1_000_000) }
+        assert b.loads.any({ l => l.file == 1003 && l.rev == 2 })
+        b.apply(edit(3, "1/9x1-2.png"))
+        s.turn(mut b, 1_000_000)
+        s.slow = false
+        for _ in 0..5u64 { s.settle(mut b) }
+        assert b.themes[0].resident.any({ r => r.file == 1003 && r.rev == 3 && r.picture.width == 9 })
+        assert s.textures.len() == 3
+    }
+}
+
+test "a clip that is all there before it starts makes way for the next, even one of a single frame" {
+    for name in ["4x4x1-*.gif", "4x4x3-*.gif"] {
+        let b = a_bank(300)
+        let s = Stage {}
+        b.apply(told([a_theme(1, 1, [], some_files(1, name, 4))]))
+        s.settle(mut b)
+        cut_both(mut b)
+        let r = b.reel_of[0]
+        let seen: Vec<u32> = []
+        for _ in 0..600u64 {
+            b.change_animation(false)
+            b.advance_frames()
+            s.turn(mut b, 8_000_000)
+            let file = b.reels[r].tracks[b.reels[r].on].file
+            if !seen.any({ x => x == file }) { seen.push(file) }
+        }
+        assert seen.len() == 4
+    }
+}
+
+test "a clip that is all there keeps its speed at one tick a second" {
+    let b = a_bank(300)
+    let s = Stage { delay: 1.0 / 30.0 }
+    b.apply(show.Update { themes: [a_theme(1, 1, [], some_files(1, "4x4x100-*.gif", 1))], show: .Some(live.Show { fps: 1 }) })
+    s.settle(mut b)
+    cut_both(mut b)
+    for _ in 0..200u64 {
+        s.turn(mut b, 8_000_000)
+        let _ = b.film_frame(0)
+    }
+    let r = b.reel_of[0]
+    // All of it has to be here first.
+    b.tick = 1.0 / 30.0
+    for _ in 0..200u64 {
+        b.advance_frames()
+        s.turn(mut b, 8_000_000)
+        let _ = b.film_frame(0)
+    }
+    assert b.reels[r].tracks[b.reels[r].on].state == .Whole
+    b.tick = 1.0
+    let at = b.reels[r].tracks[b.reels[r].on].at
+    b.advance_frames()
+    assert b.reels[r].tracks[b.reels[r].on].at == (at + 30) % 100
+}
+
+test "a theme deep inside others shows what it has from all of them" {
+    let b = a_bank(300)
+    let s = Stage {}
+    let files: Vec<show.File> = []
+    let words: Vec<show.Words> = []
+    for home in 1..=20u32 {
+        files.push(show.File { id: home, rev: 1, home, path: "4x1-$home.png" })
+        words.push(show.Words { home, lines: ["$home"] })
+    }
+    let t = a_theme(1, 1, move files)
+    t.words = move words
+    b.apply(told([move t]))
+    s.settle(mut b)
+    assert b.themes[0].resident.len() == 20
+    let (pictures, phrases): (Vec<u64>, Vec<str>) = ([], [])
+    for _ in 0..2000u64 {
+        let p = b.get_image(false).id
+        if !pictures.contains(p) { pictures.push(p) }
+        let w = say(mut b, false, .Rows)
+        if !phrases.contains(w) { phrases.push(move w) }
+    }
+    assert pictures.len() == 20 && phrases.len() == 20
+}
+
+test "a show of which nothing can be shown says so, and one that plays or loads does not" {
+    let b = a_bank(300)
+    let s = Stage {}
+    b.apply(told([a_theme(1, 1, some_files(1, "broken-*.png", 3))]))
+    s.settle(mut b)
+    s.settle(mut b)
+    assert !b.names().is_empty() && b.is_blank()
+    let c = a_bank(300)
+    let t = Stage {}
+    c.apply(told([a_theme(1, 1, some_files(1, "4x1-*.png", 3))]))
+    t.turn(mut c, 50_000_000)
+    assert !c.is_blank()
+    t.settle(mut c)
+    assert !c.is_blank()
+    // Switched off, what there is stays.
+    c.apply(told([a_theme(1, 0, some_files(1, "4x1-*.png", 3))]))
+    t.settle(mut c)
+    assert !c.is_blank()
+}
+
+test "pictures of lines that have ended make room when the card is full" {
+    let b = a_bank(200)
+    let s = Stage { delay: 1.0 / 30.0 }
+    b.apply(told([a_theme(1, 1, [], some_files(1, "1920x1080x900-*.gif", 2))]))
+    s.settle(mut b)
+    cut_both(mut b)
+    // Each step of a long pattern keeps the frame it had.
+    for i in 0..200u64 {
+        b.advance_frames()
+        let p = b.get_image(false)
+        if i % 4 == 0 && p.id != 0 { s.held.push(p.id) }
+        let gone: Vec<u64> = []
+        b.excess(mut gone)
+        // The last is on screen.
+        let on = s.held[s.held.len() - 1]
+        s.held.retain { h => h == on || !gone.contains(h) }
+        s.turn(mut b, 8_000_000)
+    }
+    assert s.most_graphics <= 200 * MB
+}

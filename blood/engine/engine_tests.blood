@@ -480,3 +480,36 @@ priv fn zoomed(e: Engine<Script>) -> f32 {
     for c in e.scene.commands { if c is .Picture { zoom, .. } { return zoom } }
     -1.0
 }
+
+test "a film's first picture shows something, however many pictures there are to a tick" {
+    for (fps, rate) in [(1u32, 120u32), (90, 120), (120, 144), (120, 120), (240, 120)] {
+        let e = started(live.Show { fps: live.Fps(fps) }, [entry(1, 1)], ten, 1)
+        let ticks = e.film(rate, 1)
+        assert ticks >= 1 && !e.scene.commands.is_empty()
+        // And it goes at the show's speed from there.
+        for _ in 1..rate { ticks += e.film(rate, 1) }
+        assert ticks == fps || ticks == fps + 1
+        for _ in 0..rate { ticks += e.film(rate, 1) }
+        assert ticks == 2 * fps || ticks == 2 * fps + 1
+    }
+}
+
+test "steps that are not on screen let go of pictures that there is no room for, and of no others" {
+    let text = "pattern long for 3.1s { pattern a for 0.1s { image from theme 1 }"
+    for i in 0..30u32 { text.push(" then pattern b$i for 0.1s { image from theme 1 }") }
+    text.push(" }")
+    let e = started(live.Show {}, [entry(1, 1)], { _ => text.clone() }, 1)
+    for _ in 0..200u64 { one(mut e, { _ => text.clone() }) }
+    let ids: Vec<u64> = []
+    e.held(mut ids)
+    assert ids.len() > 10
+    let on: Vec<u64> = []
+    for c in e.scene.commands { if c is .Picture { picture, .. } { on.push(picture.id) } }
+    assert on.len() == 1
+    let stays = ids.find_index({ x => x != on[0] }) ?? 0
+    let kept = ids[stays]
+    e.forget([x for x in ids if x != kept])
+    ids.clear()
+    e.held(mut ids)
+    assert !ids.is_empty() && ids.contains(on[0]) && ids.contains(kept) && !ids.any({ x => x != on[0] && x != kept })
+}

@@ -358,6 +358,9 @@ test "the menu ticks what is so, keeps its words, and asks for the opposite of i
             assert Win32.menu_id(menu, 9) == std.u32.MAX
         }
         let all = Status { hidden: true, paused: true, overlay: true, remote: true }
+        // Only Quit, and only while something would be lost.
+        let unsaved = status_bits(Status { unsaved: true })
+        assert asks_first(MENU_QUIT.to_u64(), unsaved) && !asks_first(MENU_QUIT.to_u64(), 15) && !asks_first(MENU_MENUS.to_u64(), unsaved)
         assert status_bits(all) == 15 && status_bits(Status {}) == 0 && status_bits(Status { remote: true }) == 8
     }
 }
@@ -529,4 +532,36 @@ test "no order of requests leaves the window other than as asked" {
 test "text for the clipboard is UTF-16 and ends with a zero" {
     assert clipboard_bytes("K7") == [0x4B, 0, 0x37, 0, 0, 0]
     assert clipboard_bytes("") == [0, 0]
+}
+
+@target(os: "windows")
+test "going to another display is reported once, and the window can be made to cover it" {
+    provide { std.Unsafe } { provide { Win32, WglCall, std.sys.Host } {
+        let s = hidden(.Fullscreen)?
+        defer Screen.close(move s)
+        let hwnd = s.window().hwnd
+        let m = monitor_rect(hwnd)
+        let r = NO_RECT
+        while s.poll() is .Some(_) {}
+        // Within a display nothing is said.
+        let _ = Win32.set_pos(hwnd, 0, m.left + 10, m.top + 10, m.width(), m.height(), SWP_QUIET)
+        assert s.poll() is .None
+        // As if it had been on another one until now.
+        let _ = Win32.set_long(hwnd, AT_MONITOR, 1)
+        let _ = Win32.set_pos(hwnd, 0, m.left + 20, m.top + 20, m.width(), m.height(), SWP_QUIET)
+        assert next(s)? == .Display && s.poll() is .None
+        s.cover_display()
+        let _ = Win32.window_rect(hwnd, mut r)
+        assert r == m
+        // Its size or rate has changed.
+        post(s, 0x007E, 32, 0)
+        assert next(s)? == .Display && s.poll() is .None
+        // One with a frame stays where somebody put it.
+        s.frame(true)
+        let _ = Win32.window_rect(hwnd, mut r)
+        s.cover_display()
+        let now = NO_RECT
+        let _ = Win32.window_rect(hwnd, mut now)
+        assert now == r
+    } }
 }

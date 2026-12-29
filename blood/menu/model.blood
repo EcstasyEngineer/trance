@@ -73,11 +73,15 @@ priv enum Act {
     /// Play the text in the editor and keep following it, or stop doing so.
     Try { on: bool }
     SavePattern
+    /// Throws the open pattern away, and does what was waiting for that.
     DropPattern
     KeepPattern
     Pasted { text: str }
     CopyCode
     QuitPlayer
+    /// Quits or switches although something is lost, or does not.
+    Lose
+    KeepAll
     Share { rules: wire.Rules }
     /// Looks for players again.
     FindPlayers
@@ -95,8 +99,22 @@ priv enum Chore {
     WritePattern
 }
 
+/// What was asked for and waits, because it would lose something that is not saved.
+@derive(Eq)
+priv enum Exit {
+    /// Out of the editor, to another player, or out of these menus. All three lose an open pattern.
+    Editor
+    Leave
+    Shut
+    /// These lose the changes to the show.
+    Switch { path: str }
+    Quit
+}
+
 /// One pattern file being edited.
 priv struct Draft {
+    /// The folder of the show it belongs to, whichever plays now.
+    home: str
     /// Empty until a new pattern is given one.
     name: str
     fresh: bool
@@ -113,8 +131,8 @@ priv struct Draft {
     trying: bool = false
     /// Counts edits, so that only the timer of the last one fires.
     edit: u64 = 0
-    /// Leaving was asked for while there was something to lose.
-    leaving: bool = false
+    /// What it stands in the way of while it is not saved.
+    leaving: Option<Exit> = .None
     /// Someone else changed the file since it was read.
     moved: bool = false
     /// It has no file: it came with trance. Saving makes one, which then plays instead.
@@ -162,6 +180,8 @@ pub struct Model {
     priv open_colour: Option<Paint> = .None
     priv open_tone: Option<u64> = .None
     priv ask_reset: bool = false
+    /// `Switch` or `Quit`, until it is settled whether to lose what is not saved.
+    priv losing: Option<Exit> = .None
     priv filter: str = ""
     priv page: u64 = 0
     priv files: Vec<File> = []
@@ -229,12 +249,37 @@ priv fn close_theme(mut m: Model) {
     m.image_name = ""
 }
 
-/// Closes the editor, or if it holds unsaved text, asks what to do with it. Answers whether it closed.
-priv fn close_draft(mut m: Model, sure: bool) -> bool {
+/// What the answer to `losing` would lose, in words, or nothing.
+priv fn losses(m: Model) -> str {
+    let .Some(exit) = m.losing else { return "" }
+    let show = if m.now.changed { "The changes to this show are not saved." } else { "" }
+    // The remote keeps an open pattern until the player is back, and a switch leaves it open here too.
+    let .Some(d) = m.draft else { return show }
+    if !(exit is .Quit) || m.remote || !dirty(d) { return show }
+    let pattern = if d.name.is_empty() { "The new pattern is not saved." } else { "The pattern ${d.name} is not saved." }
+    if show.is_empty() { pattern } else { "$show $pattern" }
+}
+
+/// Asks before `exit` if it would lose anything.
+priv fn may_lose(mut m: Model, move exit: Exit) {
+    m.losing = .Some(move exit)
+    if losses(m).is_empty() { lose(mut m) }
+}
+
+priv fn lose(mut m: Model) {
+    match move std.mem.replace(mut m.losing, .None) {
+        .Some(.Quit) => m.asks.push(.Quit)
+        .Some(.Switch { path }) => { stop_typing(mut m); m.asks.push(.Folder { path }) }
+        _ => {}
+    }
+}
+
+/// Closes the editor, or if it holds unsaved text, asks what to do with it before `exit`. Answers whether it closed.
+priv fn close_draft(mut m: Model, sure: bool, move exit: Exit) -> bool {
     let stay = false
     let trying = false
     if m.draft is .Some(d) { stay = !sure && dirty(d); trying = d.trying }
-    if stay { with_draft(mut m) { mut _m, mut d => d.leaving = true }; return false }
+    if stay { with_draft(mut m) { mut _m, mut d => d.leaving = .Some(move exit) }; return false }
     if trying { m.asks.push(.Play { source: "" }) }
     m.draft = .None
     true
@@ -245,6 +290,9 @@ priv fn go(mut m: Model, to: Section) {
     // An open pattern stays open, so its unsaved text is still there on the way back.
     if m.section == .Themes { close_theme(mut m) }
     stop_typing(mut m)
+    // A question left behind is asked again when it matters.
+    with_draft(mut m) { mut _m, mut d => d.leaving = .None }
+    m.losing = .None
     m.section = to
     m.open_colour = .None
     m.open_tone = .None
@@ -313,7 +361,7 @@ priv fn entered(mut m: Model, slot: Slot) {
             names.push(move text)
             set(mut m, .Skip { theme: m.theme.clone(), names: move names }, true)
         }
-        .Folder => m.asks.push(.Folder { path: move text })
+        .Folder => { may_lose(mut m, .Switch { path: move text }); return }
         .Place | .Code => { call(mut m, m.place.clone(), m.code.clone()); return }
         _ => return
     }
@@ -332,7 +380,9 @@ priv fn call(mut m: Model, place: str, code: str) {
 
 /// Back to choosing a player.
 priv fn leave(mut m: Model) {
-    m.asks = [.Leave, .Find]
+    // The player must not go on with what was only being tried.
+    let trying = if m.draft is .Some(d) { d.trying && m.gone.is_empty() } else { false }
+    m.asks = if trying { [.Play { source: "" }, .Leave, .Find] } else { [.Leave, .Find] }
     m.finding = true
     m.joined = ""
     m.calling = ""
@@ -348,7 +398,7 @@ priv fn leave(mut m: Model) {
 /// The text changed, and is read after a pause. Until then what was said about it stands, so that nothing flickers.
 priv fn edited(mut d: Draft, mut cmds: ui.Cmds<Act>) {
     d.edit += 1
-    d.leaving = false
+    d.leaving = .None
     d.moved = false
     cmds.after(std.time.millis(SETTLE_MS), .Settle { edit: d.edit })
 }
@@ -359,8 +409,9 @@ priv fn on(mut m: Model, move act: Act, mut cmds: ui.Cmds<Act>) {
         .Go { to } => go(mut m, to)
         .Back => {
             if m.ask_reset { m.ask_reset = false }
+            else if m.losing is .Some(_) { m.losing = .None }
             else if m.section == .Themes && !m.theme.is_empty() { close_theme(mut m); stop_typing(mut m) }
-            else if m.section == .Patterns && m.draft is .Some(_) { if close_draft(mut m, false) { stop_typing(mut m) } }
+            else if m.section == .Patterns && m.draft is .Some(_) { if close_draft(mut m, false, .Editor) { stop_typing(mut m) } }
             // Inside the player there is a show to get back to. A remote is closed by its own button only.
             else if !m.remote { cmds.quit() }
         }
@@ -378,7 +429,7 @@ priv fn on(mut m: Model, move act: Act, mut cmds: ui.Cmds<Act>) {
             stop_typing(mut m)
             match kind {
                 .Theme => { m.theme = move name; m.chores.push(.Files) }
-                .Pattern => { m.draft = .Some(Draft { name: move name, fresh: false }); m.chores.push(.ReadPattern) }
+                .Pattern => { m.draft = .Some(Draft { home: m.now.folder.clone(), name: move name, fresh: false }); m.chores.push(.ReadPattern) }
             }
         }
         .Turn { page } => m.page = page
@@ -390,7 +441,7 @@ priv fn on(mut m: Model, move act: Act, mut cmds: ui.Cmds<Act>) {
         .ShowTone { index } => m.open_tone = if m.open_tone == .Some(index) { .None } else { .Some(index) }
         .NewPattern => {
             stop_typing(mut m)
-            m.draft = .Some(Draft { name: free_name(m.now.found_patterns), fresh: true, sheet: Sheet { text: starter() } })
+            m.draft = .Some(Draft { home: m.now.folder.clone(), name: free_name(patterns_of(m)), fresh: true, sheet: Sheet { text: starter() } })
         }
         .Sheet { touch: t, grid } => with_draft(mut m) { mut m, mut d =>
             match touch(mut d.sheet, t, grid) {
@@ -422,10 +473,17 @@ priv fn on(mut m: Model, move act: Act, mut cmds: ui.Cmds<Act>) {
             if !on { m.asks.push(.Play { source: "" }) } else if d.fault is .None { m.asks.push(.Play { source: d.sheet.text.clone() }) }
         }
         .SavePattern => m.chores.push(.WritePattern)
-        .DropPattern => { let _ = close_draft(mut m, true) }
-        .KeepPattern => with_draft(mut m) { mut _m, mut d => d.leaving = false }
+        .DropPattern => {
+            let exit: Option<Exit> = if m.draft is .Some(d) { d.leaving.clone() } else { .None }
+            if exit == .Some(.Leave) { leave(mut m); return }
+            let _ = close_draft(mut m, true, .Editor)
+            if exit == .Some(.Shut) { cmds.quit() }
+        }
+        .KeepPattern => with_draft(mut m) { mut _m, mut d => d.leaving = .None }
         .CopyCode => if m.sharing is .Some(s) { m.clip = .Put { text: s.rules.code.clone() } }
-        .QuitPlayer => m.asks.push(.Quit)
+        .QuitPlayer => may_lose(mut m, .Quit)
+        .Lose => lose(mut m)
+        .KeepAll => m.losing = .None
         .Share { rules } => m.asks.push(.Share { rules })
         .FindPlayers => if !m.finding { m.finding = true; m.asks.push(.Find) }
         .Call { place, code } => {
@@ -433,10 +491,15 @@ priv fn on(mut m: Model, move act: Act, mut cmds: ui.Cmds<Act>) {
             if !place.starts_with("#") { m.place = place.clone(); m.code = code.clone() }
             call(mut m, place, code)
         }
-        .Leave => leave(mut m)
+        .Leave => {
+            let unsaved = if m.draft is .Some(d) { dirty(d) } else { false }
+            if !unsaved { leave(mut m); return }
+            go(mut m, .Patterns)
+            with_draft(mut m) { mut _m, mut d => d.leaving = .Some(.Leave) }
+        }
         .Shut => {
-            let asked = if m.draft is .Some(d) { d.leaving } else { true }
-            if close_draft(mut m, asked) { cmds.quit() } else { m.section = .Patterns }
+            let asked = if m.draft is .Some(d) { d.leaving is .Some(_) } else { true }
+            if close_draft(mut m, asked, .Shut) { cmds.quit() } else { m.section = .Patterns }
         }
     }
 }
@@ -466,9 +529,22 @@ pub fn starter() -> str {
     """
 }
 
+/// Every pattern of the show by name. The player lists those it can play; one that never could is known by its note.
+priv fn patterns_of(m: Model) -> Vec<str> {
+    let all = m.now.found_patterns.clone()
+    // Its text is only in its file, and that is not here.
+    if m.far { return all }
+    for n in m.now.notes {
+        if !(show.kind_of(n.file) is .Pattern) { continue }
+        let name = n.file[..n.file.len() - ".pattern".len()].clone()
+        if !all.any({ x => same_file(x, name) }) { all.push(move name) }
+    }
+    all
+}
+
 /// The note about one file, if there is one.
 priv fn note_about(m: Model, file: str) -> Option<live.Note> {
-    for n in m.now.notes { if n.file == file { return .Some(n.clone()) } }
+    for n in m.now.notes { if same_file(n.file, file) { return .Some(n.clone()) } }
     .None
 }
 
@@ -509,9 +585,11 @@ priv fn got(mut m: Model, move answer: Answer) -> bool {
         .Changed => { m.fresh = true; return false }
         .Gone { why } => {
             m.sent = .None
-            m.asks = []
             m.slow = false
             m.dragging = false
+            // On the way to another player it no longer matters that this one is lost.
+            if m.asks.contains(.Leave) { m.asks = [.Leave, .Find]; return false }
+            m.asks = []
             m.finding = false
             let same = m.gone == why && m.calling.is_empty()
             m.calling = ""
@@ -555,7 +633,7 @@ priv fn got(mut m: Model, move answer: Answer) -> bool {
 
 priv fn replied(mut m: Model, ask: Ask, move reply: live.Reply) -> bool {
     if reply is .Error { why } {
-        if ask is .Read { .. } { with_draft(mut m) { mut _m, mut d => d.trouble = note_line(why) }; return true }
+        if ask is .Read { pattern } { with_draft(mut m) { mut _m, mut d => if awaits(d, pattern) { d.trouble = note_line(why) } }; return true }
         if ask is .Play { .. } && m.draft is .Some(_) { with_draft(mut m) { mut _m, mut d => if d.trying { d.fault = .Some(fault_from(why)) } }; return true }
         m.refused = note_line(why)
         m.fresh = true
@@ -571,10 +649,12 @@ priv fn replied(mut m: Model, ask: Ask, move reply: live.Reply) -> bool {
             m.show = move show
             m.now = move now
             note_screen(mut m)
+            if losses(m).is_empty() { m.losing = .None }
             true
         }
         .Source { text } => {
             with_draft(mut m) { mut m, mut d =>
+                if ask is .Read { pattern } { if !awaits(d, pattern) { return } }
                 d.readable = true
                 d.builtin = !m.far
                 d.sheet = sheet_of(text)
@@ -591,6 +671,9 @@ priv fn replied(mut m: Model, ask: Ask, move reply: live.Reply) -> bool {
         }
     }
 }
+
+/// Whether the text of `pattern` is what the editor waits for. By the time it comes, another may be open.
+priv fn awaits(d: Draft, pattern: str) -> bool { !d.readable && d.name == pattern }
 
 /// Notices a player that takes its time. True when that is news.
 priv fn overdue(mut m: Model, now: u64) -> bool {
