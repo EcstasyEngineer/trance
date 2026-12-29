@@ -1,6 +1,6 @@
 # Controls
 
-This is about the Blood version: `trance.exe`, which plays a show, and `tist.exe`, which steers it.
+`trance.exe` plays a show, and `tist.exe` steers it.
 
 ## At the player
 
@@ -82,8 +82,8 @@ does not listen on the network at all. Turning it off, or pressing **New code**,
 - The connection is encrypted, and nobody without the code can read it, change it or take part. It uses the Noise protocol
   framework's `NNpsk0` handshake with X25519, ChaCha20-Poly1305 and SHA-256.
 - The code has 80 random bits. After five wrong codes from one computer, trance ignores that computer for a minute.
-- **The cryptography comes from Blood's standard library, which nobody has audited.** Its results were compared with a
-  second implementation, which finds mistakes but not every weakness. So use this on a home network you trust. Do not
+- **Nobody has audited it.** X25519, SHA-256 and the random numbers come from Windows; ChaCha20-Poly1305 and the handshake are
+  trance's own, tested against published examples and against the Blood version. So use this on a home network you trust. Do not
   forward its port on your router. Across the internet use a VPN such as [Tailscale](https://tailscale.com/) or
   [WireGuard](https://www.wireguard.com/), and connect to the address it gives the other computer.
 - Whoever has the code can show you anything the show's own pictures and any pattern can make, including fast flashing.

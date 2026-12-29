@@ -17,17 +17,8 @@ jobs:
         with:
           lfs: true
 
-      # The windows-msvc preset's toolchainFile is literally
-      # "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake", so VCPKG_ROOT must be set
-      # before the preset can be used at all -- that is the whole reason build.bat
-      # exists locally. The hosted runner ships vcpkg already bootstrapped at
-      # VCPKG_INSTALLATION_ROOT, so point at that rather than cloning one.
-      #
-      # CMAKE is resolved from the Visual Studio install rather than PATH for the same
-      # reason: the "Visual Studio 18 2026" generator is only known to a new enough
-      # CMake, and an older cmake.exe on PATH fails to configure this project outright.
-      # Taking VS's own bundled CMake makes the generator and the tool agree by
-      # construction.
+      # The preset takes its toolchain from VCPKG_ROOT. The runner has vcpkg at VCPKG_INSTALLATION_ROOT. CMake comes from
+      # Visual Studio, because an older one on PATH does not know the "Visual Studio 18 2026" generator.
       - name: Resolve vcpkg + CMake from the Visual Studio install
         shell: pwsh
         run: |
@@ -40,61 +31,32 @@ jobs:
           "CMAKE_EXE=$cmake" >> $env:GITHUB_ENV
           & $cmake --version
 
-      # Cache the vcpkg BINARY cache, not build/. Caching build/ (as this workflow used
-      # to) restores a CMakeCache.txt full of absolute paths from another runner, which
-      # is worse than no cache. Keyed on the manifest: the port set only changes when
-      # vcpkg.json does.
+      # The built libvpx, not build/, whose CMakeCache.txt is full of another runner's paths.
       - uses: actions/cache@v4
         with:
           path: build/vcpkg-bincache
-          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}
-          restore-keys: vcpkg-${{ runner.os }}-
+          key: vcpkg-next-${{ runner.os }}-${{ hashFiles('next/vcpkg.json', 'next/vcpkg/**') }}
+          restore-keys: vcpkg-next-${{ runner.os }}-
 
-      # The preset pins the "Visual Studio 18 2026" generator, which is what
-      # windows-latest (image windows-2025-vs2026) provides. Configuring with a
-      # hand-written -G is what kept this workflow permanently red: it asked for
-      # "Visual Studio 17 2022", which the runner does not have, and CMake failed with
-      # "could not find any instance of Visual Studio" before reaching find_package.
       - name: Configure
         shell: pwsh
         run: |
-          & $env:CMAKE_EXE --preset windows-msvc -DTRANCE_BUILD_TESTS=ON
+          & $env:CMAKE_EXE --preset windows-next
 
       - name: Build
         shell: pwsh
         run: |
-          & $env:CMAKE_EXE --build --preset windows-release
-
-      - name: Test
-        shell: pwsh
-        run: ctest --test-dir build/windows-msvc -C Release --output-on-failure -LE gpu
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
-      - name: Composer browser checks
-        shell: pwsh
-        run: |
-          npm install --prefix build/browser-qa playwright@1.62.1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:NODE_PATH = Join-Path $pwd "build/browser-qa/node_modules"
-          node tests/authoring_v4_test.cjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node tests/exploration/v4_static_composer_qa.cjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $composerServer = Start-Process python -ArgumentList "tools/authoring_server.py", "--port", "8766" -PassThru -WindowStyle Hidden
-          try {
-            Start-Sleep -Seconds 2
-            node tests/exploration/v4_native_browser_qa.cjs
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally {
-            Stop-Process -Id $composerServer.Id -ErrorAction SilentlyContinue
-          }
+          & $env:CMAKE_EXE --build --preset next-release
 
       - uses: actions/upload-artifact@v4
         with:
           name: trance-windows-x64
           path: |
-            build/windows-msvc/Release/trance.exe
-            build/windows-msvc/Release/*.dll
+            build/windows-next/next/Release/trance.exe
+            build/windows-next/next/Release/tist.exe
+            build/windows-next/next/Release/trance-render.exe
+
+      # The runner has no graphics card.
+      - name: Test
+        shell: pwsh
+        run: ctest --test-dir build/windows-next -C Release --output-on-failure -LE gpu

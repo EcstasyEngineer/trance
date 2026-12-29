@@ -1,7 +1,23 @@
 # Working in this repository
 
-**trance is the Blood code in `blood/`. For it, follow [blood/AGENTS.md](blood/AGENTS.md).** The rest of this file is about the
-earlier C++ version, whose source stays in `src` for comparison and lives on in the branch `archive/cpp-v4`.
+**trance is the C++20 code in `next/`.** It is native Win32 and OpenGL with libvpx as its only library, and makes three programs:
+`trance.exe` plays, `tist.exe` steers, `trance-render.exe` makes films. The rules for it are in [next/PLAN.md](next/PLAN.md),
+what it does in [controls](docs/controls.md) and the [pattern language](docs/blood-pattern-language.md).
+
+```powershell
+cmake --preset windows-next
+cmake --build --preset next-release
+ctest --test-dir build/windows-next -C Release --output-on-failure
+```
+
+- No frame is held, repeated or softened, for any reason. Flashing is intended.
+- `next/golden` holds what the Blood version gives. It is written by `blood/golden` and never edited by hand.
+- Tests show no window, make no sound, and set `TRANCE_PIPES` so that they never meet a player somebody is using.
+
+**The Blood version in `blood/` is the second one.** For it, follow [blood/AGENTS.md](blood/AGENTS.md).
+
+**Everything below is about the earlier C++ version**, whose source stays in `src` for comparison and lives on in the branch
+`archive/cpp-v4`.
 
 Trance is a C++17/SFML 3 visual media player with JSON sessions, pattern
 text and JSON, browser and ImGui editors, audio/entrainment, desktop overlays, TCP commands,

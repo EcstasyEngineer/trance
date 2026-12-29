@@ -1,6 +1,7 @@
 # What the Blood version still has to show
 
-It became the main branch on 28 December 2026, with some of these still open. The C++ version is on `archive/cpp-v4`.
+It was the main version from 28 to 29 December 2026. Since v5.0 that is the C++ version in `next/`, which does the same, and Blood is
+the second one. The answers below are about Blood. The C++ version it is compared with is on `archive/cpp-v4`.
 
 Each line is a yes or a no, answered by running it. Anything answered no stays no, with a
 reason, until it is tried again. "The C++ version" is v4.0, not the older `master`.

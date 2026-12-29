@@ -1,8 +1,7 @@
 # trance
 
 trance is a visual player for self-hypnosis. It plays a folder of your own pictures, clips and words as flashing, layered
-patterns with spirals, over a drone that works on headphones and on speakers. It is written in
-[Blood](https://github.com/anomalyco/blood) and runs on Windows 10 and 11.
+patterns with spirals, over a drone that works on headphones and on speakers. It is written in C++ and runs on Windows 10 and 11.
 
 > [!WARNING]
 > **Do not use this if you or anyone who can see the screen has epilepsy or is sensitive to flashing light.** It shows
@@ -14,8 +13,8 @@ patterns with spirals, over a drone that works on headphones and on speakers. It
 | `tist.exe` | Steers a running trance, from the same computer or another one. With words after it, it is a command line for people, scripts and agents |
 | `trance-render.exe` | Turns a show into an MP4 |
 
-This version is new. What has been checked, and what has not, is in [the list of gates](docs/blood-gates.md). Download
-it from the [releases](https://github.com/EcstasyEngineer/trance/releases), or [build](#build) it.
+Download it from the [releases](https://github.com/EcstasyEngineer/trance/releases/latest), or [build](#build) it. It is new, and
+the release says what has not been tried yet.
 
 ## Start playing
 
@@ -31,7 +30,7 @@ Start `trance.exe` in a folder with pictures, or give it one: `trance.exe D:\sho
 | **F2** | Menus |
 | **Escape** | Hides everything, picture and sound. To quit, use the tray icon |
 | **Shift+F11** | Hides it or brings it back, from any program |
-| **P**, **M**, **N** | Pause, mute, next theme |
+| **Space**, **M**, **O**, **N** | Pause, mute, overlay, next theme |
 
 The tray icon has hiding and pausing too, the overlay (see-through, over the desktop) and remote control. More in
 [controls](docs/controls.md).
@@ -77,25 +76,26 @@ OpenXR output is built in but has never been tried on a real headset. The [steps
 
 ## Build
 
-Blood 0.0.25 and Clang 16 or later with `lld-link` have to be on `PATH`.
+Visual Studio 2026 with C++ and a [vcpkg](https://github.com/microsoft/vcpkg) checkout that `VCPKG_ROOT` points to are needed. The
+only library is libvpx, which vcpkg builds. Everything else comes with Windows.
 
 ```powershell
-cd blood
-blood build trance.main --opt z --lto full -o ../build/blood/trance.exe
-blood build tist.main --opt z -o ../build/blood/tist.exe
-blood run tist.finish.main -- ../build/blood/tist.exe
-blood build film.main --opt z --lto full -o ../build/blood/trance-render.exe
+cmake --preset windows-next
+cmake --build --preset next-release
+ctest --test-dir build/windows-next -C Release --output-on-failure
 ```
 
-How the code is laid out is in [blood/AGENTS.md](blood/AGENTS.md), and why in [the design](docs/blood-design.md).
+The three programs are then in `build/windows-next/next/Release`. The code is in `next/`, one folder for each part.
 
-## The C++ version
+## The other versions
 
-Up to v4.0 trance was written in C++. That version is kept on the branch
-[`archive/cpp-v4`](https://github.com/EcstasyEngineer/trance/tree/archive/cpp-v4), with its own README, and its
-release, [v0.4.0](https://github.com/EcstasyEngineer/trance/releases/tag/v0.4.0), stays. Its source is also still here, in `src`, for comparing the
-two. `tist import OLD.json` turns one of its sessions into a show; its pattern files have to be rewritten. The
-[web composer](https://ecstasyengineer.github.io/trance/) writes patterns for the C++ version only.
+- **Blood.** The same three programs, written in [Blood](https://github.com/anomalyco/blood), are in `blood/`. That version came first,
+  and this one was made to do the same. Its documents start at [blood/AGENTS.md](blood/AGENTS.md).
+- **Up to v4.0.** The earlier C++ version is kept on the branch
+  [`archive/cpp-v4`](https://github.com/EcstasyEngineer/trance/tree/archive/cpp-v4), and its release,
+  [v0.4.0](https://github.com/EcstasyEngineer/trance/releases/tag/v0.4.0), stays. Its source is also still in `src`. `tist import OLD.json` turns one of its
+  sessions into a show; its pattern files have to be rewritten. The [web composer](https://ecstasyengineer.github.io/trance/) writes
+  patterns for that version only.
 
 ## License
 
