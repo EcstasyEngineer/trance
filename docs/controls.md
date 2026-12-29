@@ -8,12 +8,13 @@ This is about the Blood version: `trance.exe`, which plays a show, and `tist.exe
 |---|---|
 | **F2** | Opens and closes the menus. Over a full screen it also brings them back to the front. |
 | **Escape** | Hides it, as Shift+F11 does. It does not quit: that is in the tray menu, or close the window. |
-| **P** | Paused, on or off. |
+| **Space** | Paused, on or off. **P** does the same. |
 | **M** | Muted, on or off. |
+| **O** | The overlay. Once it is on, keys go to what is under it, so it ends in the menus or in the tray. |
 | **N** | The next theme, as soon as it is loaded. |
 | **Shift+F11** | Hidden, on or off, from any program. Hidden is unseen, silent and still. This, the tray icon or a remote brings it back. |
 
-The letters and F2 also work in the menus, except while you type. There Escape leaves what is open, or closes the menus. An overlay lets clicks and keys through to
+The letters, Space and F2 also work in the menus, except while you type; on a button or another control, Space works that one. There Escape leaves what is open, or closes the menus. An overlay lets clicks and keys through to
 whatever is under it, so there only Shift+F11, the tray icon and a remote reach it.
 
 ### The tray icon

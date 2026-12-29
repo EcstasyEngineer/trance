@@ -603,6 +603,19 @@ TEST("Escape hides within a frame, closes the menus, and is no change of the set
     CHECK(World::soon([&] { return !p.w.hidden && !p.w.silent; }));
 }
 
+TEST("the keys at the player pause, mute and lay it over the desktop, and take that back") {
+    Playing p;
+    CHECK(World::soon([&] { return p.w.frames > 5; }));
+    const core::Screen before = p.w.look().show.screen;
+    for (const bool on : {true, false}) {
+        for (const auto key : {Event::Kind::Pause, Event::Kind::Mute, Event::Kind::Overlay}) p.w.press(key);
+        CHECK(World::soon([&] {
+            const core::Show s = p.w.look().show;
+            return s.paused == on && s.sound.mute == on && s.screen == (on ? core::Screen::Overlay : before);
+        }));
+    }
+}
+
 TEST("hiding waits for nobody, whatever others send meanwhile") {
     Playing p;
     CHECK(World::soon([&] { return p.w.frames > 5; }));

@@ -1135,6 +1135,29 @@ TEST("drawing only what changed gives the same picture as drawing all of it") {
     }
 }
 
+TEST("Space pauses unless something has the keyboard, and O lays the show over the desktop") {
+    Bench b(false, 0);
+    b.key(VK_SPACE);
+    CHECK(b.f.settings().paused);
+    b.key('P');
+    CHECK(!b.f.settings().paused);
+    b.key('O');
+    CHECK(b.f.settings().screen == core::Screen::Overlay);
+    b.key('O');
+    CHECK(b.f.settings().screen == core::Screen::Window);
+    // On a control it presses that one.
+    b.scene.focus(path(page(b), "controls", "mute"), true);
+    b.key(VK_SPACE);
+    CHECK(b.f.settings().sound.mute && !b.f.settings().paused);
+    // Where text goes both are letters.
+    b.scene.focus(path(page(b), "say", "row", "text"), false);
+    b.key(VK_SPACE);
+    b.type(" ");
+    b.key('O');
+    b.type("o");
+    CHECK(b.m.typed == " o" && !b.f.settings().paused && b.f.settings().screen == core::Screen::Window);
+}
+
 TEST("a key that is held down switches once") {
     Bench b(false, 0);
     b.key('M');

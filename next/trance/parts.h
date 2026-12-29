@@ -28,7 +28,7 @@ struct Size {
 
 // Something from the window. Of keys only those pressed once and without Ctrl, Alt or Shift.
 struct Event {
-    enum class Kind : std::uint8_t { Close, Resized, Display, Focused, Escape, F2, P, M, N };
+    enum class Kind : std::uint8_t { Close, Resized, Display, Focused, Escape, F2, Pause, Mute, Next, Overlay };
     Kind kind;
     // Of `Resized`.
     Size size = {};

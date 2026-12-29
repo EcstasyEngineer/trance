@@ -244,9 +244,10 @@ private:
                     lines_.desk.post(desk::Hide{});
                     break;
                 case Kind::F2: lines_.desk.post(desk::Menus{}); break;
-                case Kind::P: lines_.desk.post(desk::Pause{}); break;
-                case Kind::M: lines_.desk.post(desk::Mute{}); break;
-                case Kind::N: content_->next_themes(); break;
+                case Kind::Pause: lines_.desk.post(desk::Pause{}); break;
+                case Kind::Mute: lines_.desk.post(desk::Mute{}); break;
+                case Kind::Next: content_->next_themes(); break;
+                case Kind::Overlay: lines_.desk.post(desk::Lay{}); break;
             }
         }
     }

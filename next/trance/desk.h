@@ -50,6 +50,7 @@ private:
     void hear(desk::Raised&);
     void hear(desk::Pause&);
     void hear(desk::Mute&);
+    void hear(desk::Lay&);
     void hear(desk::Said& m);
     void hear(Facts& m);
     void hear(desk::Seen& m);

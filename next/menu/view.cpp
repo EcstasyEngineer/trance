@@ -148,6 +148,9 @@ void leaving(View& v, const Draft& d) {
 
 void gap(View& v) { v.rect("gap", FILL, fixed(1)); }
 
+// The overlay on, or back to what was before it.
+Edit overlay_edit(const Model& m) { return {.kind = EK::Screen, .screen = m.show.screen == core::Screen::Overlay ? m.solid : core::Screen::Overlay}; }
+
 // --- Around the pages ---
 
 // An open row gets the page to itself, under its own key, so it starts at the top and the list keeps its place.
@@ -171,7 +174,9 @@ void shortcuts(View& v, const Model& m) {
     v.key(VK_UP, {}, {.what = Do::Scroll, .pt = -60});
     if (!m.gone.empty()) return;
     v.key('M', {}, set({.kind = EK::Mute, .on = !m.show.sound.mute}));
-    v.key('P', {}, set({.kind = EK::Paused, .on = !m.show.paused}));
+    // P is what it was before Space.
+    for (const std::uint32_t key : {std::uint32_t{VK_SPACE}, std::uint32_t{'P'}}) v.key(key, {}, set({.kind = EK::Paused, .on = !m.show.paused}));
+    v.key('O', {}, set(overlay_edit(m)));
     v.key('N', {}, plain_act(Do::Next));
 }
 
@@ -399,10 +404,10 @@ void now_page(View& v, const Model& m) {
     }
     {
         auto controls = v.row("controls", {.gap = 10});
-        tile(v, "pause", "Paused", "P", s.paused, {.kind = EK::Paused, .on = !s.paused});
+        tile(v, "pause", "Paused", "Space", s.paused, {.kind = EK::Paused, .on = !s.paused});
         tile(v, "mute", "Muted", "M", s.sound.mute, {.kind = EK::Mute, .on = !s.sound.mute});
-        tile(v, "overlay", "Overlay", "On top", laid, {.kind = EK::Screen, .screen = laid ? m.solid : core::Screen::Overlay});
-        tile(v, "hidden", "Hidden", "And silent", hidden, {.kind = hidden && !m.seen ? EK::AsSaved : EK::Screen, .screen = hidden ? m.seen.value_or(core::Screen::Full) : core::Screen::Hidden});
+        tile(v, "overlay", "Overlay", "O", laid, overlay_edit(m));
+        tile(v, "hidden", "Hidden", "Esc", hidden, {.kind = hidden && !m.seen ? EK::AsSaved : EK::Screen, .screen = hidden ? m.seen.value_or(core::Screen::Full) : core::Screen::Hidden});
     }
     {
         auto card = v.col("inputs", CARD);
@@ -896,7 +901,7 @@ void show_page(View& v, const Model& m) {
             v.text("name", name, {13, Face::Medium}, LOOK.text, fixed(104));
             para(v, "what", what, 12.5f, LOOK.muted);
         };
-        way(0, "P, M, N", "Pause, mute and next theme, unless you are typing.");
+        way(0, "Space, M, O, N", "Pause, mute, overlay and next theme, unless you are typing. On a button, Space presses it.");
         way(1, "Ctrl+S", "Save the show, or the pattern while you are editing one.");
         way(2, "Ctrl+1 to " + count(sections(m)), "Open a page.");
         way(3, "Tab, arrows", "Move between controls, nudge a slider, or scroll. Page Up and Page Down go further.");

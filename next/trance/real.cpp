@@ -133,9 +133,12 @@ public:
                     switch (e->key) {
                         case VK_ESCAPE: return Event{Kind::Escape};
                         case VK_F2: return Event{Kind::F2};
-                        case 'P': return Event{Kind::P};
-                        case 'M': return Event{Kind::M};
-                        case 'N': return Event{Kind::N};
+                        // P is what it was before Space.
+                        case VK_SPACE:
+                        case 'P': return Event{Kind::Pause};
+                        case 'M': return Event{Kind::Mute};
+                        case 'N': return Event{Kind::Next};
+                        case 'O': return Event{Kind::Overlay};
                     }
                     break;
             }

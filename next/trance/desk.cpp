@@ -228,6 +228,7 @@ void Desk::hear(desk::Raised&) {
 }
 void Desk::hear(desk::Pause&) { change({}, setting("paused", json::boolean(!facts_.show.paused)), core::GLIDE, lines_.curtain.falls()); }
 void Desk::hear(desk::Mute&) { change({}, setting("sound", setting("mute", json::boolean(!facts_.show.sound.mute))), core::GLIDE, lines_.curtain.falls()); }
+void Desk::hear(desk::Lay&) { change({}, setting("screen", word(covers() ? solid_ : Screen::Overlay)), core::GLIDE, lines_.curtain.falls()); }
 
 void Desk::hear(desk::Said& m) {
     if (told_.empty()) return;

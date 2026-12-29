@@ -111,6 +111,8 @@ struct Hide {};
 struct Raised {};
 struct Pause {};
 struct Mute {};
+// The overlay on, or back to what was before it.
+struct Lay {};
 struct Said {
     core::Reply reply;
 };
@@ -126,7 +128,7 @@ struct Drawn {
 };
 struct Stop {};
 }  // namespace desk
-using ToDesk = std::variant<desk::Hertz, desk::Menus, desk::Hide, desk::Raised, desk::Pause, desk::Mute, desk::Said, Facts, desk::Seen, desk::Drawn, desk::Stop>;
+using ToDesk = std::variant<desk::Hertz, desk::Menus, desk::Hide, desk::Raised, desk::Pause, desk::Mute, desk::Lay, desk::Said, Facts, desk::Seen, desk::Drawn, desk::Stop>;
 
 struct Lines {
     Mailbox<ToStage> stage;
