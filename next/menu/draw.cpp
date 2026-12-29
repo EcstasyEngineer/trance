@@ -1,7 +1,5 @@
-// Texts and painting: the part of the toolkit that talks to DirectWrite and Direct2D.
+// Texts, laid out by DirectWrite, and the list of what is on a page.
 #include <Windows.h>
-#include <d2d1.h>
-#include <d2d1helper.h>
 #include <dwrite_3.h>
 
 #include <algorithm>
@@ -19,7 +17,46 @@ namespace {
 float light(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
 float dark(float l) { return l <= 0.0031308f ? l * 12.92f : 1.055f * std::pow(l, 1 / 2.4f) - 0.055f; }
 
-D2D1_RECT_F rect_of(const Rect& r) { return {r.x, r.y, r.right(), r.bottom()}; }
+// Takes the letters out of a text that is laid out, with the fonts that were found for them.
+class Speller final : public IDWriteTextRenderer {
+public:
+    Speller(std::vector<Com<IDWriteFontFace>>& faces, std::vector<Texts::Letter>& to) : faces_(faces), to_(to) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+        const bool known = iid == __uuidof(IUnknown) || iid == __uuidof(IDWritePixelSnapping) || iid == __uuidof(IDWriteTextRenderer);
+        *out = known ? this : nullptr;
+        return known ? S_OK : E_NOINTERFACE;
+    }
+    // Lives on the stack for one call.
+    ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+    HRESULT STDMETHODCALLTYPE IsPixelSnappingDisabled(void*, BOOL* is) override { return *is = TRUE, S_OK; }
+    HRESULT STDMETHODCALLTYPE GetCurrentTransform(void*, DWRITE_MATRIX* m) override { return *m = {1, 0, 0, 1, 0, 0}, S_OK; }
+    HRESULT STDMETHODCALLTYPE GetPixelsPerDip(void*, FLOAT* p) override { return *p = 1, S_OK; }
+    HRESULT STDMETHODCALLTYPE DrawGlyphRun(void*, FLOAT x, FLOAT y, DWRITE_MEASURING_MODE, const DWRITE_GLYPH_RUN* run, const DWRITE_GLYPH_RUN_DESCRIPTION*, IUnknown*) override {
+        size_t face = 0;
+        while (face < faces_.size() && faces_[face].get() != run->fontFace) ++face;
+        if (face == faces_.size()) {
+            run->fontFace->AddRef();
+            *faces_.emplace_back().out() = run->fontFace;
+        }
+        const bool back = run->bidiLevel & 1;
+        for (UINT32 i = 0; i < run->glyphCount; ++i) {
+            const float wide = run->glyphAdvances ? run->glyphAdvances[i] : 0;
+            const DWRITE_GLYPH_OFFSET off = run->glyphOffsets ? run->glyphOffsets[i] : DWRITE_GLYPH_OFFSET{};
+            if (back) x -= wide;
+            to_.push_back({static_cast<std::uint16_t>(face), run->glyphIndices[i], run->fontEmSize, x + (back ? -off.advanceOffset : off.advanceOffset), y - off.ascenderOffset});
+            if (!back) x += wide;
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE DrawUnderline(void*, FLOAT, FLOAT, const DWRITE_UNDERLINE*, IUnknown*) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE DrawStrikethrough(void*, FLOAT, FLOAT, const DWRITE_STRIKETHROUGH*, IUnknown*) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE DrawInlineObject(void* c, FLOAT x, FLOAT y, IDWriteInlineObject* o, BOOL side, BOOL back, IUnknown* e) override { return o->Draw(c, this, x, y, side, back, e); }
+
+private:
+    std::vector<Com<IDWriteFontFace>>& faces_;
+    std::vector<Texts::Letter>& to_;
+};
 
 }  // namespace
 
@@ -32,8 +69,6 @@ Color lit(Color base, Color top, float a) {
 Texts::Texts() {
     DWriteCreateFactory(DWRITE_FACTORY_TYPE_ISOLATED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(factory_.out()));
     if (!factory_) return;
-    // No contrast or gamma of its own: letters are as strong as they are thick.
-    factory_->CreateCustomRenderingParams(1.0f, 0.0f, 0.0f, DWRITE_PIXEL_GEOMETRY_FLAT, DWRITE_RENDERING_MODE_CLEARTYPE_NATURAL_SYMMETRIC, plain_.out());
     Com<IDWriteFactory6> six;
     if (SUCCEEDED(factory_->QueryInterface(six.out()))) {
         Com<IDWriteFontCollection2> all;
@@ -45,14 +80,44 @@ Texts::Texts() {
 }
 Texts::~Texts() = default;
 
-IDWriteRenderingParams* Texts::clear() {
-    if (clear_) return clear_.get();
+float Texts::gamma() {
+    if (gamma_ > 0) return gamma_;
     UINT contrast = 1400, order = FE_FONTSMOOTHINGORIENTATIONRGB;
     SystemParametersInfoW(SPI_GETFONTSMOOTHINGCONTRAST, 0, &contrast, 0);
     SystemParametersInfoW(SPI_GETFONTSMOOTHINGORIENTATION, 0, &order, 0);
-    factory_->CreateCustomRenderingParams(std::clamp(static_cast<float>(contrast) / 1000, 1.0f, 2.2f), 0.0f, 1.0f, order == FE_FONTSMOOTHINGORIENTATIONBGR ? DWRITE_PIXEL_GEOMETRY_BGR : DWRITE_PIXEL_GEOMETRY_RGB,
-                                          DWRITE_RENDERING_MODE_CLEARTYPE_NATURAL_SYMMETRIC, clear_.out());
-    return clear_.get();
+    blue_first_ = order == FE_FONTSMOOTHINGORIENTATIONBGR;
+    return gamma_ = std::clamp(static_cast<float>(contrast) / 1000, 1.0f, 2.2f);
+}
+
+const std::vector<Texts::Letter>& Texts::letters(std::string_view text, const Font& font, float width, bool cut) {
+    Laid& l = laid(text, font, width, cut);
+    if (!std::exchange(l.spelled, true) && l.layout) {
+        Speller s(faces_, l.letters);
+        l.layout->Draw(nullptr, &s, 0, 0);
+    }
+    return l.letters;
+}
+
+const Texts::Mask& Texts::mask(const Letter& l, float scale, int quarter, bool clear) {
+    const std::uint64_t key = std::uint64_t{l.face} << 40 | std::uint64_t{l.index} << 24 | static_cast<std::uint64_t>(std::lround(l.em * scale * 32)) << 4 | static_cast<std::uint64_t>(quarter) << 1 | static_cast<std::uint64_t>(clear);
+    if (const auto it = masks_.find(key); it != masks_.end()) return it->second;
+    Mask& m = masks_[key];
+    const DWRITE_GLYPH_RUN run{.fontFace = faces_[l.face].get(), .fontEmSize = l.em * scale, .glyphCount = 1, .glyphIndices = &l.index};
+    Com<IDWriteFactory2> two;
+    Com<IDWriteGlyphRunAnalysis> shape;
+    const DWRITE_TEXTURE_TYPE type = clear ? DWRITE_TEXTURE_CLEARTYPE_3x1 : DWRITE_TEXTURE_ALIASED_1x1;
+    RECT r{};
+    if (FAILED(factory_->QueryInterface(two.out())) ||
+        FAILED(two->CreateGlyphRunAnalysis(&run, nullptr, DWRITE_RENDERING_MODE_CLEARTYPE_NATURAL_SYMMETRIC, DWRITE_MEASURING_MODE_NATURAL, DWRITE_GRID_FIT_MODE_DEFAULT,
+                                           clear ? DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE : DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, static_cast<float>(quarter) / 4, 0, shape.out())) ||
+        FAILED(shape->GetAlphaTextureBounds(type, &r)) || r.right <= r.left || r.bottom <= r.top)
+        return m;
+    std::vector<std::uint8_t> cover(static_cast<size_t>(r.right - r.left) * static_cast<size_t>(r.bottom - r.top) * (clear ? 3 : 1));
+    if (FAILED(shape->CreateAlphaTexture(type, &r, cover.data(), static_cast<UINT32>(cover.size())))) return m;
+    if (clear && (gamma(), blue_first_))
+        for (size_t i = 0; i + 2 < cover.size(); i += 3) std::swap(cover[i], cover[i + 2]);
+    m = {r.left, r.top, r.right - r.left, r.bottom - r.top, std::move(cover)};
+    return m;
 }
 
 Texts::Laid& Texts::laid(std::string_view text, const Font& font, float width, bool cut) {
@@ -135,6 +200,8 @@ float Texts::cell() {
 void Texts::sweep() {
     // Kept for a while, since most drawings are only of a part.
     if (++turn_ % 64 == 0) std::erase_if(laid_, [&](const auto& l) { return turn_ - l.second.used > 128; });
+    // Every letter of every size at four places: far more than the pages have.
+    if (masks_.size() > 6000) masks_.clear();
 }
 
 Pixels Pixels::cut(const Pixels& o) const { return {std::max(l, o.l), std::max(t, o.t), std::min(r, o.r), std::min(b, o.b)}; }
@@ -207,8 +274,7 @@ Change change(const Drawing& from, const Drawing& to, const Pixels& all) {
     return c;
 }
 
-// Whether the part is covered wholly by a step that is one plain colour there.
-static bool covers(const Drawing::Step& s, const Pixels& p) {
+bool covers(const Drawing::Step& s, const Pixels& p) {
     const Pixels& c = s.solid;
     if (p.l < c.l || p.t < c.t || p.r > c.r || p.b > c.b) return false;
     return s.corner == 0 || (p.l >= c.l + s.corner && p.r <= c.r - s.corner) || (p.t >= c.t + s.corner && p.b <= c.b - s.corner);
@@ -391,75 +457,6 @@ void Painter::text(std::string_view s, const Font& font, const Rect& r, Color c,
 void Painter::picture(const Picture& p, const Rect& r) {
     if (!p.rgba || p.w == 0 || p.h == 0 || p.rgba->size() < size_t{4} * p.w * p.h) return;
     add({.kind = Drawing::Step::Kind::Picture, .at = settled(r), .picture = p}, r);
-}
-
-void Painter::drop() {
-    brush_.reset();
-    pictures_.clear();
-    to_ = nullptr;
-}
-
-void Painter::ink(Color c) {
-    const D2D1_COLOR_F color{c.r, c.g, c.b, c.a};
-    if (!brush_) to_->CreateSolidColorBrush(color, brush_.out());
-    else brush_->SetColor(color);
-}
-
-void Painter::play(const Drawing& d, ID2D1RenderTarget* to, const Pixels& part) {
-    if (to_ != to) drop();
-    to_ = to;
-    ++turn_;
-    const Rect own{static_cast<float>(part.l) / scale_, static_cast<float>(part.t) / scale_, static_cast<float>(part.r - part.l) / scale_, static_cast<float>(part.b - part.t) / scale_};
-    to->PushAxisAlignedClip(rect_of(own), D2D1_ANTIALIAS_MODE_ALIASED);
-    Rect clip{};
-    bool clipped = false;
-    for (const Drawing::Step& s : d.steps) {
-        if (s.marks.cut(part).empty()) continue;
-        const bool wants = s.clip.w >= 0;
-        if (wants != clipped || (wants && (s.clip.x != clip.x || s.clip.y != clip.y || s.clip.w != clip.w || s.clip.h != clip.h))) {
-            if (clipped) to->PopAxisAlignedClip();
-            clip = s.clip;
-            clipped = wants;
-            if (wants) to->PushAxisAlignedClip(rect_of(clip), D2D1_ANTIALIAS_MODE_ALIASED);
-        }
-        draw(d, s);
-    }
-    if (clipped) to->PopAxisAlignedClip();
-    to->PopAxisAlignedClip();
-    std::erase_if(pictures_, [&](const auto& p) { return turn_ - p.second.second > 200; });
-}
-
-void Painter::draw(const Drawing& d, const Drawing::Step& s) {
-    const Rect& r = s.at;
-    if (s.kind == Drawing::Step::Kind::Picture) {
-        const Picture& p = s.picture;
-        auto& [bitmap, used] = pictures_[p.rev];
-        used = turn_;
-        if (!bitmap) {
-            std::vector<std::uint8_t> bgra = *p.rgba;
-            for (size_t i = 0; i + 3 < bgra.size(); i += 4) {
-                const unsigned a = bgra[i + 3];
-                std::swap(bgra[i], bgra[i + 2]);
-                for (size_t j = 0; a < 255 && j < 3; ++j) bgra[i + j] = static_cast<std::uint8_t>((bgra[i + j] * a + 127) / 255);
-            }
-            to_->CreateBitmap({p.w, p.h}, bgra.data(), p.w * 4, D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)), bitmap.out());
-        }
-        if (bitmap) to_->DrawBitmap(bitmap.get(), rect_of(r));
-        return;
-    }
-    ink(s.color);
-    if (!brush_) return;
-    if (s.kind == Drawing::Step::Kind::Stroke) {
-        to_->DrawRoundedRectangle({rect_of(r), s.radius, s.radius}, brush_.get(), s.w);
-    } else if (s.kind == Drawing::Step::Kind::Text) {
-        if (IDWriteTextLayout* l = texts.layout(std::string_view(d.bytes).substr(s.text, s.text_n), s.font, s.wrap || s.cut ? r.w : -1, s.cut)) to_->DrawTextLayout({r.x, r.y}, l, brush_.get());
-    } else if (s.radius > 0) {
-        to_->FillRoundedRectangle({rect_of(r), s.radius, s.radius}, brush_.get());
-    } else {
-        // Thin lines are as thick everywhere.
-        const auto snap = [&](float x) { return std::round(x * scale_) / scale_; };
-        to_->FillRectangle(rect_of(r.h < 2 ? Rect{r.x, snap(r.y), r.w, std::max(snap(r.h), 1 / scale_)} : r), brush_.get());
-    }
 }
 
 }  // namespace menu::ui

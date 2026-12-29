@@ -1085,8 +1085,7 @@ TEST("drawing only what changed gives the same picture as drawing all of it") {
                 DeleteDC(dc);
             }
         } kept(all.r, all.b), fresh(all.r, all.b);
-        ui::Surface partial(b.texts), whole(b.texts);
-        CHECK(partial.open(true) && whole.open(true, true));
+        ui::Surface partial(b.texts), whole(b.texts, true);
         std::mt19937 random(static_cast<unsigned>(scale * 100));
         const auto some = [&](float most) { return static_cast<float>(random() % 1000) / 1000 * most; };
         int wrong = 0;

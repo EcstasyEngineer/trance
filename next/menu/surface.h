@@ -3,8 +3,8 @@
 #pragma once
 
 #include <Windows.h>
-#include <d2d1.h>
-#include <wincodec.h>
+
+#include <memory>
 
 #include "menu/ui.h"
 
@@ -12,11 +12,9 @@ namespace menu::ui {
 
 class Surface {
 public:
-    explicit Surface(Texts& texts) : painter_(texts) {}
-    ~Surface() { rest(); }
+    // With `simple` all of a part is drawn, for tests to compare with.
+    explicit Surface(Texts& texts, bool simple = false) : painter_(texts), simple_(simple) {}
     Surface(const Surface&) = delete;
-    // With `clear` letters are smoothed as Windows is set. With `simple` all of a part is drawn, for tests to compare with.
-    bool open(bool clear, bool simple = false);
 
     // Draws the scene into `to`, which still shows what was drawn last, but for what `lost` names. `redo` gets what is lost now, such as
     // what a move should have brought in from beyond the edge of the screen; it may be none.
@@ -29,18 +27,14 @@ public:
     std::uint64_t drawn() const { return drawn_; }
 
 private:
-    bool ready(HDC to, const Pixels& all);
     Painter painter_;
     Drawing shown_;
     Pieces pieces_;
-    Com<ID2D1Factory> factory_;
-    Com<ID2D1RenderTarget> target_;
-    // As large as the window, so that everything is drawn where it is; Direct2D and GDI see the same memory.
-    HDC memory_ = nullptr;
-    HGDIOBJ was_ = nullptr;
-    Pixels size_;
+    // What is drawn before any of it is shown, one piece after the other.
+    std::unique_ptr<std::uint32_t[]> memory_;
+    size_t room_ = 0;
     float scale_ = 1;
-    bool whole_ = true, clear_ = true, simple_ = false;
+    bool whole_ = true, simple_ = false;
     std::uint64_t drawn_ = 0;
 };
 

@@ -61,7 +61,7 @@ Window::~Window() {
 
 bool Window::open(bool unseen) {
     unseen_ = unseen;
-    if (!texts_.ok() || !surface_.open(true)) return false;
+    if (!texts_.ok()) return false;
     const HINSTANCE self = GetModuleHandleW(nullptr);
     WNDCLASSEXW c{.cbSize = sizeof c, .lpfnWndProc = proc, .hInstance = self, .hIcon = LoadIconW(self, MAKEINTRESOURCEW(1)), .hCursor = LoadCursorW(nullptr, IDC_ARROW), .lpszClassName = WINDOW_CLASS};
     RegisterClassExW(&c);
@@ -142,7 +142,7 @@ void Window::print(HDC to) {
     RECT r{};
     GetClientRect(hwnd_, &r);
     ui::Surface all(texts_);
-    if (all.open(true)) all.draw(to, scene_, {0, 0, r.right, r.bottom}, scale_, {}, nullptr);
+    all.draw(to, scene_, {0, 0, r.right, r.bottom}, scale_, {}, nullptr);
 }
 
 void Window::carry_out(std::vector<Act> acts) {
