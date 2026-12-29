@@ -344,6 +344,29 @@ TEST("a remote is asked which player, and never for what only the person there m
     CHECK(b.find(path(page(b), "refused")));
 }
 
+TEST("trance can be started from where a player is chosen or lost, but only here") {
+    Bench b(true, 0);
+    CHECK(!named(b, "Start trance"));
+    b.f.seats.erase(b.f.seats.begin());
+    b.act({.what = Do::FindPlayers});
+    b.press(named(b, "Start trance"));
+    CHECK(b.f.started == "" && b.m.joined == "This computer" && !choosing(b.m) && b.m.now.pattern == "drift");
+    // It is quit from here: the way back is the same show.
+    b.f.gone = true;
+    b.now += 5000;
+    b.after();
+    CHECK(!b.m.gone.empty());
+    b.press(named(b, "Start trance"));
+    CHECK(b.f.started == "D:/shows/evening" && b.m.gone.empty() && b.m.calling.empty());
+    // One on another computer has to be started there.
+    b.act({.what = Do::Leave});
+    b.act({.what = Do::Call, .text = "living-room", .code = "x"});
+    b.f.gone = true;
+    b.now += 5000;
+    b.after();
+    CHECK(!b.m.gone.empty() && b.m.away && !named(b, "Start trance"));
+}
+
 TEST("remote control is allowed, given a new code and turned off from the page inside the player") {
     Bench b(false, 0);
     b.f.sharing.rules = {};

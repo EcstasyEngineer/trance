@@ -31,11 +31,15 @@ struct Call {
     string place, code;
 };
 struct Leave {};
+// Start trance on this computer, for all to see, and turn to it. `folder` as `wire::Starting` takes it.
+struct Start {
+    string folder;
+};
 struct Do {
     core::Request request;
 };
 }  // namespace question
-using Question = std::variant<question::Find, question::Call, question::Leave, question::Do>;
+using Question = std::variant<question::Find, question::Call, question::Leave, question::Start, question::Do>;
 
 namespace answer {
 struct Found {
@@ -107,6 +111,10 @@ private:
     std::unique_ptr<Task<std::vector<Seat>>> finding_;
     // The player chosen, which is called again when it is lost.
     std::optional<Goal> goal_;
+    // It was started a moment ago, and may not listen yet.
+    std::shared_ptr<wire::Starting> started_;
+    // Why it was not, until that is said.
+    string failed_;
     // Waits for the connection: a request, or, with `joining_`, word that it is there.
     std::optional<core::Request> next_;
     bool joining_ = false, left_ = false, waiting_ = false;

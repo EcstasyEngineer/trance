@@ -148,10 +148,11 @@ std::string write_rules(const Rules& r) {
     return std::string("{\"allow\":") + flag(r.allow) + ",\"save\":" + flag(r.save) + ",\"code\":\"" + r.code + "\"}";
 }
 
-std::unique_ptr<Starting> Starting::start(std::string_view folder, Error& why) {
+std::unique_ptr<Starting> Starting::start(std::string_view folder, Error& why, bool hidden) {
     const std::wstring exe = own_folder() + L"trance.exe";
     // A backslash before the closing quote would hide the quote.
-    std::wstring line = L"\"" + exe + L"\" " + wide(HIDDEN) + L" \"" + wide(folder) + (folder.ends_with('\\') ? L"\\\"" : L"\"");
+    std::wstring line = L"\"" + exe + L"\"" + (hidden ? L" " + wide(HIDDEN) : L"");
+    if (!folder.empty()) line += L" \"" + wide(folder) + (folder.ends_with('\\') ? L"\\\"" : L"\"");
     STARTUPINFOW startup{};
     startup.cb = sizeof startup;
     PROCESS_INFORMATION p{};

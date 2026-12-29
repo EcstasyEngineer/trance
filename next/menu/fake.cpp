@@ -110,6 +110,11 @@ core::Reply Player::reply(const core::Request& request) {
 }
 
 Answer Player::answer(const Question& q) {
+    if (const auto* start = std::get_if<ask::Start>(&q)) {
+        started = start->folder;
+        gone = false;
+        return Joined{"This computer"};
+    }
     if (gone) return Gone{"The other computer does not answer."};
     if (const auto* request = std::get_if<core::Request>(&q)) return reply(*request);
     if (const auto* share = std::get_if<ask::Share>(&q)) {

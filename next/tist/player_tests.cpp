@@ -204,6 +204,11 @@ TEST("the menus' connection reaches a player over the network, steers it, and co
     // Neither is anywhere in the menus of a remote, and the player would not understand them.
     CHECK(said(put(l, want(core::ask::Quit{}))).starts_with("refused: ") && said(put(l, want(core::ask::Open{"C:\\"}))).starts_with("refused: "));
     CHECK(has(said(put(l, want(core::ask::Save{}))), "not allowed remotes to save"));
+    // There is no trance.exe beside this program.
+    {
+        Link none(book);
+        CHECK(has(said(put(none, question::Start{f.path})), "gone: The player is not where it should be"));
+    }
     // The next question calls again.
     l.lose();
     CHECK(has(said(put(l, want(core::ask::Look{}))), "\"fps\":77") && said(put(l, question::Leave{})) == "\"ok\"");

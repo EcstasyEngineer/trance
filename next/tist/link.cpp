@@ -11,6 +11,8 @@ namespace {
 constexpr DWORD CALL = 4000, ANSWER = 10000;
 // How long to listen for players on this network.
 constexpr DWORD FIND = 700;
+// How long trance may take from its start to its first answer.
+constexpr DWORD START = 20000;
 
 // Everything there is to connect to: players here, computers known from before, and others that answer.
 std::vector<Seat> look_around(const string& book) {
@@ -61,9 +63,10 @@ void Link::dial() {
     if (calling_ || !goal_) return;
     called_ = *goal_;
     calling_ = std::make_unique<Task<Client>>();
-    calling_->thread = std::thread([task = calling_.get(), goal = called_] {
+    calling_->thread = std::thread([task = calling_.get(), goal = called_, started = std::exchange(started_, {})] {
         const std::uint32_t number = number_in(goal.place);
         Client c = number ? wire::Client::connect(number, task->why, CALL) : wire::Client::call(goal.place, goal.code, task->why, CALL);
+        for (const ULONGLONG start = GetTickCount64(); !c && started && started->runs(50) && GetTickCount64() - start < START;) c = wire::Client::connect(number, task->why, CALL);
         if (c && c->watch(task->why, CALL)) task->made = std::move(c);
         SetEvent(task->done);
     });
@@ -85,6 +88,19 @@ void Link::ask(Question q) {
         client_.reset();
         next_.reset();
         goal_ = {std::move(call->place), std::move(call->code)};
+        joining_ = true;
+        dial();
+    } else if (auto* start = std::get_if<question::Start>(&q)) {
+        client_.reset();
+        next_.reset();
+        goal_.reset();
+        wire::Error why;
+        started_ = wire::Starting::start(start->folder, why, false);
+        if (!started_) {
+            failed_ = sentence(why.text());
+            return;
+        }
+        goal_ = {"#" + std::to_string(started_->number()), ""};
         joining_ = true;
         dial();
     } else if (std::holds_alternative<question::Leave>(q)) {
@@ -123,6 +139,7 @@ std::optional<Answer> Link::hear() {
         left_ = waiting_ = false;
         return answer::Reply{core::reply::Ok{}};
     }
+    if (!failed_.empty()) return gone(std::exchange(failed_, {}));
     if (over(finding_)) {
         seats_ = std::move(finding_->made);
         finding_.reset();
@@ -178,7 +195,7 @@ std::vector<HANDLE> Link::ready() const {
 }
 
 DWORD Link::rest() const {
-    if (left_) return 0;
+    if (left_ || !failed_.empty()) return 0;
     DWORD most = client_ ? client_->rest() : INFINITE;
     if (client_ && waiting_) {
         const ULONGLONG gone = GetTickCount64() - asked_at_;

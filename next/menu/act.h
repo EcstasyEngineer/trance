@@ -51,6 +51,7 @@ struct Act {
         FindPlayers,
         Call,        // `text` is the place and `code` its code
         Leave,
+        Start,       // trance, on this computer
         Shut,        // the window's close button
     };
     Do what = Do::None;

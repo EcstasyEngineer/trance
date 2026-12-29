@@ -90,7 +90,7 @@ struct Preview {
 };
 
 struct Ask {
-    enum class Kind : std::uint8_t { Look, Change, Save, Reset, Next, Play, Read, Folder, Quit, Picture, Sharing, Share, Find, Call, Leave };
+    enum class Kind : std::uint8_t { Look, Change, Save, Reset, Next, Play, Read, Folder, Quit, Picture, Sharing, Share, Find, Call, Leave, Start };
     Kind kind = Kind::Look;
     std::string text, code;
     Edit edit;

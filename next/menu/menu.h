@@ -61,8 +61,12 @@ struct Call {
     std::string place, code;
 };
 struct Leave {};
+// Start trance on this computer with this show, or if that is empty with the last one. Answered by `Joined`, or `Gone`.
+struct Start {
+    std::string folder;
+};
 }  // namespace ask
-using Question = std::variant<core::Request, ask::Sharing, ask::Share, ask::Find, ask::Call, ask::Leave>;
+using Question = std::variant<core::Request, ask::Sharing, ask::Share, ask::Find, ask::Call, ask::Leave, ask::Start>;
 
 struct Found {
     std::vector<Seat> seats;

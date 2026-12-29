@@ -238,7 +238,8 @@ void gone_page(View& v, const Model& m) {
             auto card = v.col("why", CARD);
             auto row = setting(v, "row", "What happened", m.gone);
         }
-        auto other = v.row("other");
+        auto other = v.row("other", {.gap = 8});
+        if (!m.away) button(v, "start", "Start trance", Tone::Strong, true, plain_act(Do::Start));
         button(v, "button", "Choose another player", Tone::Plain, true, plain_act(Do::Leave));
     } else {
         heading(v, "One moment", "The player has not answered yet.");
@@ -258,7 +259,7 @@ void seats_page(View& v, const Model& m) {
         auto card = v.col("found", CARD);
         if (m.seats.empty()) {
             auto none = v.row("none", {.pad = Pad::xy(0, 10)});
-            para(v, "words", m.finding ? "Looking around…" : "No trance is running here. Start it, then look again. One on another computer shows up here only if it allows remote control and is on this network.", 13, LOOK.muted);
+            para(v, "words", m.finding ? "Looking around…" : "No trance is running here. One on another computer shows up here only if it allows remote control and is on this network.", 13, LOOK.muted);
         }
         for (size_t i = 0; i < m.seats.size(); ++i) {
             const Seat& seat = m.seats[i];
@@ -276,7 +277,9 @@ void seats_page(View& v, const Model& m) {
         }
     }
     {
-        auto again = v.row("again");
+        auto again = v.row("again", {.gap = 8});
+        // Where one runs already there is nothing to start.
+        if (std::all_of(m.seats.begin(), m.seats.end(), [](const Seat& s) { return s.away; })) button(v, "start", "Start trance", Tone::Strong, m.calling.empty() && !m.finding, plain_act(Do::Start));
         button(v, "button", m.finding ? "Looking…" : "Look again", Tone::Plain, !m.finding, plain_act(Do::FindPlayers));
     }
     eyebrow(v, "other-title", "Another computer");

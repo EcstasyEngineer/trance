@@ -433,6 +433,14 @@ void on(Model& m, Act act, Wishes& w) {
                 leave(m);
             }
             break;
+        case Do::Start:
+            if (!m.calling.empty()) break;
+            m.asks.clear();
+            m.calling = "trance on this computer";
+            m.gone.clear();
+            // The one that was lost, if it was here.
+            push(m, A::Start, m.away || m.joined.empty() ? "" : m.now.folder);
+            break;
         case Do::Shut:
             if (close_draft(m, !m.draft || m.draft->leaving != Exit::None, Exit::Shut)) w.quit = true;
             else m.section = Section::Patterns;
@@ -506,6 +514,7 @@ Question question_of(const Ask& a) {
         case K::Find: return ask::Find{};
         case K::Call: return ask::Call{a.text, a.code};
         case K::Leave: return ask::Leave{};
+        case K::Start: return ask::Start{a.text};
     }
     return q::Look{};
 }

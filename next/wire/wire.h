@@ -172,8 +172,9 @@ inline constexpr std::string_view HIDDEN = "--hidden";
 // A player that was started and may not listen yet. It outlives this program.
 class Starting {
 public:
-    // Runs the trance.exe beside this program on `folder`, a whole path, hidden, because nobody at the screen may expect it.
-    static std::unique_ptr<Starting> start(std::string_view folder, Error& why);
+    // Runs the trance.exe beside this program on `folder`, a whole path, or on what it takes by itself if that is empty. Hidden unless
+    // somebody at this screen asked for it.
+    static std::unique_ptr<Starting> start(std::string_view folder, Error& why, bool hidden = true);
     ~Starting() { CloseHandle(process_); }
     Starting(const Starting&) = delete;
     // What `connect` takes.
