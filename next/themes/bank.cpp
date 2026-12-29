@@ -238,10 +238,34 @@ void Bank::unload(Theme& t, size_t k) {
 
 // By lot over the themes' weights, and never `last` if there is another.
 uint32_t Bank::pick(uint32_t last) {
+    if (brought_ != NONE && brought_ != last) {
+        if (const Theme* t = at(brought_); t && t->usable()) return brought_;
+        brought_ = NONE;
+    }
     const auto i = by_lot(themes_.size(), lots_, [&](size_t k) -> uint64_t { return themes_[k].usable() && themes_[k].id != last ? themes_[k].weight : 0; });
     if (i) return themes_[*i].id;
     const Theme* t = at(last);
     return t && t->usable() ? last : NONE;
+}
+
+bool Bank::bring(std::string_view name) {
+    Theme* t = find(themes_, [&](const Theme& x) { return x.given && x.given->name == name; });
+    if (!t || t->gone || t->barren || !t->drawable() || slots_[1] == t->id) return false;
+    brought_ = t->id;
+    t->brought = true;
+    // What was to come next, by lot or by another wish, gives way.
+    if (slots_[0] != NONE) put(NEXT, brought_);
+    unsettled_ = true;
+    return true;
+}
+
+bool Bank::repeats() const {
+    // Only one comes up by itself, so it comes after one that was brought in, whatever is beside it.
+    return slots_[NEXT] == slots_[1] && std::count_if(themes_.begin(), themes_.end(), [](const Theme& t) { return t.usable() && t.weight > 0; }) > 1;
+}
+
+void Bank::arrived() {
+    if (slots_[0] == brought_ || slots_[1] == brought_) brought_ = NONE;
 }
 
 // Fills the slots, and replaces themes that have been switched off or are gone.
@@ -251,6 +275,7 @@ void Bank::settle() {
         if (!incoming_.empty() || (more_ && !waited)) return;
         uint32_t last = NONE;
         for (uint32_t& s : slots_) s = last = pick(last);
+        arrived();
         unsettled_ = false;
         return;
     }
@@ -277,6 +302,7 @@ void Bank::settle() {
         reel_of_[NEXT] = free;
         const uint32_t old = slots_[s];
         slots_[s] = slots_[NEXT];
+        arrived();
         slots_[NEXT] = pick(slots_[s]);
         clear_reels();
         leave(old);
@@ -318,6 +344,7 @@ void Bank::leave(uint32_t id) {
     if (id == NONE || is_on(id)) return;
     Theme* t = at(id);
     if (!t) return;
+    t->brought = false;
     while (!t->resident.empty()) unload(*t, 0);
     // One that left because nothing of it can be shown stays out until something of it changes.
     const bool barren = t->barren;
@@ -336,11 +363,13 @@ bool Bank::next_is_ready() const {
 // The alternate theme becomes the primary, and the next one the alternate. When to is not for the bank to say.
 core::Turned Bank::change_themes() {
     if (usable() < 2 || slots_[0] == NONE) return more_ || !incoming_.empty() ? core::Turned::Loading : core::Turned::Alone;
-    if (slots_[NEXT] == slots_[1] || !next_is_ready()) return core::Turned::Loading;
+    if (repeats() || !next_is_ready()) return core::Turned::Loading;
     const size_t free = spare_reel(0);
     reel_of_ = {reel_of_[1], reel_of_[NEXT], free};
     const uint32_t old = slots_[0];
-    slots_ = {slots_[1], slots_[NEXT], pick(slots_[NEXT])};
+    slots_ = {slots_[1], slots_[NEXT], NONE};
+    arrived();
+    slots_[NEXT] = pick(slots_[1]);
     clear_reels();
     leave(old);
     unsettled_ = true;
@@ -932,7 +961,7 @@ bool Bank::hungry() const {
     if (more_ || !incoming_.empty() || (film_ && is_busy())) return true;
     if (slots_[0] == NONE) return false;
     // Whenever the themes are to change, the next must be there.
-    if (usable() > 1 && (slots_[NEXT] == slots_[1] || !next_is_ready())) return true;
+    if (usable() > 1 && (repeats() || !next_is_ready())) return true;
     for (const Side& s : sides_) if (s.movie != NOWHERE && s.idle <= FORGOTTEN && reels_[s.movie].dry()) return true;
     for (size_t s = 0; s < 2; ++s) {
         const Theme* t = in_slot(s);

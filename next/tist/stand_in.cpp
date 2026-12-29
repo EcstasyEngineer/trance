@@ -176,7 +176,7 @@ struct Stage {
             if (!write_file(root + "/show.json", text, why)) return refusal(why);
             file = text;
             settle({}, why);
-        } else if (std::holds_alternative<Next>(request)) {
+        } else if (std::holds_alternative<Next>(request) || std::holds_alternative<Bring>(request)) {
             wanted = core::now_ns();
         } else if (const auto* p = std::get_if<Play>(&request)) {
             lang::Error bad;

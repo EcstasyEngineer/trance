@@ -112,6 +112,7 @@ public:
     // What is left in it goes back to the thread that opened it.
     virtual void take(Reading& r) = 0;
     virtual void next_themes() = 0;
+    virtual void bring_theme(const std::string& name) = 0;
 
     // Real time goes by, also while the show holds still: what has been loaded comes in, and more is asked for.
     virtual void turn(std::uint64_t ns) = 0;

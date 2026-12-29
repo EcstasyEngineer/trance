@@ -69,7 +69,7 @@ HOW TO STEER
 - `play`: holds one pattern until you give the choice back with an empty one.
 - `themes` and `patterns`, by name: `on`, `weight` (how often), `only` (just these).
 - `theme_change`: time (every `theme_seconds`), chance (`theme_chance` each time a pattern starts again) or off. `next`
-  brings the next theme in any case.
+  brings the next theme in any case, and with a name that one.
 - `words.say`: lines to show instead of the themes' own.
 - `sound`: `mute`, `bed_db` for how loud the drone is, `drone` for which.
 - `fps`: the speed of everything. `zoom`: how deep pictures go. `spiral`, `words`: colours.

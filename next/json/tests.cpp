@@ -62,6 +62,18 @@ TEST("a remote cannot name files, open folders or end the player") {
     }
 }
 
+TEST("a theme is brought in by name, also from afar, and an older player would refuse the word") {
+    const std::string line = core::write(core::Request{core::ask::Bring{"coast/night"}});
+    CHECK(line == R"({"bring":{"theme":"coast/night"}})");
+    for (const bool remote : {false, true}) {
+        const auto r = core::read_request(line, remote, why);
+        CHECK(r && std::get<core::ask::Bring>(*r).theme == "coast/night");
+    }
+    CHECK(!core::read_request(R"({"bring":{}})", true, why) && !core::read_request(R"("bring")", true, why));
+    // How any version answers a word that it does not know; `tist` and the menus look for this.
+    CHECK(!core::read_request(R"({"later":{"theme":"x"}})", true, why) && why.why.find("a request") != std::string::npos);
+}
+
 TEST("answers come back as they were, a picture too, and what a newer player adds does no harm") {
     core::reply::Picture p;
     for (int i = 0; i < 5; ++i) {

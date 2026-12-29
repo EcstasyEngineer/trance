@@ -712,6 +712,19 @@ TEST("themes change by time, by chance or not at all, and the next one can be ha
     CHECK(asked<q::Next>(b.heard()));
 }
 
+TEST("a theme can be brought in now, whatever is on or only, and an older player says that it cannot") {
+    Bench b(false, 0);
+    b.go(Section::Themes);
+    const core::Show before = b.f.settings();
+    // city is off.
+    b.press(named(b, "Play city now"));
+    CHECK(asked<q::Bring>(b.heard()) && b.m.now.themes == std::vector<string>{"coast/night", "city"});
+    CHECK(b.f.settings() == before && !b.m.now.changed && !named(b, "Play city now"));
+    b.f.old = true;
+    b.press(named(b, "Play forest now"));
+    CHECK(b.m.refused.starts_with("This trance is older") && b.m.now.themes.back() == "city");
+}
+
 TEST("a drone is chosen by name, changed by hand, and never has more than 16 tones") {
     Bench b(false, 0);
     b.go(Section::Sound);
@@ -1040,6 +1053,7 @@ TEST("over an overlay the menus are above all other windows, also when they were
 
 TEST("the keyboard reaches every control, shows where it is, and scrolls there") {
     Bench b(false, 0);
+    b.size(MIN_W, MIN_H);
     size_t all = 0;
     for (const ui::Node& n : b.scene.nodes()) all += n.takes();
     std::vector<Id> seen;

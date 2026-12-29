@@ -99,6 +99,7 @@ tist look                                  # what plays, and what can be steered
 tist fps 90
 tist inputs.depth 0.8 over 10s             # the pattern takes ten seconds; tist does not wait
 tist next                                  # the next theme
+tist next coast                            # this theme next, even if it is off
 tist theme_change chance                   # or time, or off
 tist theme_seconds 45
 tist drone warm                            # drone alone lists them

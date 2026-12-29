@@ -43,6 +43,10 @@ struct Play {
 };
 // Bring in the next theme, as soon as it is loaded.
 struct Next {};
+// Bring in this theme next, also when it is off or others have `only`. A player from before 5.0 does not know the word and refuses.
+struct Bring {
+    std::string theme;
+};
 // The text of a pattern by name, one that came with trance or from the folder.
 struct Read {
     std::string pattern;
@@ -60,7 +64,7 @@ struct Open {
 };
 struct Quit {};
 }  // namespace ask
-using Request = std::variant<ask::Look, ask::Change, ask::Save, ask::Reset, ask::Play, ask::Next, ask::Read, ask::Picture, ask::See, ask::Open, ask::Quit>;
+using Request = std::variant<ask::Look, ask::Change, ask::Save, ask::Reset, ask::Play, ask::Next, ask::Read, ask::Picture, ask::Bring, ask::See, ask::Open, ask::Quit>;
 
 // An input of the playing pattern: its range, where it starts, where it is and where it is heading. `time`: in seconds.
 struct Dial {

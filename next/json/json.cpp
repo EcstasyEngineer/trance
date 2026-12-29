@@ -783,9 +783,9 @@ void lay(Json& base, const Json& layer, bool keep) {
 
 bool blank(std::string_view text) { return json::skip_space(text, 0) == text.size(); }
 
-constexpr std::string_view REQUESTS[] = {"look", "change", "save", "reset", "play", "next", "read", "picture", "see", "open", "quit"};
+constexpr std::string_view REQUESTS[] = {"look", "change", "save", "reset", "play", "next", "read", "picture", "bring", "see", "open", "quit"};
 // These come last, so that a remote is refused them like something unknown.
-constexpr std::size_t FROM_AFAR = 8;
+constexpr std::size_t FROM_AFAR = 9;
 
 constexpr std::uint8_t DIGITS_OF_64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -844,7 +844,7 @@ std::optional<Request> read_request(std::string_view line, bool remote, Misread&
         string text;
         std::uint32_t side = 0;
         std::uint32_t had = 0;
-        const std::string_view wants = which == 4 ? "source" : which == 6 ? "pattern" : which == 7 ? "side" : which == 8 ? "path" : which == 9 ? "folder" : "";
+        const std::string_view wants = which == 4 ? "source" : which == 6 ? "pattern" : which == 7 ? "side" : which == 8 ? "theme" : which == 9 ? "path" : which == 10 ? "folder" : "";
         static constexpr Range hour{0, 3600};
         const auto field = [&](std::string_view name, std::size_t at, auto&& past_colon) {
             const std::uint32_t bit = which == 1 ? (name == "show" ? 1u : name == "over" ? 2u : 0u) : !wants.empty() && name == wants ? 1u : 0u;
@@ -872,8 +872,9 @@ std::optional<Request> read_request(std::string_view line, bool remote, Misread&
             case 5: return ask::Next{};
             case 6: return ask::Read{std::move(text)};
             case 7: return ask::Picture{side};
-            case 8: return ask::See{std::move(text)};
-            case 9: return ask::Open{std::move(text)};
+            case 8: return ask::Bring{std::move(text)};
+            case 9: return ask::See{std::move(text)};
+            case 10: return ask::Open{std::move(text)};
             default: return ask::Quit{};
         }
     };
@@ -902,6 +903,8 @@ string write(const Request& request) {
                 named("{\"play\":{\"source\":", r.source);
             } else if constexpr (std::is_same_v<T, ask::Read>) {
                 named("{\"read\":{\"pattern\":", r.pattern);
+            } else if constexpr (std::is_same_v<T, ask::Bring>) {
+                named("{\"bring\":{\"theme\":", r.theme);
             } else if constexpr (std::is_same_v<T, ask::See>) {
                 named("{\"see\":{\"path\":", r.path);
             } else if constexpr (std::is_same_v<T, ask::Open>) {

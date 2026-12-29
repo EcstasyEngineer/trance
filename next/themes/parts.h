@@ -206,9 +206,12 @@ struct Theme {
     std::vector<Said> said;
     std::vector<Resident> resident;
 
+    // Asked for by name: it may be shown although it does not come up by itself, until it has left.
+    bool brought = false;
+
     // Fonts alone put nothing on screen.
     bool drawable() const;
-    bool usable() const { return !gone && !barren && weight > 0 && drawable(); }
+    bool usable() const { return !gone && !barren && (weight > 0 || brought) && drawable(); }
     uint64_t bytes() const;
     // All the pictures it can have are here.
     bool spent() const { return std::all_of(pictures.begin(), pictures.end(), [](const Source& s) { return s.spent(); }); }

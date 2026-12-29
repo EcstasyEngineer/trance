@@ -247,7 +247,9 @@ bool replied(Model& m, const Ask& ask, core::Reply reply) {
         } else if (ask.kind == Ask::Kind::Play && m.draft) {
             if (m.draft->trying) m.draft->fault = Fault{e->why.line, e->why.text};
         } else {
-            m.refused = note_line(e->why);
+            // A player that is older stops at the word.
+            const bool old = ask.kind == Ask::Kind::Next && !ask.text.empty() && e->why.text.find("a request") != string::npos;
+            m.refused = old ? "This trance is older and cannot be told which theme comes next. Next theme works." : note_line(e->why);
             m.fresh = true;
         }
         return true;
@@ -337,7 +339,7 @@ void on(Model& m, Act act, Wishes& w) {
             stop_typing(m);
             push(m, A::Reset);
             break;
-        case Do::Next: push(m, A::Next); break;
+        case Do::Next: push(m, A::Next, std::move(act.text)); break;
         case Do::Open:
             stop_typing(m);
             if (act.group == Group::Theme) {
@@ -493,7 +495,7 @@ Question question_of(const Ask& a) {
         case K::Change: return q::Change{patch(a.edit)};
         case K::Save: return q::Save{};
         case K::Reset: return q::Reset{};
-        case K::Next: return q::Next{};
+        case K::Next: return a.text.empty() ? core::Request{q::Next{}} : core::Request{q::Bring{a.text}};
         case K::Play: return q::Play{a.text};
         case K::Read: return q::Read{a.text};
         case K::Folder: return q::Open{a.text};

@@ -108,6 +108,8 @@ public:
     void phrase(bool second, core::Use use, std::string& out) override;
     void font(std::string& out) override;
     core::Turned change_themes() override;
+    // Puts this theme next, whatever its weight. False when it is the latest already, or there is nothing to show of it.
+    bool bring(std::string_view name);
     void tick() override;
 
     // Sending pictures to the graphics card.
@@ -188,6 +190,9 @@ private:
     std::string under_root(const std::string& path) const;
 
     uint32_t pick(uint32_t last);
+    // It is in the place of the next one, and there is another that it could be.
+    bool repeats() const;
+    void arrived();
     size_t usable() const { return static_cast<size_t>(std::count_if(themes_.begin(), themes_.end(), [](const Theme& t) { return t.usable(); })); }
     void settle();
     bool good(size_t slot) const { const Theme* t = in_slot(slot); return t && t->usable(); }
@@ -255,6 +260,8 @@ private:
     std::vector<Theme> themes_;
     // The primary theme, the alternate, and the one that comes next.
     std::array<uint32_t, 3> slots_{NONE, NONE, NONE};
+    // The one that was asked for by name, until it is on screen.
+    uint32_t brought_ = NONE;
     std::array<Side, 2> sides_;
     // One for each slot, and two for what the sides still show of themes that have left. And which of them each slot has.
     std::array<Reel, REELS> reels_{Reel(0), Reel(1), Reel(2), Reel(3), Reel(4)};

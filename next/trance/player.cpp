@@ -128,6 +128,7 @@ private:
         content_->release();
     }
     void take(stage::Next&) { content_->next_themes(); }
+    void take(stage::Bring& m) { content_->bring_theme(m.theme); }
     void take(stage::Look& m) { look_ = m.no; }
     void take(stage::Picture& m) { wishes_.push_back({m.no, m.side, std::move(m.path)}); }
     void take(stage::Hertz& m) { hz_ = m.hz; }

@@ -594,8 +594,8 @@ void list_row(View& v, const Model& m, Group group, const string& name, const Po
     const std::optional<float> share = group == Group::Pattern && !has(m.now.found_patterns, name) ? 0.0f : share_of(pool, r);
     const bool plays = share && *share > 0;
     // The width of the slider, and the letters left for the name beside it.
-    const float w = v.width() - SIDE, bar = w < 640 ? 100.0f : w > 900 ? 200.0f : 140.0f;
-    size_t room = static_cast<size_t>((w - 330 - bar) / 7.6f);
+    const float w = v.width() - SIDE, bar = w < 640 ? 76.0f : w > 900 ? 200.0f : 140.0f;
+    size_t room = static_cast<size_t>((w - (group == Group::Theme ? 408 : 330) + (w < 640 ? 62 : 0) - bar) / 7.6f);
     const string shown = theme_label(name);
     const auto edit = [&](EK kind, bool on) { return set({.kind = kind, .group = group, .on = on, .name = name}); };
 
@@ -604,7 +604,7 @@ void list_row(View& v, const Model& m, Group group, const string& name, const Po
     {
         auto words = v.row("name", {.gap = 8, .align = Align::Center, .clip = true});
         const string from = group == Group::Theme && !open ? heirloom(m, name) : "";
-        if (!tagged.empty()) room -= std::min<size_t>(room, 6);
+        if (!tagged.empty()) room -= std::min<size_t>(room, 9);
         if (!from.empty()) room -= std::min(room, std::min<size_t>(from.size(), 12) + 3);
         v.text("text", tail(shown, std::max<size_t>(room, 8)), {13.5f, Face::Medium}, plays ? LOOK.text : LOOK.muted);
         if (!from.empty()) v.text("from", "+ " + tail(from, 12), {12}, LOOK.faint);
@@ -613,8 +613,14 @@ void list_row(View& v, const Model& m, Group group, const string& name, const Po
     const auto weight = static_cast<float>(r.weight);
     v.slider("weight", shown + ", how often", count(r.weight), weight, {0, weight > 20 ? 100.0f : 20.0f, 1}, bar, plays, ui::THUMB,
              [group, name](float x, bool done) { return set({.kind = EK::RowWeight, .group = group, .x = x, .name = name}, done); });
-    v.text("share", share_text(share), {12.5f, Face::Regular, Align::End}, plays ? LOOK.text : LOOK.faint, fixed(50));
+    // The slider says as much where there is little room.
+    if (w >= 640) v.text("share", share_text(share), {12.5f, Face::Regular, Align::End}, plays ? LOOK.text : LOOK.faint, fixed(50));
     chip(v, "only", "Only", "Only " + shown, 42, r.only, true, edit(EK::RowOnly, !r.only));
+    if (group == Group::Theme) {
+        // The one that came last has nowhere to come from.
+        const bool here = !m.now.themes.empty() && m.now.themes.back() == name;
+        chip(v, "now", "Play now", "Play " + shown + " now", 66, false, !here, {.what = Do::Next, .text = name});
+    }
     if (open) return;
     const Act opens{.what = Do::Open, .group = group, .text = name};
     if (group == Group::Pattern) link(v, "open", "Edit", "Edit " + shown, 46, opens);

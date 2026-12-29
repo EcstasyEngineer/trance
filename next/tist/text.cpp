@@ -123,7 +123,7 @@ const Rows& commands() {
         {"save", "Write the changes into the file."},
         {"reset", "Drop every change since the file."},
         {"play [PATTERN|FILE]", "Play the pattern in this text until something else is asked for. Empty goes back to the show's own choice."},
-        {"next", "Bring in the next theme, as soon as it is loaded."},
+        {"next [THEME]", "Bring in the next theme, as soon as it is loaded; with a name that one, even if it is off."},
         {"see [FILE.png]", "Write the picture on screen to a PNG file."},
         {"open FOLDER", "Switch to another folder."},
         {"read PATTERN", "The text of a pattern by name, one that came with trance or from the folder."},

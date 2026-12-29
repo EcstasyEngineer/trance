@@ -70,6 +70,9 @@ public:
     void release() override { engine.release(); }
     void take(Reading& r) override { engine.take(static_cast<RealReading&>(r).opened); }
     void next_themes() override { engine.next_themes(); }
+    void bring_theme(const std::string& name) override {
+        if (bank.bring(name)) engine.next_themes();
+    }
 
     void turn(std::uint64_t ns) override {
         // What has got to the graphics card since the last frame can be shown in this one.

@@ -28,7 +28,7 @@ struct Act {
         SaveShow,
         AskReset,
         Reset,
-        Next,        // brings in the next theme
+        Next,        // brings in the next theme, or the one called `text`
         Open,        // the row `text` of `group`
         Turn,        // to page `n` of a list
         TurnFiles,

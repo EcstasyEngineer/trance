@@ -38,6 +38,8 @@ struct Player {
     // Every request, oldest first.
     std::vector<core::Request> heard;
     bool gone = false;
+    // From before a theme could be brought in by name.
+    bool old = false;
     core::Show settings() const;
     Answer answer(const Question& q);
 

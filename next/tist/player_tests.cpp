@@ -150,6 +150,8 @@ TEST("an agent looks, changes and sees through the pipe") {
     CHECK(has(called("look", "{\"player\":\"" + pick + "\"}", "nobody"), "\"low\":0.0,\"high\":0.9") && has(called("look", "{\"player\":" + pick + "}", "nobody"), "\"show\""));
     CHECK(called("look", "{\"guide\":true}", "nobody") == GUIDE && called("look", "{\"pattern\":\"drift\"}", pick) == SEA);
     begins("look", "{\"patern\":\"drift\"}", "refused: ");
+    begins("change", "{\"next\":\"coast\"}", "coast comes next");
+    CHECK(called("change", "{\"next\":\"cost\"}", pick) == "refused: nothing in themes is called cost; did you mean coast?");
     begins("change", "{\"show\":{\"fps\":60,\"themes\":{\"coast\":{\"on\":false}}}}", "changed\n");
     begins("change", "{\"show\":{\"inputs\":{\"depth\":0.5}},\"over\":0.2,\"save\":true}", "changed, saved\n");
     CHECK(typed(*p, "fps") == "fps  60\n" && has(typed(*p, "inputs.depth"), "0.5"));
@@ -227,6 +229,7 @@ TEST("a command line reaches another computer too, and knows what it cannot do t
         const auto p = Player::to({"", place, string(CODE)});
         CHECK(typed(*p, "fps 66") == "fps  66\n" && typed(*p, "inputs.depth 0.75 over 20s").starts_with("inputs.depth  "));
         CHECK(typed(*p, "next").starts_with("the next theme") && typed(*p, "drone warm") == "drone  warm\n");
+        CHECK(typed(*p, "next coast").starts_with("coast comes next") && has(typed(*p, "next cost"), "did you mean coast?"));
         CHECK(typed(*p, "quit").starts_with("refused: only someone at") && typed(*p, "open " + f.path).starts_with("refused: only someone at"));
         CHECK(has(typed(*p, "play parallel"), "playing   parallel") && typed(*p, "read drift") == SEA);
         CHECK(has(typed(*p, "see " + f.path + "\\seen.png"), "seen.png") && f.get("seen.png").starts_with("\x89PNG"));

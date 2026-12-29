@@ -34,7 +34,7 @@ constexpr string_view LOOK =
     "Everything about the running show, as JSON. `show` holds every setting as it is now, in the shape `change` takes. `now` holds the folder, the pattern and themes on screen, every theme (`found_themes`) and pattern (`found_patterns`) there is, `inputs` with what the playing pattern lets you steer (its range `low` to `high`, `now`, the `goal` it is on its way to, the `start` it has when left alone, and `time` if it is in seconds), whether `play` holds a pattern (`held`), whether the next theme is still `loading`, a line about the `headset` if there is one, whether there are unsaved changes (`changed`), and `notes` with problems to fix. Look before changing anything that has a name. With `pattern` it answers the text of that pattern instead, and with `guide` how to write one.";
 
 constexpr string_view CHANGE =
-    "Change the running show. Put the settings to change in `show` and leave out the rest; everything else stays as it is. The change shows at once and lasts until the player quits, unless you also pass `save`. Examples: {\"show\":{\"fps\":90}}; {\"show\":{\"themes\":{\"coast/night\":{\"on\":false}}}}; {\"show\":{\"inputs\":{\"depth\":0.8}},\"over\":300}; {\"show\":{\"theme_change\":\"chance\"}}; {\"next\":true} for the next theme; {\"show\":{\"fps\":null}} to go back to what the file says. With several arguments the order is open, reset, play, drone, show, next, save, quit.";
+    "Change the running show. Put the settings to change in `show` and leave out the rest; everything else stays as it is. The change shows at once and lasts until the player quits, unless you also pass `save`. Examples: {\"show\":{\"fps\":90}}; {\"show\":{\"themes\":{\"coast/night\":{\"on\":false}}}}; {\"show\":{\"inputs\":{\"depth\":0.8}},\"over\":300}; {\"show\":{\"theme_change\":\"chance\"}}; {\"next\":true} for the next theme and {\"next\":\"coast\"} for that one; {\"show\":{\"fps\":null}} to go back to what the file says. With several arguments the order is open, reset, play, drone, show, next, save, quit.";
 
 constexpr string_view WHICH = "Only when several players run: which one, by its number or part of its folder.";
 
@@ -111,6 +111,8 @@ Json change_arguments() {
         {"player", taking("string", WHICH)},
     });
     for (const char* word : {"reset", "next", "save", "quit"}) all.members.emplace_back(word, taking("boolean", about_command(word)));
+    for (auto& [key, value] : all.members)
+        if (key == "next") value = object({{"type", list({text("boolean"), text("string")})}, {"description", text("true for the next theme, or the name of one from `found_themes` to bring in that one, even if it is off. It comes as soon as it is loaded.")}});
     return all;
 }
 
@@ -204,7 +206,10 @@ Json change_tool(Player& player, const Json& args) {
         change(player, s, *show, over);
         did.push_back("changed");
     }
-    if (wants(args, "next")) {
+    if (const Json* next = part(args, "next"); next && next->kind == Json::Kind::Text) {
+        bring(player, next->text);
+        did.push_back(next->text + " comes next, as soon as it is loaded");
+    } else if (wants(args, "next")) {
         tell(player, core::ask::Next{});
         did.push_back("the next theme comes as soon as it is loaded");
     }

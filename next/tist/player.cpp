@@ -100,6 +100,17 @@ void tell(Player& player, const Request& request) {
     if (const auto* e = std::get_if<core::reply::Error>(&reply)) fail(note_text(e->why));
 }
 
+void bring(Player& player, const string& theme) {
+    const Sight s = sight(player);
+    if (!contains(s.now.found_themes, theme)) throw unknown({"themes"}, theme, s.now.found_themes);
+    const Reply reply = player.ask(core::ask::Bring{theme});
+    const auto* e = std::get_if<core::reply::Error>(&reply);
+    if (!e) return;
+    // Its reader stops at the word.
+    if (e->why.text.find("a request") != string::npos) fail("this trance is older and cannot be told which theme comes next; next alone works");
+    fail(note_text(e->why));
+}
+
 Sight sight(Player& player) {
     Reply reply = player.ask(core::ask::Look{});
     if (const auto* e = std::get_if<core::reply::Error>(&reply)) fail(note_text(e->why));

@@ -33,6 +33,8 @@ std::optional<string> folder_of(std::uint32_t player);
 // Asks, and turns a refusal into Trouble.
 void tell(Player& player, const core::Request& request);
 Sight sight(Player& player);
+// Brings in the theme with this name next.
+void bring(Player& player, const string& theme);
 // What is on screen, as a PNG at most `side` pixels wide and high.
 std::vector<std::uint8_t> picture(Player& player, std::uint32_t side);
 

@@ -192,6 +192,10 @@ void Desk::carry_out(Who who, core::Request& request) {
             } else if constexpr (std::is_same_v<T, core::ask::Next>) {
                 lines_.stage.post(stage::Next{});
                 reply(who, ok);
+            } else if constexpr (std::is_same_v<T, core::ask::Bring>) {
+                if (std::find(facts_.themes.begin(), facts_.themes.end(), r.theme) == facts_.themes.end()) return reply(who, refusal("there is no theme called " + r.theme));
+                lines_.stage.post(stage::Bring{std::move(r.theme)});
+                reply(who, ok);
             } else if constexpr (std::is_same_v<T, core::ask::See>) {
                 photograph(who, 0, std::move(r.path));
             } else if constexpr (std::is_same_v<T, core::ask::Picture>) {

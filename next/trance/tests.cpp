@@ -177,6 +177,8 @@ struct Folder {
 // What the test and the threads of the player both reach.
 struct World {
     std::mutex mutex;
+    // The theme that was last asked for by name.
+    std::string brought;
     std::vector<Asked> asked;
     std::vector<std::pair<std::uint64_t, core::Reply>> answers;
     std::vector<TrayAsk> tray;
@@ -362,6 +364,7 @@ struct FakeContent final : Content {
         held = !f.id;
     }
     void next_themes() override {}
+    void bring_theme(const std::string& name) override { w.brought = name; }
     void turn(std::uint64_t) override { ++w.loops; }
     void frame(std::uint64_t ns) override { CHECK(!still || ns == 0); }
     void resize(Size) override {}

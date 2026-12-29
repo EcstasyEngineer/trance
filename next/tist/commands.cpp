@@ -220,6 +220,10 @@ Done obey(Player& player, const Strings& words, string_view line, bool json) {
         return {json ? in_json(core::reply::Source{source}) : or_newline(source)};
     }
     if (word == "drone") return {drone(player, rest, json)};
+    if (word == "next" && !rest.empty()) {
+        bring(player, rest);
+        return {json ? in_json(core::reply::Ok{}) : rest + " comes next, as soon as it is loaded\n"};
+    }
     if (word == "play" && !rest.empty()) return {play(player, rest, json)};
     if (const auto request = request_of(word, rest)) return {ask_for(player, *request, json)};
 

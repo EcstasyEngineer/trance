@@ -90,6 +90,10 @@ core::Reply Player::reply(const core::Request& request) {
         const string last = now.themes.back();
         const auto at = static_cast<size_t>(std::find(all.begin(), all.end(), last) - all.begin()) + 1;
         now.themes = {last, all[at % all.size()]};
+    } else if (const auto* bring = std::get_if<q::Bring>(&request)) {
+        if (old) return error("expected a request, but found text");
+        if (std::find(now.found_themes.begin(), now.found_themes.end(), bring->theme) == now.found_themes.end()) return error("there is no theme called " + bring->theme);
+        now.themes = {now.themes.back(), bring->theme};
     } else if (const auto* play = std::get_if<q::Play>(&request)) {
         lang::Error why;
         if (!play->source.empty() && !lang::read(play->source, why)) return r::Error{{.line = why.line, .col = why.col, .text = why.message}};

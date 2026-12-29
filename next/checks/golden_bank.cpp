@@ -609,6 +609,38 @@ void changing() {
         s.settle(b);
         good &= !b.hungry() && b.change_themes() == Turned::Changed;
         s.settle(b);
+        {
+            // One that is off, brought in by name: it comes next, stays for its turn, and does not come up again by itself.
+            auto c = a_bank();
+            Stage t;
+            c.apply(told({a_theme(1, 1, some_files(1, "1x1-*.png", 2)), a_theme(2, 0, some_files(2, "2x1-*.png", 2)), a_theme(3, 1, some_files(3, "3x1-*.png", 2))}));
+            t.settle(c);
+            bool brought = c.bring("theme 2") && !c.bring("theme 9") && c.change_themes() == Turned::Loading;
+            t.settle(c);
+            brought &= c.change_themes() == Turned::Changed && c.image(true).width == 2 && !c.bring("theme 2");
+            t.settle(c);
+            brought &= c.change_themes() == Turned::Changed && c.image(false).width == 2 && c.image(true).width != 2;
+            for (int i = 0; i < 12; ++i) {
+                t.settle(c);
+                brought &= c.change_themes() == Turned::Changed && c.image(true).width != 2 && c.image(false).width != 2;
+            }
+            holds("a theme brought in by name comes next although it is off, and once", brought && t.good);
+            // Beside only one that comes up by itself, which has to come back afterwards.
+            auto d = a_bank();
+            Stage u;
+            d.apply(told({a_theme(1, 1, some_files(1, "1x1-*.png", 2)), a_theme(2, 0, some_files(2, "2x1-*.png", 2))}));
+            u.settle(d);
+            brought = d.bring("theme 2");
+            u.settle(d);
+            brought &= d.change_themes() == Turned::Changed && d.image(true).width == 2;
+            for (int i = 0; i < 2; ++i) {
+                u.settle(d);
+                brought &= d.change_themes() == Turned::Changed;
+            }
+            u.settle(d);
+            brought &= d.change_themes() == Turned::Alone && d.image(false).width == 1 && d.image(true).width == 1;
+            holds("the only theme there is comes back after one that was brought in", brought && u.good);
+        }
         holds("asking for other themes says whether they are ready, still loading, or not there at all", good && b.image(true).width == 3 && s.good);
     }
 }

@@ -42,6 +42,9 @@ struct Play {
 };
 struct Release {};
 struct Next {};
+struct Bring {
+    std::string theme;
+};
 // Asks for a `Seen`.
 struct Look {
     std::uint64_t no = 0;
@@ -59,7 +62,7 @@ struct Hertz {
 };
 struct Quit {};
 }  // namespace stage
-using ToStage = std::variant<stage::Folder, stage::Found, stage::Refused, stage::Opened, stage::Play, stage::Release, stage::Next, stage::Look, stage::Picture,
+using ToStage = std::variant<stage::Folder, stage::Found, stage::Refused, stage::Opened, stage::Play, stage::Release, stage::Next, stage::Bring, stage::Look, stage::Picture,
                              stage::Hertz, stage::Quit>;
 
 // To the one that keeps the folder. The first five are answered, in turn, by `desk::Said`.
