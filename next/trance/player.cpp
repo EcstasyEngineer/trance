@@ -36,7 +36,6 @@ public:
         : setup_(setup), parts_(parts), lines_(lines), voice_(voice), figures_(figures), away_(setup.hidden) {}
 
     std::string perform() {
-        const Hurry hurry;
         std::string why;
         content_ = parts_.content({}, nullptr, why);
         if (!content_) return why;
@@ -443,6 +442,7 @@ private:
 }  // namespace
 
 std::string play(const Setup& setup, Parts& parts, Figures& figures) {
+    const Hurry hurry;
     Lines lines;
     if (setup.hidden) lines.curtain.fall();
     // It goes last, so that what plays has faded out.
