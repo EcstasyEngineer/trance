@@ -1,6 +1,5 @@
 #include "menu/window.h"
 
-#include <d2d1.h>
 #include <dwmapi.h>
 #include <imm.h>
 #include <windowsx.h>
@@ -17,6 +16,8 @@ namespace {
 constexpr UINT_PTR TIMER = 1;
 // How often to ask Windows for the front. It may say no while the window is being made.
 constexpr int TRIES = 12;
+// Milliseconds without a drawing until its memory is given back.
+constexpr std::uint64_t REST = 1500;
 
 Mods mods_now() { return {GetKeyState(VK_SHIFT) < 0, GetKeyState(VK_CONTROL) < 0, GetKeyState(VK_MENU) < 0}; }
 
@@ -60,7 +61,7 @@ Window::~Window() {
 
 bool Window::open(bool unseen) {
     unseen_ = unseen;
-    if (!texts_.ok() || FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory_.out()))) return false;
+    if (!texts_.ok() || !surface_.open(true)) return false;
     const HINSTANCE self = GetModuleHandleW(nullptr);
     WNDCLASSEXW c{.cbSize = sizeof c, .lpfnWndProc = proc, .hInstance = self, .hIcon = LoadIconW(self, MAKEINTRESOURCEW(1)), .hCursor = LoadCursorW(nullptr, IDC_ARROW), .lpszClassName = WINDOW_CLASS};
     RegisterClassExW(&c);
@@ -90,6 +91,7 @@ bool Window::open(bool unseen) {
 void Window::build() {
     RECT r{};
     GetClientRect(hwnd_, &r);
+    scene_.scale(scale_);
     scene_.build(static_cast<float>(r.right) / scale_, static_cast<float>(r.bottom) / scale_, [this](ui::View& v) { draw(m_, v); });
     const std::wstring title = !m_.remote ? L"trance menus" : m_.joined.empty() ? L"tist" : L"tist: " + wide(m_.joined);
     if (title != title_) SetWindowTextW(hwnd_, (title_ = title).c_str());
@@ -98,31 +100,49 @@ void Window::build() {
 
 void Window::redraw() {
     build();
-    InvalidateRect(hwnd_, nullptr, FALSE);
+    refresh();
 }
 
-void Window::paint(HDC to) {
+// Asks for a drawing once everything else has been read. One pixel is enough to be asked; what differs is found out then.
+void Window::refresh() {
+    if (std::exchange(stale_, true)) return;
+    const RECT one{0, 0, 1, 1};
+    InvalidateRect(hwnd_, &one, FALSE);
+}
+
+void Window::paint() {
     RECT r{};
     GetClientRect(hwnd_, &r);
-    if (r.right < 1 || r.bottom < 1) return;
-    const float dpi = scale_ * 96;
-    if (!target_) {
-        const D2D1_RENDER_TARGET_PROPERTIES how{D2D1_RENDER_TARGET_TYPE_SOFTWARE, {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE}, dpi, dpi};
-        if (FAILED(factory_->CreateDCRenderTarget(&how, target_.out()))) return;
+    std::vector<ui::Pixels> lost;
+    const HRGN region = CreateRectRgn(0, 0, 0, 0);
+    if (GetUpdateRgn(hwnd_, region, FALSE) > NULLREGION) {
+        std::vector<std::uint64_t> data(GetRegionData(region, 0, nullptr) / 8 + 1);
+        auto* all = reinterpret_cast<RGNDATA*>(data.data());
+        if (GetRegionData(region, static_cast<DWORD>(data.size() * 8), all)) {
+            const auto* one = reinterpret_cast<const RECT*>(all->Buffer);
+            for (DWORD i = 0; i < all->rdh.nCount; ++i) lost.push_back({one[i].left, one[i].top, one[i].right, one[i].bottom});
+        }
     }
-    if (FAILED(target_->BindDC(to, &r))) return;
-    target_->SetDpi(dpi, dpi);
-    target_->BeginDraw();
-    target_->SetTextRenderingParams(texts_.clear());
-    painter_.target(target_.get());
-    scene_.paint(painter_);
-    ++drawn_;
-    texts_.sweep();
-    if (target_->EndDraw() == D2DERR_RECREATE_TARGET) {
-        painter_.target(nullptr);
-        target_.reset();
-        InvalidateRect(hwnd_, nullptr, FALSE);
+    ValidateRect(hwnd_, nullptr);
+    if (std::exchange(stale_, false)) std::erase(lost, ui::Pixels{0, 0, 1, 1});
+    if (r.right > 0 && r.bottom > 0) {
+        const HDC dc = GetDC(hwnd_);
+        SetRectRgn(region, 0, 0, 0, 0);
+        surface_.draw(dc, scene_, {0, 0, r.right, r.bottom}, scale_, lost, region);
+        ReleaseDC(hwnd_, dc);
+        if (GetRgnBox(region, &r) > NULLREGION) InvalidateRgn(hwnd_, region, FALSE);
+        ++drawn_;
+        rest_at_ = clock_ms() + REST;
     }
+    DeleteObject(region);
+}
+
+// All of it, for whoever asks the window for a picture of itself.
+void Window::print(HDC to) {
+    RECT r{};
+    GetClientRect(hwnd_, &r);
+    ui::Surface all(texts_);
+    if (all.open(true)) all.draw(to, scene_, {0, 0, r.right, r.bottom}, scale_, {}, nullptr);
 }
 
 void Window::carry_out(std::vector<Act> acts) {
@@ -157,7 +177,13 @@ void Window::act(Act a) {
 void Window::event(const Event& e) {
     std::vector<Act> acts;
     const bool different = scene_.input(e, *this, acts);
-    if (acts.empty() && !different) return;
+    if (acts.empty()) {
+        // Only the page moved, or what is under the pointer is another.
+        if (!different) return;
+        scene_.settle();
+        refresh();
+        return;
+    }
     carry_out(std::move(acts));
     redraw();
 }
@@ -195,7 +221,11 @@ DWORD Window::tick() {
             SetForegroundWindow(hwnd_);
         }
     }
-    std::uint64_t next = std::min(settle_at_, next_ask_at(m_));
+    if (rest_at_ <= now) {
+        rest_at_ = UINT64_MAX;
+        surface_.rest();
+    }
+    std::uint64_t next = std::min({settle_at_, rest_at_, next_ask_at(m_)});
     if (m_.sent && !m_.slow) next = std::min(next, m_.sent_at + SLOW);
     if (follows) next = std::min(next, disk_at_ + DISK_EVERY);
     if (fronts_ > 0) next = std::min(next, now + 30);
@@ -264,16 +294,13 @@ LRESULT CALLBACK Window::proc(HWND hwnd, UINT what, WPARAM w, LPARAM l) {
 
 LRESULT Window::handle(UINT what, WPARAM w, LPARAM l) {
     switch (what) {
-        case WM_PAINT: {
-            PAINTSTRUCT p;
-            paint(BeginPaint(hwnd_, &p));
-            EndPaint(hwnd_, &p);
-            return 0;
-        }
+        case WM_PAINT: paint(); return 0;
         case WM_ERASEBKGND: return 1;
-        case WM_PRINTCLIENT: paint(reinterpret_cast<HDC>(w)); return 0;
+        case WM_PRINTCLIENT: print(reinterpret_cast<HDC>(w)); return 0;
         case WM_SIZE:
-            if (w != SIZE_MINIMIZED) redraw();
+            if (w == SIZE_MINIMIZED) return 0;
+            surface_.forget();
+            redraw();
             return 0;
         case WM_DPICHANGED: {
             scale_ = static_cast<float>(HIWORD(w)) / 96;

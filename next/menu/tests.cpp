@@ -10,6 +10,7 @@
 #include "json/check.h"
 #include "json/json.h"
 #include "menu/fake.h"
+#include "menu/surface.h"
 #include "menu/window.h"
 
 using namespace menu;
@@ -1065,6 +1066,77 @@ TEST("a field takes typing, keeps half a number, and gives way when it is left")
     CHECK(b.f.settings().words.say == std::vector<string>{"a b it"});
 }
 
+TEST("drawing only what changed gives the same picture as drawing all of it") {
+    for (const float scale : {1.0f, 1.25f, 1.5f, 2.0f}) {
+        Bench b(false, 60);
+        b.scene.scale(scale);
+        b.size(MIN_W, MIN_H);
+        const ui::Pixels all{0, 0, std::lround(MIN_W * scale), std::lround(MIN_H * scale)};
+        struct Canvas {
+            HDC dc = CreateCompatibleDC(nullptr);
+            std::uint32_t* bits = nullptr;
+            HGDIOBJ was;
+            Canvas(int w, int h) {
+                const BITMAPINFO info{.bmiHeader = {.biSize = sizeof(BITMAPINFOHEADER), .biWidth = w, .biHeight = -h, .biPlanes = 1, .biBitCount = 32}};
+                was = SelectObject(dc, CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, reinterpret_cast<void**>(&bits), nullptr, 0));
+            }
+            ~Canvas() {
+                DeleteObject(SelectObject(dc, was));
+                DeleteDC(dc);
+            }
+        } kept(all.r, all.b), fresh(all.r, all.b);
+        ui::Surface partial(b.texts), whole(b.texts);
+        CHECK(partial.open(true) && whole.open(true, true));
+        std::mt19937 random(static_cast<unsigned>(scale * 100));
+        const auto some = [&](float most) { return static_cast<float>(random() % 1000) / 1000 * most; };
+        int wrong = 0;
+        std::uint64_t steps = 0;
+        for (int i = 0; i < 260; ++i) {
+            switch (random() % 12) {
+                case 0: b.go(static_cast<Section>(random() % SECTIONS)); break;
+                case 1: b.key(VK_TAB); break;
+                case 2: b.act({.what = Do::Open, .group = Group::Pattern, .text = "drift"}); break;
+                case 3: b.type("a b\n"); break;
+                case 4:
+                    b.act({.what = Do::Set, .on = false, .edit = {.kind = EK::BedDb, .x = -60 + some(54)}});
+                    break;
+                case 5: pointer(b, EvK::Down, 220 + some(500), 60 + some(400)); break;
+                case 6: pointer(b, EvK::Up, some(MIN_W), some(MIN_H)); break;
+                case 7: b.act({.what = Do::ShowColour, .n = random() % 4}); break;
+                case 8: pointer(b, EvK::Move, some(MIN_W), some(MIN_H)); break;
+                default: b.event({.kind = EvK::Wheel, .x = 400, .y = 300, .dy = some(260) - 130}); break;
+            }
+            // Now and then something else has been over a part of the window.
+            std::vector<ui::Pixels> lost;
+            if (random() % 4 == 0) {
+                const int x = static_cast<int>(some(MIN_W * scale)), y = static_cast<int>(some(MIN_H * scale));
+                lost.push_back(ui::Pixels{x, y, x + 150, y + 90}.cut(all));
+                GdiFlush();
+                for (int v = lost[0].t; v < lost[0].b; ++v)
+                    for (int u = lost[0].l; u < lost[0].r; ++u) kept.bits[static_cast<size_t>(v) * static_cast<size_t>(all.r) + static_cast<size_t>(u)] = 0xFF00FF;
+            }
+            partial.draw(kept.dc, b.scene, all, scale, lost, nullptr);
+            whole.forget();
+            whole.draw(fresh.dc, b.scene, all, scale, {}, nullptr);
+            GdiFlush();
+            ++steps;
+            int most = 0;
+            size_t at = 0;
+            for (size_t p = 0; p < static_cast<size_t>(all.r) * static_cast<size_t>(all.b); ++p) {
+                const std::uint32_t x = kept.bits[p], y = fresh.bits[p];
+                if (((x ^ y) & 0xFFFFFF) == 0) continue;
+                for (int s = 0; s < 24; s += 8)
+                    if (const int d = std::abs(static_cast<int>(x >> s & 255) - static_cast<int>(y >> s & 255)); d > most) most = d, at = p;
+            }
+            // Letters stand on quarters of a pixel, and one that is just between two may take either: a shade at its edge. A whole pixel, or
+            // anything left behind, is far more.
+            if (most > 32 && ++wrong <= 3) std::printf("scale %.2f step %d: %d levels off at %zu,%zu\n", scale, i, most, at % static_cast<size_t>(all.r), at / static_cast<size_t>(all.r));
+        }
+        CHECK(wrong == 0);
+        CHECK(partial.drawn() * 2 < whole.drawn());
+    }
+}
+
 TEST("a key that is held down switches once") {
     Bench b(false, 0);
     b.key('M');
@@ -1107,10 +1179,16 @@ int wmain(int count, wchar_t** args) {
         fake::Player f = fake::sample(300);
         fake::Memory disk;
         fake::furnish(disk);
-        int closed = 0;
+        bool closed = false;
         Booth b({.remote = count > 2, .read = fake::read, .disk = &disk});
         b.show(true);
-        while (!closed) attend(b, f, closed, [&] { return closed > 0; });
+        while (!closed) {
+            WaitForSingleObject(b.asked(), INFINITE);
+            while (auto note = b.next()) {
+                if (note->question) b.answer(note->id, f.answer(*note->question));
+                else closed = true;
+            }
+        }
         return 0;
     }
     return check::run();

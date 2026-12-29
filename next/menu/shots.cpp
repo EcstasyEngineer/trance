@@ -8,6 +8,7 @@
 #include <tuple>
 
 #include "menu/fake.h"
+#include "menu/surface.h"
 
 namespace menu::fake {
 
@@ -26,8 +27,9 @@ bool save(Bench& b, const std::wstring& path, float scale) {
         target->BeginDraw();
         target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         target->SetTextRenderingParams(b.texts.plain());
-        p.target(target.get());
+        p.begin(scale);
         b.scene.paint(p);
+        p.play(p.take(), target.get(), {0, 0, static_cast<int>(w), static_cast<int>(h)});
         if (FAILED(target->EndDraw())) return false;
     }
     ui::Com<IWICStream> stream;
@@ -136,49 +138,40 @@ int shots(const std::wstring& folder) {
 }
 
 int bench() {
-    ui::Com<ID2D1Factory> factory;
-    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.out()))) return 1;
     LARGE_INTEGER f, a, z;
     QueryPerformanceFrequency(&f);
-    for (const auto& [w, h, scale] : {std::tuple{WIDTH, HEIGHT, 1.0f}, {WIDTH, HEIGHT, 1.5f}, {1920.0f, 1040.0f, 1.0f}, {1920.0f, 1040.0f, 2.0f}}) {
-        const RECT all{0, 0, static_cast<LONG>(w * scale), static_cast<LONG>(h * scale)};
+    const auto ms = [&] { return static_cast<double>(z.QuadPart - a.QuadPart) * 1000 / static_cast<double>(f.QuadPart); };
+    for (const auto& [w, h, scale] : {std::tuple{WIDTH, HEIGHT, 1.5f}, {2560.0f, 1400.0f, 1.5f}}) {
+        const ui::Pixels all{0, 0, static_cast<int>(w * scale), static_cast<int>(h * scale)};
         const HDC screen = GetDC(nullptr), dc = CreateCompatibleDC(screen);
-        const HBITMAP bitmap = CreateCompatibleBitmap(screen, all.right, all.bottom);
+        const HGDIOBJ was = SelectObject(dc, CreateCompatibleBitmap(screen, all.r, all.b));
         ReleaseDC(nullptr, screen);
-        const HGDIOBJ was = SelectObject(dc, bitmap);
-        for (const auto type : {D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_TYPE_HARDWARE}) {
-            ui::Com<ID2D1DCRenderTarget> target;
-            const D2D1_RENDER_TARGET_PROPERTIES how{type, {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE}, 96 * scale, 96 * scale};
-            if (FAILED(factory->CreateDCRenderTarget(&how, target.out()))) continue;
-            Bench b(false, 300);
-            b.size(w, h);
-            ui::Painter p(b.texts);
-            for (const Section s : {Section::Now, Section::Themes, Section::Show}) {
-                b.go(s);
-                double say = 0, draws = 0, worst = 0;
-                constexpr int N = 40;
-                for (int i = -5; i < N; ++i) {
-                    QueryPerformanceCounter(&a);
-                    b.scene.build(w, h, [&](ui::View& v) { draw(b.m, v); });
-                    QueryPerformanceCounter(&z);
-                    if (i >= 0) say += static_cast<double>(z.QuadPart - a.QuadPart) * 1000 / static_cast<double>(f.QuadPart);
-                    a = z;
-                    target->BindDC(dc, &all);
-                    target->BeginDraw();
-                    target->SetTextRenderingParams(b.texts.plain());
-                    p.target(target.get());
-                    b.scene.paint(p);
-                    target->EndDraw();
-                    b.texts.sweep();
-                    QueryPerformanceCounter(&z);
-                    const double ms = static_cast<double>(z.QuadPart - a.QuadPart) * 1000 / static_cast<double>(f.QuadPart);
-                    if (i >= 0) draws += ms, worst = std::max(worst, ms);
-                }
-                std::printf("%5ld x %4ld %s page %d: said in %.2f ms, drawn in %.2f ms, at most %.2f\n", all.right, all.bottom, type == D2D1_RENDER_TARGET_TYPE_SOFTWARE ? "processor" : "card     ", static_cast<int>(s), say / N, draws / N, worst);
+        Bench b(false, 300);
+        b.scene.scale(scale);
+        b.size(w, h);
+        b.go(Section::Themes);
+        ui::Surface s(b.texts);
+        if (!s.open(true)) return 1;
+        const auto run = [&](const char* name, auto&& step) {
+            constexpr int N = 60;
+            double sum = 0, worst = 0;
+            const std::uint64_t before = s.drawn();
+            for (int i = -6; i < N; ++i) {
+                step(i);
+                QueryPerformanceCounter(&a);
+                s.draw(dc, b.scene, all, scale, {}, nullptr);
+                GdiFlush();
+                QueryPerformanceCounter(&z);
+                if (i >= 0) sum += ms(), worst = std::max(worst, ms());
             }
-        }
-        SelectObject(dc, was);
-        DeleteObject(bitmap);
+            std::printf("%5d x %4d %-16s %6.2f ms, at most %6.2f, %8.0f pixels\n", all.r, all.b, name, sum / N, worst, static_cast<double>(s.drawn() - before) / (N + 6));
+        };
+        run("a whole page", [&](int) { s.forget(); });
+        run("a wheel notch", [&](int i) { b.scene.scroll(i % 20 < 10 ? 24.0f : -24.0f), b.scene.settle(); });
+        b.scene.scroll(-1e6f), b.scene.settle();
+        run("a slider", [&](int i) { b.act({.what = Act::Do::Set, .on = false, .edit = {.kind = Edit::Kind::ThemeSeconds, .x = static_cast<float>(20 + (i + 6) % 40)}}); });
+        run("the pointer", [&](int i) { b.event({.kind = ui::Event::Kind::Move, .x = 60, .y = static_cast<float>(60 + 34 * ((i + 6) % 7))}); });
+        DeleteObject(SelectObject(dc, was));
         DeleteDC(dc);
     }
     return 0;

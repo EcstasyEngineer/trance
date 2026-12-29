@@ -167,7 +167,8 @@ struct Node {
 };
 
 struct Metrics {
-    float w = 0, h = 0;
+    // `base` is where the letters of the first line stand.
+    float w = 0, h = 0, base = 0;
 };
 
 // Texts, laid out once and kept while they are used.
@@ -212,28 +213,101 @@ struct Picture {
     const std::vector<std::uint8_t>* rgba = nullptr;
 };
 
+// Whole pixels, as Windows' RECT has them.
+struct Pixels {
+    int l = 0, t = 0, r = 0, b = 0;
+    bool empty() const { return l >= r || t >= b; }
+    Pixels cut(const Pixels& o) const;
+    Pixels with(const Pixels& o) const;
+    bool operator==(const Pixels&) const = default;
+};
+
+// Everything on a page as it is to be drawn, in order.
+struct Drawing {
+    struct Step {
+        enum class Kind : std::uint8_t { Fill, Stroke, Text, Picture } kind;
+        // `moves`: it is part of what scrolls.
+        bool wrap = false, cut = false, moves = false;
+        Font font;
+        Color color;
+        Rect at, clip;
+        float radius = 0, w = 0;
+        std::uint32_t text = 0, text_n = 0;
+        Picture picture;
+        // The pixels inside of `marks` that it covers wholly with `color`, if it does. For one with round corners that is all but them and
+        // its edges, given as what is left when `corner` pixels are taken off sideways or upright.
+        Pixels solid;
+        int corner = 0;
+        // Where it leaves a mark, and what it is: the same number means the same marks, but for how far the page is scrolled.
+        Pixels marks;
+        std::uint64_t what = 0;
+    };
+    std::vector<Step> steps;
+    std::string bytes;
+    // The part that scrolls: which it is, where, and how many pixels it is down.
+    Id page = 0;
+    Pixels view;
+    int down = 0;
+};
+// What has to be drawn to come from one drawing to the next, and by how many pixels the scrolled part can be moved up first.
+struct Change {
+    int up = 0;
+    std::vector<Pixels> parts;
+};
+Change change(const Drawing& from, const Drawing& to, const Pixels& all);
+
+// A part of a drawing, taken apart: plain rectangles, to be filled in this order, and then what is over them and has to be drawn.
+struct Pieces {
+    struct Plain {
+        Pixels at;
+        Color color;
+    };
+    std::vector<Plain> plain;
+    std::vector<Pixels> drawn;
+};
+void take_apart(const Drawing& d, const Pixels& part, Pieces& into);
+
+// Notes down what is drawn, and then draws all of it or a part.
 class Painter {
 public:
     explicit Painter(Texts& texts);
     ~Painter();
     Painter(const Painter&) = delete;
-    void target(ID2D1RenderTarget* to);
+
+    void begin(float scale);
     void fill(const Rect& r, float radius, Color c);
     void stroke(const Rect& r, float radius, float w, Color c);
     // The line of text stands in the middle of `r`; with `wrap` it begins at its top and goes on for as many lines as it takes.
     void text(std::string_view s, const Font& font, const Rect& r, Color c, bool wrap = false, bool cut = true);
     void picture(const Picture& p, const Rect& r);
-    void push(const Rect& clip);
+    // What follows shows only inside of `clip`, until the `pop`. With `page` it is the part that scrolls, `down` points down.
+    void push(const Rect& clip, Id page = 0, float down = 0);
     void pop();
+    Drawing take() { return std::move(d_); }
+
+    // Forgets what belongs to a target. Call it when that is gone.
+    void drop();
+    // Draws what shows in `part`, where it is, between BeginDraw and EndDraw.
+    void play(const Drawing& d, ID2D1RenderTarget* to, const Pixels& part);
     Texts& texts;
 
 private:
     void ink(Color c);
-    float snap(float x) const;
+    Rect settled(const Rect& r) const;
+    void add(Drawing::Step s, const Rect& marks);
+    void draw(const Drawing& d, const Drawing::Step& s);
+    struct Clip {
+        Rect own, all;
+        bool page;
+    };
+    Drawing d_;
+    std::vector<Clip> clips_;
+    float scale_ = 1, down_ = 0;
+    bool moves_ = false;
     ID2D1RenderTarget* to_ = nullptr;
-    float scale_ = 1;
     Com<ID2D1SolidColorBrush> brush_;
-    std::map<std::uint64_t, std::pair<Com<ID2D1Bitmap>, bool>> pictures_;
+    std::map<std::uint64_t, std::pair<Com<ID2D1Bitmap>, unsigned>> pictures_;
+    unsigned turn_ = 0;
 };
 
 struct Clipboard {
@@ -314,6 +388,9 @@ public:
 
     // Says and lays out everything anew.
     void build(float w, float h, const std::function<void(View&)>& page);
+    // Lays out heights again, after scrolling. Whatever is scrolled goes down by whole pixels of this size.
+    void settle();
+    void scale(float s) { scale_ = s; }
     void paint(Painter& p);
     // What comes of an event. True when something looks different although nobody did anything.
     bool input(const Event& e, Clipboard& clips, std::vector<Act>& acts);
@@ -391,7 +468,7 @@ private:
     void paint_slider(Painter& p, const Node& n);
 
     Texts& texts_;
-    float w_ = 0, h_ = 0;
+    float w_ = 0, h_ = 0, scale_ = 1;
     std::vector<Node> nodes_;
     std::vector<std::uint32_t> open_;
     std::string bytes_;
