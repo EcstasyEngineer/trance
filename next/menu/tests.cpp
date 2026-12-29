@@ -1085,8 +1085,7 @@ TEST("drawing only what changed gives the same picture as drawing all of it") {
                 DeleteDC(dc);
             }
         } kept(all.r, all.b), fresh(all.r, all.b);
-        ui::Surface partial(b.texts), whole(b.texts);
-        CHECK(partial.open(true) && whole.open(true, true));
+        ui::Surface partial(b.texts), whole(b.texts, true);
         std::mt19937 random(static_cast<unsigned>(scale * 100));
         const auto some = [&](float most) { return static_cast<float>(random() % 1000) / 1000 * most; };
         int wrong = 0;
@@ -1128,9 +1127,8 @@ TEST("drawing only what changed gives the same picture as drawing all of it") {
                 for (int s = 0; s < 24; s += 8)
                     if (const int d = std::abs(static_cast<int>(x >> s & 255) - static_cast<int>(y >> s & 255)); d > most) most = d, at = p;
             }
-            // Letters stand on quarters of a pixel, and one that is just between two may take either: a shade at its edge. A whole pixel, or
-            // anything left behind, is far more.
-            if (most > 32 && ++wrong <= 3) std::printf("scale %.2f step %d: %d levels off at %zu,%zu\n", scale, i, most, at % static_cast<size_t>(all.r), at / static_cast<size_t>(all.r));
+            // Scrolling may round one smoothed edge the other way.
+            if (most > 1 && ++wrong <= 3) std::printf("scale %.2f step %d: %d levels off at %zu,%zu\n", scale, i, most, at % static_cast<size_t>(all.r), at / static_cast<size_t>(all.r));
         }
         CHECK(wrong == 0);
         CHECK(partial.drawn() * 2 < whole.drawn());

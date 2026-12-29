@@ -1,7 +1,8 @@
-// A small toolkit on Direct2D and DirectWrite. The whole page is said again whenever something changed: rows, columns, stacks and one
+// A small toolkit on DirectWrite. The whole page is said again whenever something changed: rows, columns, stacks and one
 // scrolled column hold texts, buttons, fields and a few drawn controls. Points are 1/96 inch; the target's scale does the rest.
 #pragma once
 
+#include <array>
 #include <functional>
 #include <map>
 #include <string>
@@ -11,14 +12,11 @@
 
 #include "menu/act.h"
 
-struct ID2D1RenderTarget;
-struct ID2D1SolidColorBrush;
-struct ID2D1Bitmap;
 struct IDWriteFactory;
 struct IDWriteFontCollection;
 struct IDWriteTextFormat;
 struct IDWriteTextLayout;
-struct IDWriteRenderingParams;
+struct IDWriteFontFace;
 
 namespace menu::ui {
 
@@ -184,22 +182,42 @@ public:
     float x_of(std::string_view text, const Font& font, size_t at);
     size_t at_x(std::string_view text, const Font& font, float x);
     float cell();
-    // How letters are smoothed: for pictures, and for a window the way the person set it in Windows.
-    IDWriteRenderingParams* plain() const { return plain_.get(); }
-    IDWriteRenderingParams* clear();
+    // One letter of a laid out text: where it stands from the text's corner, in points.
+    struct Letter {
+        std::uint16_t face = 0, index = 0;
+        float em = 0, x = 0, y = 0;
+    };
+    const std::vector<Letter>& letters(std::string_view text, const Font& font, float width, bool cut);
+    // How much a letter covers of the pixels around its place, once or, when smoothed for a screen, for red, green and blue.
+    struct Mask {
+        int x = 0, y = 0, w = 0, h = 0;
+        std::vector<std::uint8_t> cover;
+    };
+    const Mask& mask(const Letter& l, float scale, int quarter, bool clear);
+    // How strongly a letter of this much red, green or blue is drawn, by how much it covers.
+    using Strength = std::array<std::uint8_t, 256>;
+    const Strength& strength(int channel, bool clear);
+    // As the person set it in Windows.
+    float gamma();
     // Forgets what was not used since the last time.
     void sweep();
 
 private:
     struct Laid {
         Com<IDWriteTextLayout> layout;
+        std::vector<Letter> letters;
+        bool spelled = false;
         Metrics size;
         unsigned used = 0;
     };
     Laid& laid(std::string_view text, const Font& font, float width, bool cut);
     Com<IDWriteFactory> factory_;
     Com<IDWriteFontCollection> variable_;
-    Com<IDWriteRenderingParams> plain_, clear_;
+    std::vector<Com<IDWriteFontFace>> faces_;
+    std::unordered_map<std::uint64_t, Mask> masks_;
+    std::map<int, Strength> strengths_;
+    float gamma_ = 0;
+    bool blue_first_ = false;
     std::map<std::uint32_t, Com<IDWriteTextFormat>> formats_;
     std::unordered_map<std::string, Laid> laid_;
     unsigned turn_ = 0;
@@ -233,6 +251,8 @@ struct Drawing {
         Rect at, clip;
         float radius = 0, w = 0;
         std::uint32_t text = 0, text_n = 0;
+        // Of a text; kept as long as the text itself.
+        const std::vector<Texts::Letter>* letters = nullptr;
         Picture picture;
         // The pixels inside of `marks` that it covers wholly with `color`, if it does. For one with round corners that is all but them and
         // its edges, given as what is left when `corner` pixels are taken off sideways or upright.
@@ -265,9 +285,19 @@ struct Pieces {
     std::vector<Plain> plain;
     std::vector<Pixels> drawn;
 };
+// Whether the part is covered wholly by a step that is one plain colour there.
+bool covers(const Drawing::Step& s, const Pixels& part);
 void take_apart(const Drawing& d, const Pixels& part, Pieces& into);
 
-// Notes down what is drawn, and then draws all of it or a part.
+// Memory for a part of a page, row after row, as blue, green, red and nothing.
+struct Canvas {
+    std::uint32_t* bits;
+    Pixels part;
+};
+// Draws what shows in the canvas. With `clear` letters are smoothed as Windows is set.
+void ink(const Drawing& d, Texts& texts, const Canvas& to, float scale, bool clear);
+
+// Notes down what is drawn.
 class Painter {
 public:
     explicit Painter(Texts& texts);
@@ -285,17 +315,11 @@ public:
     void pop();
     Drawing take() { return std::move(d_); }
 
-    // Forgets what belongs to a target. Call it when that is gone.
-    void drop();
-    // Draws what shows in `part`, where it is, between BeginDraw and EndDraw.
-    void play(const Drawing& d, ID2D1RenderTarget* to, const Pixels& part);
     Texts& texts;
 
 private:
-    void ink(Color c);
     Rect settled(const Rect& r) const;
     void add(Drawing::Step s, const Rect& marks);
-    void draw(const Drawing& d, const Drawing::Step& s);
     struct Clip {
         Rect own, all;
         bool page;
@@ -304,10 +328,6 @@ private:
     std::vector<Clip> clips_;
     float scale_ = 1, down_ = 0;
     bool moves_ = false;
-    ID2D1RenderTarget* to_ = nullptr;
-    Com<ID2D1SolidColorBrush> brush_;
-    std::map<std::uint64_t, std::pair<Com<ID2D1Bitmap>, unsigned>> pictures_;
-    unsigned turn_ = 0;
 };
 
 struct Clipboard {

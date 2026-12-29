@@ -1,6 +1,5 @@
 // Pictures of every page at two window sizes, drawn without a window. The same as blood/menu/shots, to be laid beside them.
 #include <Windows.h>
-#include <d2d1.h>
 #include <wincodec.h>
 
 #include <algorithm>
@@ -15,23 +14,14 @@ namespace menu::fake {
 bool save(Bench& b, const std::wstring& path, float scale) {
     ui::Com<IWICImagingFactory> wic;
     ui::Com<IWICBitmap> bitmap;
-    ui::Com<ID2D1Factory> factory;
-    ui::Com<ID2D1RenderTarget> target;
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(wic.out())))) return false;
     const UINT w = static_cast<UINT>(b.w * scale), h = static_cast<UINT>(b.h * scale);
-    if (FAILED(wic->CreateBitmap(w, h, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, bitmap.out())) || FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory.out()))) return false;
-    const D2D1_RENDER_TARGET_PROPERTIES how{D2D1_RENDER_TARGET_TYPE_SOFTWARE, {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED}, 96 * scale, 96 * scale};
-    if (FAILED(factory->CreateWicBitmapRenderTarget(bitmap.get(), how, target.out()))) return false;
-    {
-        ui::Painter p(b.texts);
-        target->BeginDraw();
-        target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-        target->SetTextRenderingParams(b.texts.plain());
-        p.begin(scale);
-        b.scene.paint(p);
-        p.play(p.take(), target.get(), {0, 0, static_cast<int>(w), static_cast<int>(h)});
-        if (FAILED(target->EndDraw())) return false;
-    }
+    ui::Painter p(b.texts);
+    p.begin(scale);
+    b.scene.paint(p);
+    std::vector<std::uint32_t> bits(size_t{w} * h);
+    ink(p.take(), b.texts, {bits.data(), {0, 0, static_cast<int>(w), static_cast<int>(h)}}, scale, false);
+    if (FAILED(wic->CreateBitmapFromMemory(w, h, GUID_WICPixelFormat32bppBGR, w * 4, w * h * 4, reinterpret_cast<BYTE*>(bits.data()), bitmap.out()))) return false;
     ui::Com<IWICStream> stream;
     ui::Com<IWICBitmapEncoder> png;
     ui::Com<IWICBitmapFrameEncode> frame;
@@ -151,7 +141,6 @@ int bench() {
         b.size(w, h);
         b.go(Section::Themes);
         ui::Surface s(b.texts);
-        if (!s.open(true)) return 1;
         const auto run = [&](const char* name, auto&& step) {
             constexpr int N = 60;
             double sum = 0, worst = 0;
