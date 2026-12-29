@@ -7,6 +7,7 @@
 #include <optional>
 
 #include "menu/model.h"
+#include "menu/reel.h"
 #include "menu/surface.h"
 
 namespace menu {
@@ -18,7 +19,7 @@ inline constexpr const wchar_t* WINDOW_CLASS = L"trance_menu";
 class Window : public ui::Clipboard {
 public:
     // `ask` takes a question to the player; `m` stays its owner's, with everything the menus remember.
-    Window(Model& m, show::Disk& disk, Reads read, std::function<void(const Ask&)> ask);
+    Window(Model& m, show::Disk& disk, const Options& options, std::function<void(const Ask&)> ask);
     ~Window();
     Window(const Window&) = delete;
     // False when Windows gives no window or nothing to draw it with.
@@ -49,6 +50,7 @@ private:
     void paint();
     void print(HDC to);
     void pointer(ui::Event::Kind kind, LPARAM l);
+    void look_closer();
     std::string get() override;
     void put(const std::string& text) override;
 
@@ -75,6 +77,11 @@ private:
     // There is something new to draw; and when it is long enough ago to give back what drawing needs.
     bool stale_ = false;
     std::uint64_t rest_at_ = UINT64_MAX;
+    // What the pointer rests on, and when it has done so long enough to show it.
+    std::string peek_;
+    std::uint64_t peek_at_ = UINT64_MAX;
+    std::string clip_;
+    Reel reel_;
     Reader* reader_ = nullptr;
 };
 

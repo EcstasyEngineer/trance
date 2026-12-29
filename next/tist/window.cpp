@@ -2,6 +2,7 @@
 
 #include "menu/menu.h"
 #include "tist/link.h"
+#include "trance/moving.h"
 #include "trance/still.h"
 
 namespace tist {
@@ -31,7 +32,7 @@ menu::Answer answer_of(Answer& a, bool left) {
 }  // namespace
 
 int show_menus() {
-    menu::Booth menus({.remote = true, .read = trance::still});
+    menu::Booth menus({.remote = true, .read = trance::still, .plays = trance::Moving::open});
     Link link(book());
     if (!menus.show(true)) return 1;
     std::uint64_t asked = 0;

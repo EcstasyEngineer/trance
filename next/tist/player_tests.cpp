@@ -5,6 +5,8 @@
 #include "tist/mcp.h"
 #include "tist/stand_in.h"
 #include "tist/tests.h"
+#include "trance/moving.h"
+#include "trance/tiny_webm.h"
 
 using namespace tist;
 
@@ -252,4 +254,23 @@ TEST("computers known, found and moved are one list") {
     CHECK((places(all_seats({{"On this computer", "#12", "", "", false}}, known, near_ones, {"192.168.1.5", "ATTIC"})) == Strings{"#12", "192.168.1.77"}));
     CHECK(with_one(known, {"Attic", "10.0.0.2", "C"}).size() == 2);
     CHECK(number_in("#12") == 12 && number_in("12") == 0 && number_in("#x") == 0 && sentence("it broke") == "It broke." && sentence("").empty());
+}
+
+TEST("a clip moves in the menus' previews, round and round") {
+    const Folder f;
+    string why;
+    CHECK(write_file(f.path + "\\a.webm", {reinterpret_cast<const char*>(tiny_webm), sizeof tiny_webm}, why));
+    auto film = trance::Moving::open(f.path + "/a.webm", why);
+    CHECK(film);
+    std::vector<std::vector<std::uint8_t>> seen;
+    for (int i = 0; film && i < 5; ++i) {
+        menu::Still s;
+        float seconds = 0;
+        CHECK(film->next(s, seconds) && s.w == 18 && s.h == 10 && s.rgba.size() == 720 && s.rgba[3] == 255 && seconds > 0);
+        seen.push_back(std::move(s.rgba));
+    }
+    CHECK(seen.size() == 5 && seen[0] != seen[1] && seen[3] == seen[0] && seen[4] == seen[1]);
+    film.reset();
+    CHECK(DeleteFileW(wire::wide(f.path + "\\a.webm").c_str()));
+    CHECK(!trance::Moving::open(f.path + "/show.json", why) && !why.empty());
 }

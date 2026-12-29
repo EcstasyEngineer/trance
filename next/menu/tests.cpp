@@ -377,16 +377,20 @@ TEST("files are skipped by name, kinds by a pattern, and both can be taken back"
     CHECK(skip().back() == "*.webm");
     b.press(path(page(b), "skip", ui::Key("wild", 0)));
     CHECK(skip() == std::vector<string>{"IMG_10000.jpg", "*.webm"});
-    b.press(path(files, 1u, "row", "look"));
+    b.act({.what = Do::Peek, .text = b.m.files[1].name});
     CHECK(b.m.preview && b.m.preview->still.w == 480 && b.m.preview->still.h == 300 && b.m.preview->note.empty());
     const auto peek = [&](const char* file) {
         b.act({.what = Do::Peek, .text = file});
         return *b.m.preview;
     };
-    CHECK(peek("loop.gif").still.rgba.empty() && !b.m.preview->note.empty());
     CHECK(peek("words.txt").lines.starts_with("salt air"));
     CHECK(peek("not there.jpg").note.find("It cannot be read") != string::npos);
-    CHECK(peek("surf.webm").note.starts_with("A film."));
+    // A clip is played by the window, and its pictures come one by one.
+    CHECK(peek("surf.webm").still.rgba.empty() && b.m.clip == string(ROOT) + "coast/storm/surf.webm");
+    roll(b.m, {2, 1, std::vector<std::uint8_t>(8, 9), {}});
+    CHECK(b.m.preview->still.w == 2);
+    b.act({.what = Do::Peek});
+    CHECK(!b.m.preview && b.m.clip.empty());
     // A file that arrives while the page is open joins the list.
     b.disk.replace(string(ROOT) + "coast/storm/new.png", "x");
     CHECK(follow_disk(b.m, b.disk) && b.m.files.size() == 65);
@@ -725,6 +729,28 @@ TEST("a theme can be brought in now, whatever is on or only, and an older player
     CHECK(b.m.refused.starts_with("This trance is older") && b.m.now.themes.back() == "city");
 }
 
+TEST("a file is shown beside its row, whichever the pointer or the keyboard is on") {
+    Bench b(false, 0);
+    b.go(Section::Themes);
+    b.act(open(Group::Theme, "coast/storm"));
+    const Id files = path(page(b), "files"), box = path(0, "preview");
+    b.key(VK_NEXT);
+    for (const size_t i : {size_t{9}, size_t{17}, size_t{24}}) {
+        const ui::Rect row = b.find(path(files, i, "row"))->at;
+        pointer(b, EvK::Move, row.x + 200, row.y + 10);
+        CHECK(b.scene.pointed() == b.m.files[i].name);
+        b.act({.what = Do::Peek, .text = string(b.scene.pointed())});
+        const ui::Node* shown = b.find(box);
+        CHECK(shown && shown->at.y >= 52 && shown->at.bottom() <= b.h && shown->at.w > 200 && (shown->at.y >= row.bottom() || shown->at.bottom() <= row.y));
+        CHECK_LAYOUT(b);
+    }
+    pointer(b, EvK::Move, 300, 20);
+    CHECK(b.scene.pointed().empty());
+    b.scene.focus(path(files, 10u, "row", "use"), true);
+    b.key(VK_TAB);
+    CHECK(b.scene.pointed() == b.m.files[11].name);
+}
+
 TEST("a list of any length is one list, of which only what is near is there") {
     Bench b(false, 0);
     for (int i = 0; i < 11'000; ++i) b.disk.replace(string(ROOT) + "coast/night/" + std::to_string(100'000 + i) + ".jpg", "PIC 640 400");
@@ -998,7 +1024,7 @@ TEST("the window types into the editor, resizes the page, and rests without draw
     fake::furnish(disk);
     Model m;
     std::vector<Ask> asks;
-    Window w(m, disk, fake::read, [&](const Ask& a) { asks.push_back(a); });
+    Window w(m, disk, {.read = fake::read, .plays = fake::plays}, [&](const Ask& a) { asks.push_back(a); });
     if (!w.open(true)) {
         std::puts("no window here, so it was not tested");
         return;
@@ -1041,6 +1067,51 @@ TEST("the window types into the editor, resizes the page, and rests without draw
     CHECK(!w.closed() && m.draft->leaving == Exit::Shut);
     SendMessageW(w.hwnd(), WM_CLOSE, 0, 0);
     CHECK(w.closed());
+}
+
+TEST("resting on a clip plays it beside its row, and moving on stops that") {
+    fake::Player f = fake::sample(0);
+    fake::Memory disk;
+    fake::furnish(disk);
+    Model m;
+    std::vector<Ask> asks;
+    Window w(m, disk, {.read = fake::read, .plays = fake::plays}, [&](const Ask& a) { asks.push_back(a); });
+    if (!w.open(true)) return;
+    const auto turns = [&](int ms) {
+        for (const std::uint64_t end = clock_ms() + static_cast<std::uint64_t>(ms); clock_ms() < end;) {
+            w.tick();
+            for (const Ask& a : std::exchange(asks, {})) w.take(f.answer(question_of(a)));
+            MSG msg;
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+            Sleep(1);
+        }
+    };
+    turns(50);
+    w.act({.what = Do::Go, .section = Section::Themes});
+    w.act(open(Group::Theme, "coast/storm"));
+    const auto on = [&](string_view file) {
+        const auto at = static_cast<size_t>(std::find_if(m.files.begin(), m.files.end(), [&](const File& x) { return x.name == file; }) - m.files.begin());
+        const Id row = path(page_id(m), "files", at, "row");
+        w.act({.what = Do::Scroll, .pt = -1e9f});
+        w.act({.what = Do::Scroll, .pt = static_cast<float>(at) * 27});
+        const ui::Rect r = w.scene().find(row)->at;
+        w.event({.kind = EvK::Move, .x = r.x + 200, .y = r.y + 10});
+    };
+    on("surf.webm");
+    turns(20);
+    CHECK(!m.preview);
+    turns(500);
+    CHECK(m.preview && m.preview->name == "surf.webm" && m.preview->still.w == 160 && m.preview->rev > 5);
+    // The same with one that cannot be opened, and nothing at all beside the rows.
+    on("loop.gif");
+    turns(300);
+    CHECK(m.preview && m.preview->name == "loop.gif" && m.preview->note == "It is damaged.");
+    w.event({.kind = EvK::Move, .x = 300, .y = 20});
+    turns(200);
+    CHECK(!m.preview && m.clip.empty());
+    const unsigned before = w.drawn();
+    turns(300);
+    CHECK(w.drawn() == before);
 }
 
 TEST("inside the player the menus live on a thread of their own, which costs nothing until they are wanted") {
@@ -1182,7 +1253,7 @@ TEST("drawing only what changed gives the same picture as drawing all of it") {
         int wrong = 0;
         std::uint64_t steps = 0;
         for (int i = 0; i < 260; ++i) {
-            switch (random() % 12) {
+            switch (random() % 15) {
                 case 0: b.go(static_cast<Section>(random() % SECTIONS)); break;
                 case 1: b.key(VK_TAB); break;
                 case 2: b.act({.what = Do::Open, .group = Group::Pattern, .text = "drift"}); break;
@@ -1192,6 +1263,12 @@ TEST("drawing only what changed gives the same picture as drawing all of it") {
                     break;
                 case 5: pointer(b, EvK::Down, 220 + some(500), 60 + some(400)); break;
                 case 6: pointer(b, EvK::Up, some(MIN_W), some(MIN_H)); break;
+                case 11:
+                    // A list with something shown over it, which has to stay in its place when the list moves.
+                    b.go(Section::Themes);
+                    if (b.m.theme.empty()) b.act(open(Group::Theme, "coast/storm"));
+                    b.act({.what = Do::Peek, .text = b.m.files[random() % 30].name});
+                    break;
                 case 7: b.act({.what = Do::ShowColour, .n = random() % 4}); break;
                 case 8: pointer(b, EvK::Move, some(MIN_W), some(MIN_H)); break;
                 default: b.event({.kind = EvK::Wheel, .x = 400, .y = 300, .dy = some(260) - 130}); break;

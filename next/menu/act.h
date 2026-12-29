@@ -30,7 +30,7 @@ struct Act {
         Reset,
         Next,        // brings in the next theme, or the one called `text`
         Open,        // the row `text` of `group`
-        Peek,        // at the file `text`
+        Peek,        // at the file `text`, or no more at any
         Type,        // `text` into `slot`
         Enter,       // Enter, or the button beside a field; for words `on` is false to add them to those that are said
         ShowColour,  // number `n`

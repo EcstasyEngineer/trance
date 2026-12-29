@@ -92,11 +92,22 @@ using Reads = Still (*)(std::span<const std::uint8_t> bytes, std::uint32_t side)
 // By Windows' own decoders. The part `media` knows more kinds.
 Still read_still(std::span<const std::uint8_t> bytes, std::uint32_t side);
 
+// A clip as it plays.
+struct Moving {
+    virtual ~Moving() = default;
+    // The next picture and how long it stays; after the last comes the first. False, and why, when there is none.
+    virtual bool next(Still& out, float& seconds) = 0;
+};
+// Opens one, or says why not. Called on a thread of its own.
+using Plays = std::unique_ptr<Moving> (*)(const std::string& path, std::string& why);
+
 struct Options {
     bool remote = false;
     // For tests: a window that never appears.
     bool unseen = false;
     Reads read = read_still;
+    // None: clips have no preview.
+    Plays plays = nullptr;
     // The show's folder, as far as the menus read and write it themselves. None: the disk of this computer.
     show::Disk* disk = nullptr;
 };

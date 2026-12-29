@@ -52,6 +52,9 @@ void furnish(Memory& disk);
 // Reads what `furnish` calls pictures, and what the player calls one of its screen.
 Still read(std::span<const std::uint8_t> bytes, std::uint32_t side);
 
+// A clip of three pictures, each of one shade.
+std::unique_ptr<Moving> plays(const std::string& path, std::string& why);
+
 // The menus with a made-up player and no window.
 struct Bench final : ui::Clipboard {
     Model m;

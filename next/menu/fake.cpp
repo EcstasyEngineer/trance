@@ -174,6 +174,20 @@ Still read(std::span<const std::uint8_t> bytes, std::uint32_t side) {
     return s;
 }
 
+std::unique_ptr<Moving> plays(const string& path, string& why) {
+    struct Three final : Moving {
+        int n = 0;
+        bool next(Still& out, float& seconds) override {
+            out = {160, 90, std::vector<std::uint8_t>(size_t{4} * 160 * 90, static_cast<std::uint8_t>(80 + 60 * (n++ % 3))), {}};
+            seconds = 0.05f;
+            return true;
+        }
+    };
+    if (path.ends_with(".webm")) return std::make_unique<Three>();
+    why = "It is damaged.";
+    return nullptr;
+}
+
 Bench::Bench(bool remote, size_t extra) : f(sample(extra)) {
     furnish(disk);
     m.remote = remote;

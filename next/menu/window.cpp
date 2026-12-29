@@ -14,6 +14,9 @@ using ui::Event;
 namespace {
 
 constexpr UINT_PTR TIMER = 1;
+constexpr UINT ROLLED = WM_APP + 1;
+// Milliseconds that the pointer rests on a file before it is shown: the first, and the next while one is shown already.
+constexpr std::uint64_t REST_FIRST = 180, REST_NEXT = 60;
 // How often to ask Windows for the front. It may say no while the window is being made.
 constexpr int TRIES = 12;
 // Milliseconds without a drawing until its memory is given back.
@@ -49,7 +52,8 @@ bool set_above(HWND hwnd, bool on) {
     return is_above(hwnd) == on;
 }
 
-Window::Window(Model& m, show::Disk& disk, Reads read, std::function<void(const Ask&)> ask) : m_(m), disk_(disk), read_(read), ask_(std::move(ask)) {}
+Window::Window(Model& m, show::Disk& disk, const Options& options, std::function<void(const Ask&)> ask)
+    : m_(m), disk_(disk), read_(options.read), ask_(std::move(ask)), reel_(options.plays, [this] { PostMessageW(hwnd_, ROLLED, 0, 0); }) {}
 
 Window::~Window() {
     if (reader_) drop_reader(std::exchange(reader_, nullptr));
@@ -174,19 +178,29 @@ void Window::act(Act a) {
     redraw();
 }
 
+// Shows more of what the pointer or the keyboard is on, once it has stayed there.
+void Window::look_closer() {
+    const std::string_view now = scene_.pointed();
+    if (now == peek_) return;
+    peek_ = now;
+    peek_at_ = clock_ms() + (now.empty() || m_.preview ? REST_NEXT : REST_FIRST);
+}
+
 void Window::event(const Event& e) {
     std::vector<Act> acts;
     const bool different = scene_.input(e, *this, acts);
     if (acts.empty()) {
         // Only the page moved, or what is under the pointer is another.
-        if (!different) return;
+        if (!different) return look_closer();
         scene_.settle();
         if (!scene_.covered()) build();
         refresh();
+        look_closer();
         return;
     }
     carry_out(std::move(acts));
     redraw();
+    look_closer();
 }
 
 void Window::take(Answer answer) {
@@ -205,6 +219,12 @@ DWORD Window::tick() {
         carry_out({{.what = Act::Do::Settle, .n = settle_}});
         different = true;
     }
+    if (peek_at_ <= now) {
+        peek_at_ = UINT64_MAX;
+        carry_out({{.what = Act::Do::Peek, .text = m_.theme.empty() ? "" : peek_}});
+        different = true;
+    }
+    if (clip_ != m_.clip) reel_.play(clip_ = m_.clip);
     const bool follows = (m_.section == Section::Themes && !m_.theme.empty()) || m_.draft;
     if (follows && disk_at_ + DISK_EVERY <= now) {
         disk_at_ = now;
@@ -226,7 +246,7 @@ DWORD Window::tick() {
         rest_at_ = UINT64_MAX;
         surface_.rest();
     }
-    std::uint64_t next = std::min({settle_at_, rest_at_, next_ask_at(m_)});
+    std::uint64_t next = std::min({settle_at_, rest_at_, peek_at_, next_ask_at(m_)});
     if (m_.sent && !m_.slow) next = std::min(next, m_.sent_at + SLOW);
     if (follows) next = std::min(next, disk_at_ + DISK_EVERY);
     if (fronts_ > 0) next = std::min(next, now + 30);
@@ -374,6 +394,12 @@ LRESULT Window::handle(UINT what, WPARAM w, LPARAM l) {
             }
             break;
         }
+        case ROLLED:
+            if (auto still = reel_.take(); still && clip_ == m_.clip) {
+                roll(m_, std::move(*still));
+                redraw();
+            }
+            return 0;
         case WM_CLOSE: act({.what = Act::Do::Shut}); return 0;
         case WM_GETOBJECT:
             // Only screen readers ask, so nothing of theirs is loaded before.

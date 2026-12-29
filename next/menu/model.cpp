@@ -63,6 +63,7 @@ void close_theme(Model& m) {
     m.files.clear();
     m.files_trouble.clear();
     m.preview.reset();
+    m.clip.clear();
 }
 
 void lose(Model& m) {
@@ -349,7 +350,11 @@ void on(Model& m, Act act, Wishes& w) {
                 m.chores.push_back({Chore::Kind::ReadPattern});
             }
             break;
-        case Do::Peek: m.chores.push_back({Chore::Kind::Peek, std::move(act.text)}); break;
+        case Do::Peek:
+            m.clip.clear();
+            if (act.text.empty()) m.preview.reset();
+            else m.chores.push_back({Chore::Kind::Peek, std::move(act.text)});
+            break;
         case Do::Type: typed(m, act.slot, act.text); break;
         case Do::Enter: entered(m, act.slot, act.on); break;
         case Do::ShowColour:

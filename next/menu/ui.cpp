@@ -187,6 +187,20 @@ void View::rows(Key key, size_t n, float h, const std::function<void(size_t)>& o
     s_.lists_.push_back({node, n, h, from, to});
 }
 
+void View::peeks(std::string_view name) {
+    const std::uint32_t at = s_.text(name);
+    Node& n = s_.nodes_[s_.open_.back()];
+    n.peek = at;
+    n.peek_n = static_cast<std::uint32_t>(name.size());
+}
+
+View::Scope View::beside(Key key, std::string_view name, const Box& box) {
+    begin(Kind::Col, key, box);
+    peeks(name);
+    s_.nodes_.back().floats = true;
+    return Scope(*this);
+}
+
 void View::key(std::uint32_t key, Mods mods, Act act) { s_.keys_.push_back({key, mods, s_.act(std::move(act))}); }
 
 float View::width() const { return s_.w_; }
@@ -252,11 +266,39 @@ void Scene::layout(const std::function<void(View&)>& page) {
     page(v);
     if (nodes_.empty()) return;
     for (size_t i = nodes_.size(); i-- > 0;) fit_width(nodes_[i]);
-    nodes_[0].at = {0, 0, w_, h_};
-    nodes_[0].clip = nodes_[0].at;
-    for (size_t i = 0; i < nodes_.size(); ++i) grow_width(i);
+    nodes_[0].at = nodes_[0].clip = {0, 0, w_, h_};
+    for (size_t i = 0; i < nodes_.size(); ++i) {
+        Node& n = nodes_[i];
+        if (n.floats) {
+            const Node* row = peeker(std::string_view(bytes_).substr(n.peek, n.peek_n));
+            n.at.w = std::min(n.nat_w, w_);
+            n.at.x = (row ? row->at.right() : w_) - n.at.w;
+            n.clip = nodes_[0].at;
+        }
+        grow_width(i);
+    }
     for (size_t i = nodes_.size(); i-- > 0;) fit_height(i);
     settle();
+}
+
+const Node* Scene::peeker(std::string_view name) const {
+    for (const Node& n : nodes_)
+        if (n.peek_n && !n.floats && std::string_view(bytes_).substr(n.peek, n.peek_n) == name) return &n;
+    return nullptr;
+}
+
+std::string_view Scene::pointed() const {
+    if (pulled_) return {};
+    const auto name = [&](const Node& n) { return std::string_view(bytes_).substr(n.peek, n.peek_n); };
+    if (by_key_) {
+        const Node* f = focused();
+        for (auto i = f ? static_cast<std::uint32_t>(f - nodes_.data()) : 0; i > 0; i = nodes_[i].parent)
+            if (nodes_[i].peek_n) return name(nodes_[i]);
+        return {};
+    }
+    for (const Node& n : nodes_)
+        if (n.peek_n && !n.floats && n.at.has(mouse_x_, mouse_y_) && n.clip.has(mouse_x_, mouse_y_)) return name(n);
+    return {};
 }
 
 bool Scene::covered() {
@@ -275,7 +317,23 @@ bool Scene::covered() {
 
 
 void Scene::settle() {
-    for (size_t i = 0; i < nodes_.size(); ++i) grow_height(i);
+    for (size_t i = 0; i < nodes_.size(); ++i) {
+        Node& n = nodes_[i];
+        if (n.floats) {
+            // Below its row, or above it where there is more room, but never far away for a row that is out of sight.
+            const Node* row = peeker(std::string_view(bytes_).substr(n.peek, n.peek_n));
+            const Node* page = find(scrolled_);
+            const float top = page ? page->at.y : 0;
+            n.at.h = n.nat_h;
+            n.at.y = -1e5f;
+            if (row && row->at.bottom() > top && row->at.y < h_) {
+                const float below = row->at.bottom() + 5, above = row->at.y - 5 - n.at.h;
+                n.at.y = below + n.at.h <= h_ - 4 || above < top ? std::min(below, h_ - 4 - n.at.h) : above;
+            }
+            n.top = n.at.y;
+        }
+        grow_height(i);
+    }
 }
 
 void Scene::fit_width(Node& n) {
@@ -780,6 +838,7 @@ bool Scene::input(const Event& e, Clipboard& clips, std::vector<Act>& acts) {
         return std::exchange(hover_, now) != now;
     };
     const Node* held = find(down_);
+    if (e.kind != Event::Kind::Cancel) by_key_ = e.kind == Event::Kind::Key || e.kind == Event::Kind::Text;
     switch (e.kind) {
         case Event::Kind::Out: {
             mouse_x_ = mouse_y_ = -1;

@@ -144,6 +144,8 @@ struct Model {
     std::vector<File> files;
     std::string files_trouble;
     std::optional<Preview> preview;
+    // The path of the clip in it, which plays.
+    std::string clip;
     Slot slot;
     std::string typed;
     // A slider is moving, so what the player says about it is already old.
@@ -200,6 +202,8 @@ bool overdue(Model& m, std::uint64_t now);
 
 std::string folder_of(const std::string& show, std::string_view theme);
 Preview preview_of(show::Disk& disk, Reads read, const std::string& folder, const std::string& name);
+// The next picture of the clip in the preview.
+void roll(Model& m, Still still);
 // Carries out what `on` could only ask of the disk. True when there was anything.
 bool do_chores(Model& m, show::Disk& disk, Reads read);
 // Follows the folder while something from it is open, so that files that come and go are seen here too.

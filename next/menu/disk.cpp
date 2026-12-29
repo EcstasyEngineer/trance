@@ -178,7 +178,8 @@ string folder_of(const string& show, string_view theme) {
 Preview preview_of(show::Disk& disk, Reads read, const string& folder, const string& name) {
     Preview p{.name = name};
     const show::Kind kind = show::kind_of(name);
-    if (kind == show::Kind::Clip && !show::same_name(string_view(name).substr(name.size() - 4), ".gif")) p.note = "A film. It has no preview here; it plays in the show.";
+    // It comes from a `Reel`.
+    if (kind == show::Kind::Clip) return p;
     if (kind == show::Kind::Font) p.note = "A font.";
     if (!p.note.empty() || kind >= show::Kind::Pattern) return p;
     string bytes;
@@ -205,6 +206,13 @@ Preview preview_of(show::Disk& disk, Reads read, const string& folder, const str
     return p;
 }
 
+void roll(Model& m, Still still) {
+    if (!m.preview || m.clip.empty()) return;
+    m.preview->note = still.why;
+    m.preview->still = std::move(still);
+    m.preview->rev = ++m.revs;
+}
+
 bool do_chores(Model& m, show::Disk& disk, Reads read) {
     if (m.chores.empty()) return false;
     for (const Chore& chore : std::exchange(m.chores, {})) {
@@ -213,6 +221,7 @@ bool do_chores(Model& m, show::Disk& disk, Reads read) {
             case Chore::Kind::Peek:
                 m.preview = preview_of(disk, read, folder_of(m.now.folder, m.theme), chore.file);
                 m.preview->rev = ++m.revs;
+                if (show::kind_of(chore.file) == show::Kind::Clip) m.clip = joined(folder_of(m.now.folder, m.theme), chore.file);
                 break;
             case Chore::Kind::ReadPattern:
                 if (m.draft) read_pattern(m, *m.draft, disk);

@@ -6,6 +6,7 @@
 #include "stage/screen.h"
 #include "stage/tray.h"
 #include "trance/let_go.h"
+#include "trance/moving.h"
 #include "trance/still.h"
 #include "wire/wire.h"
 #include "xr/headset.h"
@@ -321,7 +322,7 @@ public:
     void changed() override { booth_.changed(); }
 
 private:
-    menu::Booth booth_{{.read = still}};
+    menu::Booth booth_{{.read = still, .plays = Moving::open}};
     std::uint64_t asked_ = 0;
 };
 

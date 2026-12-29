@@ -253,6 +253,15 @@ Change change(const Drawing& from, const Drawing& to, const Pixels& all) {
         if (c.up != 0 && s.moves) m = Pixels{m.l, m.t - c.up, m.r, m.b - c.up}.cut(v);
         touch(m);
     }
+    // What lies over the page is moved with it, which it should not be.
+    if (c.up != 0) {
+        for (const Drawing::Step& s : from.steps) {
+            const Pixels m = s.marks.cut(v);
+            if (s.over && !m.empty()) touch(m), touch(Pixels{m.l, m.t - c.up, m.r, m.b - c.up}.cut(v));
+        }
+        for (const Drawing::Step& s : to.steps)
+            if (s.over) touch(s.marks.cut(v));
+    }
     // Few parts: two that are near each other are drawn as one.
     for (bool again = true; again;) {
         again = false;
@@ -379,6 +388,7 @@ void Painter::add(Drawing::Step s, const Rect& marks) {
     // The pixels it touches, and one more for what is smoothed at its edge.
     s.marks = {static_cast<int>(std::floor(m.x * scale_)) - 1, static_cast<int>(std::floor(m.y * scale_)) - 1, static_cast<int>(std::ceil(m.right() * scale_)) + 1, static_cast<int>(std::ceil(m.bottom() * scale_)) + 1};
     s.moves = moves_;
+    s.over = d_.page != 0 && !moves_;
     if (moves_) s.marks = s.marks.cut(d_.view);
     if (s.kind == Drawing::Step::Kind::Fill) {
         // Thin lines are whole pixels upright: see `draw`.

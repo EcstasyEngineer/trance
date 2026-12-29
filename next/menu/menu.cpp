@@ -102,7 +102,7 @@ void Booth::Shared::live() {
             WaitForSingleObject(told, 60);
         }
         {
-            Window window(m, disk, options.read, ask);
+            Window window(m, disk, options, ask);
             bool stop = false;
             // What has come, until there is no more.
             const auto read = [&] {

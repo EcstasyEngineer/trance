@@ -163,6 +163,10 @@ struct Node {
     double top = 0;
     Rect at, clip;
     bool leaf() const { return kind >= Kind::Text; }
+    // What there is to see of it while the pointer or the keyboard is on it.
+    std::uint32_t peek = 0, peek_n = 0;
+    // Over the page, beside the node with this peek.
+    bool floats = false;
     // Keys and presses can go to it.
     bool takes() const { return act >= 0 || kind == Kind::Field || kind == Kind::Slider || kind == Kind::Sheet; }
 };
@@ -248,7 +252,8 @@ struct Drawing {
     struct Step {
         enum class Kind : std::uint8_t { Fill, Stroke, Text, Picture } kind;
         // `moves`: it is part of what scrolls.
-        bool wrap = false, cut = false, moves = false;
+        // `over`: it lies over that.
+        bool wrap = false, cut = false, moves = false, over = false;
         Font font;
         Color color;
         Rect at, clip;
@@ -392,6 +397,10 @@ public:
     // `n` rows below each other, each `h` high, of which only those in sight or near it are said, and the one that has the keyboard. Lists
     // may have many thousands.
     void rows(Key key, size_t n, float h, const std::function<void(size_t)>& one);
+    // Names what the innermost open row shows more of while the pointer or the keyboard rests on it: see `Scene::pointed`.
+    void peeks(std::string_view name);
+    // A box over everything else, beside the row that `peeks` at `name`, as wide as it needs. Said after all the rest is closed.
+    [[nodiscard]] Scope beside(Key key, std::string_view name, const Box& box);
     // A key for the whole window, unless what has the keyboard wants it.
     void key(std::uint32_t key, Mods mods, Act act);
 
@@ -442,6 +451,8 @@ public:
     const std::vector<Node>& nodes() const { return nodes_; }
     // The scrolled column, how far it is down and how far it can go.
     double offset() const;
+    // What the pointer or the keyboard is on, whichever moved last, or nothing.
+    std::string_view pointed() const;
     // Where the scroll bar's handle is, or an empty one.
     Rect handle() const;
     float room() const { return room_; }
@@ -505,6 +516,7 @@ private:
     void move_focus(bool back);
     void layout(const std::function<void(View&)>& page);
     void pull(float y);
+    const Node* peeker(std::string_view name) const;
     // Which nodes the pointer is over, in one number.
     std::uint64_t hovered() const;
     void show_focused();
@@ -535,6 +547,8 @@ private:
     float mouse_x_ = -1, mouse_y_ = -1;
     std::uint64_t hover_ = 0;
     bool ring_ = false;
+    // The keyboard did something after the pointer did.
+    bool by_key_ = false;
     // The field that has the keyboard, as it is being edited.
     Sheet line_;
     Id line_of_ = 0;

@@ -727,36 +727,37 @@ void themes_page(View& v, const Model& m) {
 
 string_view media_word(show::Kind k) { return k == show::Kind::Picture ? "picture" : k == show::Kind::Clip ? "clip" : k == show::Kind::Font ? "font" : "words"; }
 
-// Names in real libraries are hashes and dates, so each row can show its picture.
+// Names in real libraries are hashes and dates, so each row shows its picture while the pointer rests on it.
 void file_row(View& v, const Model& m, const File& f, const std::vector<string>& skip) {
     const string* by = skipped_by(skip, f.name);
     const bool shown = m.preview && m.preview->name == f.name, kind_out = by && wild(*by);
     auto row = v.row("row", {.h = fixed(FILE_ROW - 1), .gap = 8, .align = Align::Center, .pad = Pad::xy(4, 0), .style = {.bg = shown ? LOOK.raised : Color{}, .hover = LOOK.raised, .radius = 6}});
+    v.peeks(f.name);
     std::vector<string> names;
     for (const string& x : skip)
         if (!by || !glob(x, f.name)) names.push_back(x);
     if (!by) names.push_back(f.name);
     chip(v, "use", by ? "Out" : "In", "Use " + f.name, 36, !by, !kind_out, set({.kind = EK::Skip, .name = m.theme, .names = std::move(names)}));
-    v.text("name", tail(f.name, static_cast<size_t>((v.width() - SIDE - 270) / 7.2f)), {12.5f}, by ? LOOK.faint : LOOK.text, FILL);
+    v.text("name", tail(f.name, static_cast<size_t>((v.width() - SIDE - 215) / 7.2f)), {12.5f}, by ? LOOK.faint : LOOK.text, FILL);
     if (kind_out) v.text("by", "by " + *by, {12}, LOOK.faint);
     v.text("kind", media_word(f.kind), {12}, LOOK.faint);
-    link(v, "look", "Look", "Look at " + f.name, 46, {.what = Do::Peek, .text = f.name});
 }
 
+// What the row under the pointer holds, over everything else. Clips move.
 void preview_box(View& v, const Model& m) {
-    if (!m.preview) return;
+    if (!m.preview || m.section != Section::Themes || m.theme.empty() || !m.gone.empty()) return;
     const Preview& p = *m.preview;
-    auto row = v.row("preview", {.gap = 14, .align = Align::Center, .pad = Pad::xy(12, 12), .style = {.bg = LOOK.side, .radius = 8}});
+    auto box = v.beside("preview", p.name, {.gap = 6, .align = Align::Center, .pad = Pad::xy(8, 8), .style = {.bg = LOOK.side, .border = LOOK.faint, .border_w = 1, .radius = 9}});
     const auto w = static_cast<float>(p.still.w), h = static_cast<float>(p.still.h);
     if (w > 0 && h > 0) {
-        // Fit the longer edge and never enlarge.
-        const float scale = std::min(240 / std::max(w, h), 1.0f);
+        // It fits above or below its row whatever that is, and is never larger than it is.
+        const float most = std::min((v.height() - 52) / 2 - 40, 300.0f), scale = std::min({300 / w, most / h, 1.0f});
         v.image("image", p.name, w * scale, h * scale, {p.rev, p.still.w, p.still.h, &p.still.rgba});
+    } else if (!m.clip.empty() && p.note.empty()) {
+        v.text("opening", "Opening…", {12}, LOOK.muted);
     }
-    auto words = v.col("words", {.gap = 4});
-    para(v, "name", tail(p.name, 60), 12.5f, LOOK.text);
-    if (!p.note.empty()) para(v, "note", p.note, 12, LOOK.muted);
-    if (!p.lines.empty()) para(v, "lines", p.lines, 12.5f, LOOK.muted);
+    if (!p.note.empty()) v.text("note", p.note, {12}, LOOK.muted, fixed(240));
+    if (!p.lines.empty()) v.text("lines", p.lines, {12.5f}, LOOK.muted, fixed(240));
 }
 
 void theme_page(View& v, const Model& m) {
@@ -786,7 +787,6 @@ void theme_page(View& v, const Model& m) {
         para(v, "elsewhere", "Its files are on the other computer and are not listed here.", 12.5f, LOOK.muted);
         return;
     }
-    preview_box(v, m);
     const size_t all = m.files.size(), out = static_cast<size_t>(std::count_if(m.files.begin(), m.files.end(), [&](const File& f) { return skipped_by(skip, f.name) != nullptr; }));
     eyebrow(v, "files-title", all == 0 ? "No files of its own" : out > 0 ? count(all) + " files, " + count(out) + " left out" : count(all) + " files, all in use");
     if (!m.files_trouble.empty()) banner(v, "files-trouble", LOOK.bad, m.files_trouble);
@@ -1080,7 +1080,7 @@ Fault fault_shown(const Model& m, const Draft& d) {
 
 ui::Id page_id(const Model& m) { return ui::path(0, "root", "body", scroll_key(m)); }
 
-void draw(const Model& m, View& v) {
+static void page(const Model& m, View& v) {
     auto root = v.row("root", {.h = FILL, .style = {.bg = LOOK.bg}});
     sidebar(v, m);
     {
@@ -1105,6 +1105,11 @@ void draw(const Model& m, View& v) {
             }
         }
     }
+}
+
+void draw(const Model& m, View& v) {
+    page(m, v);
+    preview_box(v, m);
     shortcuts(v, m);
 }
 
