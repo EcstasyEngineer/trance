@@ -62,7 +62,6 @@ void close_theme(Model& m) {
     m.theme.clear();
     m.files.clear();
     m.files_trouble.clear();
-    m.files_page = 0;
     m.preview.reset();
 }
 
@@ -107,7 +106,6 @@ void go(Model& m, Section to) {
     m.open_tone.reset();
     m.ask_reset = false;
     m.filter.clear();
-    m.page = 0;
 }
 
 void typed(Model& m, Slot slot, const string& text) {
@@ -133,7 +131,6 @@ void typed(Model& m, Slot slot, const string& text) {
             break;
         case K::Find:
             m.filter = text;
-            m.page = 0;
             return;
         case K::Name:
             if (m.draft) {
@@ -352,8 +349,6 @@ void on(Model& m, Act act, Wishes& w) {
                 m.chores.push_back({Chore::Kind::ReadPattern});
             }
             break;
-        case Do::Turn: m.page = act.n; break;
-        case Do::TurnFiles: m.files_page = act.n; break;
         case Do::Peek: m.chores.push_back({Chore::Kind::Peek, std::move(act.text)}); break;
         case Do::Type: typed(m, act.slot, act.text); break;
         case Do::Enter: entered(m, act.slot, act.on); break;

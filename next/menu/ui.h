@@ -5,6 +5,7 @@
 #include <array>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -158,6 +159,8 @@ struct Node {
     // Of a field, slider, sheet or image: an index into its own list.
     int more = -1;
     float nat_w = 0, nat_h = 0, line = 0;
+    // `at.y`, exact also far outside of the window.
+    double top = 0;
     Rect at, clip;
     bool leaf() const { return kind >= Kind::Text; }
     // Keys and presses can go to it.
@@ -311,7 +314,7 @@ public:
     void text(std::string_view s, const Font& font, const Rect& r, Color c, bool wrap = false, bool cut = true);
     void picture(const Picture& p, const Rect& r);
     // What follows shows only inside of `clip`, until the `pop`. With `page` it is the part that scrolls, `down` points down.
-    void push(const Rect& clip, Id page = 0, float down = 0);
+    void push(const Rect& clip, Id page = 0, double down = 0);
     void pop();
     Drawing take() { return std::move(d_); }
 
@@ -326,7 +329,9 @@ private:
     };
     Drawing d_;
     std::vector<Clip> clips_;
-    float scale_ = 1, down_ = 0;
+    float scale_ = 1;
+    // Pixels.
+    std::int64_t down_ = 0;
     bool moves_ = false;
 };
 
@@ -384,6 +389,9 @@ public:
     void slider(Key key, std::string_view spoken, std::string_view shown, float value, const Range& r, float width, bool lit, float thumb, Send send);
     void sheet(Key key, std::string_view spoken, const Sheet& sheet, size_t bad_line, std::string_view bad);
     void image(Key key, std::string_view spoken, float w, float h, const Picture& p);
+    // `n` rows below each other, each `h` high, of which only those in sight or near it are said, and the one that has the keyboard. Lists
+    // may have many thousands.
+    void rows(Key key, size_t n, float h, const std::function<void(size_t)>& one);
     // A key for the whole window, unless what has the keyboard wants it.
     void key(std::uint32_t key, Mods mods, Act act);
 
@@ -410,6 +418,8 @@ public:
 
     // Says and lays out everything anew.
     void build(float w, float h, const std::function<void(View&)>& page);
+    // Whether every row that is in sight has been said. If not, it is time to `build`.
+    bool covered();
     // Lays out heights again, after scrolling. Whatever is scrolled goes down by whole pixels of this size.
     void settle();
     void scale(float s) { scale_ = s; }
@@ -431,7 +441,9 @@ public:
     std::string_view spoken(const Node& n) const { return n.spoken_n ? std::string_view(bytes_).substr(n.spoken, n.spoken_n) : words(n); }
     const std::vector<Node>& nodes() const { return nodes_; }
     // The scrolled column, how far it is down and how far it can go.
-    float offset() const;
+    double offset() const;
+    // Where the scroll bar's handle is, or an empty one.
+    Rect handle() const;
     float room() const { return room_; }
     // Where the caret is, for whoever composes characters there.
     Rect caret() const { return caret_; }
@@ -457,6 +469,16 @@ private:
         size_t bad;
         std::string why;
     };
+    // A list whose rows from `from` up to `to` are there.
+    struct List {
+        std::uint32_t node;
+        size_t n;
+        float h;
+        size_t from, to;
+    };
+    struct Seen {
+        size_t first = 0, last = 0;
+    };
     struct Shortcut {
         std::uint32_t key;
         Mods mods;
@@ -481,6 +503,8 @@ private:
     void sheet_input(const Node& n, Touch t, const Event& e, std::vector<Act>& acts) const;
     void drag(const Node& n, float x, bool done, std::vector<Act>& acts);
     void move_focus(bool back);
+    void layout(const std::function<void(View&)>& page);
+    void pull(float y);
     // Which nodes the pointer is over, in one number.
     std::uint64_t hovered() const;
     void show_focused();
@@ -500,6 +524,11 @@ private:
     std::vector<Page> pages_;
     std::vector<Picture> pictures_;
     std::vector<Shortcut> keys_;
+    std::vector<List> lists_;
+    std::unordered_map<Id, Seen> seen_;
+    // The list and the row in it that has the keyboard.
+    Id kept_in_ = 0;
+    size_t kept_ = 0;
     std::unordered_map<Id, std::uint32_t> where_;
 
     Id focus_ = 0, down_ = 0;
@@ -510,7 +539,10 @@ private:
     Sheet line_;
     Id line_of_ = 0;
     float line_left_ = 0;
-    std::unordered_map<Id, float> offsets_;
+    // Whole pixels, in points.
+    std::unordered_map<Id, double> offsets_;
+    // While the scroll bar is held: how far below its top.
+    std::optional<float> pulled_;
     Id scrolled_ = 0;
     float room_ = 0;
     Rect caret_;

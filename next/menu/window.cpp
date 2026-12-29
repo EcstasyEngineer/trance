@@ -181,6 +181,7 @@ void Window::event(const Event& e) {
         // Only the page moved, or what is under the pointer is another.
         if (!different) return;
         scene_.settle();
+        if (!scene_.covered()) build();
         refresh();
         return;
     }

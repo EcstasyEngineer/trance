@@ -55,7 +55,6 @@ void read_files(Model& m, show::Disk& disk) {
     if (m.away || m.theme.empty()) return;
     m.files_trouble.clear();
     if (const show::Error e = files_in(disk, folder_of(m.now.folder, m.theme), m.files); e != 0) m.files_trouble = "The folder cannot be read: " + show::in_words(e) + ".";
-    if (m.files_page * PAGE >= m.files.size()) m.files_page = 0;
 }
 
 // From its file, or if it has none that can be reached, from the player, which knows them all.

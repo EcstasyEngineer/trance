@@ -41,7 +41,7 @@ Act write(string text) { return {.what = Do::Sheet, .touch = {.kind = TK::Text, 
 
 Id page(const Bench& b) { return page_id(b.m); }
 Id body() { return path(0, "root", "body"); }
-Id row_id(const Bench& b, size_t i) { return path(page(b), "list", i, "row"); }
+Id row_id(const Bench& b, size_t i) { return path(page(b), "list", "rows", i, "row"); }
 // The control with this name for a screen reader.
 Id named(const Bench& b, string_view name) {
     for (const ui::Node& n : b.scene.nodes())
@@ -369,15 +369,15 @@ TEST("files are skipped by name, kinds by a pattern, and both can be taken back"
     const Id files = path(page(b), "files");
     const auto skip = [&] { return theme(b, "coast/storm").skip; };
     // IMG_10000.jpg goes out; IMG_10074.jpg, out in the file, comes back.
-    b.press(path(files, 0u, "use"));
-    b.press(path(files, 2u, "use"));
+    b.press(path(files, 0u, "row", "use"));
+    b.press(path(files, 2u, "row", "use"));
     CHECK(skip() == std::vector<string>{"*.gif", "IMG_10000.jpg"});
     b.act(type(SK::Skip, " *.webm "));
     b.act(enter(SK::Skip));
     CHECK(skip().back() == "*.webm");
     b.press(path(page(b), "skip", ui::Key("wild", 0)));
     CHECK(skip() == std::vector<string>{"IMG_10000.jpg", "*.webm"});
-    b.press(path(files, 1u, "look"));
+    b.press(path(files, 1u, "row", "look"));
     CHECK(b.m.preview && b.m.preview->still.w == 480 && b.m.preview->still.h == 300 && b.m.preview->note.empty());
     const auto peek = [&](const char* file) {
         b.act({.what = Do::Peek, .text = file});
@@ -723,6 +723,43 @@ TEST("a theme can be brought in now, whatever is on or only, and an older player
     b.f.old = true;
     b.press(named(b, "Play forest now"));
     CHECK(b.m.refused.starts_with("This trance is older") && b.m.now.themes.back() == "city");
+}
+
+TEST("a list of any length is one list, of which only what is near is there") {
+    Bench b(false, 0);
+    for (int i = 0; i < 11'000; ++i) b.disk.replace(string(ROOT) + "coast/night/" + std::to_string(100'000 + i) + ".jpg", "PIC 640 400");
+    b.go(Section::Themes);
+    b.act(open(Group::Theme, "coast/night"));
+    CHECK(b.m.files.size() == 11'000 && b.scene.nodes().size() < 900 && !named(b, "Use 105500.jpg"));
+    const auto seen = [&](string_view name) {
+        const ui::Node* n = b.find(named(b, name));
+        return n && n->at.y >= 52 && n->at.bottom() <= b.h;
+    };
+    b.key(VK_END);
+    CHECK(seen("Use 110999.jpg") && b.scene.nodes().size() < 900);
+    CHECK_LAYOUT(b);
+    b.key(VK_HOME);
+    CHECK(!seen("Use 110999.jpg") && b.scene.offset() == 0);
+    // The scroll bar's handle goes from end to end.
+    const ui::Rect bar = b.scene.handle();
+    CHECK(bar.h >= 32);
+    pointer(b, EvK::Down, bar.x + 3, bar.y + 10);
+    pointer(b, EvK::Move, bar.x + 3, bar.y + 10 + (b.h - 52 - bar.h) / 2);
+    CHECK(seen("Use 105500.jpg") || seen("Use 105490.jpg"));
+    pointer(b, EvK::Move, bar.x + 3, 5000);
+    pointer(b, EvK::Up, bar.x + 3, 5000);
+    CHECK(seen("Use 110999.jpg"));
+    // The keyboard goes through all of it, and what has it stays although it is far out of sight.
+    b.key(VK_HOME);
+    b.scene.focus(named(b, "Use 100000.jpg"), true);
+    for (int i = 0; i < 300; ++i) b.key(VK_TAB);
+    const ui::Node* now = b.scene.focused();
+    CHECK(now && now->at.y >= 52 && now->at.bottom() <= b.h && b.scene.offset() > 2000);
+    const Id at = now ? now->id : 0;
+    b.key(VK_END, CTRL);
+    b.scene.scroll(1e9f);
+    b.after();
+    CHECK(b.scene.focused() && b.scene.focused()->id == at && seen("Use 110999.jpg"));
 }
 
 TEST("a drone is chosen by name, changed by hand, and never has more than 16 tones") {
@@ -1078,7 +1115,7 @@ TEST("the keyboard reaches every control, shows where it is, and scrolls there")
     b.key(VK_PRIOR);
     CHECK(std::abs(b.f.settings().zoom - zoom - 0.09f) < 0.001f);
     b.key(VK_PRIOR, SHIFT);
-    const float down = b.scene.offset();
+    const double down = b.scene.offset();
     b.scene.focus(0, false);
     b.key(VK_UP);
     CHECK(b.scene.offset() < down);

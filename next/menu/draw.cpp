@@ -221,7 +221,6 @@ struct Sum {
     // Rounded, since the same place comes out a little different when a page is scrolled.
     void add(float x) { add(static_cast<std::uint64_t>(static_cast<std::int64_t>(std::floor(x * 32 + 0.3f)))); }
     void add(const Color& c) { add(static_cast<std::uint64_t>(c.r * 255 + 0.5f) << 32 | static_cast<std::uint64_t>(c.g * 255 + 0.5f) << 16 | static_cast<std::uint64_t>(c.b * 255 + 0.5f)); }
-    void add(const Rect& r, float down) { add(r.x), add(r.y + down), add(r.w), add(r.h); }
 };
 
 }  // namespace
@@ -347,16 +346,16 @@ void Painter::begin(float scale) {
     moves_ = false;
 }
 
-void Painter::push(const Rect& clip, Id page, float down) {
+void Painter::push(const Rect& clip, Id page, double down) {
     clips_.push_back({clip, clips_.empty() ? clip : clip.cut(clips_.back().all), page != 0});
     if (page == 0) return;
     moves_ = true;
-    down_ = down;
+    down_ = std::llround(down * scale_);
     const Rect& r = clips_.back().all;
     const auto px = [&](float x) { return static_cast<int>(std::lround(x * scale_)); };
     d_.page = page;
     d_.view = {px(r.x), px(r.y), px(r.right()), px(r.bottom())};
-    d_.down = px(down);
+    d_.down = static_cast<int>(down_);
 }
 
 void Painter::pop() {
@@ -374,8 +373,8 @@ void Painter::add(Drawing::Step s, const Rect& marks) {
     if (!clips_.empty()) {
         const Rect& r = clips_.back().all;
         const auto whole = [&](float x) { return std::floor(x * scale_ + 0.501f) / scale_; };
-        const float x = whole(r.x), y = whole(r.y + down_) - down_;
-        s.clip = {x, y, whole(r.right()) - x, whole(r.bottom() + down_) - down_ - y};
+        const float x = whole(r.x), y = whole(r.y);
+        s.clip = {x, y, whole(r.right()) - x, whole(r.bottom()) - y};
     }
     // The pixels it touches, and one more for what is smoothed at its edge.
     s.marks = {static_cast<int>(std::floor(m.x * scale_)) - 1, static_cast<int>(std::floor(m.y * scale_)) - 1, static_cast<int>(std::ceil(m.right() * scale_)) + 1, static_cast<int>(std::ceil(m.bottom() * scale_)) + 1};
@@ -398,11 +397,16 @@ void Painter::add(Drawing::Step s, const Rect& marks) {
         if (s.solid.r - s.solid.l < 2 * s.corner || s.solid.b - s.solid.t < 2 * s.corner) s.solid = {}, s.corner = 0;
     }
     Sum sum;
+    // In sixteenths of a pixel, down the page: whole numbers, since a page can be very long.
+    const auto place = [&](const Rect& r) {
+        const auto at = [&](float x) { return static_cast<std::int64_t>(std::floor(x * scale_ * 16 + 0.51f)); };
+        for (const std::int64_t x : {at(r.x), at(r.y) + down_ * 16, at(r.w), at(r.h)}) sum.add(static_cast<std::uint64_t>(x));
+    };
     sum.add(static_cast<std::uint64_t>(s.kind) | static_cast<std::uint64_t>(s.wrap) << 8 | static_cast<std::uint64_t>(s.cut) << 9 | static_cast<std::uint64_t>(s.font.face) << 16 | static_cast<std::uint64_t>(s.font.align) << 24 |
             static_cast<std::uint64_t>(moves_) << 32);
-    sum.add(s.at, down_);
+    place(s.at);
     // The edge of the page itself stays where it is, and what comes into view there is drawn anyway.
-    if (!clips_.empty() && !clips_.back().page) sum.add(clips_.back().own, down_);
+    if (!clips_.empty() && !clips_.back().page) place(clips_.back().own);
     sum.add(s.color);
     sum.add(s.radius), sum.add(s.w), sum.add(s.font.size);
     sum.add(s.picture.rev);
@@ -414,8 +418,8 @@ void Painter::add(Drawing::Step s, const Rect& marks) {
 // A place in sixteenths of a pixel and a quarter of one more, so that the small errors of scrolling never change what is drawn.
 Rect Painter::settled(const Rect& r) const {
     const auto at = [&](float x) { return (std::floor(x * scale_ * 16 + 0.51f) + 0.25f) / 16 / scale_; };
-    const float x = at(r.x), y = at(r.y + down_) - down_;
-    return {x, y, at(r.right()) - x, at(r.bottom() + down_) - down_ - y};
+    const float x = at(r.x), y = at(r.y);
+    return {x, y, at(r.right()) - x, at(r.bottom()) - y};
 }
 
 void Painter::fill(const Rect& r, float radius, Color c) {
@@ -446,7 +450,7 @@ void Painter::text(std::string_view s, const Font& font, const Rect& r, Color c,
     }
     // Letters stand on whole pixels. Which one is settled here, since halfway between two it would depend on the part that is drawn; the
     // little more keeps that so for the lines below.
-    const float stand = std::floor((step.at.y + down_ + m.base) * scale_ + 0.501f) - std::round(down_ * scale_);
+    const float stand = std::floor((step.at.y + m.base) * scale_ + 0.501f);
     step.at.y = (stand + 0.02f) / scale_ - m.base;
     step.at.x = (std::floor(step.at.x * scale_ * 16 + 0.51f) + 0.25f) / 16 / scale_;
     d_.bytes += s;

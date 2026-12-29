@@ -30,8 +30,6 @@ struct Act {
         Reset,
         Next,        // brings in the next theme, or the one called `text`
         Open,        // the row `text` of `group`
-        Turn,        // to page `n` of a list
-        TurnFiles,
         Peek,        // at the file `text`
         Type,        // `text` into `slot`
         Enter,       // Enter, or the button beside a field; for words `on` is false to add them to those that are said

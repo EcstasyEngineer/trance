@@ -173,6 +173,8 @@ void shortcuts(View& v, const Model& m) {
     v.key(VK_PRIOR, {}, {.what = Do::Scroll, .pt = -400});
     v.key(VK_DOWN, {}, {.what = Do::Scroll, .pt = 60});
     v.key(VK_UP, {}, {.what = Do::Scroll, .pt = -60});
+    v.key(VK_HOME, {}, {.what = Do::Scroll, .pt = -1e9f});
+    v.key(VK_END, {}, {.what = Do::Scroll, .pt = 1e9f});
     if (!m.gone.empty()) return;
     v.key('M', {}, set({.kind = EK::Mute, .on = !m.show.sound.mute}));
     // P is what it was before Space.
@@ -587,6 +589,9 @@ string theme_label(string_view name) { return top(name) ? "(top folder)" : strin
 // Percent of the pool, as text. `--` means nothing can be picked at all.
 string share_text(std::optional<float> share) { return share ? fixed_text(*share, 1) + "%" : "--"; }
 
+// The height of a row and of the line above it, and of a file's.
+constexpr float ROW = 35, FILE_ROW = 27;
+
 // One theme or pattern: on, name, weight, its share of the draw, only, details.
 void list_row(View& v, const Model& m, Group group, const string& name, const Pool& pool, string_view tagged, bool open) {
     const Row r = row_of(m.show, group, name);
@@ -599,7 +604,7 @@ void list_row(View& v, const Model& m, Group group, const string& name, const Po
     const string shown = theme_label(name);
     const auto edit = [&](EK kind, bool on) { return set({.kind = kind, .group = group, .on = on, .name = name}); };
 
-    auto row = v.row("row", {.h = fixed(44), .gap = 12, .align = Align::Center});
+    auto row = v.row("row", {.h = fixed(ROW - 1), .gap = 12, .align = Align::Center});
     v.toggle("on", shown, r.on, false, edit(EK::RowOn, !r.on));
     {
         auto words = v.row("name", {.gap = 8, .align = Align::Center, .clip = true});
@@ -668,16 +673,7 @@ void tools(View& v, const Model& m, Group group, const std::vector<string>& foun
     button(v, "all-off", "Turn " + which + " off", Tone::Plain, some, set(std::move(edit)));
 }
 
-void pager(View& v, size_t page, size_t all, Do turn) {
-    const size_t pages = (all + PAGE - 1) / PAGE;
-    if (pages < 2) return;
-    auto row = v.row("pager", {.gap = 8, .align = Align::Center, .pad = Pad::xy(0, 6)});
-    button(v, "prev", "Previous", Tone::Plain, page > 0, {.what = turn, .n = page > 0 ? page - 1 : 0});
-    v.text("where", "Page " + count(page + 1) + " of " + count(pages), {12.5f}, LOOK.muted);
-    button(v, "next", "Next", Tone::Plain, page + 1 < pages, {.what = turn, .n = page + 1});
-}
-
-// What both lists share: the rows that match, a page at a time.
+// What both lists share: the rows that match.
 void rows(View& v, const Model& m, Group group, const std::vector<string>& found) {
     const bool patterns = group == Group::Pattern;
     const Pool pool = pool_of(m.show, group, patterns ? m.now.found_patterns : found);
@@ -689,28 +685,23 @@ void rows(View& v, const Model& m, Group group, const std::vector<string>& found
     } else if (pool.total == 0 && !found.empty()) {
         banner(v, "nothing", LOOK.warn, "Nothing here can play. Turn one on, or give it more weight.");
     }
-    size_t hits = 0;
-    const size_t first = m.page * PAGE;
+    std::vector<size_t> hits;
+    for (size_t i = 0; i < found.size(); ++i)
+        if (matches(found[i], m.filter)) hits.push_back(i);
     {
-        auto card = v.col("list", CARD);
-        for (size_t i = 0; i < found.size(); ++i) {
-            const string& name = found[i];
-            if (!matches(name, m.filter)) continue;
-            if (hits >= first && hits < first + PAGE) {
-                auto col = v.col(i);
-                if (hits > first) hairline(v);
-                string_view tagged = patterns ? (m.now.pattern == name ? "Playing" : "") : has(m.now.themes, name) ? "Playing" : "";
-                if (patterns && note_about(m, name + ".pattern")) tagged = "Broken";
-                list_row(v, m, group, name, pool, tagged, false);
-            }
-            ++hits;
-        }
-        if (hits == 0) {
+        auto card = v.col("list", {.pad = Pad::xy(14, 4), .style = {.bg = LOOK.card, .radius = 10}});
+        v.rows("rows", hits.size(), ROW, [&](size_t i) {
+            const string& name = found[hits[i]];
+            string_view tagged = patterns ? (m.now.pattern == name ? "Playing" : "") : has(m.now.themes, name) ? "Playing" : "";
+            if (patterns && note_about(m, name + ".pattern")) tagged = "Broken";
+            v.rect("line", FILL, fixed(1), {.bg = i > 0 ? LOOK.line : Color{}});
+            list_row(v, m, group, name, pool, tagged, false);
+        });
+        if (hits.empty()) {
             auto none = v.row("none", {.pad = Pad::xy(0, 8)});
             para(v, "words", !found.empty() ? "Nothing has that in its name." : patterns ? "No patterns yet." : "No themes yet. Every folder with pictures, clips or words in it becomes one.", 13, LOOK.muted);
         }
     }
-    pager(v, m.page, hits, Do::Turn);
 }
 
 void patterns_page(View& v, const Model& m) {
@@ -737,10 +728,10 @@ void themes_page(View& v, const Model& m) {
 string_view media_word(show::Kind k) { return k == show::Kind::Picture ? "picture" : k == show::Kind::Clip ? "clip" : k == show::Kind::Font ? "font" : "words"; }
 
 // Names in real libraries are hashes and dates, so each row can show its picture.
-void file_row(View& v, const Model& m, size_t n, const File& f, const std::vector<string>& skip) {
+void file_row(View& v, const Model& m, const File& f, const std::vector<string>& skip) {
     const string* by = skipped_by(skip, f.name);
     const bool shown = m.preview && m.preview->name == f.name, kind_out = by && wild(*by);
-    auto row = v.row(n, {.h = fixed(28), .gap = 8, .align = Align::Center, .pad = Pad::xy(4, 0), .style = {.bg = shown ? LOOK.raised : Color{}, .hover = LOOK.raised, .radius = 6}});
+    auto row = v.row("row", {.h = fixed(FILE_ROW - 1), .gap = 8, .align = Align::Center, .pad = Pad::xy(4, 0), .style = {.bg = shown ? LOOK.raised : Color{}, .hover = LOOK.raised, .radius = 6}});
     std::vector<string> names;
     for (const string& x : skip)
         if (!by || !glob(x, f.name)) names.push_back(x);
@@ -811,11 +802,7 @@ void theme_page(View& v, const Model& m) {
             button(v, {"wild", i}, skip[i] + "  ×", Tone::Plain, true, set({.kind = EK::Skip, .name = name, .names = std::move(rest)}));
         }
     }
-    {
-        auto files = v.col("files", {.gap = 1});
-        for (size_t n = m.files_page * PAGE; n < std::min(all, (m.files_page + 1) * PAGE); ++n) file_row(v, m, n, m.files[n], skip);
-    }
-    pager(v, m.files_page, all, Do::TurnFiles);
+    v.rows("files", all, FILE_ROW, [&](size_t i) { file_row(v, m, m.files[i], skip); });
 }
 
 // --- The pattern editor ---
@@ -927,9 +914,13 @@ void show_page(View& v, const Model& m) {
     const std::vector<core::Note>& notes = m.now.notes;
     if (!notes.empty()) {
         eyebrow(v, "notes-title", notes.size() == 1 ? "1 problem" : count(notes.size()) + " problems");
-        auto col = v.col("notes", {.gap = 6});
-        for (size_t i = 0; i < std::min<size_t>(notes.size(), 20); ++i) banner(v, {"note", i}, LOOK.warn, note_line(notes[i]));
-        if (notes.size() > 20) para(v, "rest", "and " + count(notes.size() - 20) + " more", 12, LOOK.faint);
+        // All as high as the longest needs. A guess at the letters in a line that is never too large.
+        const auto letters = static_cast<size_t>((page_width(v) - 24) / 6.7f);
+        size_t lines = 1;
+        for (const core::Note& n : notes) lines = std::max(lines, std::min<size_t>(note_line(n).size() / letters + 1, 6));
+        auto card = v.col("notes", {.pad = Pad::xy(12, 6), .style = {.bg = over(LOOK.bg, LOOK.warn, 0.13f), .radius = 8}});
+        const float h = static_cast<float>(lines) * 17 + 5;
+        v.rows("rows", notes.size(), h, [&](size_t i) { v.text("text", note_line(notes[i]), {12.5f}, LOOK.warn, FILL, HUG, Pad::xy(0, 2), Role::Live); });
     }
     eyebrow(v, "folder-title", "Folder");
     if (m.away) {
@@ -953,7 +944,7 @@ void show_page(View& v, const Model& m) {
         way(0, "Space, M, O, N", "Pause, mute, overlay and next theme, unless you are typing. On a button, Space presses it.");
         way(1, "Ctrl+S", "Save the show, or the pattern while you are editing one.");
         way(2, "Ctrl+1 to " + count(sections(m)), "Open a page.");
-        way(3, "Tab, arrows", "Move between controls, nudge a slider, or scroll. Page Up and Page Down go further.");
+        way(3, "Tab, arrows", "Move between controls, nudge a slider, or scroll. Page Up, Page Down, Home and End go further.");
         way(4, "Escape", m.remote ? "Leave what is open." : "Leave what is open, or close the menus. So does F2.");
     }
     if (m.away) return;

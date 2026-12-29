@@ -160,6 +160,33 @@ void View::image(Key key, std::string_view spoken, float w, float h, const Pictu
     s_.pictures_.push_back(p);
 }
 
+void View::rows(Key key, size_t n, float h, const std::function<void(size_t)>& one) {
+    auto all = col(key, {.h = fixed(h * static_cast<float>(n))});
+    const auto node = static_cast<std::uint32_t>(s_.nodes_.size() - 1);
+    const Id id = s_.nodes_[node].id;
+    const Scene::Seen seen = s_.seen_[id];
+    // As much again above and below, so that scrolling a little needs nothing new and Tab always finds the next.
+    const size_t more = std::max<size_t>(seen.last - seen.first, 8);
+    const size_t from = std::min(seen.first > more ? seen.first - more : 0, n), to = std::min(seen.last + more, n);
+    const size_t kept = s_.kept_in_ == id && s_.kept_ < n ? s_.kept_ : SIZE_MAX;
+    size_t at = 0;
+    const auto skip = [&](size_t up_to) {
+        if (up_to > at) rect({"gap", at}, FILL, fixed(h * static_cast<float>(up_to - at)));
+        at = up_to;
+    };
+    const auto say = [&](size_t i) {
+        skip(i);
+        auto row = col(i, {.h = fixed(h)});
+        one(i);
+        at = i + 1;
+    };
+    if (kept < from) say(kept);
+    for (size_t i = from; i < to; ++i) say(i);
+    if (kept >= to && kept != SIZE_MAX) say(kept);
+    skip(n);
+    s_.lists_.push_back({node, n, h, from, to});
+}
+
 void View::key(std::uint32_t key, Mods mods, Act act) { s_.keys_.push_back({key, mods, s_.act(std::move(act))}); }
 
 float View::width() const { return s_.w_; }
@@ -171,29 +198,25 @@ float View::height() const { return s_.h_; }
 void Scene::build(float w, float h, const std::function<void(View&)>& page) {
     w_ = w;
     h_ = h;
-    nodes_.clear();
-    open_.clear();
-    bytes_.clear();
-    acts_.clear();
-    fields_.clear();
-    slides_.clear();
-    pages_.clear();
-    pictures_.clear();
-    keys_.clear();
-    where_.clear();
-    scrolled_ = 0;
-    room_ = 0;
-    View v(*this);
-    page(v);
+    // Which rows of a list are in sight is known only once everything has its place.
+    for (int i = 0; i < 4; ++i) {
+        layout(page);
+        if (covered()) break;
+    }
     if (nodes_.empty()) return;
-    for (size_t i = nodes_.size(); i-- > 0;) fit_width(nodes_[i]);
-    nodes_[0].at = {0, 0, w, h};
-    nodes_[0].clip = nodes_[0].at;
-    for (size_t i = 0; i < nodes_.size(); ++i) grow_width(i);
-    for (size_t i = nodes_.size(); i-- > 0;) fit_height(i);
-    settle();
     if (focus_ && !find(focus_)) focus_ = 0;
     const Node* f = focused();
+    kept_in_ = 0;
+    if (f) {
+        // Whether it is in a row of a list.
+        for (auto i = static_cast<std::uint32_t>(f - nodes_.data()); i > 0; i = nodes_[i].parent) {
+            const auto l = std::find_if(lists_.begin(), lists_.end(), [&](const List& x) { return x.node == nodes_[i].parent; });
+            if (l == lists_.end()) continue;
+            kept_in_ = nodes_[l->node].id;
+            kept_ = static_cast<size_t>(std::llround((nodes_[i].top - nodes_[l->node].top) / l->h));
+            break;
+        }
+    }
     if (f && f->kind == Kind::Field) {
         const std::string_view value = words(*f);
         if (line_of_ != focus_) {
@@ -210,6 +233,46 @@ void Scene::build(float w, float h, const std::function<void(View&)>& page) {
         line_of_ = 0;
     }
 }
+
+void Scene::layout(const std::function<void(View&)>& page) {
+    nodes_.clear();
+    open_.clear();
+    bytes_.clear();
+    acts_.clear();
+    fields_.clear();
+    slides_.clear();
+    pages_.clear();
+    pictures_.clear();
+    keys_.clear();
+    lists_.clear();
+    where_.clear();
+    scrolled_ = 0;
+    room_ = 0;
+    View v(*this);
+    page(v);
+    if (nodes_.empty()) return;
+    for (size_t i = nodes_.size(); i-- > 0;) fit_width(nodes_[i]);
+    nodes_[0].at = {0, 0, w_, h_};
+    nodes_[0].clip = nodes_[0].at;
+    for (size_t i = 0; i < nodes_.size(); ++i) grow_width(i);
+    for (size_t i = nodes_.size(); i-- > 0;) fit_height(i);
+    settle();
+}
+
+bool Scene::covered() {
+    const Node* page = find(scrolled_);
+    if (!page) return true;
+    bool all = true;
+    for (const List& l : lists_) {
+        const auto row = [&](double y) { return static_cast<size_t>(std::clamp(y / l.h, 0.0, static_cast<double>(l.n))); };
+        const double above = page->top - nodes_[l.node].top;
+        const Seen now{row(above), std::min(row(above + page->at.h) + 1, l.n)};
+        seen_[nodes_[l.node].id] = now;
+        if (now.first < now.last && (now.first < l.from || now.last > l.to)) all = false;
+    }
+    return all;
+}
+
 
 void Scene::settle() {
     for (size_t i = 0; i < nodes_.size(); ++i) grow_height(i);
@@ -328,7 +391,7 @@ void Scene::grow_height(size_t i) {
     if (n.leaf()) return;
     const Pad& pad = n.box.pad;
     const float inner = std::max(n.at.h - pad.t - pad.b, 0.0f);
-    float y = n.at.y + pad.t;
+    double y = n.top + pad.t;
     const auto height = [&](const Node& c, float room) { return c.box.h.kind == Size::Kind::Fill ? room : c.box.h.kind == Size::Kind::Fixed ? c.box.h.pt : c.nat_h; };
     if (n.kind == Kind::Row || n.kind == Kind::Stack) {
         for (size_t j = i + 1; j < n.end; j = nodes_[j].end) {
@@ -336,7 +399,8 @@ void Scene::grow_height(size_t i) {
             c.at.h = height(c, inner);
             if (c.box.h.kind == Size::Kind::Hug) c.at.h = std::min(c.at.h, inner);
             const float slack = inner - c.at.h;
-            c.at.y = y + (n.kind == Kind::Stack || n.box.align == Align::Start ? 0 : n.box.align == Align::Center ? slack / 2 : slack);
+            c.top = y + (n.kind == Kind::Stack || n.box.align == Align::Start ? 0 : n.box.align == Align::Center ? slack / 2 : slack);
+            c.at.y = static_cast<float>(c.top);
             c.clip = clip;
         }
         return;
@@ -350,18 +414,19 @@ void Scene::grow_height(size_t i) {
     if (count > 1) used += n.box.gap * static_cast<float>(count - 1);
     if (n.kind == Kind::Scroll) {
         room_ = std::max(used + pad.t + pad.b - n.at.h, 0.0f);
-        float& down = offsets_[n.id];
+        double& down = offsets_[n.id];
         // Whole pixels, so that what is drawn can be moved.
-        down = std::floor(std::clamp(down, 0.0f, room_) * scale_ + 0.5f) / scale_;
+        down = std::floor(std::clamp<double>(down, 0, room_) * scale_ + 0.5) / scale_;
         y -= down;
     }
     const float share = fills ? std::max(inner - used, 0.0f) / static_cast<float>(fills) : 0;
     for (size_t j = i + 1; j < n.end; j = nodes_[j].end) {
         Node& c = nodes_[j];
         c.at.h = height(c, share);
-        c.at.y = y;
+        c.top = y;
+        c.at.y = static_cast<float>(y);
         c.clip = clip;
-        y += c.at.h + n.box.gap;
+        y += static_cast<double>(c.at.h) + n.box.gap;
     }
 }
 
@@ -370,13 +435,30 @@ const Node* Scene::find(Id id) const {
     return id && at != where_.end() ? &nodes_[at->second] : nullptr;
 }
 
-float Scene::offset() const {
+double Scene::offset() const {
     const auto at = offsets_.find(scrolled_);
     return at == offsets_.end() ? 0 : at->second;
 }
 
 void Scene::scroll(float by) {
-    if (scrolled_) offsets_[scrolled_] = std::clamp(offset() + by, 0.0f, room_);
+    if (scrolled_) offsets_[scrolled_] = std::clamp<double>(offset() + by, 0, room_);
+}
+
+// Beside the page, where nothing else is.
+constexpr float BAR = 14;
+
+Rect Scene::handle() const {
+    const Node* page = find(scrolled_);
+    if (!page || room_ < 1) return {};
+    const float h = std::max(page->at.h * page->at.h / (page->at.h + room_), 32.0f);
+    return {page->at.right() - 10, page->at.y + (page->at.h - h) * static_cast<float>(offset() / room_), 6, h};
+}
+
+// Moves the handle's top to `y`.
+void Scene::pull(float y) {
+    const Node* page = find(scrolled_);
+    const float way = page ? page->at.h - handle().h : 0;
+    if (way > 0) offsets_[scrolled_] = static_cast<double>(std::clamp((y - page->at.y) / way, 0.0f, 1.0f)) * room_;
 }
 
 // --- Painting ---
@@ -387,7 +469,7 @@ Rect Scene::text_rect(const Node& n) const {
 }
 
 std::uint64_t Scene::hovered() const {
-    std::uint64_t h = 0;
+    std::uint64_t h = handle().inset(-4).has(mouse_x_, mouse_y_);
     for (const Node& n : nodes_)
         if (n.box.style.hover.a > 0 && n.at.has(mouse_x_, mouse_y_) && n.clip.has(mouse_x_, mouse_y_)) h = (h ^ n.id) * 0x100'0000'01b3;
     return h;
@@ -451,7 +533,8 @@ void Scene::paint(Painter& p) {
             default: focus_ring(n.at, round); break;
         }
         if ((n.box.clip || n.kind == Kind::Scroll) && n.end > i + 1) {
-            if (n.kind == Kind::Scroll) p.push(n.at, n.id, offset());
+            // What is beside the page stays where it is when that moves.
+            if (n.kind == Kind::Scroll) p.push({n.at.x, n.at.y, n.at.w - BAR, n.at.h}, n.id, offset());
             else p.push(n.at);
             clips.emplace_back(n.end, n.at);
         }
@@ -460,6 +543,7 @@ void Scene::paint(Painter& p) {
         p.pop();
         clips.pop_back();
     }
+    if (const Rect bar = handle(); bar.h > 0) p.fill(bar, 3, over(LOOK.line, LOOK.text, pulled_ || bar.inset(-4).has(mouse_x_, mouse_y_) ? 0.35f : 0.12f));
 }
 
 void Scene::paint_field(Painter& p, const Node& n) {
@@ -703,6 +787,10 @@ bool Scene::input(const Event& e, Clipboard& clips, std::vector<Act>& acts) {
         }
         case Event::Kind::Move: {
             const bool different = pointer();
+            if (pulled_) {
+                pull(e.y - *pulled_);
+                return true;
+            }
             if (!held) return different;
             if (held->kind == Kind::Slider) drag(*held, e.x, false, acts);
             if (held->kind == Kind::Sheet) sheet_input(*held, {.kind = Touch::Kind::Drag}, e, acts);
@@ -714,6 +802,12 @@ bool Scene::input(const Event& e, Clipboard& clips, std::vector<Act>& acts) {
         }
         case Event::Kind::Down: {
             pointer();
+            if (const Rect bar = handle(); bar.h > 0 && e.x >= bar.x - 4 && e.y >= find(scrolled_)->at.y) {
+                // Beside the handle, it comes to the pointer.
+                pulled_ = bar.inset(-4).has(e.x, e.y) ? e.y - bar.y : bar.h / 2;
+                pull(e.y - *pulled_);
+                return true;
+            }
             const Node* n = hit(e.x, e.y);
             const bool was_here = n && focus_ == n->id;
             down_ = n ? n->id : 0;
@@ -729,7 +823,8 @@ bool Scene::input(const Event& e, Clipboard& clips, std::vector<Act>& acts) {
             return true;
         }
         case Event::Kind::Up: {
-            const bool different = pointer();
+            const bool different = pointer() || pulled_;
+            pulled_.reset();
             down_ = 0;
             if (!held) return different;
             if (held->kind == Kind::Slider) drag(*held, e.x, true, acts);
@@ -738,6 +833,7 @@ bool Scene::input(const Event& e, Clipboard& clips, std::vector<Act>& acts) {
         }
         case Event::Kind::Cancel: {
             down_ = 0;
+            pulled_.reset();
             if (held && held->kind == Kind::Slider) acts.push_back(slide_of(*held).send(slide_of(*held).value, true));
             return held != nullptr;
         }
@@ -747,7 +843,7 @@ bool Scene::input(const Event& e, Clipboard& clips, std::vector<Act>& acts) {
                 sheet_input(*n, {.kind = Touch::Kind::Wheel, .dy = e.dy}, e, acts);
                 return false;
             }
-            const float before = offset();
+            const double before = offset();
             scroll(e.dy);
             return offset() != before;
         }

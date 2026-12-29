@@ -18,8 +18,6 @@ inline constexpr float WIDTH = 920, HEIGHT = 640, MIN_W = 760, MIN_H = 480;
 inline constexpr size_t SECTIONS = 6;
 std::string_view title_of(Section s);
 
-// Rows per page. Shows reach hundreds of themes and thousands of files; only what is on screen should cost anything.
-inline constexpr size_t PAGE = 40;
 // Milliseconds. A changed pattern is tried once typing has paused this long.
 inline constexpr std::uint64_t SETTLE = 400;
 // How long after a look the next one waits when something is said to have changed, and when nothing is; and for a player on another
@@ -143,10 +141,8 @@ struct Model {
     Exit losing = Exit::None;
     std::string losing_to;
     std::string filter;
-    size_t page = 0;
     std::vector<File> files;
     std::string files_trouble;
-    size_t files_page = 0;
     std::optional<Preview> preview;
     Slot slot;
     std::string typed;

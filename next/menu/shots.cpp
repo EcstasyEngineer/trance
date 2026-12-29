@@ -168,6 +168,18 @@ int bench() {
         DeleteObject(SelectObject(dc, was));
         DeleteDC(dc);
     }
+    // Saying a page anew, which every change does, with as many files as large shows have.
+    Bench b(false, 300);
+    for (int i = 0; i < 11'000; ++i) b.disk.replace("D:/shows/evening/coast/night/" + std::to_string(100'000 + i) + ".jpg", "PIC 640 400");
+    b.go(Section::Themes);
+    b.act({.what = Act::Do::Open, .group = Group::Theme, .text = "coast/night"});
+    for (const float down : {0.0f, 1e9f}) {
+        b.scene.scroll(down);
+        QueryPerformanceCounter(&a);
+        for (int i = 0; i < 100; ++i) b.scene.build(b.w, b.h, [&](ui::View& v) { draw(b.m, v); });
+        QueryPerformanceCounter(&z);
+        std::printf("saying a page of %zu files: %.2f ms\n", b.m.files.size(), ms() / 100);
+    }
     return 0;
 }
 
