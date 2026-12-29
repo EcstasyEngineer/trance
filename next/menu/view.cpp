@@ -403,7 +403,11 @@ void playing(View& v, const Model& m) {
             v.text("pattern", m.now.pattern.empty() ? "Nothing yet" : tail(m.now.pattern, m.remote || !two_columns(v) ? 16 : 28), {18, Face::Semibold}, LOOK.text, HUG, HUG, {}, Role::Heading);
             if (m.now.held) tag(v, "held", "On request", LOOK.good);
             gap(v);
-            if (!m.now.headset.empty()) v.text("headset", tail(m.now.headset, two_columns(v) && !m.remote ? 40 : 14), {11.5f}, LOOK.faint);
+            if (const string& h = m.now.headset; !h.empty()) {
+                // Where there is no room, only whether it shows the picture.
+                const bool on = h.find("showing") != string::npos, off = h.find("stopped") != string::npos;
+                v.text("headset", two_columns(v) && !m.remote ? tail(h, 40) : on ? "Headset on" : off ? "Headset stopped" : "Headset ready", {11.5f}, LOOK.faint);
+            }
             const auto way = [&](const char* key, string_view label, float w, core::Screen to) { chip(v, key, label, label, w, s.screen == to, true, set({.kind = EK::Screen, .screen = to})); };
             way("full", "Full screen", 78, core::Screen::Full);
             way("window", "Window", 62, core::Screen::Window);

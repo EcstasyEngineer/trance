@@ -87,6 +87,13 @@ TEST("answers come back as they were, a picture too, and what a newer player add
     for (const char* bad : {"", "3", R"({"source":{}})", R"({"picture":"a"})", R"({"picture":"????"})", R"({"error":3})", R"("ok" x)"}) CHECK(!core::read_reply(bad, why));
 }
 
+TEST("a show whose tones do not move together says nothing of it, for those who do not know the word") {
+    core::Show s;
+    CHECK(core::write(s).find("link") == std::string::npos);
+    s.sound.link = 0.5f;
+    CHECK(core::write(s).find("\"link\":0.5") != std::string::npos);
+}
+
 TEST("text that is not UTF-8 does not get in, and neither does endless nesting") {
     CHECK(!core::read_json("\"\xff\"", why) && !core::read_json("\"\xc0\xaf\"", why) && !core::read_json("\"\xed\xa0\x80\"", why) && !core::read_json("\"\xe2\x82\"", why));
     CHECK(core::read_json("\"\xf0\x9f\x98\x80\"", why));

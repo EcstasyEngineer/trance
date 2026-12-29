@@ -221,7 +221,13 @@ TEST("the menus' connection reaches a player over the network, steers it, and co
     CHECK(has(said(put(other, question::Call{place, string(CODE)})), "The pairing code could not be saved") && said(put(other, want(core::ask::Look{}))) != "");
     // On the same computer the pipe does it, and may quit.
     CHECK(said(put(l, question::Call{"#" + std::to_string(door(53)), ""})) == "joined This computer here" && said(put(l, want(core::ask::Quit{}))) == "\"ok\"");
-    CHECK(said(put(l, want(core::ask::Look{}))).starts_with("gone: "));
+    // On its way out it may still answer a question or two.
+    string last;
+    for (int i = 0; i < 200 && !last.starts_with("gone: "); ++i) {
+        if (i) Sleep(10);
+        last = said(put(l, want(core::ask::Look{})));
+    }
+    CHECK(last.starts_with("gone: "));
 }
 
 TEST("a command line reaches another computer too, and knows what it cannot do there") {

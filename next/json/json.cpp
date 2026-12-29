@@ -691,6 +691,10 @@ void put_object(string& out, const T& value) {
             // Left out as older players do, who have no such name.
             if (name == "file" && value.file.empty()) return;
         }
+        if constexpr (std::is_same_v<T, Sound>) {
+            // While it is off, so that a tist from before there was such a thing understands the answer.
+            if (name == "link" && value.link == 0.0f) return;
+        }
         put_name(out, name, before);
         put_value(out, value.*member);
     });
