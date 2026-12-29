@@ -406,6 +406,21 @@ TEST("an old session becomes a show, and no file is ever replaced") {
     CHECK(refused({from, f.path + "/half"}).starts_with("nothing was written") && !exists(f.path + "/half/show.json"));
 }
 
+TEST("check goes through a whole show as the player finds it") {
+    const Folder f;
+    f.put("show.json", R"({"inputs":{"dept":1}})");
+    f.put("coast/empty.jpg", "");
+    f.put("coast/not.png", "not a picture");
+    f.put("coast/not.webm", "not a film");
+    f.put("coast/not.ttf", "not a font");
+    f.put("bad.pattern", "tunnel {");
+    std::vector<string> said;
+    for (const core::Note& n : tist::check(f.path)) said.push_back(note_text(n));
+    const string all = join(said, "\n");
+    for (const char* line : {"coast/empty.jpg: is empty", "coast/not.png: is not a JPEG", "coast/not.webm: is not a WebM file", "coast/not.ttf: is not a font", "bad.pattern:1:", "inputs.dept: no pattern reads it; did you mean depth?"}) CHECK(has(all, line));
+    CHECK(said.size() == 6);
+}
+
 TEST("check says what is wrong with a pattern, and where") {
     const Folder f;
     f.put("drift.pattern", SEA);

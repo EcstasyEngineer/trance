@@ -1,3 +1,4 @@
+#include <thread>
 // No test shows a window, takes the focus or opens the clipboard where somebody sits. Those that need a window that is seen, or the tray, do
 // nothing there: they are for a desktop of their own (`CreateDesktop`), on which nobody looks.
 #include <dwmapi.h>
@@ -329,6 +330,16 @@ TEST("the menu ticks what is so, keeps its words, and asks for the opposite of i
         }
         DestroyMenu(menu);
     }
+}
+
+TEST("somebody on the tray's own thread hears a request first, and may change it") {
+    std::thread::id where;
+    Tray t(false, false, [&](Request& r) {
+        where = std::this_thread::get_id();
+        if (r.kind == Request::Safety) r = {Request::Hidden, true};
+    });
+    SendMessageW(t.window(), WM_HOTKEY, 1, 0);
+    CHECK(t.next() == Request{Request::Hidden, true} && where != std::this_thread::get_id() && where != std::thread::id());
 }
 
 TEST("the key comes off again") {
