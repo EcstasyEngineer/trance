@@ -51,6 +51,7 @@ namespace stage {
     X(GLenum, ClientWaitSync, (void*, GLbitfield, std::uint64_t))                                           \
     X(void, DeleteSync, (void*))                                                                            \
     X(void, BufferStorage, (GLenum, std::ptrdiff_t, const void*, GLbitfield))                               \
+    X(void, TexStorage2D, (GLenum, GLsizei, GLenum, GLsizei, GLsizei))                                      \
     X(void*, MapBufferRange, (GLenum, std::ptrdiff_t, std::ptrdiff_t, GLbitfield))
 
 struct Gl {

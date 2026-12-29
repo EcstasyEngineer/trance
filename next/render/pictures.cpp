@@ -213,8 +213,14 @@ void Pictures::obey(const Order& o) {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexImage2D(GL_TEXTURE_2D, 0, rgba ? GL_RGBA8 : static_cast<GLint>(stage::R8), across, static_cast<GLsizei>(core::texels_down(r.picture, r.layout)), 0,
-                     rgba ? GL_RGBA : GL_RED, GL_UNSIGNED_BYTE, nullptr);
+        const GLsizei down = static_cast<GLsizei>(core::texels_down(r.picture, r.layout));
+        const GLenum kind = rgba ? GL_RGBA8 : stage::R8;
+        // A texture whose size can never change. Of the other sort NVIDIA's driver keeps a second copy in the computer's memory: 500 MB of them
+        // in a show of photos.
+        if (gl_.TexStorage2D)
+            gl_.TexStorage2D(GL_TEXTURE_2D, 1, kind, across, down);
+        else
+            glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(kind), across, down, 0, rgba ? GL_RGBA : GL_RED, GL_UNSIGNED_BYTE, nullptr);
         // Some are never finished, because they were dropped halfway.
         if (begun_.size() >= 256) begun_.erase(begun_.begin());
         begun_.push_back({r.picture.id, name});
