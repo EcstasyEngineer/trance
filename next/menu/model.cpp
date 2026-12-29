@@ -23,7 +23,7 @@ const string_view STARTER = R"(pattern mine for 20s {
 )";
 
 string_view title_of(Section s) {
-    static constexpr string_view TITLES[SECTIONS] = {"Now playing", "Patterns", "Themes", "Look", "Sound", "Screen", "Show", "Remote control"};
+    static constexpr string_view TITLES[SECTIONS] = {"Now playing", "Patterns", "Themes", "Sound", "Show", "Remote control"};
     return TITLES[static_cast<size_t>(s)];
 }
 
@@ -157,7 +157,7 @@ void call(Model& m, string_view place, string_view code) {
     push(m, Ask::Kind::Call, m.calling, string(trim(code)));
 }
 
-void entered(Model& m, Slot slot) {
+void entered(Model& m, Slot slot, bool alone) {
     using K = Slot::Kind;
     if (slot.kind == K::Place || slot.kind == K::Code) {
         if (!trim(m.place).empty() && !trim(m.code).empty()) call(m, m.place, m.code);
@@ -165,9 +165,9 @@ void entered(Model& m, Slot slot) {
     }
     const string text(m.slot == slot ? trim(m.typed) : string_view());
     if (text.empty()) return;
-    if (slot.kind == K::Say || slot.kind == K::SayNow) {
+    if (slot.kind == K::SayNow) {
         std::vector<string> lines;
-        if (slot.kind == K::Say) lines = m.show.words.say;
+        if (!alone) lines = m.show.words.say;
         lines.push_back(text);
         set(m, {.kind = Edit::Kind::Say, .names = std::move(lines)}, true);
     } else if (slot.kind == K::Skip) {
@@ -354,7 +354,7 @@ void on(Model& m, Act act, Wishes& w) {
         case Do::TurnFiles: m.files_page = act.n; break;
         case Do::Peek: m.chores.push_back({Chore::Kind::Peek, std::move(act.text)}); break;
         case Do::Type: typed(m, act.slot, act.text); break;
-        case Do::Enter: entered(m, act.slot); break;
+        case Do::Enter: entered(m, act.slot, act.on); break;
         case Do::ShowColour:
             stop_typing(m);
             flip(m.open_colour, act.n);

@@ -292,7 +292,8 @@ void take_apart(const Drawing& d, const Pixels& part, Pieces& into) {
         const Pixels m = s.marks.cut(part);
         if (m.empty()) continue;
         const int x0 = (m.l - part.l) / SIDE, x1 = (m.r - part.l - 1) / SIDE, y0 = (m.t - part.t) / SIDE, y1 = (m.b - part.t - 1) / SIDE;
-        const bool line = s.kind == Drawing::Step::Kind::Fill && s.solid.b - s.solid.t < 4 && !s.solid.empty();
+        // A shape with round corners has more to it than what is surely plain, however little of it shows.
+        const bool line = s.kind == Drawing::Step::Kind::Fill && s.radius == 0 && s.solid.b - s.solid.t < 4 && !s.solid.empty();
         for (int y = y0; y <= y1; ++y) {
             for (int x = x0; x <= x1; ++x) {
                 std::uint8_t& is = busy[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)];

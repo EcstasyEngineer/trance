@@ -368,6 +368,8 @@ public:
     void begin_row(Key key, const Box& box) { begin(Node::Kind::Row, key, box); }
     [[nodiscard]] Scope row(Key key, const Box& box = {}) { return open(Node::Kind::Row, key, box); }
     [[nodiscard]] Scope col(Key key, const Box& box = {}) { return open(Node::Kind::Col, key, box); }
+    // Beside each other where there is room, or else below each other.
+    [[nodiscard]] Scope either(bool row, Key key, const Box& box = {}) { return open(row ? Node::Kind::Row : Node::Kind::Col, key, box); }
     [[nodiscard]] Scope stack(Key key, const Box& box = {}) { return open(Node::Kind::Stack, key, box); }
     [[nodiscard]] Scope scroll(Key key, const Box& box) { return open(Node::Kind::Scroll, key, box); }
     // A row that is one large control. `spoken` is its name for a screen reader.

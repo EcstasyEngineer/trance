@@ -2,6 +2,7 @@
 #include <Windows.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iterator>
 
@@ -33,7 +34,7 @@ using ui::View;
 namespace {
 
 constexpr float SIDE = 184;
-constexpr const char* KEYS[SECTIONS] = {"now", "patterns", "themes", "look", "sound", "screen", "show", "remote"};
+constexpr const char* KEYS[SECTIONS] = {"now", "patterns", "themes", "sound", "show", "remote"};
 
 string count(size_t n) { return std::to_string(n); }
 
@@ -290,50 +291,90 @@ void seats_page(View& v, const Model& m) {
 
 // --- Now playing ---
 
-// A large live control: a name that stays the same, and a tick when it is so.
-void tile(View& v, Key key, string_view label, string_view hint, bool on, Edit edit) {
+// Everything one changes while it plays, in the order of how fast it has to be found. What is above the inputs never moves, whichever
+// pattern plays.
+
+// The width between the margins of a page, and whether two columns fit in it.
+float page_width(const View& v) { return v.width() - SIDE - 56; }
+bool two_columns(const View& v) { return page_width(v) >= 640; }
+
+constexpr Box PANEL{.pad = Pad::xy(12, 4), .style = {.bg = LOOK.card, .radius = 10}};
+
+// A live switch: a name that stays the same, a tick when it is so, and its key.
+void tile(View& v, Key key, string_view label, string_view hint, string_view detail, bool on, Edit edit) {
     const Color bg = on ? over(LOOK.card, LOOK.accent, 0.22f) : LOOK.card;
-    auto row = v.press(key, {.h = fixed(68), .gap = 10, .align = Align::Center, .pad = Pad::xy(14, 12), .style = {.bg = bg, .hover = over(bg, LOOK.text, 0.08f), .radius = 10}}, label, Role::Switch, on, set(std::move(edit)));
+    auto row = v.press(key, {.h = fixed(44), .gap = 6, .align = Align::Center, .pad = Pad::xy(two_columns(v) ? 12.0f : 7.0f, 0), .style = {.bg = bg, .hover = over(bg, LOOK.text, 0.08f), .radius = 9}}, label, Role::Switch, on, set(std::move(edit)));
     {
-        auto box = v.row("box", {.w = fixed(20), .h = fixed(20), .align = Align::Center, .center = true, .style = {.bg = on ? LOOK.accent : Color{}, .border = on ? LOOK.accent : LOOK.faint, .border_w = 1.5f, .radius = 5}});
-        if (on) v.text("tick", "✓", {13, Face::Semibold}, LOOK.on_accent);
+        auto box = v.row("box", {.w = fixed(16), .h = fixed(16), .align = Align::Center, .center = true, .style = {.bg = on ? LOOK.accent : Color{}, .border = on ? LOOK.accent : LOOK.faint, .border_w = 1.5f, .radius = 4}});
+        if (on) v.text("tick", "✓", {11, Face::Semibold}, LOOK.on_accent);
     }
-    auto words = v.col("words", {.gap = 1});
-    v.text("label", label, {15, Face::Semibold}, on ? LOOK.accent : LOOK.text);
-    v.text("hint", hint, {12}, LOOK.faint);
+    {
+        auto words = v.col("words");
+        v.text("label", label, {13, Face::Semibold}, on ? LOOK.accent : LOOK.text);
+        if (!detail.empty() && two_columns(v)) v.text("detail", detail, {10.5f}, LOOK.faint);
+    }
+    v.text("hint", hint, {11}, LOOK.faint);
 }
 
 string theme_label(string_view name);
 
-// One of several names to press.
-void pick(View& v, size_t i, string_view name, bool chosen, Edit edit) {
-    const Color bg = chosen ? over(LOOK.card, LOOK.accent, 0.22f) : LOOK.card;
-    const auto letters = static_cast<size_t>((v.width() - SIDE - 104) / 4 / 7.6f);
-    v.button({"pick", i}, tail(name, letters), name, {12.5f, Face::Medium, Align::Center}, chosen ? LOOK.accent : LOOK.text,
-             {.w = FILL, .h = fixed(42), .pad = Pad::xy(8, 11), .style = {.bg = bg, .hover = over(bg, LOOK.text, 0.08f), .radius = 8}}, Role::Choice, chosen, set(std::move(edit)));
+// `picture_time` as `Picture time`. The file keeps its own name.
+string spoken_name(string s) {
+    std::replace(s.begin(), s.end(), '_', ' ');
+    if (!s.empty() && s[0] >= 'a' && s[0] <= 'z') s[0] = static_cast<char>(s[0] - 32);
+    return s;
 }
 
-// `n` buttons, four to a row, all of one width.
-template <class F>
-void picks(View& v, Key key, size_t n, F&& one) {
-    auto col = v.col(key, {.gap = 8});
-    for (size_t row = 0; row * 4 < n; ++row) {
-        auto r = v.row(row, {.gap = 8});
-        for (size_t i = row * 4; i < row * 4 + 4; ++i) {
-            if (i < n) one(i);
-            else v.rect({"none", i}, FILL, fixed(1));
+// One of several names to press, only as wide as its name.
+void pill(View& v, Key key, string_view label, string_view spoken, bool chosen, Role role, Act act) {
+    const Color bg = chosen ? LOOK.accent : LOOK.raised;
+    v.button(key, label, spoken, {11.5f, Face::Medium, Align::Center}, chosen ? LOOK.on_accent : LOOK.text,
+             {.w = HUG, .h = fixed(25), .pad = Pad::xy(9, 0), .style = {.bg = bg, .hover = lit(bg, {1, 1, 1, 1}, 0.10f), .radius = 6}}, role, chosen, std::move(act));
+}
+
+struct Pill {
+    string label, spoken;
+    bool chosen;
+    Act act;
+    Role role = Role::Choice;
+};
+
+// A title, and beside it as many rows of pills as it takes.
+void pills(View& v, Key key, string_view title, const std::vector<Pill>& all) {
+    constexpr float NAME = 70;
+    const float room = page_width(v) - NAME - 10;
+    auto row = v.row(key, {.gap = 10});
+    v.text("title", title, {12, Face::Semibold}, LOOK.muted, fixed(NAME), HUG, Pad::xy(0, 4));
+    auto col = v.col("rows", {.gap = 5});
+    for (size_t i = 0, line = 0; i < all.size(); ++line) {
+        auto r = v.row(line, {.gap = 5});
+        float used = 0;
+        // A guess at their widths that is never too small.
+        for (size_t first = i; i < all.size(); ++i) {
+            const float w = static_cast<float>(all[i].label.size()) * 6.7f + 23;
+            if (i > first && used + w > room) break;
+            used += w;
+            pill(v, {"pill", i}, all[i].label, all[i].spoken, all[i].chosen, all[i].role, all[i].act);
         }
     }
 }
 
-void loudness(View& v, const Model& m, float thumb) {
-    const float x = m.show.sound.bed_db;
-    dial(v, "loudness", "Loudness of the drone", fixed_text(x, 1) + " dB", x, limits().loudness, [](float to, bool done) { return set({.kind = EK::BedDb, .x = to}, done); }, thumb);
+// A name, a slider for a hand that has no time to aim, and the value. `bar` is the slider's width.
+void knob(View& v, Key key, string_view label, string_view shown, float value, const Range& r, float bar, ui::Send send) {
+    auto row = v.row(key, {.h = fixed(32), .gap = 10, .align = Align::Center});
+    v.text("name", label, {13, Face::Medium}, LOOK.text, FILL);
+    v.slider("slider", label, shown, value, r, bar, true, ui::BIG_THUMB, std::move(send));
+    v.text("value", shown, {12.5f, Face::Regular, Align::End}, LOOK.muted, fixed(64));
 }
+void knob(View& v, Key key, string_view label, string_view shown, float value, const Range& r, float bar, EK kind) {
+    knob(v, key, label, shown, value, r, bar, [kind](float x, bool done) { return set({.kind = kind, .x = x}, done); });
+}
+
+string loudness_text(const Model& m) { return fixed_text(m.show.sound.bed_db, 1) + " dB"; }
 
 // What is on the player's screen, a moment ago.
 void screen_box(View& v, const Model& m) {
-    constexpr float W = 240, H = 135;
+    constexpr float W = 144, H = 81;
     auto box = v.row("screen", {.w = fixed(W), .h = fixed(H), .align = Align::Center, .center = true, .style = {.bg = LOOK.side, .radius = 8}, .clip = true});
     const Still& s = m.shot.still;
     const bool hidden = m.show.screen == core::Screen::Hidden;
@@ -345,93 +386,197 @@ void screen_box(View& v, const Model& m) {
     v.image("image", "What is on the screen of " + m.joined, w * scale, h * scale, {m.shot.rev, s.w, s.h, &s.rgba});
 }
 
+// What plays, and how it is shown.
+void playing(View& v, const Model& m) {
+    const core::Show& s = m.show;
+    auto both = v.row("playing", {.gap = 14, .align = Align::Center});
+    {
+        auto lines = v.col("lines", {.gap = 2});
+        {
+            auto row = v.row("what", {.h = fixed(30), .gap = 8, .align = Align::Center});
+            v.text("pattern", m.now.pattern.empty() ? "Nothing yet" : tail(m.now.pattern, m.remote || !two_columns(v) ? 16 : 28), {18, Face::Semibold}, LOOK.text, HUG, HUG, {}, Role::Heading);
+            if (m.now.held) tag(v, "held", "On request", LOOK.good);
+            gap(v);
+            if (!m.now.headset.empty()) v.text("headset", tail(m.now.headset, two_columns(v) && !m.remote ? 40 : 14), {11.5f}, LOOK.faint);
+            const auto way = [&](const char* key, string_view label, float w, core::Screen to) { chip(v, key, label, label, w, s.screen == to, true, set({.kind = EK::Screen, .screen = to})); };
+            way("full", "Full screen", 78, core::Screen::Full);
+            way("window", "Window", 62, core::Screen::Window);
+        }
+        auto row = v.row("themes", {.h = fixed(30), .gap = 8, .align = Align::Center});
+        std::vector<string> names = m.now.themes;
+        for (string& n : names) n = theme_label(n);
+        const string with = names.empty() ? "No theme" : join(names, " + ");
+        v.text("words", tail(with, static_cast<size_t>((page_width(v) - (m.remote ? 158 : 0) - 190) / 7.4f)), {13}, LOOK.muted, FILL);
+        if (m.now.loading) v.text("loading", "Loading", {11.5f}, LOOK.faint);
+        button(v, "next", "Next theme", Tone::Plain, true, plain_act(Do::Next));
+    }
+    // The person at the player sees the screen itself.
+    if (m.remote) screen_box(v, m);
+}
+
 // The slider stands where the input is heading, because that is what a hand on it sets; the pattern glides there.
-void input_row(View& v, const Model& m, size_t i) {
+void input_row(View& v, const Model& m, size_t i, float bar, size_t letters) {
     const core::Dial& at = m.now.inputs[i];
     const float* goal = find(m.show.inputs, at.name);
     const float x = std::clamp(goal ? *goal : at.start, at.low, std::max(at.low, at.high));
     const Range r{at.low, at.high, at.high > at.low ? (at.high - at.low) / 100 : 1};
-    const string shown = plain(x) + (at.time ? "s" : "");
-    auto row = v.row(i, {.gap = 14, .align = Align::Center, .pad = Pad::xy(0, 6)});
-    v.text("name", tail(at.name, 34), {14, Face::Medium}, LOOK.text, FILL);
-    v.slider("slider", at.name, shown, x, r, dial_width(v), goal != nullptr, ui::BIG_THUMB, [name = at.name](float to, bool done) { return set({.kind = EK::Input, .x = to, .name = name}, done); });
-    entry(v, m, "value", at.name + (at.time ? ", in seconds" : ", as a number"), {SK::Input, i}, shown, fixed(84));
+    const string shown = plain(x) + (at.time ? "s" : ""), name = spoken_name(at.name);
+    auto row = v.row(i, {.h = fixed(32), .gap = 10, .align = Align::Center});
+    v.text("name", tail(name, letters), {13, Face::Medium}, LOOK.text, FILL);
+    v.slider("slider", name, shown, x, r, bar, goal != nullptr, ui::BIG_THUMB, [raw = at.name](float to, bool done) { return set({.kind = EK::Input, .x = to, .name = raw}, done); });
+    entry(v, m, "value", name + (at.time ? ", in seconds" : ", as a number"), {SK::Input, i}, shown, fixed(64));
 }
 
-// Words typed here are shown at once, in place of the themes' own.
+struct Paints {
+    const char* title;
+    const string& hex;
+};
+std::array<Paints, 4> paints_of(const core::Show& s) { return {{{"Words", s.words.colour}, {"Shadow of the words", s.words.shadow}, {"Spiral, first colour", s.spiral.a}, {"Spiral, second colour", s.spiral.b}}}; }
+
+Color swatch_colour(const string& hex) {
+    const Rgba c = colour_of(hex).value_or(Rgba{});
+    return lit(LOOK.card, ui::rgb(static_cast<std::uint32_t>(c.r) << 16 | static_cast<std::uint32_t>(c.g) << 8 | c.b), static_cast<float>(c.a) / 255);
+}
+
+// The colour that is open, under the swatches it was opened with.
+void mixer(View& v, const Model& m, float bar) {
+    const auto paint = *m.open_colour;
+    const auto i = static_cast<size_t>(paint);
+    const Paints p = paints_of(m.show)[i];
+    const Rgba c = colour_of(p.hex).value_or(Rgba{});
+    auto card = v.col("mixer", PANEL);
+    {
+        auto row = v.row("head", {.h = fixed(36), .gap = 10, .align = Align::Center});
+        v.text("title", p.title, {13, Face::Semibold}, LOOK.text, FILL);
+        entry(v, m, "hex", string(p.title) + ", as hex", {SK::Hex, i}, p.hex, fixed(100));
+        link(v, "close", "Close", "Close the mixer", 50, {.what = Do::ShowColour, .n = i});
+    }
+    const auto channel = [&](const char* name, std::uint8_t Rgba::*part) {
+        const float x = c.*part;
+        knob(v, name, name, fixed_text(x / 2.55f, 0) + "%", x, {0, 255, 1}, bar, [=](float to, bool done) {
+            Rgba all = c;
+            all.*part = static_cast<std::uint8_t>(to);
+            return set({.kind = EK::Colour, .paint = paint, .name = hex_of(all)}, done);
+        });
+    };
+    const bool two = two_columns(v);
+    auto both = v.either(two, "channels", {.gap = two ? 34.0f : 0.0f});
+    {
+        auto left = v.col("left");
+        channel("Red", &Rgba::r);
+        channel("Green", &Rgba::g);
+    }
+    auto right = v.col("right");
+    channel("Blue", &Rgba::b);
+    channel("Opacity", &Rgba::a);
+}
+
+// Words typed here are shown at once, in place of the themes' own, alone or together with those that are there already.
 void say_now(View& v, const Model& m) {
     const Slot slot{SK::SayNow};
-    auto card = v.col("say", CARD);
+    const std::vector<string>& say = m.show.words.say;
+    const bool some = m.slot == slot && !trim(m.typed).empty();
     {
-        auto row = v.row("row", {.gap = 8, .align = Align::Center, .pad = Pad::xy(0, 7)});
+        auto row = v.row("say", {.gap = 8, .align = Align::Center});
         entry(v, m, "text", "Say something now", slot, "", FILL, true);
-        button(v, "go", "Say it", Tone::Strong, m.slot == slot && !trim(m.typed).empty(), {.what = Do::Enter, .slot = slot});
+        button(v, "go", "Say it", Tone::Strong, some, {.what = Do::Enter, .slot = slot});
+        if (!say.empty()) button(v, "add", "Add to these", Tone::Plain, some, {.what = Do::Enter, .on = false, .slot = slot});
     }
-    if (m.show.words.say.empty()) return;
-    auto row = v.row("saying", {.gap = 8, .align = Align::Center, .pad = {0, 0, 0, 7}});
-    para(v, "words", "Only saying: " + tail(join(m.show.words.say, ", "), 60), 12.5f, LOOK.good);
-    button(v, "stop", "Back to the themes' words", Tone::Plain, true, set({.kind = EK::Say}));
+    if (say.empty()) return;
+    std::vector<Pill> all{{"Themes' words", "Back to the themes' words", false, set({.kind = EK::Say}), Role::Button}};
+    for (size_t i = 0; i < say.size(); ++i) {
+        std::vector<string> rest = say;
+        rest.erase(rest.begin() + static_cast<std::ptrdiff_t>(i));
+        all.push_back({tail(say[i], 40) + "  ×", "Stop saying " + say[i], false, set({.kind = EK::Say, .names = std::move(rest)}), Role::Button});
+    }
+    pills(v, "saying", "Saying", all);
 }
 
-// The title of a row of picks, and the way back from one.
-void pick_title(View& v, Key key, string_view title, string_view release, Group group, const std::vector<string>& were) {
-    auto row = v.row(key, {.h = fixed(30), .gap = 8, .align = Align::Center});
-    eyebrow(v, "pick", title);
-    gap(v);
-    if (!were.empty()) button(v, "release", release, Tone::Plain, true, set({.kind = EK::Alone, .group = group, .names = were}));
+void drones(View& v, const Model& m) {
+    const string_view name = drone_name(m.show.sound.bed);
+    std::vector<Pill> all;
+    for (const core::Drone& d : core::DRONES) all.push_back({string(d.name), string(d.name), d.name == name, set({.kind = EK::Bed, .tones = core::tones_of(d)})});
+    pills(v, "drones", "Drone", all);
+}
+
+// Patterns or themes to stay with, and the way back to all of them. In the order of the list, never by what plays: a button must not move
+// under the hand.
+void play_only(View& v, const Model& m, Group group) {
+    constexpr size_t MOST = 14;
+    const bool patterns = group == Group::Pattern;
+    const std::vector<string>& found = patterns ? m.now.found_patterns : m.now.found_themes;
+    const std::vector<string> only = onlys(m.show, group);
+    std::vector<Pill> all{{"All", patterns ? "All patterns" : "All themes", only.empty(), only.empty() ? Act{} : set({.kind = EK::Alone, .group = group, .names = only})}};
+    for (size_t i = 0; i < std::min(found.size(), MOST); ++i) {
+        const string& name = found[i];
+        const Row r = row_of(m.show, group, name);
+        Edit edit{.kind = EK::Alone, .group = group, .name = r.only ? "" : name, .names = only};
+        // Themes add up; one pattern takes the place of another.
+        if (!patterns) edit = {.kind = r.only || r.on ? EK::RowOnly : EK::Alone, .group = group, .on = !r.only, .name = name};
+        const string label = patterns ? name : theme_label(name);
+        all.push_back({tail(label, 24), "Play only " + label, r.only, set(std::move(edit))});
+    }
+    if (found.size() > MOST) all.push_back({count(found.size() - MOST) + " more…", patterns ? "All patterns, on their page" : "All themes, on their page", false, {.what = Do::Go, .section = patterns ? Section::Patterns : Section::Themes}, Role::Button});
+    pills(v, patterns ? "only-patterns" : "only-themes", patterns ? "Patterns" : "Themes", all);
 }
 
 void now_page(View& v, const Model& m) {
     const core::Show& s = m.show;
-    const bool hidden = s.screen == core::Screen::Hidden, laid = s.screen == core::Screen::Overlay;
+    const bool hidden = s.screen == core::Screen::Hidden, laid = s.screen == core::Screen::Overlay, two = two_columns(v);
+    const float half = (two ? (page_width(v) - 10) / 2 : page_width(v)) - 24, bar = std::clamp(half * 0.44f, 120.0f, 460.0f);
+    const auto columns = [&](Key key) { return v.either(two, key, {.gap = two ? 10.0f : 6.0f}); };
     refused(v, m);
     {
-        auto top = v.row("top", {.gap = 20, .align = Align::Center});
+        auto controls = v.row("controls", {.gap = 8});
+        tile(v, "pause", "Paused", "Space", "", s.paused, {.kind = EK::Paused, .on = !s.paused});
+        tile(v, "mute", "Muted", "M", "", s.sound.mute, {.kind = EK::Mute, .on = !s.sound.mute});
+        tile(v, "overlay", "Overlay", "O", "", laid, overlay_edit(m));
+        tile(v, "hidden", "Hidden", "Esc", "Picture and sound", hidden, {.kind = hidden && !m.seen ? EK::AsSaved : EK::Screen, .screen = hidden ? m.seen.value_or(core::Screen::Full) : core::Screen::Hidden});
+    }
+    {
+        auto levels = columns("levels");
         {
-            auto playing = v.col("playing", {.gap = 4});
-            eyebrow(v, "eyebrow", hidden ? "Hidden: nothing is seen or heard" : s.paused ? "Paused" : m.now.held ? "Playing what was asked for" : "Now playing");
-            v.text("pattern", m.now.pattern.empty() ? "Nothing yet" : tail(m.now.pattern, m.remote ? 20 : 32), {34, Face::Semibold}, LOOK.text, FILL, HUG, {}, Role::Heading);
-            {
-                auto themes = v.row("themes", {.gap = 12, .align = Align::Center});
-                const string with = m.now.themes.empty() ? "No theme is showing" : "With " + join(m.now.themes, " and ");
-                para(v, "words", m.now.loading ? with + ". The next theme is loading." : with, 13, LOOK.muted);
-                button(v, "next", "Next theme", Tone::Plain, true, plain_act(Do::Next));
-            }
-            if (!m.now.headset.empty()) para(v, "headset", m.now.headset, 13, LOOK.muted);
+            auto card = v.col("drone", PANEL);
+            knob(v, "loudness", "Drone", loudness_text(m), s.sound.bed_db, limits().loudness, bar, EK::BedDb);
         }
-        // The person at the player sees the screen itself.
-        if (m.remote) screen_box(v, m);
+        if (laid) {
+            auto card = v.col("overlay", PANEL);
+            knob(v, "opacity", "Opacity", fixed_text(s.opacity * 100, s.opacity < 0.1f ? 1 : 0) + "%", s.opacity, limits().opacity, bar, EK::Opacity);
+        } else if (two) {
+            v.rect("no-overlay", FILL, fixed(1));
+        }
     }
+    playing(v, m);
     {
-        auto controls = v.row("controls", {.gap = 10});
-        tile(v, "pause", "Paused", "Space", s.paused, {.kind = EK::Paused, .on = !s.paused});
-        tile(v, "mute", "Muted", "M", s.sound.mute, {.kind = EK::Mute, .on = !s.sound.mute});
-        tile(v, "overlay", "Overlay", "O", laid, overlay_edit(m));
-        tile(v, "hidden", "Hidden", "Esc", hidden, {.kind = hidden && !m.seen ? EK::AsSaved : EK::Screen, .screen = hidden ? m.seen.value_or(core::Screen::Full) : core::Screen::Hidden});
+        auto dials = columns("dials");
+        {
+            auto card = v.col("inputs", PANEL);
+            if (m.now.inputs.empty()) v.text("none", "This pattern has no inputs", {12.5f}, LOOK.faint, HUG, fixed(32), Pad::xy(0, 7));
+            for (size_t i = 0; i < m.now.inputs.size(); ++i) input_row(v, m, i, bar, static_cast<size_t>((half - bar - 84) / 7.4f));
+        }
+        auto card = v.col("look", PANEL);
+        knob(v, "fps", "Speed", count(s.fps), static_cast<float>(s.fps), limits().fps, bar, EK::Fps);
+        knob(v, "zoom", "Zoom", fixed_text(s.zoom * 100, 0) + "%", s.zoom, limits().zoom, bar, EK::Zoom);
+        {
+            auto row = v.row("reverse", {.h = fixed(32), .align = Align::Center});
+            v.text("name", "Reverse spiral", {13, Face::Medium}, LOOK.text, FILL);
+            v.toggle("switch", "Reverse spiral", s.spiral.reverse, false, set({.kind = EK::Reverse, .on = !s.spiral.reverse}));
+        }
+        auto row = v.row("colours", {.h = fixed(32), .gap = 8, .align = Align::Center});
+        v.text("name", "Colours", {13, Face::Medium}, LOOK.text, FILL);
+        const auto paints = paints_of(s);
+        for (size_t i = 0; i < paints.size(); ++i) {
+            const bool open = m.open_colour == static_cast<Paint>(i);
+            const Color c = swatch_colour(paints[i].hex);
+            v.button({"swatch", i}, "", string(paints[i].title) + ", mix", {}, {}, {.w = fixed(26), .h = fixed(24), .style = {.bg = c, .hover = lit(c, {1, 1, 1, 1}, 0.15f), .border = open ? LOOK.accent : LOOK.faint, .border_w = open ? 2.0f : 1.0f, .radius = 6}},
+                     Role::Button, open, {.what = Do::ShowColour, .n = i});
+        }
     }
-    {
-        auto card = v.col("inputs", CARD);
-        for (size_t i = 0; i < m.now.inputs.size(); ++i) input_row(v, m, i);
-        if (!m.now.inputs.empty()) hairline(v);
-        loudness(v, m, ui::BIG_THUMB);
-    }
+    if (m.open_colour) mixer(v, m, bar);
     say_now(v, m);
-
-    const std::vector<string> alone = onlys(s, Group::Pattern), some = onlys(s, Group::Theme);
-    pick_title(v, "pick-title", "Play only", "Back to shuffle", Group::Pattern, alone);
-    const std::vector<string>&all = m.now.found_patterns, &themes = m.now.found_themes;
-    const size_t shown = std::min<size_t>(all.size(), 12), first = std::min<size_t>(themes.size(), 12);
-    if (shown == 0) para(v, "none", "No patterns were found.", 13, LOOK.muted);
-    picks(v, "picks", shown, [&](size_t i) { pick(v, i, all[i], m.now.pattern == all[i], {.kind = EK::Alone, .group = Group::Pattern, .name = all[i], .names = alone}); });
-    if (all.size() > shown) para(v, "more", "The other " + count(all.size() - shown) + " are on the Patterns page.", 12, LOOK.faint);
-    pick_title(v, "themes-title", "Only these themes", "All of them again", Group::Theme, some);
-    if (first == 0) para(v, "no-themes", "No themes were found.", 13, LOOK.muted);
-    // In the order of the list, never by what plays: a button must not move under the hand.
-    picks(v, "theme-picks", first, [&](size_t i) {
-        const Row r = row_of(s, Group::Theme, themes[i]);
-        pick(v, i, theme_label(themes[i]), r.only, {.kind = r.only || r.on ? EK::RowOnly : EK::Alone, .group = Group::Theme, .on = !r.only, .name = themes[i]});
-    });
-    if (themes.size() > first) para(v, "more-themes", "The other " + count(themes.size() - first) + " are on the Themes page.", 12, LOOK.faint);
+    drones(v, m);
+    play_only(v, m, Group::Pattern);
+    play_only(v, m, Group::Theme);
 }
 
 // --- The lists of patterns and themes ---
@@ -698,80 +843,6 @@ void editor(View& v, const Model& m, const Draft& d) {
     v.text("verdict", words, {12.5f}, bad ? LOOK.bad : d.trying ? LOOK.good : LOOK.faint, FILL, fixed(18), {}, Role::Live);
 }
 
-// --- Look ---
-
-void colour_row(View& v, size_t i, const Model& m, string_view title, const string& hex) {
-    const Rgba c = colour_of(hex).value_or(Rgba{});
-    const auto paint = static_cast<Paint>(i);
-    const bool open = m.open_colour == paint;
-    {
-        auto row = v.row({"colour", i}, {.h = fixed(48), .gap = 12, .align = Align::Center});
-        const Color solid = ui::rgb(static_cast<std::uint32_t>(c.r) << 16 | static_cast<std::uint32_t>(c.g) << 8 | c.b);
-        v.rect("swatch", fixed(28), fixed(28), {.bg = lit(LOOK.card, solid, static_cast<float>(c.a) / 255), .border = LOOK.faint, .border_w = 1, .radius = 6});
-        v.text("title", title, {13.5f, Face::Medium}, LOOK.text, FILL);
-        entry(v, m, "hex", string(title) + ", as hex", {SK::Hex, i}, hex, fixed(110));
-        link(v, "open", open ? "Close" : "Mix", "Mix " + string(title), 54, {.what = Do::ShowColour, .n = i});
-    }
-    if (!open) return;
-    auto mix = v.col({"mix", i}, {.pad = {40, 0, 0, 10}});
-    const auto channel = [&](const char* name, std::uint8_t Rgba::*part) {
-        const float x = c.*part;
-        dial(v, name, name, fixed_text(x / 2.55f, 0) + "%", x, {0, 255, 1}, [=](float to, bool done) {
-            Rgba all = c;
-            all.*part = static_cast<std::uint8_t>(to);
-            return set({.kind = EK::Colour, .paint = paint, .name = hex_of(all)}, done);
-        });
-    };
-    channel("Red", &Rgba::r);
-    channel("Green", &Rgba::g);
-    channel("Blue", &Rgba::b);
-    channel("Opacity", &Rgba::a);
-}
-
-void look_page(View& v, const Model& m) {
-    const core::Show& s = m.show;
-    heading(v, "Look", "");
-    refused(v, m);
-    {
-        auto card = v.col("motion", CARD);
-        dial(v, "fps", "Speed", count(s.fps) + " steps/s", static_cast<float>(s.fps), limits().fps, EK::Fps);
-        dial(v, "zoom", "Zoom", fixed_text(s.zoom * 100, 0) + "%", s.zoom, limits().zoom, EK::Zoom);
-        hairline(v);
-        constexpr string_view TITLE = "Turn the spiral the other way";
-        auto row = setting(v, "reverse", TITLE, "");
-        v.toggle("switch", TITLE, s.spiral.reverse, false, set({.kind = EK::Reverse, .on = !s.spiral.reverse}));
-    }
-    eyebrow(v, "colours-title", "Colours");
-    {
-        auto card = v.col("colours", CARD);
-        colour_row(v, 0, m, "Words", s.words.colour);
-        hairline(v, 1);
-        colour_row(v, 1, m, "Shadow of the words", s.words.shadow);
-        hairline(v, 2);
-        colour_row(v, 2, m, "Spiral, first colour", s.spiral.a);
-        hairline(v, 3);
-        colour_row(v, 3, m, "Spiral, second colour", s.spiral.b);
-    }
-    eyebrow(v, "say-title", "Words of your own");
-    const std::vector<string>& say = s.words.say;
-    const Slot slot{SK::Say};
-    auto card = v.col("say", CARD);
-    {
-        auto about = v.row("about", {.pad = {0, 8, 0, 4}});
-        para(v, "words", say.empty() ? "The themes' own words are used. Add a line to show only lines from here." : "Only these are shown, instead of the themes' own words.", 12.5f, LOOK.muted);
-    }
-    for (size_t i = 0; i < say.size(); ++i) {
-        auto line = v.row({"line-of", i}, {.h = fixed(34), .gap = 8, .align = Align::Center});
-        v.text("text", tail(say[i], 70), {13}, LOOK.text, FILL);
-        std::vector<string> rest = say;
-        rest.erase(rest.begin() + static_cast<std::ptrdiff_t>(i));
-        link(v, "remove", "Remove", "Remove " + say[i], 60, set({.kind = EK::Say, .names = std::move(rest)}));
-    }
-    auto add = v.row("add", {.gap = 8, .align = Align::Center, .pad = Pad::xy(0, 8)});
-    entry(v, m, "text", "Add a line", slot, "", FILL, true);
-    button(v, "go", "Add", Tone::Plain, m.slot == slot && !trim(m.typed).empty(), {.what = Do::Enter, .slot = slot});
-}
-
 // --- Sound ---
 
 void tone_row(View& v, const Model& m, size_t i) {
@@ -815,11 +886,9 @@ void sound_page(View& v, const Model& m) {
             auto row = setting(v, "mute", "Mute", "");
             v.toggle("switch", "Mute", s.mute, false, set({.kind = EK::Mute, .on = !s.mute}));
         }
-        loudness(v, m, ui::THUMB);
+        dial(v, "loudness", "Drone", loudness_text(m), s.bed_db, limits().loudness, EK::BedDb);
     }
-    const string_view name = drone_name(s.bed);
-    eyebrow(v, "drone-title", "The drone: " + string(name));
-    picks(v, "drones", core::DRONES.size(), [&](size_t i) { pick(v, i, core::DRONES[i].name, core::DRONES[i].name == name, {.kind = EK::Bed, .tones = core::tones_of(core::DRONES[i])}); });
+    drones(v, m);
     eyebrow(v, "tones-title", "Its tones");
     {
         auto card = v.col("tones", CARD);
@@ -841,33 +910,7 @@ void sound_page(View& v, const Model& m) {
     para(v, "about", room ? "The ear difference is heard as a beat on headphones; the pulse is heard on speakers too." : "A drone has at most " + count(core::MOST_TONES) + " tones.", 12, LOOK.muted);
 }
 
-// --- Screen, show and remote control ---
-
-void screen_page(View& v, const Model& m) {
-    const core::Show& s = m.show;
-    heading(v, "Screen", "");
-    refused(v, m);
-    {
-        struct Way {
-            core::Screen to;
-            const char *title, *about;
-        };
-        static constexpr Way WAYS[] = {{core::Screen::Full, "Full screen", "Covers the display."},
-                                       {core::Screen::Window, "Window", "An ordinary window that can be moved and resized."},
-                                       {core::Screen::Overlay, "Overlay", "Lies over the desktop. Clicks pass straight through to whatever is underneath."},
-                                       {core::Screen::Hidden, "Hidden", "Nothing is seen or heard until it is shown again."}};
-        auto card = v.col("where", CARD);
-        for (const Way& way : WAYS) {
-            if (&way != WAYS) hairline(v, static_cast<size_t>(way.to));
-            auto row = setting(v, way.title, way.title, way.about);
-            v.toggle("switch", way.title, s.screen == way.to, true, set({.kind = EK::Screen, .screen = way.to}));
-        }
-        hairline(v, 9);
-        dial(v, "opacity", "How solid the overlay is", fixed_text(s.opacity * 100, s.opacity < 0.1f ? 1 : 0) + "%", s.opacity, limits().opacity, EK::Opacity);
-    }
-    if (!m.now.headset.empty()) para(v, "headset", m.now.headset, 13, LOOK.muted);
-    if (!m.remote) para(v, "stay", "These menus are a window of their own, so they stay usable whatever is chosen here.", 12.5f, LOOK.muted);
-}
+// --- Show and remote control ---
 
 void losing(View& v, const Model& m, string_view label) { question(v, "losing", losses(m), "keep", "Not now", Do::KeepAll, "lose", label, Do::Lose); }
 
@@ -1052,16 +1095,14 @@ void draw(const Model& m, View& v) {
             auto col = v.col("editor", {.h = FILL, .gap = 12, .pad = PAD});
             editor(v, m, *m.draft);
         } else {
-            auto page = v.scroll(scroll_key(m), {.h = FILL, .gap = 16, .pad = PAD});
+            auto page = v.scroll(scroll_key(m), {.h = FILL, .gap = m.section == Section::Now && m.gone.empty() && !choosing(m) ? 10.0f : 16.0f, .pad = PAD});
             if (choosing(m)) seats_page(v, m);
             else if (!m.gone.empty()) gone_page(v, m);
             else switch (m.section) {
                 case Section::Now: now_page(v, m); break;
                 case Section::Patterns: patterns_page(v, m); break;
                 case Section::Themes: m.theme.empty() ? themes_page(v, m) : theme_page(v, m); break;
-                case Section::Look: look_page(v, m); break;
                 case Section::Sound: sound_page(v, m); break;
-                case Section::Screen: screen_page(v, m); break;
                 case Section::Show: show_page(v, m); break;
                 case Section::Remote: remote_page(v, m); break;
             }

@@ -37,21 +37,26 @@ int shots(const std::wstring& folder) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     bool ok = true;
     const auto keep = [&](Bench& b, const wchar_t* name) {
-        for (const auto& [end, w, h, scale] : {std::tuple{L"", MIN_W, MIN_H + 40, 1.0f}, {L"-wide", 1360.0f, 860.0f, 1.0f}, {L"-double", MIN_W, MIN_H + 40, 2.0f}}) {
+        for (const auto& [end, w, h, scale] : {std::tuple{L"", MIN_W, MIN_H + 40, 1.0f}, {L"-wide", 1360.0f, 860.0f, 1.0f}, {L"-double", WIDTH, HEIGHT, 2.0f}}) {
             b.size(w, h);
             ok = save(b, folder + L"\\" + name + end + L".png", scale) && ok;
         }
         b.size(WIDTH, HEIGHT);
     };
-    const wchar_t* const names[] = {L"now", L"patterns", L"themes", L"look", L"sound", L"screen", L"show", L"remote"};
+    const wchar_t* const names[] = {L"now", L"patterns", L"themes", L"sound", L"show", L"remote"};
     for (size_t i = 0; i < SECTIONS; ++i) {
         Bench b(false, 300);
         b.go(static_cast<Section>(i));
-        if (static_cast<Section>(i) == Section::Look) b.act({.what = Do::ShowColour, .n = static_cast<size_t>(Paint::SpiralA)});
         keep(b, names[i]);
     }
     const auto set = [](Edit e) { return Act{.what = Do::Set, .edit = std::move(e)}; };
     const auto touch = [](Touch t) { return Act{.what = Do::Sheet, .touch = std::move(t)}; };
+    {
+        Bench b(false, 300);
+        b.act(set({.kind = EK::Screen, .screen = core::Screen::Overlay}));
+        b.act({.what = Do::ShowColour, .n = static_cast<size_t>(Paint::SpiralA)});
+        keep(b, L"now-overlay");
+    }
     {
         Bench b(false, 0);
         b.go(Section::Sound);

@@ -42,6 +42,12 @@ Act write(string text) { return {.what = Do::Sheet, .touch = {.kind = TK::Text, 
 Id page(const Bench& b) { return page_id(b.m); }
 Id body() { return path(0, "root", "body"); }
 Id row_id(const Bench& b, size_t i) { return path(page(b), "list", i, "row"); }
+// The control with this name for a screen reader.
+Id named(const Bench& b, string_view name) {
+    for (const ui::Node& n : b.scene.nodes())
+        if (n.takes() && b.scene.spoken(n) == name) return n.id;
+    return 0;
+}
 const string& words(const Bench& b) {
     static const string none;
     return b.m.draft ? b.m.draft->sheet.text : none;
@@ -82,6 +88,7 @@ string layout_fault(Bench& b) {
                 if (nodes[j].at.right() > nodes[nodes[j].end].at.x + 0.6f) return where + " has children on top of each other";
         const bool cut = n.kind == ui::Node::Kind::Button ? n.line > n.at.w - n.box.pad.l - n.box.pad.r + 1 : n.kind == ui::Node::Kind::Text && !n.wrapped && n.line > n.at.w - n.box.pad.l - n.box.pad.r + 1;
         // The verdict under the editor is one line, whatever it says.
+        if (n.kind == ui::Node::Kind::Text && n.wrapped && b.scene.words(n).find(' ') == string_view::npos) return where + " breaks inside of a word";
         if (cut && n.id != path(body(), "editor", "verdict")) return where + " is cut off";
     }
     return {};
@@ -119,9 +126,8 @@ TEST("every page fits at the smallest and at a large size") {
 
 TEST("a drag sends one partial change per turn, and nothing but what moved") {
     Bench b(false, 0);
-    b.go(Section::Look);
     b.heard();
-    const ui::Rect at = b.find(path(page(b), "motion", "zoom", "slider"))->at;
+    const ui::Rect at = b.find(path(page(b), "dials", "look", "zoom", "slider"))->at;
     const float y = at.y + at.h / 2;
     pointer(b, EvK::Down, at.x + 40, y);
     pointer(b, EvK::Move, at.x + 90, y);
@@ -168,12 +174,12 @@ TEST("all these off changes only what the search found, in one request") {
 TEST("playing one pattern turns it on, and going back to shuffle leaves no only behind") {
     Bench b(false, 0);
     // flash_text is off in the file.
-    b.press(path(page(b), "picks", 0u, ui::Key("pick", 3)));
+    b.press(named(b, "Play only flash_text"));
     const core::Show s = b.f.settings();
     CHECK(*menu::find(s.patterns, "flash_text") == core::PatternChoice{.only = true});
-    b.press(path(page(b), "picks", 1u, ui::Key("pick", 7)));
+    b.press(named(b, "Play only drift"));
     CHECK(onlys(b.f.settings(), Group::Pattern) == std::vector<string>{"drift"});
-    b.press(path(page(b), "pick-title", "release"));
+    b.press(named(b, "All patterns"));
     CHECK(onlys(b.f.settings(), Group::Pattern).empty());
 }
 
@@ -196,7 +202,7 @@ TEST("unsaved changes show, undo asks first, and save clears them") {
 
 TEST("inputs of the playing pattern are sliders with the pattern's own range, and typed numbers stay in it") {
     Bench b(false, 0);
-    b.scene.focus(path(page(b), "inputs", 1u, "slider"), true);
+    b.scene.focus(path(page(b), "dials", "inputs", 1u, "slider"), true);
     b.key(VK_END);
     CHECK(input(b, "picture_time") == 4.0f);
     b.key(VK_HOME);
@@ -228,18 +234,53 @@ TEST("words said now replace the themes' own until they are taken back") {
     b.act(type(SK::SayNow, " breathe "));
     b.act(enter(SK::SayNow));
     CHECK(b.f.settings().words.say == std::vector<string>{"breathe"});
-    b.press(path(page(b), "say", "saying", "stop"));
+    b.press(named(b, "Back to the themes' words"));
     CHECK(b.f.settings().words.say.empty());
+    // More lines join those that are said, and each can go again.
+    for (const char* line : {"sink", "drift", "deeper"}) {
+        b.act(type(SK::SayNow, line));
+        b.act({.what = Do::Enter, .on = false, .slot = {SK::SayNow}});
+    }
+    b.press(named(b, "Stop saying drift"));
+    CHECK(b.f.settings().words.say == std::vector<string>{"sink", "deeper"});
+}
+
+TEST("the usual things fit on Now playing without scrolling, and the switches never move") {
+    Bench b(false, 300);
+    // As the window opens: 1402 by 1016 at 150 percent.
+    const auto top = [&](const char* key) { return b.find(path(page(b), key))->at; };
+    CHECK(top("drones").bottom() <= b.h && b.find(named(b, "Play only drift"))->at.bottom() <= b.h);
+    const float controls = top("controls").y, levels = top("levels").y, playing = top("playing").y;
+    b.f.now.inputs.clear();
+    b.press(path(page(b), "controls", "overlay"));
+    b.now += 5000;
+    b.after();
+    CHECK(b.m.now.inputs.empty() && top("controls").y == controls && top("levels").y == levels && top("playing").y == playing);
+    b.scene.focus(path(page(b), "levels", "overlay", "opacity", "slider"), true);
+    b.key(VK_END);
+    CHECK(b.f.settings().opacity == 1.0f);
+    b.press(named(b, "Full screen"));
+    CHECK(b.f.settings().screen == core::Screen::Full && !b.find(path(page(b), "levels", "overlay")));
+}
+
+TEST("a colour is mixed under its swatch, and names in a file are shown as words") {
+    Bench b(false, 0);
+    CHECK(!b.find(path(page(b), "mixer")) && named(b, "Picture time") && !named(b, "picture_time"));
+    b.press(named(b, "Spiral, first colour, mix"));
+    b.scene.focus(path(page(b), "mixer", "channels", "left", "Red", "slider"), true);
+    b.key(VK_END);
+    CHECK(b.f.settings().spiral.a.starts_with("#FF59F2"));
+    b.press(named(b, "Close the mixer"));
+    CHECK(!b.find(path(page(b), "mixer")));
 }
 
 TEST("themes can be singled out one after another, and let go together") {
     Bench b(false, 0);
-    const Id at = path(page(b), "theme-picks");
-    b.press(path(at, 0u, ui::Key("pick", 2)));
+    b.press(named(b, "Play only coast/night"));
     // city is off in the file: choosing it turns it on.
-    b.press(path(at, 1u, ui::Key("pick", 4)));
+    b.press(named(b, "Play only city"));
     CHECK(theme(b, "coast/night").only && theme(b, "city") == core::Theme{.only = true});
-    b.press(path(page(b), "themes-title", "release"));
+    b.press(named(b, "All themes"));
     CHECK(onlys(b.f.settings(), Group::Theme).empty());
 }
 
@@ -666,7 +707,7 @@ TEST("themes change by time, by chance or not at all, and the next one can be ha
     b.press(path(how, "how", "next"));
     CHECK(asked<q::Next>(b.heard()) && b.m.now.themes == std::vector<string>{"coast/night", "coast/storm"});
     // The same from the keyboard, on any page.
-    b.go(Section::Look);
+    b.go(Section::Sound);
     b.key('N');
     CHECK(asked<q::Next>(b.heard()));
 }
@@ -675,7 +716,7 @@ TEST("a drone is chosen by name, changed by hand, and never has more than 16 ton
     Bench b(false, 0);
     b.go(Section::Sound);
     CHECK(drone_name(b.f.settings().sound.bed) == "bimbo-drone");
-    b.press(path(page(b), "drones", 1u, ui::Key("pick", 6)));
+    b.press(named(b, "floating"));
     CHECK(b.f.settings().sound.bed == core::tones_of(core::DRONES[6]) && b.f.settings().sound.bed_db == -24.0f);
     const Id add = path(page(b), "add", "button");
     b.press(add);
@@ -999,7 +1040,6 @@ TEST("over an overlay the menus are above all other windows, also when they were
 
 TEST("the keyboard reaches every control, shows where it is, and scrolls there") {
     Bench b(false, 0);
-    b.go(Section::Look);
     size_t all = 0;
     for (const ui::Node& n : b.scene.nodes()) all += n.takes();
     std::vector<Id> seen;
@@ -1015,10 +1055,10 @@ TEST("the keyboard reaches every control, shows where it is, and scrolls there")
     b.key(VK_TAB, SHIFT);
     CHECK(b.scene.focused()->id == seen.back());
     // Space presses, arrows nudge, and elsewhere they scroll.
-    b.scene.focus(path(page(b), "motion", "reverse", "switch"), true);
+    b.scene.focus(path(page(b), "dials", "look", "reverse", "switch"), true);
     b.key(VK_SPACE);
     CHECK(b.f.settings().spiral.reverse);
-    b.scene.focus(path(page(b), "motion", "zoom", "slider"), true);
+    b.scene.focus(path(page(b), "dials", "look", "zoom", "slider"), true);
     const float zoom = b.m.show.zoom;
     b.key(VK_LEFT);
     b.key(VK_PRIOR);
@@ -1034,7 +1074,7 @@ TEST("the keyboard reaches every control, shows where it is, and scrolls there")
 
 TEST("a field takes typing, keeps half a number, and gives way when it is left") {
     Bench b(false, 0);
-    const Id field = path(page(b), "inputs", 0u, "value");
+    const Id field = path(page(b), "dials", "inputs", 0u, "value");
     const ui::Rect at = b.find(field)->at;
     click(b, at.x + 60, at.y + 15);
     CHECK(b.scene.focused() && b.scene.focused()->id == field);
@@ -1048,11 +1088,11 @@ TEST("a field takes typing, keeps half a number, and gives way when it is left")
     b.key('Z', CTRL);
     CHECK(b.scene.words(*b.find(field)) == "2.6");
     // The slider beside it wins over what was typed.
-    const ui::Rect bar = b.find(path(page(b), "inputs", 0u, "slider"))->at;
+    const ui::Rect bar = b.find(path(page(b), "dials", "inputs", 0u, "slider"))->at;
     click(b, bar.x + 1, bar.y + bar.h / 2);
     CHECK(input(b, "swirl") == 0.0f && b.scene.words(*b.find(field)) == "0" && b.m.typed.empty());
     // A double click takes a word, and a paste has only one line.
-    const Id say = path(page(b), "say", "row", "text");
+    const Id say = path(page(b), "say", "text");
     b.scene.focus(say, true);
     b.type("let it");
     const ui::Rect box = b.find(say)->at;
@@ -1150,7 +1190,7 @@ TEST("Space pauses unless something has the keyboard, and O lays the show over t
     b.key(VK_SPACE);
     CHECK(b.f.settings().sound.mute && !b.f.settings().paused);
     // Where text goes both are letters.
-    b.scene.focus(path(page(b), "say", "row", "text"), false);
+    b.scene.focus(path(page(b), "say", "text"), false);
     b.key(VK_SPACE);
     b.type(" ");
     b.key('O');

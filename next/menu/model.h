@@ -15,7 +15,7 @@ namespace menu {
 
 inline constexpr float WIDTH = 920, HEIGHT = 640, MIN_W = 760, MIN_H = 480;
 
-inline constexpr size_t SECTIONS = 8;
+inline constexpr size_t SECTIONS = 6;
 std::string_view title_of(Section s);
 
 // Rows per page. Shows reach hundreds of themes and thousands of files; only what is on screen should cost anything.

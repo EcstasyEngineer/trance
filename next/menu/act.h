@@ -7,11 +7,11 @@
 
 namespace menu {
 
-enum class Section : std::uint8_t { Now, Patterns, Themes, Look, Sound, Screen, Show, Remote };
+enum class Section : std::uint8_t { Now, Patterns, Themes, Sound, Show, Remote };
 
 // Something half typed. It wins over the stored value until it makes sense or the person moves on. `at` is the input, or the colour.
 struct Slot {
-    enum class Kind : std::uint8_t { None, Hex, Weight, Input, Find, Say, SayNow, Skip, Folder, Name, Place, Code };
+    enum class Kind : std::uint8_t { None, Hex, Weight, Input, Find, SayNow, Skip, Folder, Name, Place, Code };
     Kind kind = Kind::None;
     size_t at = 0;
     bool operator==(const Slot&) const = default;
@@ -34,7 +34,7 @@ struct Act {
         TurnFiles,
         Peek,        // at the file `text`
         Type,        // `text` into `slot`
-        Enter,       // Enter, or the button beside a field
+        Enter,       // Enter, or the button beside a field; for words `on` is false to add them to those that are said
         ShowColour,  // number `n`
         ShowTone,
         NewPattern,

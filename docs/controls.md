@@ -27,7 +27,7 @@ whatever is under it, so there only Shift+F11, the tray icon and a remote reach 
 | Menus | Opens them, in front of the show, also of an overlay. A double-click on the icon does the same. |
 | Quit | Ends trance. |
 
-How solid the overlay is has a slider in the menus, under Screen.
+How solid the overlay is has a slider on Now playing, while the overlay is on.
 
 ### The menus
 
@@ -36,18 +36,16 @@ Everything you change shows at once and is written nowhere. **Save show** at the
 
 | Page | What is there |
 |---|---|
-| Now playing | Next theme; paused, muted, overlay, hidden; the inputs of the playing pattern; how loud the drone is; words to say now; one pattern or a few themes alone; a line about the headset, if there is one |
+| Now playing | Everything you change while it plays: paused, muted, overlay, hidden; how loud the drone is and how solid the overlay; full screen or window, and the headset's state; next theme; the inputs of the playing pattern; speed, zoom, spiral, colours; words to say now; the drone by name; one pattern or a few themes alone |
 | Patterns | Which play and how often, and an editor that shows a mistake on its line, says what to type instead, and can play the text as you type. [The language](blood-pattern-language.md) |
 | Themes | When they change: after some seconds, by chance, or only when you ask. Which play and how often, what each takes from the folder above it, single files in or out |
-| Look | Speed, zoom, colours, words of your own |
 | Sound | Mute, loudness, and the drone: one of eight by name, or your own, with up to 16 tones |
-| Screen | Full screen, window, overlay or hidden |
 | Show | Problems found, the folder |
 | Remote control | Below. Only at the player. |
 
 The drone is the only sound there is. Unless a show says otherwise it is the one called bimbo-drone.
 
-Tab goes from control to control, the arrows move a slider, Ctrl+1 to 8 open a page, Ctrl+S saves, Escape leaves what is
+Tab goes from control to control, the arrows move a slider, Ctrl+1 to 6 open a page, Ctrl+S saves, Escape leaves what is
 open.
 
 ## From another computer
