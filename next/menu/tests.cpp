@@ -1101,6 +1101,10 @@ TEST("the window types into the editor, resizes the page, and rests without draw
     Model m;
     std::vector<Ask> asks;
     Window w(m, disk, {.read = fake::read, .plays = fake::plays}, [&](const Ask& a) { asks.push_back(a); });
+    // Whoever works at this computer may be holding Shift just now, and a thread begins with the keys as they are.
+    BYTE held[256]{};
+    held[VK_SHIFT] = held[VK_LSHIFT] = 0x80;
+    SetKeyboardState(held);
     if (!w.open(true)) {
         std::puts("no window here, so it was not tested");
         return;

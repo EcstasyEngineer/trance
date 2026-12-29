@@ -65,6 +65,11 @@ Window::~Window() {
 
 bool Window::open(bool unseen) {
     unseen_ = unseen;
+    if (unseen_) {
+        // What somebody holds down at the real keyboard is not meant for a window in a test. This is the state of this thread alone.
+        BYTE none[256]{};
+        SetKeyboardState(none);
+    }
     if (!texts_.ok()) return false;
     const HINSTANCE self = GetModuleHandleW(nullptr);
     WNDCLASSEXW c{.cbSize = sizeof c, .lpfnWndProc = proc, .hInstance = self, .hIcon = LoadIconW(self, MAKEINTRESOURCEW(1)), .hCursor = LoadCursorW(nullptr, IDC_ARROW), .lpszClassName = WINDOW_CLASS};
