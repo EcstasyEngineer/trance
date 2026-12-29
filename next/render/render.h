@@ -140,6 +140,9 @@ private:
     // Names of textures for atlases to come, made at the start, because making one asks OpenGL. And a framebuffer to copy from.
     std::vector<GLuint> spares_;
     GLuint copier_ = 0;
+    // Letters on their way.
+    GLuint staging_ = 0;
+    std::vector<std::uint8_t> staged_;
     Canvas shot_;
     std::uint32_t shot_width_ = 0, shot_height_ = 0;
 

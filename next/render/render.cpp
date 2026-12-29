@@ -54,6 +54,7 @@ bool Renderer::build(std::string& why) {
     spares_.resize(SPARE);
     glGenTextures(SPARE, spares_.data());
     gl_.GenFramebuffers(1, &copier_);
+    gl_.GenBuffers(1, &staging_);
     gl_.GenFramebuffers(1, &shot_.framebuffer);
     glGenTextures(1, &shot_.texture);
     return true;
@@ -65,6 +66,7 @@ Renderer::~Renderer() {
     if (!spares_.empty()) glDeleteTextures(static_cast<GLsizei>(spares_.size()), spares_.data());
     drop(shot_);
     gl_.DeleteFramebuffers(1, &copier_);
+    gl_.DeleteBuffers(1, &staging_);
     for (const Mesh& m : {shapes_, title_.mesh, caption_.mesh, notice_.mesh, rows_[0].mesh, rows_[1].mesh}) {
         gl_.DeleteVertexArrays(1, &m.array);
         gl_.DeleteBuffers(1, &m.buffer);
@@ -127,12 +129,20 @@ void Renderer::send_letters() {
     }
     fonts_.gone.clear();
     if (fonts_.patches.empty()) return;
+    // By way of a buffer: the driver may wait up to a whole refresh before it takes them from the program's own memory.
+    staged_.clear();
+    for (const glyphs::Patch& p : fonts_.patches) staged_.insert(staged_.end(), p.alpha.begin(), p.alpha.end());
+    gl_.BindBuffer(stage::PIXEL_UNPACK_BUFFER, staging_);
+    gl_.BufferData(stage::PIXEL_UNPACK_BUFFER, static_cast<std::ptrdiff_t>(staged_.size()), staged_.data(), stage::STREAM_DRAW);
+    std::size_t from = 0;
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     for (const glyphs::Patch& p : fonts_.patches) {
         auto at = std::find_if(atlases_.begin(), atlases_.end(), [&](const Atlas& a) { return a.id == p.atlas; });
         if (at == atlases_.end()) at = atlases_.insert(at, {p.atlas, 0, 0});
         if (at->size < p.size) {
             const GLuint name = spare();
+            // Without this it would be filled from the buffer.
+            gl_.BindBuffer(stage::PIXEL_UNPACK_BUFFER, 0);
             texture(name, stage::R8, GL_RED, p.size, p.size);
             if (at->size) {
                 gl_.BindFramebuffer(stage::FRAMEBUFFER, copier_);
@@ -141,12 +151,15 @@ void Renderer::send_letters() {
                 gl_.BindFramebuffer(stage::FRAMEBUFFER, 0);
                 put_away(at->name);
             }
+            gl_.BindBuffer(stage::PIXEL_UNPACK_BUFFER, staging_);
             at->name = name;
             at->size = p.size;
         }
         glBindTexture(GL_TEXTURE_2D, at->name);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(p.x), static_cast<GLint>(p.y), static_cast<GLsizei>(p.w), static_cast<GLsizei>(p.h), GL_RED, GL_UNSIGNED_BYTE, p.alpha.data());
+        glTexSubImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(p.x), static_cast<GLint>(p.y), static_cast<GLsizei>(p.w), static_cast<GLsizei>(p.h), GL_RED, GL_UNSIGNED_BYTE, reinterpret_cast<const void*>(from));
+        from += p.alpha.size();
     }
+    gl_.BindBuffer(stage::PIXEL_UNPACK_BUFFER, 0);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     glBindTexture(GL_TEXTURE_2D, 0);
     fonts_.patches.clear();

@@ -67,7 +67,10 @@ int wmain(int count, wchar_t** args) {
                  f.window / 1'000'000, f.picture / 1'000'000, f.frames, took, f.late, last.missing, last.films, f.hz);
     gaps(f.ticks);
     std::vector<u32> work;
-    for (const trance::Tick& t : f.ticks) work.push_back(t.heard + t.work);
+    for (const trance::Tick& t : f.ticks) {
+        work.push_back(t.heard + t.work);
+        if (t.heard + t.work > 4000) std::fprintf(stderr, "  long work at %llu ms, frame %zu: heard %u, work %u\n", t.at / 1000, work.size(), t.heard, t.work);
+    }
     std::sort(work.begin(), work.end());
     if (const std::size_t n = work.size()) std::fprintf(stderr, "work in a frame: %u us middle, %u for 99 in 100, %u for 999 in 1000, %u most\n", work[n / 2], work[n * 99 / 100], work[n * 999 / 1000], work[n - 1]);
     std::fprintf(stderr, "memory: %llu MB in use at most, %llu set aside; pictures on the card %llu MB at the end; processor %llu%% of one core\n", static_cast<u64>(m.PeakWorkingSetSize) >> 20,
