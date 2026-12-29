@@ -8,14 +8,17 @@ namespace golden {
 
 namespace {
 
+// As loud as Blood has it unless a show says otherwise. Here that is another number.
+constexpr float BLOOD = -28;
+
 core::Sound named(string_view name) {
-    core::Sound s;
+    core::Sound s{.bed_db = BLOOD};
     s.bed = core::tones_of(*std::find_if(core::DRONES.begin(), core::DRONES.end(), [&](const core::Drone& d) { return d.name == name; }));
     return s;
 }
 
 core::Sound one(core::Tone t) {
-    core::Sound s;
+    core::Sound s{.bed_db = BLOOD};
     s.bed = {t};
     return s;
 }

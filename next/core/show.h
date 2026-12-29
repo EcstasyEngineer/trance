@@ -85,7 +85,7 @@ inline std::vector<Tone> tones_of(const Drone& d) { return {d.tones.begin(), d.t
 
 struct Sound {
     bool mute = false;
-    float bed_db = -28.0f;
+    float bed_db = -33.0f;
     std::vector<Tone> bed = tones_of(DRONES[0]);
     bool operator==(const Sound&) const = default;
 };

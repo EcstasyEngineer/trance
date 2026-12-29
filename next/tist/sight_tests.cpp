@@ -211,7 +211,7 @@ TEST("what the prompt can complete") {
 TEST("look says what a person needs") {
     const string text = look_text(a_show());
     CHECK(text.starts_with("C:\\shows\\sea\nplaying   drift, with coast\nheld "));
-    for (const char* part : {"\nunsaved ", "problem   clash.pattern:3:9: expected f\n", "\nfps             90\n", "\nsound.bed_db    -28.0\n", "\ndrone           bimbo-drone\n",
+    for (const char* part : {"\nunsaved ", "problem   clash.pattern:3:9: expected f\n", "\nfps             90\n", "\nsound.bed_db    -33.0\n", "\ndrone           bimbo-drone\n",
              "themes: coast, coast/night 2.5 (off, weight 3), sea, sea.on\n",
              "\ninputs.depth  0.25, on its way to 0.5  (0 to 0.9; 0.4 if left alone)\ninputs.speed  3  (0 to 8)\ninputs.stay   0.5s  (0.1s to 2s)\n"}) {
         CHECK(has(text, part));
@@ -236,7 +236,7 @@ TEST("help knows every setting, every request and only working examples") {
     const string help = help_text(nullptr) + "\n" + settings_text();
     for (const char* key : {"screen", "fps", "sound.bed_db", "themes.NAME.weight", "patterns.NAME.on", "inputs.NAME"}) CHECK(has(help, "\n" + string(key) + " "));
     for (const char* word : {"look", "save", "reset", "next", "drone", "play", "see", "open", "read", "quit", "help", "import", "check", "guide", "player", "mcp"}) CHECK(has(help, "\n" + string(word)));
-    CHECK(has(help, "Speed of everything, in ticks a second, 1 to 240.") && has(help, "full, window, overlay, hidden; full") && has(help, "a whole number from 1 to 240; 120") && has(help, "a number from -60 to -6; -28"));
+    CHECK(has(help, "Speed of everything, in ticks a second, 1 to 240.") && has(help, "full, window, overlay, hidden; full") && has(help, "a whole number from 1 to 240; 120") && has(help, "a number from -60 to -6; -33"));
     for (const auto& e : EXAMPLES) {
         const string bad = tried([&] {
             const Place p = a_show().place(e.first);
@@ -310,7 +310,7 @@ TEST("a plain session loses nothing") {
     "zoom_intensity": 0.5 } },
   "theme_map": { "/root/": { "scan": "." } }, "theme_scan_root": "." })",
         NAMES);
-    CHECK(c.lost.empty() && c.files.size() == 1 && c.files[0].path == "show.json" && show_of(c.files[0].text) == core::Show{});
+    CHECK(c.lost.empty() && c.files.size() == 1 && c.files[0].path == "show.json" && show_of(c.files[0].text) == core::Show{.sound = {.bed_db = -28}});
 }
 
 TEST("a full session says what became of everything") {

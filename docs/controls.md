@@ -43,7 +43,7 @@ Everything you change shows at once and is written nowhere. **Save show** at the
 | Show | Problems found, the folder |
 | Remote control | Below. Only at the player. |
 
-The drone is the only sound there is. Unless a show says otherwise it is the one called bimbo-drone.
+The drone is the only sound there is. Unless a show says otherwise it is the one called bimbo-drone, at -33 dB.
 
 Tab goes from control to control, the arrows move a slider, Ctrl+1 to 6 open a page, Ctrl+S saves, Escape leaves what is
 open.
@@ -61,6 +61,8 @@ renewed about once a second, and large controls first.
    type the computer's name or address. Enter the code. It is kept, so this happens once.
 
 If the connection breaks, `tist` says so and tries again every few seconds. The show goes on meanwhile.
+
+Where no trance runs on this computer, **Start trance** starts the one beside `tist.exe` with the show that played last.
 
 ### What a remote can do
 

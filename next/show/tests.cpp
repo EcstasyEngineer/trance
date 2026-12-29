@@ -717,8 +717,8 @@ TEST("a plain session loses nothing") {
     string why;
     const auto c = convert(FRESH, BUILTINS, why);
     CHECK(c && c->lost.empty() && c->files.size() == 1 && c->files[0].path == "show.json");
-    // All of it is as a show is anyway.
-    CHECK(shown(c->files[0]) == core::Show{});
+    // All of it is as a show is anyway, but for the drone, which keeps its level.
+    CHECK(shown(c->files[0]) == core::Show{.sound = {.bed_db = -28}});
 }
 
 TEST("a full session says what became of everything") {

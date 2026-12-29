@@ -233,7 +233,8 @@ void unsaved(View& v, const Model& m) {
 
 void gone_page(View& v, const Model& m) {
     if (m.remote) {
-        heading(v, "Lost " + m.joined, "It is tried again every few seconds, and this page goes away by itself. What plays there goes on meanwhile.");
+        if (!m.away) heading(v, "trance is not running", "Started again, it plays the show it had.");
+        else heading(v, "Lost " + m.joined, "It is tried again every few seconds, and this page goes away by itself. What plays there goes on meanwhile.");
         {
             auto card = v.col("why", CARD);
             auto row = setting(v, "row", "What happened", m.gone);
