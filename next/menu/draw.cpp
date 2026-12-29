@@ -410,8 +410,7 @@ void Painter::add(Drawing::Step s, const Rect& marks) {
     d_.steps.push_back(s);
 }
 
-// A place in sixteenths of a pixel and a quarter of one more. Direct2D cuts to sixteenths, and on the edge between two the smallest error
-// would tell a part from the whole.
+// A place in sixteenths of a pixel and a quarter of one more, so that the small errors of scrolling never change what is drawn.
 Rect Painter::settled(const Rect& r) const {
     const auto at = [&](float x) { return (std::floor(x * scale_ * 16 + 0.51f) + 0.25f) / 16 / scale_; };
     const float x = at(r.x), y = at(r.y + down_) - down_;
