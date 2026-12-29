@@ -31,8 +31,22 @@ bool is(const Request& r) {
 
 DWORD time_for(const Request& r) { return is<core::ask::See>(r) || is<core::ask::Open>(r) || is<core::ask::Picture>(r) ? LATER : SOON; }
 
+// Those that run. Windows' list of pipes can miss one while it changes, so nobody is said to be missing after one look.
+std::vector<std::uint32_t> running(const string& pick) {
+    std::vector<std::uint32_t> all;
+    const bool number = !pick.empty() && pick.find_first_not_of("0123456789") == string::npos;
+    for (int look = 0; look < 3; ++look) {
+        if (look) Sleep(10);
+        for (std::uint32_t id : wire::players()) {
+            if (std::find(all.begin(), all.end(), id) == all.end()) all.push_back(id);
+        }
+        if (!number ? !all.empty() : std::any_of(all.begin(), all.end(), [&](std::uint32_t id) { return std::to_string(id) == pick; })) break;
+    }
+    return all;
+}
+
 std::uint32_t find(const string& pick) {
-    const auto all = wire::players();
+    const auto all = running(pick);
     if (pick.empty() && all.size() == 1) return all[0];
     for (std::uint32_t id : all) {
         if (std::to_string(id) == pick) return id;

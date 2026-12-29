@@ -271,7 +271,16 @@ private:
 
     // Drops callers that left, keeps one place open for the next, and lets remotes in.
     void tidy() {
+        // The next place comes before the last one goes: a player without any is not in the list of those that run.
+        keep_open();
         std::erase_if(callers_, [](const auto& c) { return c->end.gone() && (c->asked || !c->end.lines.first()); });
+        keep_open();
+        if (!street_) return;
+        if (street_->finders) answer_finders(street_->finders.get(), street_->name);
+        take_callers();
+    }
+
+    void keep_open() {
         const auto near_ones = static_cast<size_t>(std::count_if(callers_.begin(), callers_.end(), [](const auto& c) { return !c->remote; }));
         // Without a place the player still plays and present callers still work, so it tries again.
         if (callers() == callers_.size() && near_ones < MOST_CALLERS) {
@@ -282,8 +291,9 @@ private:
                 wake_at(GetTickCount64() + 1000);
             }
         }
-        if (!street_) return;
-        if (street_->finders) answer_finders(street_->finders.get(), street_->name);
+    }
+
+    void take_callers() {
         for (int i = 0; i < 4; ++i) {
             std::uint32_t address = 0;
             Socket s = next_caller(street_->listener.get(), event_.get(), address);

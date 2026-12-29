@@ -1,5 +1,7 @@
 // A player and its callers on one thread, over real pipes with numbers no process has.
 #include <algorithm>
+#include <atomic>
+#include <thread>
 
 #include "core/clock.h"
 #include "core/codec.h"
@@ -35,6 +37,12 @@ core::reply::Look look() {
     l.now.found_patterns = {"drift"};
     l.now.inputs = {{"depth", 0, 1, 0.5f, 0.25f, 0.75f, false}};
     return l;
+}
+
+std::wstring pipe_prefix_for_tests() {
+    wchar_t name[64];
+    const DWORD n = GetEnvironmentVariableW(L"TRANCE_PIPES", name, 64);
+    return L"\\\\.\\pipe\\" + (n ? std::wstring(name, n) : L"trance-");
 }
 
 // Answers everything that has arrived the way a player would, and says what it was.
@@ -198,6 +206,42 @@ TEST("a player takes sixteen callers, and a new one gets in when one leaves") {
     serve(*s);
     CHECK(s->callers() == 0);
     connect(10);
+}
+
+TEST("a player stays in the list of those that run while callers come and go") {
+    auto s = open(17);
+    std::atomic<bool> over = false;
+    std::thread serving([&] {
+        while (!over) {
+            serve(*s);
+            WaitForSingleObject(s->ready(), 5);
+        }
+    });
+    std::thread calling([&] {
+        for (int i = 0; i < 1500; ++i) {
+            Error why;
+            Client::connect(number(17), why, 1000);
+        }
+        over = true;
+    });
+    int looks = 0, missed = 0, gone = 0;
+    while (!over) {
+        // Two in a row: Windows' own list can miss one that is there while others change.
+        const auto there = [&] {
+            const auto all = players();
+            return std::find(all.begin(), all.end(), number(17)) != all.end();
+        };
+        ++looks;
+        if (!there()) {
+            ++missed;
+            // Nothing by that name to open is the player's own fault.
+            if (!WaitNamedPipeW((pipe_prefix_for_tests() + std::to_wstring(number(17))).c_str(), 1) && GetLastError() == ERROR_FILE_NOT_FOUND) ++gone;
+        }
+    }
+    calling.join();
+    serving.join();
+    std::printf("looked %d times, not listed %d, not there %d\n", looks, missed, gone);
+    CHECK(looks > 20 && gone == 0 && missed == 0);
 }
 
 TEST("a caller that watches hears of changes once, however many there were") {
