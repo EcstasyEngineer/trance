@@ -864,18 +864,14 @@ void tone_row(View& v, const Model& m, size_t i) {
     }
     if (!open) return;
     auto pane = v.col("pane", {.pad = {0, 0, 0, 12}});
-    const auto part = [&](const char* key, string_view label, const string& shown, float core::Tone::*field, const Range& r) {
-        dial(v, key, label, shown, t.*field, r, [&m, i, field](float x, bool done) {
-            Edit e{.kind = EK::Bed, .tones = m.show.sound.bed};
-            if (i < e.tones.size()) e.tones[i].*field = x;
-            return set(std::move(e), done);
-        });
+    const auto part = [&](const char* key, string_view label, const string& shown, float x, Part which, const Range& r) {
+        dial(v, key, label, shown, x, r, [i, which](float to, bool done) { return Act{.what = Do::Bend, .on = done, .n = i, .pt = to, .part = which}; });
     };
     const auto hz = [](float x, const char* zero) { return x > 0 ? fixed_text(x, 2) + " Hz" : string(zero); };
-    part("pitch", "Pitch", fixed_text(t.hz, 0) + " Hz", &core::Tone::hz, limits().pitch);
-    part("beat", "Ear difference", hz(t.binaural, "none"), &core::Tone::binaural, limits().ears);
-    part("pulse", "Pulse", hz(t.pulse, "steady"), &core::Tone::pulse, limits().pulse);
-    part("level", "Level", fixed_text(t.db, 1) + " dB", &core::Tone::db, limits().level);
+    part("pitch", "Pitch", fixed_text(t.hz, 0) + " Hz", t.hz, Part::Pitch, limits().pitch);
+    part("beat", "Ear difference", hz(t.binaural, "none"), t.binaural, Part::Ears, limits().ears);
+    part("pulse", "Pulse", hz(t.pulse, "steady"), t.pulse, Part::Pulse, limits().pulse);
+    part("level", "Level", fixed_text(t.db, 1) + " dB", t.db, Part::Level, limits().level);
     std::vector<core::Tone> rest = bed;
     rest.erase(rest.begin() + static_cast<std::ptrdiff_t>(i));
     button(v, "remove", "Remove this tone", Tone::Plain, true, set({.kind = EK::Bed, .tones = std::move(rest)}));
@@ -895,6 +891,12 @@ void sound_page(View& v, const Model& m) {
     }
     drones(v, m);
     eyebrow(v, "tones-title", "Its tones");
+    {
+        auto card = v.col("link", CARD);
+        dial(v, "amount", "Move together", s.link > 0 ? fixed_text(s.link * 100, 0) + "%" : "Off", s.link, limits().link, EK::Link);
+        auto about = v.row("about", {.pad = {0, 0, 0, 8}});
+        para(v, "words", "Moving the pitch, the ear difference or the pulse of a tone takes the other two along: at 100% by the same ratio.", 12, LOOK.muted);
+    }
     {
         auto card = v.col("tones", CARD);
         if (s.bed.empty()) {
@@ -1046,6 +1048,7 @@ const Limits& limits() {
         l.ears = range_of<core::Tone>("binaural", 0.05f);
         l.pulse = range_of<core::Tone>("pulse", 0.05f);
         l.level = range_of<core::Tone>("db", 0.5f);
+        l.link = range_of<core::Sound>("link", 0.05f);
         return l;
     }();
     return all;

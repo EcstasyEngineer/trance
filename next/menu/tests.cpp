@@ -831,6 +831,52 @@ TEST("a drone is chosen by name, changed by hand, and never has more than 16 ton
     CHECK(b.f.settings().sound.bed.size() == 16 && b.m.refused.empty());
 }
 
+TEST("pitch, ear difference and pulse move together as far as wanted, and there and back is where it began") {
+    const core::Tone t{200, 4, 5, -3};
+    CHECK(bent(t, Part::Pitch, 100, 0) == core::Tone{100, 4, 5, -3});
+    CHECK(bent(t, Part::Pitch, 100, 1) == core::Tone{100, 2, 2.5f, -3});
+    const core::Tone half = bent(t, Part::Pulse, 1.25f, 0.5f);
+    CHECK(half.pulse == 1.25f && std::abs(half.hz - 100) < 0.01f && std::abs(half.binaural - 2) < 0.001f);
+    CHECK(bent(t, Part::Level, -9, 1) == core::Tone{200, 4, 5, -9});
+    // A steady tone stays steady, and beginning to pulse takes nothing along.
+    CHECK(bent({200, 4, 0, 0}, Part::Pitch, 400, 1) == core::Tone{400, 8, 0, 0} && bent({200, 4, 0, 0}, Part::Pulse, 8, 1) == core::Tone{200, 4, 8, 0});
+    const core::Tone most = bent(t, Part::Pulse, 40, 1), least = bent(t, Part::Pulse, 0, 1);
+    CHECK(most == core::Tone{1000, 32, 40, -3} && least.pulse == 0 && least.hz == 20 && least.binaural > 0);
+
+    Bench b(false, 0);
+    b.go(Section::Sound);
+    b.act({.what = Do::ShowTone, .n = 0});
+    const Id slider = path(page(b), "tones", 0u, "pane", "pitch", "slider");
+    const std::vector<core::Tone> before = b.f.settings().sound.bed;
+    b.scene.focus(slider, true);
+    b.key(VK_LEFT);
+    CHECK(b.f.settings().sound.bed[0].binaural == before[0].binaural);
+    b.key(VK_RIGHT);
+    b.act(set({.kind = EK::Link, .x = 1}));
+    CHECK(b.f.settings().sound.link == 1.0f && b.f.settings().sound.bed == before);
+    const auto place = [&](float hz) {
+        const ui::Rect r = b.find(slider)->at;
+        return r.x + ui::THUMB / 2 + (r.w - ui::THUMB) * ui::range_ratio(limits().pitch, hz);
+    };
+    const float y = b.find(slider)->at.y + b.find(slider)->at.h / 2;
+    pointer(b, EvK::Down, place(before[0].hz), y);
+    pointer(b, EvK::Move, place(156), y);
+    const core::Tone moved = b.f.settings().sound.bed[0];
+    CHECK(std::abs(moved.hz - 156) < 3 && std::abs(moved.binaural / before[0].binaural - moved.hz / before[0].hz) < 0.001f && std::abs(moved.pulse / before[0].pulse - moved.hz / before[0].hz) < 0.001f);
+    CHECK(b.f.settings().sound.bed[1] == before[1]);
+    // As far as it goes, where the others stop at their limits, and back in one drag.
+    pointer(b, EvK::Move, place(1000), y);
+    pointer(b, EvK::Move, place(20), y);
+    pointer(b, EvK::Move, place(before[0].hz), y);
+    pointer(b, EvK::Up, place(before[0].hz), y);
+    CHECK(b.f.settings().sound.bed == before);
+    // And key by key.
+    for (int i = 0; i < 30; ++i) b.key(VK_PRIOR);
+    CHECK(b.f.settings().sound.bed[0].hz > 600);
+    for (int i = 0; i < 30; ++i) b.key(VK_NEXT);
+    CHECK(b.f.settings().sound.bed == before);
+}
+
 TEST("a player that began hidden is shown as its file says") {
     Bench b(false, 0);
     // What the player lays over the file when it is started hidden.
@@ -853,7 +899,7 @@ TEST("what is sent and what is shown at once are the same change") {
         {.kind = EK::Screen, .screen = core::Screen::Overlay}, {.kind = EK::Paused, .on = true}, {.kind = EK::Opacity, .x = 0.35f}, {.kind = EK::Fps, .x = 90}, {.kind = EK::Zoom, .x = 0.125f},
         {.kind = EK::Colour, .paint = Paint::Words, .name = "#112233"}, {.kind = EK::Colour, .paint = Paint::Shadow, .name = "#11223344"}, {.kind = EK::Colour, .paint = Paint::SpiralA, .name = "#000000"},
         {.kind = EK::Colour, .paint = Paint::SpiralB, .name = "#FFFFFF"}, {.kind = EK::Reverse, .on = true}, {.kind = EK::Say, .names = {"a \"b\"", "c\n"}}, {.kind = EK::Say}, {.kind = EK::Mute, .on = true},
-        {.kind = EK::ThemeChange, .turn = core::Turn::Chance}, {.kind = EK::ThemeChange, .turn = core::Turn::Off}, {.kind = EK::ThemeSeconds, .x = 45}, {.kind = EK::ThemeChance, .x = 0.5f}, {.kind = EK::BedDb, .x = -31.5f},
+        {.kind = EK::ThemeChange, .turn = core::Turn::Chance}, {.kind = EK::ThemeChange, .turn = core::Turn::Off}, {.kind = EK::ThemeSeconds, .x = 45}, {.kind = EK::ThemeChance, .x = 0.5f}, {.kind = EK::BedDb, .x = -31.5f}, {.kind = EK::Link, .x = 0.5f},
         {.kind = EK::Bed, .tones = {{99.5f, 1.25f, 0, -3}}}, {.kind = EK::Bed}, {.kind = EK::Input, .x = -4.5f, .name = "drift speed"}, {.kind = EK::Input, .x = 1000000, .name = "new one"},
         {.kind = EK::RowOn, .group = Group::Theme, .name = "coast"}, {.kind = EK::RowOnly, .group = Group::Theme, .on = true, .name = "brand new"}, {.kind = EK::RowWeight, .group = Group::Pattern, .x = 12, .name = "drift"},
         {.kind = EK::RowOn, .group = Group::Pattern, .name = "null"}, {.kind = EK::Rows, .group = Group::Theme, .names = {"coast", "x/y"}}, {.kind = EK::Rows, .group = Group::Pattern},

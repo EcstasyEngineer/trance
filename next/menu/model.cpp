@@ -58,6 +58,20 @@ void stop_typing(Model& m) {
     m.typed.clear();
 }
 
+void bend(Model& m, size_t i, Part part, float x, bool done) {
+    const core::Sound& s = m.show.sound;
+    if (i >= s.bed.size()) return;
+    // The player says it back with fewer digits.
+    const auto near_to = [](const core::Tone& a, const core::Tone& b) {
+        return std::abs(a.hz - b.hz) < 0.01f && std::abs(a.binaural - b.binaural) < 0.001f && std::abs(a.pulse - b.pulse) < 0.001f && a.db == b.db;
+    };
+    if (!m.bend || m.bend->tone != i || m.bend->part != part || m.bend->link != s.link || !near_to(m.bend->to, s.bed[i])) m.bend = Model::Bend{i, part, s.link, s.bed[i], {}};
+    m.bend->to = bent(m.bend->from, part, x, s.link);
+    Edit e{.kind = Edit::Kind::Bed, .tones = s.bed};
+    e.tones[i] = m.bend->to;
+    set(m, std::move(e), done);
+}
+
 void close_theme(Model& m) {
     m.theme.clear();
     m.files.clear();
@@ -105,6 +119,7 @@ void go(Model& m, Section to) {
     m.section = to;
     m.open_colour.reset();
     m.open_tone.reset();
+    m.bend.reset();
     m.ask_reset = false;
     m.filter.clear();
 }
@@ -360,6 +375,10 @@ void on(Model& m, Act act, Wishes& w) {
         case Do::ShowColour:
             stop_typing(m);
             flip(m.open_colour, act.n);
+            break;
+        case Do::Bend:
+            stop_typing(m);
+            bend(m, act.n, act.part, act.pt, act.on);
             break;
         case Do::ShowTone: flip(m.open_tone, act.n); break;
         case Do::NewPattern:

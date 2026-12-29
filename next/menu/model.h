@@ -136,6 +136,14 @@ struct Model {
     std::optional<Draft> draft;
     std::optional<Paint> open_colour;
     std::optional<size_t> open_tone;
+    // The tone that is being moved, as it was at first and as it is now, so that moving it back ends where it began.
+    struct Bend {
+        size_t tone;
+        Part part;
+        float link;
+        core::Tone from, to;
+    };
+    std::optional<Bend> bend;
     bool ask_reset = false;
     // `Switch` or `Quit`, until it is settled whether to lose what is not saved, and the folder to switch to.
     Exit losing = Exit::None;
@@ -219,7 +227,7 @@ std::string heritage(const Model& m, const std::string& name);
 Fault fault_shown(const Model& m, const Draft& d);
 // How far each slider goes, taken from the fields of the show.
 struct Limits {
-    ui::Range fps, zoom, opacity, seconds, chance, loudness, pitch, ears, pulse, level;
+    ui::Range fps, zoom, opacity, seconds, chance, loudness, pitch, ears, pulse, level, link;
 };
 const Limits& limits();
 

@@ -10,6 +10,7 @@ namespace {
 // compared.
 string as_blood(string text, const auto& r) {
     static constexpr string_view HERE = "\"bed_db\":-33.0", THERE = "\"bed_db\":-28.0";
+    text = without(std::move(text), LINK);
     const std::size_t at = text.find(HERE);
     const auto names = [](const string& s) { return s.find("-33") != string::npos; };
     if (at != string::npos && !names(r[0]) && !names(r[1])) text.replace(at, HERE.size(), THERE);

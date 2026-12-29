@@ -25,7 +25,7 @@ const Part part("messages", [](const string& folder) {
             for (std::size_t i = 1; i < 3; ++i) {
                 core::Misread why;
                 const auto a = core::read_reply(r[i], why);
-                compare("an answer", a ? core::write(*a) : why.why, r[i]);
+                compare("an answer", a ? without(core::write(*a), LINK) : why.why, r[i]);
             }
         }
     }

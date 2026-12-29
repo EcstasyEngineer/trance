@@ -29,7 +29,7 @@ const Part part("wire", [](const string& folder) {
             const auto reply = core::read_reply(r[1], why);
             // The folder is what `look` last said; where it did not, blood/golden uses this one.
             const auto* look = reply ? std::get_if<core::reply::Look>(&*reply) : nullptr;
-            compare("a remote's answer", reply ? core::write(wire::from_afar(*reply, look ? look->now.folder : "D:\\shows\\coast")) : why.why, r[2]);
+            compare("a remote's answer", reply ? without(core::write(wire::from_afar(*reply, look ? look->now.folder : "D:\\shows\\coast")), LINK) : why.why, r[2]);
         } else if (r[0] == "code") {
             const string code = wire::code_in(r[1]);
             compare("a code", code.empty() ? "none" : code, r[2]);

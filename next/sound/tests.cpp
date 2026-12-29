@@ -1,6 +1,7 @@
 // The drone, and the whole audio thread against a device in software. No real device is opened. After blood/entrain/entrain_tests.blood
 // and blood/sound/sound_tests.blood.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -193,6 +194,35 @@ float natural(const core::Sound& s, std::uint32_t rate) {
     const Samples out = next(b, rate * 5);
     Ears first{out[0], out[1]};
     return steepest(out, first);
+}
+
+TEST("pitch and pulse glide side by side, so that both drop at once") {
+    // Fast, so that there is enough of both to count in the 0.3 seconds it takes.
+    Bed b = playing(tones({{1000, 0, 40, 0}}), 48'000);
+    next(b, 48'000);
+    b.set(tones({{500, 0, 20, 0}}), false);
+    const Samples s = next(b, 14'400);
+    // Turns of the tone and beats of the pulse, in the left ear, in each third of that.
+    std::array<double, 3> turns{}, beats{};
+    for (std::size_t part = 0; part < 3; ++part) {
+        double loud = 0, top = 0;
+        bool up = false;
+        for (std::size_t i = part * 4800 + 1; i < (part + 1) * 4800; ++i) {
+            const double was = s[2 * (i - 1)], is = s[2 * i];
+            if (was < 0 && is >= 0) ++turns[part];
+            loud = std::max(std::abs(is), loud * 0.997);
+            top = std::max(top, loud);
+            // Between loud and soft there is one beat.
+            if (!up && loud > top * 0.6) up = true, ++beats[part];
+            if (up && loud < top * 0.25) up = false;
+        }
+    }
+    // 917, 750 and 583 Hz on the way, and 36.7, 30 and 23.3 beats a second.
+    for (const auto& [part, want] : {std::pair{0, 91.7}, {1, 75.0}, {2, 58.3}}) {
+        CHECK(std::abs(turns[static_cast<std::size_t>(part)] - want) <= 2.5);
+        CHECK(std::abs(beats[static_cast<std::size_t>(part)] - want / 25) <= 1.1);
+    }
+    CHECK(beats[0] > beats[2] && turns[0] > turns[2]);
 }
 
 TEST("nothing clicks: tones, loudness, mute, pause, start and end") {

@@ -351,7 +351,8 @@ LRESULT Window::handle(UINT what, WPARAM w, LPARAM l) {
             event({.kind = Event::Kind::Out});
             return 0;
         case WM_LBUTTONDOWN:
-            SetCapture(hwnd_);
+            // One in a test must not take the mouse from whoever works here.
+            if (!unseen_) SetCapture(hwnd_);
             pointer(Event::Kind::Down, l);
             return 0;
         case WM_LBUTTONUP:

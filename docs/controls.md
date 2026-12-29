@@ -39,7 +39,7 @@ Everything you change shows at once and is written nowhere. **Save show** at the
 | Now playing | Everything you change while it plays: paused, muted, overlay, hidden; how loud the drone is and how solid the overlay; full screen or window, and the headset's state; next theme; the inputs of the playing pattern; speed, zoom, spiral, colours; words to say now; the drone by name; one pattern or a few themes alone |
 | Patterns | Which play and how often, and an editor that shows a mistake on its line, says what to type instead, and can play the text as you type. [The language](blood-pattern-language.md) |
 | Themes | When they change: after some seconds, by chance, or only when you ask. Which play and how often, what each takes from the folder above it, single files in or out, each shown while the pointer rests on it |
-| Sound | Mute, loudness, and the drone: one of eight by name, or your own, with up to 16 tones |
+| Sound | Mute, loudness, and the drone: one of eight by name, or your own, with up to 16 tones. With **Move together** the ear difference and the pulse of a tone follow its pitch, and the other way round |
 | Show | Problems found, the folder |
 | Remote control | Below. Only at the player. |
 

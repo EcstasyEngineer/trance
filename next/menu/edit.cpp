@@ -12,6 +12,25 @@ using Kind = Edit::Kind;
 using std::string;
 using std::string_view;
 
+core::Tone bent(core::Tone t, Part part, float x, float link) {
+    if (part == Part::Level) return t.db = x, t;
+    // The least that is not 0, on every slider.
+    constexpr float LEAST = 0.05f;
+    struct One {
+        Part part;
+        float core::Tone::*at;
+        float low, high;
+    };
+    static constexpr One ALL[] = {{Part::Pitch, &core::Tone::hz, 20, 1000}, {Part::Ears, &core::Tone::binaural, 0, 40}, {Part::Pulse, &core::Tone::pulse, 0, 40}};
+    const float was = t.*ALL[static_cast<size_t>(part)].at;
+    const double follow = was > 0 && link > 0 ? std::pow(static_cast<double>(std::max(x, LEAST)) / was, link) : 1;
+    for (const One& o : ALL) {
+        if (o.part == part) t.*o.at = x;
+        else if (follow != 1) t.*o.at = std::clamp(static_cast<float>(t.*o.at * follow), o.low, o.high);
+    }
+    return t;
+}
+
 bool same_place(const Edit& a, const Edit& b) {
     const auto screen = [](Kind k) { return k == Kind::Screen || k == Kind::AsSaved; };
     if (screen(a.kind) && screen(b.kind)) return true;
@@ -113,6 +132,7 @@ Json patch(const Edit& e) {
             }
             return object("sound", object("bed", std::move(list)));
         }
+        case Kind::Link: return object("sound", object("link", number(e.x)));
         case Kind::Input: return object("inputs", object(e.name, number(e.x)));
         case Kind::RowOn: return row("on", flag(e.on));
         case Kind::RowOnly: return row("only", flag(e.on));
@@ -162,6 +182,7 @@ void apply(core::Show& s, const Edit& e) {
         case Kind::Mute: s.sound.mute = e.on; break;
         case Kind::BedDb: put(s.sound.bed_db, e.x, -60, -6); break;
         case Kind::Bed: s.sound.bed = e.tones; break;
+        case Kind::Link: put(s.sound.link, e.x, 0, 1); break;
         case Kind::Input: on_row(s.inputs, e.name, [&](float& x) { x = e.x; }); break;
         case Kind::RowOn:
         case Kind::RowOnly:

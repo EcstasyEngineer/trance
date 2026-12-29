@@ -35,6 +35,7 @@ struct Act {
         Enter,       // Enter, or the button beside a field; for words `on` is false to add them to those that are said
         ShowColour,  // number `n`
         ShowTone,
+        Bend,        // `part` of tone `n` to `pt`, and what moves with it; `on` as in `Set`
         NewPattern,
         Sheet,       // `touch`, on a sheet of `grid`
         Settle,      // typing paused after edit `n`
@@ -61,6 +62,7 @@ struct Act {
     Slot slot;
     size_t n = 0;
     float pt = 0;
+    Part part = Part::Pitch;
     std::string text, code;
     Edit edit;
     Touch touch;

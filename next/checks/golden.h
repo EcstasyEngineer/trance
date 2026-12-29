@@ -29,6 +29,12 @@ string hex(std::uint64_t x, int digits);
 inline string bits(float x) { return hex(std::bit_cast<std::uint32_t>(x), 8); }
 inline string bits(double x) { return hex(std::bit_cast<std::uint64_t>(x), 16); }
 inline string number(std::uint64_t x) { return std::to_string(x); }
+// `text` without `part`, which came after Blood and which its data therefore cannot have.
+inline string without(string text, string_view part) {
+    if (const std::size_t at = text.find(part); at != string::npos) text.erase(at, part.size());
+    return text;
+}
+inline constexpr string_view LINK = ",\"link\":0.0";
 // The low 32 bits of FNV-1a.
 string sum(string_view text);
 

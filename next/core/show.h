@@ -87,6 +87,7 @@ struct Sound {
     bool mute = false;
     float bed_db = -33.0f;
     std::vector<Tone> bed = tones_of(DRONES[0]);
+    float link = 0.0f;
     bool operator==(const Sound&) const = default;
 };
 
@@ -157,6 +158,7 @@ constexpr void each_field(const Sound*, F&& f) {
     f("bed_db", &Sound::bed_db, "Loudness of the drone, -60 to -6 dB.", Range{-60, -6});
     f("bed", &Sound::bed,
       "The drone, the only sound there is: up to 16 tones. Each is split between the ears for headphones and pulsed for\nspeakers. Empty is none.");
+    f("link", &Sound::link, "How much pitch, ear difference and pulse of a tone follow when one of them is moved in the menus: 0 not at all, 1 by\nthe same ratio.", Range{0, 1});
 }
 template <class F>
 constexpr void each_field(const Show*, F&& f) {
