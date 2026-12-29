@@ -7,6 +7,7 @@
 #include "core/codec.h"
 #include "core/random.h"
 #include "json/check.h"
+#include "wire/free_ports.h"
 #include "wire/tests.h"
 
 using namespace wire;
@@ -16,7 +17,10 @@ namespace {
 const std::string CODE = "K7QD-M2XP-9RTW-4HJC", WRONG = "K7QD-M2XP-9RTW-4HJD";
 
 // A port of our own for each test.
-std::uint16_t port(int k) { return static_cast<std::uint16_t>(20000 + GetCurrentProcessId() / 4 % 2500 * 10 + static_cast<DWORD>(k)); }
+std::uint16_t port(int k) {
+    static const int first = check::free_ports(L"trance.test-wire", 20000, 10, 2500);
+    return static_cast<std::uint16_t>(first + k);
+}
 std::string place(int k) { return "127.0.0.1:" + std::to_string(port(k)); }
 Rules on(bool save = false) { return {true, save, CODE}; }
 

@@ -134,8 +134,8 @@ struct Stage {
                 if (i.first == d.at.name) goal = std::clamp(i.second, d.at.low, d.at.high);
             }
             if (goal != d.at.goal) d.at.goal = goal, d.left = static_cast<double>(over);
-            // Nothing has been seen yet, so there is nothing to glide from.
-            if (!d.set) d.at.now = d.at.goal, d.set = true;
+            // Nothing has been seen yet, so there is nothing to glide from; and what is to take no time is there already.
+            if (!d.set || d.left <= 0) d.at.now = d.at.goal, d.set = true;
         }
     }
 

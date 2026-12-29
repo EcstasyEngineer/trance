@@ -4,6 +4,7 @@
 #include "tist/link.h"
 #include "tist/mcp.h"
 #include "tist/stand_in.h"
+#include "wire/free_ports.h"
 #include "tist/tests.h"
 #include "trance/moving.h"
 #include "trance/tiny_webm.h"
@@ -35,7 +36,10 @@ string called(string_view tool, string_view arguments, const string& pick) {
     return (part(*done, "isError") ? "refused: " : "") + said;
 }
 
-std::uint16_t port(int k) { return static_cast<std::uint16_t>(47000 + GetCurrentProcessId() / 4 % 900 * 4 + static_cast<DWORD>(k)); }
+std::uint16_t port(int k) {
+    static const int first = check::free_ports(L"trance.test-tist", 47000, 4, 900);
+    return static_cast<std::uint16_t>(first + k);
+}
 
 Answer hear(Link& l) {
     for (const ULONGLONG start = GetTickCount64(); GetTickCount64() - start < 12000;) {
@@ -73,8 +77,12 @@ TEST("a person changes a running player through the pipe") {
     StandIn player(door(45), f.path);
     CHECK(player.good());
     const auto p = Player::to({std::to_string(door(45)), "", ""});
-    const auto is = [&](string_view line, string_view text) { CHECK(typed(*p, line) == text); };
-    const auto includes = [&](string_view line, string_view text) { CHECK(has(typed(*p, line), text)); };
+    const auto told = [](bool ok, string_view line, const string& got) {
+        if (!ok) std::printf("after \"%.*s\" it said: %s\n", static_cast<int>(line.size()), line.data(), got.c_str());
+        return ok;
+    };
+    const auto is = [&](string_view line, string_view text) { const string got = typed(*p, line); CHECK(told(got == text, line, got)); };
+    const auto includes = [&](string_view line, string_view text) { const string got = typed(*p, line); CHECK(told(has(got, text), line, got)); };
     is("fps", "fps  100\n");
     is("fps 60", "fps  60\n");
     is("fps 600", "refused: fps takes a whole number from 1 to 240, not 600");
