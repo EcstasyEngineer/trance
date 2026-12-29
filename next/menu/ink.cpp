@@ -4,7 +4,6 @@
 #include <dwrite_3.h>
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 
 #include "menu/ui.h"
@@ -164,7 +163,7 @@ void picture(const Pen& pen, const Picture& p, const Round& at) {
 }
 
 // How strongly thin parts of a letter are drawn, by the gamma that Windows is set to: the numbers DirectWrite's own shaders use.
-std::array<std::uint8_t, 256> strengths(float gamma, int channel) {
+Texts::Strength strengths(float gamma, int channel) {
     static constexpr float RATIOS[13][4] = {{0, 0, 0, 0},
                                             {0.0166f, -0.0807f, 0.2227f, -0.0751f},
                                             {0.0350f, -0.1760f, 0.4325f, -0.1370f},
@@ -180,7 +179,7 @@ std::array<std::uint8_t, 256> strengths(float gamma, int channel) {
                                             {0.2031f, -1.3864f, 1.9851f, -0.3501f}};
     const float* g = RATIOS[std::clamp(static_cast<int>(std::lround(gamma * 10)) - 10, 0, 12)];
     const float n13 = 65536.0f / (255 * 255), n24 = 256.0f / 255, f = static_cast<float>(channel) / 255;
-    std::array<std::uint8_t, 256> all{};
+    Texts::Strength all{};
     for (int i = 0; i < 256; ++i) {
         const float a = static_cast<float>(i) / 255;
         all[static_cast<size_t>(i)] = static_cast<std::uint8_t>(byte_of(a + a * (1 - a) * ((g[0] * n13 * f + g[1] * n24) * a + (g[2] * n13 * f + g[3] * n24))));
@@ -190,11 +189,15 @@ std::array<std::uint8_t, 256> strengths(float gamma, int channel) {
 
 }  // namespace
 
+const Texts::Strength& Texts::strength(int channel, bool clear) {
+    const auto [it, fresh] = strengths_.try_emplace(channel << 1 | static_cast<int>(clear));
+    if (fresh) it->second = strengths(clear ? gamma() : 1.0f, channel);
+    return it->second;
+}
+
 void ink(const Drawing& d, Texts& texts, const Canvas& to, float scale, bool clear) {
     std::vector<float> sums;
     const auto px = [&](float x) { return static_cast<int>(std::lround(x * scale)); };
-    Color last{-1, 0, 0, 0};
-    std::array<std::uint8_t, 256> strong[3];
     // What lies under something that covers all of the part is not seen.
     size_t first = d.steps.size();
     while (first > 0 && !(d.steps[first - 1].kind == Drawing::Step::Kind::Fill && covers(d.steps[first - 1], to.part))) --first;
@@ -222,13 +225,9 @@ void ink(const Drawing& d, Texts& texts, const Canvas& to, float scale, bool cle
                 for (int y = std::max(top, clip.t); y < std::min(top + high, clip.b); ++y) pen.span(y, at.l, at.r, 1, p);
             }
         } else {
-            if (s.color.r != last.r || s.color.g != last.g || s.color.b != last.b) {
-                last = s.color;
-                const float gamma = clear ? texts.gamma() : 1.0f;
-                strong[0] = strengths(gamma, p.r), strong[1] = strengths(gamma, p.g), strong[2] = strengths(gamma, p.b);
-            }
+            const Texts::Strength* const strong[3] = {&texts.strength(p.r, clear), &texts.strength(p.g, clear), &texts.strength(p.b, clear)};
             const int a = byte_of(p.a);
-            for (const Texts::Letter& l : texts.letters(std::string_view(d.bytes).substr(s.text, s.text_n), s.font, s.wrap || s.cut ? r.w : -1, s.cut)) {
+            for (const Texts::Letter& l : *s.letters) {
                 // Quarters of a pixel sideways, whole ones upright.
                 const int quarters = static_cast<int>(std::floor((r.x + l.x) * scale * 4)), y0 = static_cast<int>(std::lround((r.y + l.y) * scale));
                 const int x0 = quarters >> 2;
@@ -242,7 +241,7 @@ void ink(const Drawing& d, Texts& texts, const Canvas& to, float scale, bool cle
                     for (int x = fx; x < tx; ++x, from += deep) {
                         const int c0 = from[0], c1 = clear ? from[1] : c0, c2 = clear ? from[2] : c0;
                         if ((c0 | c1 | c2) == 0) continue;
-                        const auto got = [&](int i, int c) { return a == 255 ? strong[i][static_cast<size_t>(c)] : strong[i][static_cast<size_t>(c)] * a / 255; };
+                        const auto got = [&](int i, int c) { const int k = (*strong[i])[static_cast<size_t>(c)]; return a == 255 ? k : k * a / 255; };
                         blend(out[x], p.r, p.g, p.b, got(0, c0), got(1, c1), got(2, c2));
                     }
                 }

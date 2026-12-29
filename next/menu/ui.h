@@ -2,6 +2,7 @@
 // scrolled column hold texts, buttons, fields and a few drawn controls. Points are 1/96 inch; the target's scale does the rest.
 #pragma once
 
+#include <array>
 #include <functional>
 #include <map>
 #include <string>
@@ -193,6 +194,9 @@ public:
         std::vector<std::uint8_t> cover;
     };
     const Mask& mask(const Letter& l, float scale, int quarter, bool clear);
+    // How strongly a letter of this much red, green or blue is drawn, by how much it covers.
+    using Strength = std::array<std::uint8_t, 256>;
+    const Strength& strength(int channel, bool clear);
     // As the person set it in Windows.
     float gamma();
     // Forgets what was not used since the last time.
@@ -211,6 +215,7 @@ private:
     Com<IDWriteFontCollection> variable_;
     std::vector<Com<IDWriteFontFace>> faces_;
     std::unordered_map<std::uint64_t, Mask> masks_;
+    std::map<int, Strength> strengths_;
     float gamma_ = 0;
     bool blue_first_ = false;
     std::map<std::uint32_t, Com<IDWriteTextFormat>> formats_;
@@ -246,6 +251,8 @@ struct Drawing {
         Rect at, clip;
         float radius = 0, w = 0;
         std::uint32_t text = 0, text_n = 0;
+        // Of a text; kept as long as the text itself.
+        const std::vector<Texts::Letter>* letters = nullptr;
         Picture picture;
         // The pixels inside of `marks` that it covers wholly with `color`, if it does. For one with round corners that is all but them and
         // its edges, given as what is left when `corner` pixels are taken off sideways or upright.

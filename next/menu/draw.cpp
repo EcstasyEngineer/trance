@@ -270,7 +270,7 @@ Change change(const Drawing& from, const Drawing& to, const Pixels& all) {
     }
     std::int64_t sum = 0;
     for (const Pixels& p : parts) sum += area(p);
-    if (sum * 10 > area(all) * 7) return {0, {all}};
+    if (sum > area(all)) return {0, {all}};
     return c;
 }
 
@@ -450,6 +450,7 @@ void Painter::text(std::string_view s, const Font& font, const Rect& r, Color c,
     step.at.y = (stand + 0.02f) / scale_ - m.base;
     step.at.x = (std::floor(step.at.x * scale_ * 16 + 0.51f) + 0.25f) / 16 / scale_;
     d_.bytes += s;
+    step.letters = &texts.letters(s, step.font, wrap || step.cut ? step.at.w : -1, step.cut);
     // Letters may reach a little out of their box.
     add(step, Rect{step.at.x, step.at.y, w, h}.inset(-3));
 }
