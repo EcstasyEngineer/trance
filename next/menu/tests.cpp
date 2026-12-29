@@ -1106,7 +1106,16 @@ TEST("drawing only what changed gives the same picture as drawing all of it") {
                 case 8: pointer(b, EvK::Move, some(MIN_W), some(MIN_H)); break;
                 default: b.event({.kind = EvK::Wheel, .x = 400, .y = 300, .dy = some(260) - 130}); break;
             }
-            partial.draw(kept.dc, b.scene, all, scale, {}, nullptr);
+            // Now and then something else has been over a part of the window.
+            std::vector<ui::Pixels> lost;
+            if (random() % 4 == 0) {
+                const int x = static_cast<int>(some(MIN_W * scale)), y = static_cast<int>(some(MIN_H * scale));
+                lost.push_back(ui::Pixels{x, y, x + 150, y + 90}.cut(all));
+                GdiFlush();
+                for (int v = lost[0].t; v < lost[0].b; ++v)
+                    for (int u = lost[0].l; u < lost[0].r; ++u) kept.bits[static_cast<size_t>(v) * static_cast<size_t>(all.r) + static_cast<size_t>(u)] = 0xFF00FF;
+            }
+            partial.draw(kept.dc, b.scene, all, scale, lost, nullptr);
             whole.forget();
             whole.draw(fresh.dc, b.scene, all, scale, {}, nullptr);
             GdiFlush();
