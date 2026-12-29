@@ -92,8 +92,9 @@ void Playing::tick(core::Host& host) {
 
 // Chooses what the lines of `block` show in the turn that starts now.
 void Playing::enter(u32 block, core::Host& host) {
-    const core::Span span = script_->by_block[block];
-    for (u32 i = span.start; i < span.start + span.len; ++i) {
+    // By reference: from a copy, MSVC 19.52 makes code that takes both numbers of the span for the index.
+    const core::Span& span = script_->by_block[block];
+    for (u32 i = span.start, end = span.start + span.len; i < end; ++i) {
         const Line& l = script_->pattern.lines[script_->choosers[i]];
         Pick& p = picks_[script_->choosers[i]];
         const bool counts = ++p.count >= l.nth;
@@ -317,8 +318,8 @@ void pair(std::vector<u32>& twins, const core::Pattern& now, u32 at, const core:
 // Pairs the lines of `block` with those of `was` in the old pattern: first the lines that are the same but for their numbers, then the
 // others by kind, both in order.
 void pair_lines(std::vector<u32>& mates, const Script& now, u32 block, const Script& old, u32 was) {
-    const core::Span to = now.by_block[block];
-    const core::Span from = old.by_block[was];
+    const core::Span& to = now.by_block[block];
+    const core::Span& from = old.by_block[was];
     std::vector<bool> taken(from.len);
     for (const bool strict : {true, false}) {
         for (std::size_t i = 0; i < to.len; ++i) {
