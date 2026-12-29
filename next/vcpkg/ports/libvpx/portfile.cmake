@@ -12,6 +12,9 @@ vcpkg_from_github(
         0005-dont-expect-gnu-diff.patch
         0006-gen-vcxproj-ignore-unknown-flags.patch
         0007-msvc-use-Fo-in-toolchain-probe.patch
+        # Visual C++ leaves 14 calls in the function that takes most of the time of a film with much detail. This one keeps
+        # the decoder's state at hand and has none: the same pictures in a sixth less time. For x64 only.
+        0008-read-vp8-coefficients-faster.patch
 )
 
 vcpkg_acquire_msys(MSYS_ROOT PACKAGES make perl)

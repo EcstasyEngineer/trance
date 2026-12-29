@@ -1,0 +1,239 @@
+--- a/vp8/decoder/detokenize.c
++++ b/vp8/decoder/detokenize.c
+@@ -14,6 +14,14 @@
+ #include "vpx_ports/compiler_attributes.h"
+ #include "vpx_ports/mem.h"
+ #include "detokenize.h"
++#include <stdlib.h>
++#include <string.h>
++#if !defined(_M_X64)
++#error This detokenizer is for x64 Windows only.
++#endif
++#ifndef __clang__
++#include <intrin.h>
++#endif
+ 
+ void vp8_reset_mb_tokens_context(MACROBLOCKD *x) {
+   ENTROPY_CONTEXT *a_ctx = ((ENTROPY_CONTEXT *)x->above_context);
+@@ -46,43 +54,91 @@
+ static const uint8_t kZigzag[16] = { 0, 1,  4,  8,  5, 2,  3,  6,
+                                      9, 12, 13, 10, 7, 11, 14, 15 };
+ 
+-#define VP8GetBit vp8dx_decode_bool
++#define VP8GetBit TokenBit
+ #define NUM_PROBAS 11
+ #define NUM_CTX 3
+ 
+ /* for const-casting */
+ typedef const uint8_t (*ProbaArray)[NUM_CTX][NUM_PROBAS];
+ 
+-// With corrupt / fuzzed streams the calculation of br->value may overflow. See
+-// b/148271109.
+-static VPX_NO_UNSIGNED_OVERFLOW_CHECK int GetSigned(BOOL_DECODER *br,
+-                                                    int value_to_sign) {
+-  int split = (br->range + 1) >> 1;
+-  VP8_BD_VALUE bigsplit = (VP8_BD_VALUE)split << (VP8_BD_VALUE_SIZE - 8);
+-  int v;
+-
+-  if (br->count < 0) vp8dx_bool_decoder_fill(br);
+-
+-  if (br->value < bigsplit) {
+-    br->range = split;
+-    v = value_to_sign;
++// Keep the arithmetic state local across the entire macroblock.
++typedef struct {
++  BOOL_DECODER *stream;
++  VP8_BD_VALUE value;
++  unsigned range;
++  int count;
++} TokenReader;
++
++static __forceinline void FillTokens(TokenReader *s) {
++  BOOL_DECODER *br = s->stream;
++  // For count = -1..-7 the byte loop reads exactly seven bytes.
++  // Load only when eight are accessible, discard the last byte and
++  // keep the original cursor, padding and error semantics at the tail.
++  if (!br->decrypt_cb && s->count >= -7 && br->user_buffer &&
++      br->user_buffer_end - br->user_buffer >= 8) {
++    uint64_t word;
++    memcpy(&word, br->user_buffer, sizeof(word));
++    s->value |= (_byteswap_uint64(word) >> 8) << -s->count;
++    br->user_buffer += 7;
++    s->count += 56;
+   } else {
+-    br->range = br->range - split;
+-    br->value = br->value - bigsplit;
+-    v = -value_to_sign;
+-  }
+-  br->range += br->range;
+-  br->value += br->value;
+-  br->count--;
+-
+-  return v;
+-}
++    br->value = s->value;
++    br->count = s->count;
++    br->range = s->range;
++    vp8dx_bool_decoder_fill(br);
++    s->value = br->value;
++    s->count = br->count;
++  }
++}
++
++// Each half of the split is in [1,254]. Normalize to [128,254].
++static __forceinline unsigned TokenShift(unsigned range) {
++#ifdef __clang__
++  return __builtin_clz(range) & 7;
++#else
++  unsigned long index;
++  _BitScanReverse(&index, range);
++  return 7 - index;
++#endif
++}
++
++static __forceinline int TokenBit(TokenReader *s, unsigned p) {
++  const unsigned split = 1 + (((s->range - 1) * p) >> 8);
++  const uint64_t edge = (uint64_t)split << 56;
++  if (s->count < 0) FillTokens(s);
++  if (s->value >= edge) {
++    const unsigned range = s->range - split;
++    const unsigned shift = TokenShift(range);
++    s->value = (s->value - edge) << shift;
++    s->range = range << shift;
++    s->count -= shift;
++    return 1;
++  } else {
++    const unsigned shift = TokenShift(split);
++    s->value <<= shift;
++    s->range = split << shift;
++    s->count -= shift;
++    return 0;
++  }
++}
++
++static __forceinline int GetSigned(TokenReader *s, int v) {
++  const unsigned split = (s->range + 1) >> 1;
++  const uint64_t edge = (uint64_t)split << 56;
++  if (s->count < 0) FillTokens(s);
++  const int neg = s->value >= edge;
++  s->value = (neg ? s->value - edge : s->value) << 1;
++  s->range = (neg ? s->range - split : split) << 1;
++  --s->count;
++  return neg ? -v : v;
++}
++
+ /*
+    Returns the position of the last non-zero coeff plus one
+    (and 0 if there's no coeff at all)
+ */
+-static int GetCoeffs(BOOL_DECODER *br, ProbaArray prob, int ctx, int n,
+-                     int16_t *out) {
++static __forceinline int GetCoeffs(TokenReader *br, ProbaArray prob, int ctx,
++                                   int n, int16_t *out) {
+   const uint8_t *p = prob[n][ctx];
+   if (!VP8GetBit(br, p[0])) { /* first EOB is more a 'CBP' bit. */
+     return 0;
+@@ -140,71 +196,36 @@
+ }
+ 
+ int vp8_decode_mb_tokens(VP8D_COMP *dx, MACROBLOCKD *x) {
+-  BOOL_DECODER *bc = x->current_bc;
++  BOOL_DECODER *stream = x->current_bc;
++  TokenReader local = { stream, stream->value, stream->range, stream->count };
+   const FRAME_CONTEXT *const fc = &dx->common.fc;
+-  char *eobs = x->eobs;
+-
+-  int i;
+-  int nonzeros;
+-  int eobtotal = 0;
+-
+-  short *qcoeff_ptr;
+-  ProbaArray coef_probs;
+-  ENTROPY_CONTEXT *a_ctx = ((ENTROPY_CONTEXT *)x->above_context);
+-  ENTROPY_CONTEXT *l_ctx = ((ENTROPY_CONTEXT *)x->left_context);
+-  ENTROPY_CONTEXT *a;
+-  ENTROPY_CONTEXT *l;
+-  int skip_dc = 0;
+-
+-  qcoeff_ptr = &x->qcoeff[0];
+-
+-  if (!x->mode_info_context->mbmi.is_4x4) {
+-    a = a_ctx + 8;
+-    l = l_ctx + 8;
+-
+-    coef_probs = fc->coef_probs[1];
+-
+-    nonzeros = GetCoeffs(bc, coef_probs, (*a + *l), 0, qcoeff_ptr + 24 * 16);
+-    *a = *l = (nonzeros > 0);
+-
+-    eobs[24] = nonzeros;
+-    eobtotal += nonzeros - 16;
+-
+-    coef_probs = fc->coef_probs[0];
+-    skip_dc = 1;
+-  } else {
+-    coef_probs = fc->coef_probs[3];
+-    skip_dc = 0;
+-  }
+-
+-  for (i = 0; i < 16; ++i) {
+-    a = a_ctx + (i & 3);
+-    l = l_ctx + ((i & 0xc) >> 2);
+-
+-    nonzeros = GetCoeffs(bc, coef_probs, (*a + *l), skip_dc, qcoeff_ptr);
+-    *a = *l = (nonzeros > 0);
+-
+-    nonzeros += skip_dc;
+-    eobs[i] = nonzeros;
+-    eobtotal += nonzeros;
+-    qcoeff_ptr += 16;
+-  }
+-
+-  coef_probs = fc->coef_probs[2];
+-
+-  a_ctx += 4;
+-  l_ctx += 4;
+-  for (i = 16; i < 24; ++i) {
+-    a = a_ctx + ((i > 19) << 1) + (i & 1);
+-    l = l_ctx + ((i > 19) << 1) + ((i & 3) > 1);
+-
+-    nonzeros = GetCoeffs(bc, coef_probs, (*a + *l), 0, qcoeff_ptr);
+-    *a = *l = (nonzeros > 0);
+-
+-    eobs[i] = nonzeros;
+-    eobtotal += nonzeros;
+-    qcoeff_ptr += 16;
+-  }
+-
+-  return eobtotal;
+-}
++  ENTROPY_CONTEXT *above = (ENTROPY_CONTEXT *)x->above_context;
++  ENTROPY_CONTEXT *left = (ENTROPY_CONTEXT *)x->left_context;
++  const int y2 = !x->mode_info_context->mbmi.is_4x4;
++  int total = 0;
++
++  // Y2 (if present), Y, U, V. Preserve the original EOB convention:
++  // a luma block with Y2 reserves slot zero, even when its AC is empty.
++  static const uint8_t a_index[25] = {
++    8, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 4, 5, 6, 7, 6, 7
++  };
++  static const uint8_t l_index[25] = {
++    8, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7
++  };
++  for (int j = 1 - y2; j < 25; ++j) {
++    const int block = j ? j - 1 : 24;
++    const int ac_only = y2 && block < 16;
++    const int type = j == 0 ? 1 : j > 16 ? 2 : y2 ? 0 : 3;
++    ENTROPY_CONTEXT *a = above + a_index[j];
++    ENTROPY_CONTEXT *l = left + l_index[j];
++    const int n = GetCoeffs(&local, fc->coef_probs[type], *a + *l, ac_only,
++                            x->qcoeff + 16 * block);
++    *a = *l = (n > 0);
++    x->eobs[block] = (char)(n + ac_only);
++    total += n;
++  }
++  stream->value = local.value;
++  stream->range = local.range;
++  stream->count = local.count;
++  return total;
++}
