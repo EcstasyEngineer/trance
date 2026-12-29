@@ -692,6 +692,13 @@ TEST("a theme says what it takes from the folders above it") {
     CHECK(heirloom(b.m, "coast/night").empty() && ancestors(b.m, "/").empty() && ancestors(b.m, "forest") == V{"/"});
     b.act(set({.kind = EK::Inherit, .on = true, .name = "coast"}));
     CHECK(ancestors(b.m, "coast/storm") == V{"coast", "/"});
+    // The list says it too, and there it can be turned on and off.
+    const Id night = named(b, "coast/night also uses what coast holds");
+    CHECK(night && !b.find(night)->on && b.find(named(b, "coast/storm also uses what coast holds"))->on && !named(b, "(top folder) also uses what top folder holds"));
+    b.press(night);
+    CHECK(theme(b, "coast/night").inherit && b.find(night)->on);
+    b.press(night);
+    CHECK(!theme(b, "coast/night").inherit);
     CHECK(ancestors(b.m, "a/b/c") == V{"/"} && heritage(b.m, "coast/storm").starts_with("From coast, and from there (top folder)."));
 }
 
@@ -1051,7 +1058,8 @@ TEST("the window types into the editor, resizes the page, and rests without draw
     PostMessageW(w.hwnd(), WM_LBUTTONDOWN, 0, where);
     PostMessageW(w.hwnd(), WM_LBUTTONUP, 0, where);
     for (const wchar_t c : {L' ', L'h', L'i', wchar_t{0xD83D}, wchar_t{0xDE00}}) PostMessageW(w.hwnd(), WM_CHAR, c, 1);
-    turns(30);
+    // On a busy computer this takes longer than a moment, but it comes.
+    for (int i = 0; i < 100 && m.draft->sheet.text.find("\U0001F600") == string::npos; ++i) turns(20);
     CHECK(m.draft && m.draft->sheet.text.starts_with("# Pictures drift closer, with a word on every second one. hi😀\n"));
     SetWindowPos(w.hwnd(), nullptr, 0, 0, 1200, 820, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     turns(30);

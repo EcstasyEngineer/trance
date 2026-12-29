@@ -608,11 +608,19 @@ void list_row(View& v, const Model& m, Group group, const string& name, const Po
     v.toggle("on", shown, r.on, false, edit(EK::RowOn, !r.on));
     {
         auto words = v.row("name", {.gap = 8, .align = Align::Center, .clip = true});
-        const string from = group == Group::Theme && !open ? heirloom(m, name) : "";
+        // The folder above it that it can take from too. In a narrow window that is only on its own page.
+        const std::vector<string> above = group == Group::Theme && !open && w >= 640 ? ancestors(m, name) : std::vector<string>{};
+        const string from = above.empty() ? "" : top(above[0]) ? "top folder" : above[0];
+        const core::Theme* own = find(m.show.themes, name);
+        const bool heir = own && own->inherit;
         if (!tagged.empty()) room -= std::min<size_t>(room, 9);
-        if (!from.empty()) room -= std::min(room, std::min<size_t>(from.size(), 12) + 3);
+        if (!from.empty()) room -= std::min(room, std::min<size_t>(from.size(), 14) + 5);
         v.text("text", tail(shown, std::max<size_t>(room, 8)), {13.5f, Face::Medium}, plays ? LOOK.text : LOOK.muted);
-        if (!from.empty()) v.text("from", "+ " + tail(from, 12), {12}, LOOK.faint);
+        if (!from.empty()) {
+            const Color bg = heir ? over(LOOK.card, LOOK.accent, 0.20f) : Color{};
+            v.button("from", "+ " + tail(from, 14), shown + " also uses what " + from + " holds", {11, Face::Medium}, heir ? LOOK.accent : LOOK.faint,
+                     {.w = HUG, .h = fixed(20), .pad = Pad::xy(6, 0), .style = {.bg = bg, .hover = over(LOOK.card, LOOK.text, 0.12f), .radius = 5}}, Role::Switch, heir, set({.kind = EK::Inherit, .on = !heir, .name = name}));
+        }
         if (!tagged.empty()) tag(v, "tag", tagged, tagged == "Broken" ? LOOK.bad : LOOK.good);
     }
     const auto weight = static_cast<float>(r.weight);
@@ -716,7 +724,7 @@ void patterns_page(View& v, const Model& m) {
 }
 
 void themes_page(View& v, const Model& m) {
-    heading(v, "Themes", "Every folder of the show is a theme. New folders and files join by themselves.");
+    heading(v, "Themes", "Every folder of the show is a theme. With + it also uses what the folder above it holds.");
     refused(v, m);
     theme_changes(v, m);
     tools(v, m, Group::Theme, m.now.found_themes);
